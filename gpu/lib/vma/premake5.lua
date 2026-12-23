@@ -103,7 +103,7 @@ echo Building VMA static library...
 
 :: Compile the VMA library
 cl /c /EHsc /std:c++17 ^
-    /MD ^
+    /MT ^
     /O2 ^
     /DNDEBUG ^
     /I "]] .. include_vma .. [[" ^
@@ -178,7 +178,7 @@ project "vma"
     kind "StaticLib"
     language "C++"
     cppdialect "C++17"
-    staticruntime "Off"
+    staticruntime "On"
     exceptionhandling "On"
     rtti "Off"
 
@@ -195,9 +195,9 @@ project "vma"
     }
 
     filter "system:windows"
-        buildoptions { "/MD", "/O2" }
+        buildoptions { "/MT", "/O2" }
     filter { "system:windows", "configurations:Debug" }
-        buildoptions { "/MDd" }
+        buildoptions { "/MTd" }
 
     filter { "system:linux or system:macosx or system:bsd" }
         buildoptions {

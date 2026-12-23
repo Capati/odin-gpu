@@ -11,34 +11,70 @@ import gl "webgl"
 
 WebGLContextAttributes :: gl.ContextAttributes
 
-Context :: struct {
-    using base: ContextBase,
+// True when the active WebGL context was lost (or does not exist).
+is_context_lost :: proc "contextless" () -> bool {
+    return gl.IsContextLost()
 }
 
-@private
-ctx: Context
+// Resizes the canvas element that owns the current context and its drawing
+// buffer to `width` x `height` pixels.
+resize_current_canvas :: proc(width, height: u32) -> bool {
+    return gl.ResizeCurrentCanvas(width, height)
+}
 
-init_context :: proc(
-    canvas_id: string,
+// Initializes a WebGL 2 (GLES 3.0+) context for the canvas identified by
+// `selector` (a CSS selector, `#id` or bare element id).
+//
+// Returns false instead of panicking when the canvas cannot be resolved, when
+// the browser cannot create a WebGL2 context, or when the version string is
+// not a WebGL2 / GLES 3.x context. There is deliberately no WebGL1 fallback.
+try_init_context :: proc(
+    selector: string,
     attributes := gl.DEFAULT_CONTEXT_ATTRIBUTES,
     loc := #caller_location,
 ) -> (
     ok: bool,
 ) {
-    ensure(gl.CreateCurrentContextById(canvas_id, attributes),
-        "WebGL: gl.CreateCurrentContextById failed", loc)
-    ensure(gl.SetCurrentContextById(canvas_id), "WebGL: gl.SetCurrentContextById failed", loc)
+    if !gl.CreateCurrentContextById(selector, attributes) {
+        return false
+    }
+    if !gl.SetCurrentContextById(selector) {
+        return false
+    }
+
+    major: i32
+    minor: i32
+    gl.GetWebGLVersion(&major, &minor)
+    if major < 2 {
+        return false
+    }
+    if gl.IsContextLost() {
+        return false
+    }
+
+    if ctx.arena_buf != nil {
+        // Re-initializing without a matching deinit: release the previous
+        // extension arena first.
+        delete(ctx.version.vendor_info, ctx.allocator)
+        delete(ctx.extensions)
+        delete(ctx.arena_buf)
+        ctx.arena_buf = nil
+        ctx.extensions = nil
+    }
 
     ctx.allocator = runtime.default_allocator()
 
     version_str_buf: [128]u8
     version_str := get_parameter_string(VERSION, version_str_buf[:])
-    ctx.version = version_parse(version_str, ctx.allocator) or_return
+    version, version_ok := version_parse(version_str, ctx.allocator)
+    if !version_ok {
+        return false
+    }
+    ctx.version = version
 
     // Initialize an arena allocator with enough space to clone the supported
     // extensions strings.
     ctx.arena_buf = make([]byte, 256 * mem.Kilobyte, ctx.allocator)
-    defer if !ok { delete(ctx.arena_buf) }
     mem.arena_init(&ctx.arena, ctx.arena_buf)
 
     buf_allocator := mem.arena_allocator(&ctx.arena)
@@ -54,10 +90,39 @@ init_context :: proc(
     return true
 }
 
+init_context :: proc(
+    canvas_id: string,
+    attributes := gl.DEFAULT_CONTEXT_ATTRIBUTES,
+    loc := #caller_location,
+) -> (
+    ok: bool,
+) {
+    ensure(
+        try_init_context(canvas_id, attributes, loc),
+        "WebGL: failed to create a WebGL2 context for the canvas selector",
+        loc,
+    )
+    return true
+}
+
 deinit_context :: proc() {
+    if ctx.allocator.procedure == nil {
+        return
+    }
     context.allocator = ctx.allocator
-    delete(ctx.extensions)
-    delete(ctx.arena_buf)
+    if ctx.extensions != nil {
+        delete(ctx.extensions)
+        ctx.extensions = nil
+    }
+    if ctx.arena_buf != nil {
+        delete(ctx.arena_buf)
+        ctx.arena_buf = nil
+    }
+    if ctx.version.vendor_info != "" {
+        delete(ctx.version.vendor_info)
+    }
+    ctx.version = {}
+    ctx.allocator = {}
 }
 
 // Returns true if the `WEBGL_compressed_texture_astc` extension is enabled and the
@@ -81,7 +146,7 @@ create_framebuffer :: proc "contextless" () -> Framebuffer {
 }
 
 create_named_framebuffer :: proc "contextless" () -> Framebuffer {
-    unimplemented_contextless()
+    return create_framebuffer()
 }
 
 is_framebuffer :: proc "contextless" (framebuffer: Framebuffer) -> bool {
@@ -117,7 +182,7 @@ create_texture :: proc "contextless" () -> Texture {
 }
 
 create_named_texture :: proc "contextless" (target: u32) -> Texture {
-    unimplemented_contextless()
+    return create_texture()
 }
 
 is_texture :: proc "contextless" (texture: Texture) -> bool {
@@ -156,7 +221,7 @@ get_shader_precision_format :: proc "contextless" (
 ) -> ShaderPrecisionFormat {
     range_min, range_max, precision: i32
     gl.GetShaderPrecisionFormat(shader_type, precision_mode, &range_min, &range_max, &precision)
-    return { range_min, range_max, precision }
+    return {range_min, range_max, precision}
 }
 
 get_tex_image :: proc "contextless" (
@@ -166,7 +231,7 @@ get_tex_image :: proc "contextless" (
     type: u32,
     pixels: PixelPackData,
 ) {
-    unimplemented_contextless()
+    unimplemented_contextless("get_tex_image is not supported in WebGL")
 }
 
 create_program :: proc "contextless" () -> Program {
@@ -227,7 +292,7 @@ get_program_resource_i32_alloc :: proc(
     properties: []u32,
     allocator := context.allocator,
 ) -> []i32 {
-    unimplemented()
+    unimplemented("glGetProgramResourceiv is not supported in WebGL")
 }
 
 get_program_resource_i32_buf :: proc "contextless" (
@@ -237,7 +302,7 @@ get_program_resource_i32_buf :: proc "contextless" (
     properties: []u32,
     buf: []i32,
 ) -> []i32 {
-    unimplemented_contextless()
+    unimplemented_contextless("glGetProgramResourceiv is not supported in WebGL")
 }
 
 get_program_resource_i32 :: proc {
@@ -245,21 +310,20 @@ get_program_resource_i32 :: proc {
     get_program_resource_i32_buf,
 }
 
-program_uniform_1_i32 :: proc "contextless" (
-    program: Program,
-    location: i32,
-    x: i32,
-) {
-    unimplemented_contextless()
+program_uniform_1_i32 :: proc "contextless" (program: Program, location: i32, x: i32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_1_i32(location, x)
+    use_program(Program(prev))
 }
 
-program_uniform_2_i32 :: proc "contextless" (
-    program: Program,
-    location: i32,
-    x: i32,
-    y: i32,
-) {
-    unimplemented_contextless()
+program_uniform_2_i32 :: proc "contextless" (program: Program, location: i32, x: i32, y: i32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_2_i32(location, x, y)
+    use_program(Program(prev))
 }
 
 program_uniform_3_i32 :: proc "contextless" (
@@ -269,7 +333,11 @@ program_uniform_3_i32 :: proc "contextless" (
     y: i32,
     z: i32,
 ) {
-    unimplemented_contextless()
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_3_i32(location, x, y, z)
+    use_program(Program(prev))
 }
 
 program_uniform_4_i32 :: proc "contextless" (
@@ -280,56 +348,59 @@ program_uniform_4_i32 :: proc "contextless" (
     z: i32,
     w: i32,
 ) {
-    unimplemented_contextless()
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_4_i32(location, x, y, z, w)
+    use_program(Program(prev))
 }
 
-program_uniform_1_i32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []i32,
-) {
-    unimplemented_contextless()
+program_uniform_1_i32_slice :: proc "contextless" (program: Program, location: i32, v: []i32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_1_i32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_2_i32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []i32,
-) {
-    unimplemented_contextless()
+program_uniform_2_i32_slice :: proc "contextless" (program: Program, location: i32, v: []i32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_2_i32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_3_i32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []i32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_3_i32_slice :: proc "contextless" (program: Program, location: i32, v: []i32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_3_i32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_4_i32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []i32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_4_i32_slice :: proc "contextless" (program: Program, location: i32, v: []i32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_4_i32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_1_u32 :: proc "contextless" (
-    program: Program,
-    location: i32,
-    x: u32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_1_u32 :: proc "contextless" (program: Program, location: i32, x: u32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_1_u32(location, x)
+    use_program(Program(prev))
 }
 
-program_uniform_2_u32 :: proc "contextless" (
-    program: Program,
-    location: i32,
-    x: u32,
-    y: u32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_2_u32 :: proc "contextless" (program: Program, location: i32, x: u32, y: u32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_2_u32(location, x, y)
+    use_program(Program(prev))
 }
 
 program_uniform_3_u32 :: proc "contextless" (
@@ -339,7 +410,11 @@ program_uniform_3_u32 :: proc "contextless" (
     y: u32,
     z: u32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_3_u32(location, x, y, z)
+    use_program(Program(prev))
 }
 
 program_uniform_4_u32 :: proc "contextless" (
@@ -350,56 +425,59 @@ program_uniform_4_u32 :: proc "contextless" (
     z: u32,
     w: u32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_4_u32(location, x, y, z, w)
+    use_program(Program(prev))
 }
 
-program_uniform_1_u32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []u32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_1_u32_slice :: proc "contextless" (program: Program, location: i32, v: []u32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_1_u32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_2_u32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []u32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_2_u32_slice :: proc "contextless" (program: Program, location: i32, v: []u32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_2_u32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_3_u32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []u32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_3_u32_slice :: proc "contextless" (program: Program, location: i32, v: []u32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_3_u32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_4_u32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []u32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_4_u32_slice :: proc "contextless" (program: Program, location: i32, v: []u32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_4_u32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_1_f32 :: proc "contextless" (
-    program: Program,
-    location: i32,
-    x: f32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_1_f32 :: proc "contextless" (program: Program, location: i32, x: f32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_1_f32(location, x)
+    use_program(Program(prev))
 }
 
-program_uniform_2_f32 :: proc "contextless" (
-    program: Program,
-    location: i32,
-    x: f32,
-    y: f32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_2_f32 :: proc "contextless" (program: Program, location: i32, x: f32, y: f32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_2_f32(location, x, y)
+    use_program(Program(prev))
 }
 
 program_uniform_3_f32 :: proc "contextless" (
@@ -409,7 +487,11 @@ program_uniform_3_f32 :: proc "contextless" (
     y: f32,
     z: f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_3_f32(location, x, y, z)
+    use_program(Program(prev))
 }
 
 program_uniform_4_f32 :: proc "contextless" (
@@ -420,39 +502,43 @@ program_uniform_4_f32 :: proc "contextless" (
     z: f32,
     w: f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_4_f32(location, x, y, z, w)
+    use_program(Program(prev))
 }
 
-program_uniform_1_f32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []f32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_1_f32_slice :: proc "contextless" (program: Program, location: i32, v: []f32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_1_f32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_2_f32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []f32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_2_f32_slice :: proc "contextless" (program: Program, location: i32, v: []f32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_2_f32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_3_f32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []f32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_3_f32_slice :: proc "contextless" (program: Program, location: i32, v: []f32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_3_f32_slice(location, v)
+    use_program(Program(prev))
 }
 
-program_uniform_4_f32_slice :: proc "contextless" (
-    program: Program,
-    location: i32,
-    v: []f32,
-) {
-    unimplemented_contextless("DSA program objects are not supported")
+program_uniform_4_f32_slice :: proc "contextless" (program: Program, location: i32, v: []f32) {
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_4_f32_slice(location, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_2_f32_slice :: proc "contextless" (
@@ -461,7 +547,11 @@ program_uniform_matrix_2_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_2_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_2x3_f32_slice :: proc "contextless" (
@@ -470,7 +560,11 @@ program_uniform_matrix_2x3_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_2x3_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_2x4_f32_slice :: proc "contextless" (
@@ -479,7 +573,11 @@ program_uniform_matrix_2x4_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_2x4_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_3x2_f32_slice :: proc "contextless" (
@@ -488,7 +586,11 @@ program_uniform_matrix_3x2_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_3x2_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_3_f32_slice :: proc "contextless" (
@@ -497,7 +599,11 @@ program_uniform_matrix_3_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_3_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_3x4_f32_slice :: proc "contextless" (
@@ -506,7 +612,11 @@ program_uniform_matrix_3x4_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_3x4_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_4x2_f32_slice :: proc "contextless" (
@@ -515,7 +625,11 @@ program_uniform_matrix_4x2_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_4x2_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_4x3_f32_slice :: proc "contextless" (
@@ -524,7 +638,11 @@ program_uniform_matrix_4x3_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_4x3_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_uniform_matrix_4_f32_slice :: proc "contextless" (
@@ -533,22 +651,23 @@ program_uniform_matrix_4_f32_slice :: proc "contextless" (
     transpose: bool,
     v: []f32,
 ) {
-    unimplemented_contextless("DSA program objects are not supported")
+    if location < 0 {return}
+    prev := current_program
+    use_program(program)
+    uniform_matrix_4_f32_slice(location, transpose, v)
+    use_program(Program(prev))
 }
 
 program_binary_retrievable_hint :: proc "contextless" (_program: Program, _value: bool) {
-    unimplemented_contextless("Program binaries are not supported")
+    unimplemented_contextless("Program binaries are not supported in WebGL")
 }
 
-get_program_binary :: proc (
-    program: Program,
-    allocator := context.allocator,
-) -> ProgramBinary {
-    unimplemented_contextless("Program binaries are not supported")
+get_program_binary :: proc(program: Program, allocator := context.allocator) -> ProgramBinary {
+    unimplemented("Program binaries are not supported in WebGL")
 }
 
 program_binary :: proc "contextless" (program: Program, binary: ProgramBinary) {
-    unimplemented_contextless("Program binaries are not supported")
+    unimplemented_contextless("Program binaries are not supported in WebGL")
 }
 
 get_active_uniforms :: proc "contextless" (program: Program) -> u32 {
@@ -559,13 +678,30 @@ get_active_uniforms_parameter :: proc "contextless" (
     program: Program,
     uniforms: []u32,
     pname: u32,
+    out: []i32,
 ) -> []i32 {
-    unimplemented_contextless("GetActiveUniformsiv is not supported")
+    n := min(len(uniforms), len(out))
+    if n == 0 {return out[:0]}
+    gl.GetActiveUniforms(u32(program), uniforms[:n], pname, out[:n])
+    return out[:n]
 }
 
-// TODO: get_active_uniform - unimplemented
+get_active_uniform :: proc "contextless" (
+    program: Program,
+    index: u32,
+    name_buf: []u8,
+) -> ActiveUniform {
+    info: ActiveUniform
+    if len(name_buf) == 0 {return info}
+    ginfo := gl.GetActiveUniformBuf(u32(program), index, name_buf)
+    info.size = i32(ginfo.size)
+    info.utype = ginfo.type
+    info.name = ginfo.name
+    return info
+}
 
 use_program :: proc "contextless" (program: Program) {
+    current_program = u32(program)
     gl.UseProgram(u32(program))
 }
 
@@ -573,11 +709,13 @@ create_buffer :: proc "contextless" () -> Buffer {
     return Buffer(gl.CreateBuffer())
 }
 
+create_named_buffer :: proc "contextless" () -> Buffer {
+    return create_buffer()
+}
 
-
-// TODO: create_named_buffer - unimplemented
-
-// TODO: is_buffer - unimplemented
+is_buffer :: proc "contextless" (buffer: Buffer) -> bool {
+    return gl.IsBuffer(u32(buffer))
+}
 
 bind_buffer :: proc "contextless" (target: u32, buffer: Buffer) {
     gl.BindBuffer(target, u32(buffer))
@@ -603,7 +741,7 @@ bind_vertex_buffer :: proc "contextless" (
     offset: i32,
     stride: i32,
 ) {
-    unimplemented_contextless()
+    unimplemented_contextless("bind_vertex_buffer is not supported in WebGL")
 }
 
 bind_framebuffer :: proc "contextless" (target: u32, framebuffer: Framebuffer) {
@@ -627,17 +765,56 @@ blit_framebuffer :: proc "contextless" (
     filter: u32,
 ) {
     gl.BlitFramebuffer(
-        src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1, dst_y1, mask, filter,
+        src_x0,
+        src_y0,
+        src_x1,
+        src_y1,
+        dst_x0,
+        dst_y0,
+        dst_x1,
+        dst_y1,
+        mask,
+        filter,
     )
 }
 
-// TODO: blit_named_framebuffer - unimplemented
+blit_named_framebuffer :: proc "contextless" (
+    read_buffer: Framebuffer,
+    draw_buffer: Framebuffer,
+    src_x0: i32,
+    src_y0: i32,
+    src_x1: i32,
+    src_y1: i32,
+    dst_x0: i32,
+    dst_y0: i32,
+    dst_x1: i32,
+    dst_y1: i32,
+    mask: u32,
+    filter: u32,
+) {
+    gl.BlitNamedFramebuffer(
+        u32(read_buffer),
+        u32(draw_buffer),
+        src_x0,
+        src_y0,
+        src_x1,
+        src_y1,
+        dst_x0,
+        dst_y0,
+        dst_x1,
+        dst_y1,
+        mask,
+        filter,
+    )
+}
 
 create_vertex_array :: proc "contextless" () -> VertexArray {
     return VertexArray(gl.CreateVertexArray())
 }
 
-// TODO: create_named_vertex_array - unimplemented
+create_named_vertex_array :: proc "contextless" () -> VertexArray {
+    return create_vertex_array()
+}
 
 delete_vertex_array :: proc "contextless" (vertex_array: VertexArray) {
     gl.DeleteVertexArray(u32(vertex_array))
@@ -647,14 +824,16 @@ bind_vertex_array :: proc "contextless" (vertex_array: VertexArray) {
     gl.BindVertexArray(u32(vertex_array))
 }
 
-// TODO: clear_color - unimplemented
+clear_color :: proc "contextless" (red: f32, green: f32, blue: f32, alpha: f32) {
+    gl.ClearColor(red, green, blue, alpha)
+}
 
 supports_f64_precision :: proc "contextless" () -> bool {
     return false
 }
 
 clear_depth_f64 :: proc "contextless" (depth: f64) {
-    unimplemented_contextless()
+    gl.ClearDepth(f32(depth))
 }
 
 clear_depth_f32 :: proc "contextless" (depth: f32) {
@@ -673,9 +852,9 @@ clear :: proc "contextless" (mask: u32) {
     gl.Clear(mask)
 }
 
-// patch_parameter_i32 :: proc "contextless" (_parameter: u32, _value: i32) {
-//     unimplemented_contextless("Patch parameter is not supported")
-// }
+patch_parameter_i32 :: proc "contextless" (_parameter: u32, _value: i32) {
+    unimplemented_contextless("Patch parameter is not supported in WebGL")
+}
 
 pixel_store_i32 :: proc "contextless" (parameter: u32, value: i32) {
     gl.PixelStorei(parameter, value)
@@ -690,61 +869,68 @@ pixel_store :: proc {
     pixel_store_bool,
 }
 
-// TODO: get_frag_data_location - unimplemented
+get_frag_data_location :: proc "contextless" (program: Program, name: string) -> i32 {
+    return gl.GetFragDataLocation(u32(program), name)
+}
 
-// TODO: bind_frag_data_location - unimplemented
+bind_frag_data_location :: proc "contextless" (program: Program, color_number: u32, name: string) {
+    unimplemented_contextless("bind_frag_data_location is not supported in WebGL")
+}
 
 buffer_data_size :: proc "contextless" (target: u32, size: i32, usage: u32) {
     gl.BufferData(target, int(size), nil, usage)
 }
 
-// TODO: named_buffer_data_size - unimplemented
+named_buffer_data_size :: proc "contextless" (buffer: Buffer, size: i32, usage: u32) {
+    gl.NamedBufferData(u32(buffer), int(size), nil, usage)
+}
 
 buffer_data_u8_slice :: proc "contextless" (target: u32, data: []u8, usage: u32) {
-    gl.BufferData(
-        target,
-        int(len(data)),
-        raw_data(data),
-        usage,
-    )
+    gl.BufferData(target, int(len(data)), raw_data(data), usage)
 }
 
-// TODO: named_buffer_data_u8_slice - unimplemented
+named_buffer_data_u8_slice :: proc "contextless" (buffer: Buffer, data: []u8, usage: u32) {
+    gl.NamedBufferData(u32(buffer), len(data), raw_data(data), usage)
+}
 
 buffer_sub_data_u8_slice :: proc "contextless" (target: u32, offset: i32, src_data: []u8) {
-    gl.BufferSubData(
-        target,
-        uintptr(offset),
-        len(src_data),
-        raw_data(src_data),
-    )
+    gl.BufferSubData(target, uintptr(offset), len(src_data), raw_data(src_data))
 }
 
-// TODO: named_buffer_sub_data_u8_slice - unimplemented
+named_buffer_sub_data_u8_slice :: proc "contextless" (
+    buffer: Buffer,
+    offset: i32,
+    src_data: []u8,
+) {
+    gl.NamedBufferSubData(u32(buffer), int(offset), len(src_data), raw_data(src_data))
+}
 
 get_buffer_sub_data :: proc "contextless" (target: u32, offset: i32, dst_data: []u8) {
-    gl.GetBufferSubData(
-        target,
-        int(offset),
-        dst_data,
-    )
+    gl.GetBufferSubData(target, int(offset), dst_data)
 }
 
-
-// TODO: tex_buffer - unimplemented
-
+tex_buffer :: proc "contextless" (target: u32, internal_format: u32, buffer: Buffer) {
+    unimplemented_contextless("Texture buffers are not supported in WebGL")
+}
 
 buffer_storage :: proc "contextless" (target: u32, size: i32, data: []u8, flags: u32) {
-    unimplemented_contextless()
+    unimplemented_contextless("Buffer storage is not supported in WebGL")
 }
 
-// TODO: named_buffer_storage - unimplemented
+named_buffer_storage :: proc "contextless" (buffer: Buffer, size: i32, data: []u8, flags: u32) {
+    unimplemented_contextless("Named buffer storage is not supported in WebGL")
+}
 
 check_framebuffer_status :: proc "contextless" (target: u32) -> u32 {
     return gl.CheckFramebufferStatus(target)
 }
 
-// TODO: check_named_framebuffer_status - unimplemented
+check_named_framebuffer_status :: proc "contextless" (
+    framebuffer: Framebuffer,
+    target: u32,
+) -> u32 {
+    return gl.CheckNamedFramebufferStatus(u32(framebuffer), target)
+}
 
 clear_buffer_i32_slice :: proc "contextless" (target: u32, draw_buffer: u32, values: []i32) {
     gl.ClearBufferiv(target, i32(draw_buffer), values)
@@ -764,21 +950,66 @@ clear_buffer :: proc {
     clear_buffer_f32_slice,
 }
 
-// TODO: clear_buffer_depth_stencil - unimplemented
+clear_buffer_depth_stencil :: proc "contextless" (
+    target: u32,
+    draw_buffer: u32,
+    depth: f32,
+    stencil: i32,
+) {
+    gl.ClearBufferfi(target, i32(draw_buffer), depth, stencil)
+}
 
-// TODO: clear_named_framebuffer_i32_slice - unimplemented
+clear_named_framebuffer_i32_slice :: proc "contextless" (
+    framebuffer: Framebuffer,
+    target: u32,
+    draw_buffer: u32,
+    values: []i32,
+) {
+    if len(values) == 0 {return}
+    gl.ClearNamedFramebufferiv(u32(framebuffer), target, i32(draw_buffer), values)
+}
 
-// TODO: clear_named_framebuffer_u32_slice - unimplemented
+clear_named_framebuffer_u32_slice :: proc "contextless" (
+    framebuffer: Framebuffer,
+    target: u32,
+    draw_buffer: u32,
+    values: []u32,
+) {
+    if len(values) == 0 {return}
+    gl.ClearNamedFramebufferuiv(u32(framebuffer), target, i32(draw_buffer), values)
+}
 
-// TODO: clear_named_framebuffer_f32_slice - unimplemented
+clear_named_framebuffer_f32_slice :: proc "contextless" (
+    framebuffer: Framebuffer,
+    target: u32,
+    draw_buffer: u32,
+    values: []f32,
+) {
+    if len(values) == 0 {return}
+    gl.ClearNamedFramebufferfv(u32(framebuffer), target, i32(draw_buffer), values)
+}
 
-// TODO: clear_named_framebuffer_depth_stencil - unimplemented
+clear_named_framebuffer_depth_stencil :: proc "contextless" (
+    framebuffer: Framebuffer,
+    target: u32,
+    draw_buffer: u32,
+    depth: f32,
+    stencil: i32,
+) {
+    gl.ClearNamedFramebufferfi(u32(framebuffer), target, i32(draw_buffer), depth, stencil)
+}
 
-// TODO: client_wait_sync - unimplemented
+client_wait_sync :: proc "contextless" (fence: Fence, flags: u32, timeout: i32) -> u32 {
+    return gl.ClientWaitSync(u32(uintptr(fence)), flags, u64(timeout))
+}
 
-// TODO: get_sync_parameter_i32 - unimplemented
+get_sync_parameter_i32 :: proc "contextless" (fence: Fence, parameter: u32) -> i32 {
+    return gl.GetSyncParameterI32(u32(uintptr(fence)), parameter)
+}
 
-// TODO: wait_sync - unimplemented
+wait_sync :: proc "contextless" (fence: Fence, flags: u32, timeout: u64) {
+    gl.WaitSync(u32(uintptr(fence)), flags, i64(timeout))
+}
 
 copy_buffer_sub_data :: proc "contextless" (
     src_target: u32,
@@ -787,18 +1018,41 @@ copy_buffer_sub_data :: proc "contextless" (
     dst_offset: i32,
     size: i32,
 ) {
-    gl.CopyBufferSubData(
-        src_target,
-        dst_target,
-        int(src_offset),
-        int(dst_offset),
-        int(size),
-    )
+    gl.CopyBufferSubData(src_target, dst_target, int(src_offset), int(dst_offset), int(size))
 }
 
-// TODO: copy_image_sub_data - unimplemented
+copy_image_sub_data :: proc "contextless" (
+    src_name: Texture,
+    src_target: u32,
+    src_level: i32,
+    src_x: i32,
+    src_y: i32,
+    src_z: i32,
+    dst_name: Texture,
+    dst_target: u32,
+    dst_level: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+    src_width: i32,
+    src_height: i32,
+    src_depth: i32,
+) {
+    unimplemented_contextless("copy_image_sub_data is not supported in WebGL")
+}
 
-// TODO: copy_tex_image_2d - unimplemented
+copy_tex_image_2d :: proc "contextless" (
+    target: u32,
+    level: i32,
+    internal_format: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    border: i32,
+) {
+    gl.CopyTexImage2D(target, level, internal_format, x, y, width, height, border)
+}
 
 copy_tex_sub_image_2d :: proc "contextless" (
     target: u32,
@@ -824,9 +1078,7 @@ copy_tex_sub_image_3d :: proc "contextless" (
     width: i32,
     height: i32,
 ) {
-    gl.CopyTexSubImage3D(
-        target, level, x_offset, y_offset, z_offset, x, y, width, height,
-    )
+    gl.CopyTexSubImage3D(target, level, x_offset, y_offset, z_offset, x, y, width, height)
 }
 
 delete_buffer :: proc "contextless" (buffer: Buffer) {
@@ -837,7 +1089,9 @@ delete_framebuffer :: proc "contextless" (framebuffer: Framebuffer) {
     gl.DeleteFramebuffer(u32(framebuffer))
 }
 
-// TODO: delete_query - unimplemented
+delete_query :: proc "contextless" (query: Query) {
+    gl.DeleteQuery(u32(query))
+}
 
 delete_renderbuffer :: proc "contextless" (renderbuffer: Renderbuffer) {
     gl.DeleteRenderbuffer(u32(renderbuffer))
@@ -847,7 +1101,9 @@ delete_sampler :: proc "contextless" (sampler: Sampler) {
     gl.DeleteSampler(u32(sampler))
 }
 
-// TODO: delete_sync - unimplemented
+delete_sync :: proc "contextless" (fence: Fence) {
+    gl.DeleteSync(u32(uintptr(fence)))
+}
 
 delete_texture :: proc "contextless" (texture: Texture) {
     gl.DeleteTexture(u32(texture))
@@ -858,7 +1114,7 @@ disable :: proc "contextless" (parameter: u32) {
 }
 
 disable_draw_buffer :: proc "contextless" (parameter: u32, draw_buffer: u32) {
-    unimplemented_contextless("Draw buffer disable is not supported")
+    gl.Disablei(parameter, draw_buffer)
 }
 
 disable_vertex_attrib_array :: proc "contextless" (index: u32) {
@@ -866,11 +1122,11 @@ disable_vertex_attrib_array :: proc "contextless" (index: u32) {
 }
 
 dispatch_compute :: proc "contextless" (groups_x: u32, groups_y: u32, groups_z: u32) {
-    unimplemented_contextless("Dispatch compute is not supported")
+    unimplemented_contextless("Compute shaders are not supported in WebGL")
 }
 
 dispatch_compute_indirect :: proc "contextless" (offset: i32) {
-    unimplemented_contextless("Dispatch compute indirect is not supported")
+    unimplemented_contextless("Compute shaders are not supported in WebGL")
 }
 
 draw_arrays :: proc "contextless" (mode: u32, first: i32, count: i32) {
@@ -893,34 +1149,43 @@ draw_arrays_instanced_base_instance :: proc "contextless" (
     instance_count: i32,
     base_instance: u32,
 ) {
-    unimplemented_contextless("Draw arrays instanced base instance is not supported")
+    unimplemented_contextless("draw_arrays_instanced_base_instance is not supported in WebGL")
 }
 
 draw_arrays_indirect_offset :: proc "contextless" (mode: u32, offset: i32) {
-    unimplemented_contextless("Draw arrays indirect is not supported")
+    unimplemented_contextless("Indirect draw calls are not supported in WebGL")
 }
 
-// TODO: draw_buffer - unimplemented
+draw_buffer :: proc "contextless" (draw_buffer: u32) {
+    buf := [1]u32{draw_buffer}
+    gl.DrawBuffers(buf[:])
+}
 
-// TODO: named_framebuffer_draw_buffer - unimplemented
+named_framebuffer_draw_buffer :: proc "contextless" (framebuffer: Framebuffer, draw_buffer: u32) {
+    gl.NamedFramebufferDrawBuffer(u32(framebuffer), draw_buffer)
+}
 
 draw_buffers :: proc "contextless" (buffers: []u32) {
     gl.DrawBuffers(buffers)
 }
 
-// TODO: named_framebuffer_draw_buffers - unimplemented
+named_framebuffer_draw_buffers :: proc "contextless" (framebuffer: Framebuffer, buffers: []u32) {
+    gl.NamedFramebufferDrawBuffers(u32(framebuffer), buffers)
+}
 
-// TODO: draw_elements - unimplemented
+draw_elements :: proc "contextless" (mode: u32, count: i32, element_type: u32, offset: i32) {
+    gl.DrawElements(mode, int(count), element_type, rawptr(uintptr(offset)))
+}
 
-// draw_elements_base_vertex :: proc "contextless" (
-//     _mode: u32,
-//     _count: i32,
-//     _element_type: u32,
-//     _offset: i32,
-//     _base_vertex: i32,
-// ) {
-//     unimplemented_contextless("Draw elements base vertex is not supported")
-// }
+draw_elements_base_vertex :: proc "contextless" (
+    _mode: u32,
+    _count: i32,
+    _element_type: u32,
+    _offset: i32,
+    _base_vertex: i32,
+) {
+    unimplemented_contextless("draw_elements_base_vertex is not supported in WebGL")
+}
 
 draw_elements_instanced :: proc "contextless" (
     mode: u32,
@@ -929,13 +1194,7 @@ draw_elements_instanced :: proc "contextless" (
     offset: i32,
     instance_count: i32,
 ) {
-    gl.DrawElementsInstanced(
-        mode,
-        int(count),
-        element_type,
-        int(offset),
-        int(instance_count),
-    )
+    gl.DrawElementsInstanced(mode, int(count), element_type, int(offset), int(instance_count))
 }
 
 draw_elements_instanced_base_vertex :: proc "contextless" (
@@ -946,7 +1205,7 @@ draw_elements_instanced_base_vertex :: proc "contextless" (
     instance_count: i32,
     base_vertex: i32,
 ) {
-    unimplemented_contextless("Draw elements instanced base vertex is not supported")
+    unimplemented_contextless("draw_elements_instanced_base_vertex is not supported in WebGL")
 }
 
 draw_elements_instanced_base_vertex_base_instance :: proc "contextless" (
@@ -959,25 +1218,28 @@ draw_elements_instanced_base_vertex_base_instance :: proc "contextless" (
     base_instance: u32,
 ) {
     unimplemented_contextless(
-        "Draw elements instanced base vertex base instance is not supported")
+        "draw_elements_instanced_base_vertex_base_instance is not supported in WebGL",
+    )
 }
 
 draw_elements_indirect_offset :: proc "contextless" (mode: u32, element_type: u32, offset: i32) {
-    unimplemented_contextless("Draw elements indirect is not supported")
+    unimplemented_contextless("Indirect draw calls are not supported in WebGL")
 }
 
 enable :: proc "contextless" (parameter: u32) {
     gl.Enable(parameter)
 }
 
-// TODO: is_enabled - unimplemented
+is_enabled :: proc "contextless" (parameter: u32) -> bool {
+    return gl.IsEnabled(parameter)
+}
 
 enable_draw_buffer :: proc "contextless" (parameter: u32, draw_buffer: u32) {
-    unimplemented_contextless("Draw buffer enable is not supported")
+    gl.Enablei(parameter, draw_buffer)
 }
 
 enable_vertex_array_attrib :: proc "contextless" (vao: VertexArray, index: u32) {
-    unimplemented_contextless()
+    gl.EnableVertexArrayAttrib(u32(vao), index)
 }
 
 enable_vertex_attrib_array :: proc "contextless" (index: u32) {
@@ -994,15 +1256,17 @@ framebuffer_renderbuffer :: proc "contextless" (
     renderbuffer_target: u32,
     renderbuffer: Renderbuffer,
 ) {
-    gl.FramebufferRenderbuffer(
-        target,
-        attachment,
-        renderbuffer_target,
-        u32(renderbuffer),
-    )
+    gl.FramebufferRenderbuffer(target, attachment, renderbuffer_target, u32(renderbuffer))
 }
 
-// TODO: framebuffer_texture - unimplemented
+framebuffer_texture :: proc "contextless" (
+    target: u32,
+    attachment: u32,
+    texture: Texture,
+    level: i32,
+) {
+    gl.FramebufferTexture2D(target, attachment, TEXTURE_2D, u32(texture), level)
+}
 
 framebuffer_texture_2d :: proc "contextless" (
     target: u32,
@@ -1011,13 +1275,7 @@ framebuffer_texture_2d :: proc "contextless" (
     texture: Texture,
     level: i32,
 ) {
-    gl.FramebufferTexture2D(
-        target,
-        attachment,
-        texture_target,
-        u32(texture),
-        level,
-    )
+    gl.FramebufferTexture2D(target, attachment, texture_target, u32(texture), level)
 }
 
 framebuffer_texture_2d_multisample :: proc "contextless" (
@@ -1028,7 +1286,29 @@ framebuffer_texture_2d_multisample :: proc "contextless" (
     level: i32,
     samples: i32,
 ) {
-    unimplemented_contextless("Framebuffer texture 2D multisample is not supported")
+    unimplemented_contextless("Multisample textures are not supported in WebGL")
+}
+
+framebuffer_texture_multiview_ovr :: proc "contextless" (
+    target: u32,
+    attachment: u32,
+    texture: Texture,
+    level: i32,
+    base_view_index: i32,
+    num_views: i32,
+) {
+    gl.FramebufferTextureMultiviewOVR(
+        target,
+        attachment,
+        u32(texture),
+        level,
+        base_view_index,
+        num_views,
+    )
+}
+
+provoking_vertex :: proc "contextless" (mode: u32) {
+    gl.ProvokingVertexWEBGL(mode)
 }
 
 framebuffer_texture_3d :: proc "contextless" (
@@ -1039,7 +1319,7 @@ framebuffer_texture_3d :: proc "contextless" (
     level: i32,
     layer: i32,
 ) {
-    unimplemented_contextless("Framebuffer texture 3D is not supported")
+    gl.FramebufferTextureLayer(target, attachment, u32(texture), level, layer)
 }
 
 framebuffer_texture_layer :: proc "contextless" (
@@ -1049,110 +1329,135 @@ framebuffer_texture_layer :: proc "contextless" (
     level: i32,
     layer: i32,
 ) {
-    gl.FramebufferTextureLayer(
-        target,
+    gl.FramebufferTextureLayer(target, attachment, u32(texture), level, layer)
+}
+
+named_framebuffer_renderbuffer :: proc "contextless" (
+    framebuffer: Framebuffer,
+    attachment: u32,
+    renderbuffer_target: u32,
+    renderbuffer: Renderbuffer,
+) {
+    gl.NamedFramebufferRenderbuffer(
+        u32(framebuffer),
         attachment,
-        u32(texture),
-        level,
-        layer,
+        renderbuffer_target,
+        u32(renderbuffer),
     )
 }
 
-// TODO: named_framebuffer_renderbuffer - unimplemented
+named_framebuffer_texture :: proc "contextless" (
+    framebuffer: Framebuffer,
+    attachment: u32,
+    texture: Texture,
+    level: i32,
+) {
+    gl.NamedFramebufferTexture(u32(framebuffer), attachment, u32(texture), level)
+}
 
-// TODO: named_framebuffer_texture - unimplemented
-
-// TODO: named_framebuffer_texture_layer - unimplemented
+named_framebuffer_texture_layer :: proc "contextless" (
+    framebuffer: Framebuffer,
+    attachment: u32,
+    texture: Texture,
+    level: i32,
+    layer: i32,
+) {
+    gl.NamedFramebufferTextureLayer(u32(framebuffer), attachment, u32(texture), level, layer)
+}
 
 front_face :: proc "contextless" (value: u32) {
     gl.FrontFace(value)
 }
 
-// TODO: get_error - unimplemented
+get_error :: proc "contextless" () -> u32 {
+    return gl.GetError()
+}
 
-// TODO: get_tex_parameter_i32 - unimplemented
+get_tex_parameter_i32 :: proc "contextless" (target: u32, parameter: u32) -> i32 {
+    return gl.GetTexParameterI32(target, parameter)
+}
 
-// TODO: get_tex_parameter_f32 - unimplemented
+get_tex_parameter_f32 :: proc "contextless" (target: u32, parameter: u32) -> f32 {
+    return gl.GetTexParameterF32(target, parameter)
+}
 
-// get_texture_level_parameter_i32 :: proc "contextless" (
-//     _texture: Texture,
-//     _level: i32,
-//     _parameter: u32,
-// ) -> i32 {
-//     unimplemented_contextless("Texture level parameters are not supported in WebGL")
-// }
+get_texture_level_parameter_i32 :: proc "contextless" (
+    _texture: Texture,
+    _level: i32,
+    _parameter: u32,
+) -> i32 {
+    unimplemented_contextless("Texture level parameters are not supported in WebGL")
+}
 
-// get_texture_level_parameter_f32 :: proc "contextless" (
-//     _texture: Texture,
-//     _level: i32,
-//     _parameter: u32,
-// ) -> f32 {
-//     unimplemented_contextless("Texture level parameters are not supported in WebGL")
-// }
+get_texture_level_parameter_f32 :: proc "contextless" (
+    _texture: Texture,
+    _level: i32,
+    _parameter: u32,
+) -> f32 {
+    unimplemented_contextless("Texture level parameters are not supported in WebGL")
+}
 
-// get_tex_level_parameter_i32 :: proc "contextless" (
-//     _target: u32,
-//     _level: i32,
-//     _parameter: u32,
-// ) -> i32 {
-//     unimplemented_contextless("Tex level parameters are not supported in WebGL")
-// }
+get_tex_level_parameter_i32 :: proc "contextless" (
+    _target: u32,
+    _level: i32,
+    _parameter: u32,
+) -> i32 {
+    unimplemented_contextless("Texture level parameters are not supported in WebGL")
+}
 
-// get_tex_level_parameter_f32 :: proc "contextless" (
-//     _target: u32,
-//     _level: i32,
-//     _parameter: u32,
-// ) -> f32 {
-//     unimplemented_contextless("Tex level parameters are not supported in WebGL")
-// }
+get_tex_level_parameter_f32 :: proc "contextless" (
+    _target: u32,
+    _level: i32,
+    _parameter: u32,
+) -> f32 {
+    unimplemented_contextless("Texture level parameters are not supported in WebGL")
+}
 
-// TODO: get_buffer_parameter_i32 - unimplemented
+get_buffer_parameter_i32 :: proc "contextless" (target: u32, parameter: u32) -> i32 {
+    return i32(gl.GetBufferParameter(target, parameter))
+}
 
-// TODO: get_parameter_bool - unimplemented
+get_parameter_bool :: proc "contextless" (parameter: u32) -> bool {
+    return gl.GetParameterBool(parameter)
+}
 
-// TODO: get_parameter_bool_array - unimplemented
+get_parameter_bool_array :: proc "contextless" (parameter: u32, out: []bool) {
+    gl.GetParameterBoolArray(parameter, out)
+}
 
 get_parameter_i32 :: proc "contextless" (parameter: u32) -> i32 {
     return gl.GetParameter(parameter)
 }
 
 get_parameter_i32_slice :: proc "contextless" (parameter: u32, out: []i32) {
-    switch len(out) {
-    case 1:
-        out[0] = gl.GetParameter(parameter)
-    case 4:
-        gl.GetParameter4i(parameter, &out[0], &out[1], &out[2], &out[3])
-    case:
-        // unsupported slice length
-    }
+    gl.GetParameterI32Array(parameter, out)
 }
 
 get_parameter_i64 :: proc "contextless" (parameter: u32) -> i64 {
-    return i64(gl.GetParameter(parameter))
+    return i64(gl.GetParameterF64(parameter))
 }
 
 get_parameter_i64_slice :: proc "contextless" (parameter: u32, out: []i64) {
-    tmp: [4]i32
-    gl.GetParameter4i(parameter, &tmp[0], &tmp[1], &tmp[2], &tmp[3])
-    for i in 0 ..< min(len(out), 4) {
-        out[i] = i64(tmp[i])
-    }
+    gl.GetParameterI64Array(parameter, out)
 }
 
+get_parameter_indexed_i64 :: proc "contextless" (parameter: u32, index: u32) -> i64 {
+    return i64(gl.GetIndexedParameterF64(parameter, index))
+}
 
+get_parameter_f32 :: proc "contextless" (parameter: u32) -> f32 {
+    return gl.GetParameterF32(parameter)
+}
 
-// TODO: get_parameter_indexed_i64 - unimplemented
-
-// TODO: get_parameter_f32 - unimplemented
-
-// TODO: get_parameter_f32_slice - unimplemented
+get_parameter_f32_slice :: proc "contextless" (parameter: u32, out: []f32) {
+    gl.GetParameterF32Array(parameter, out)
+}
 
 get_parameter_indexed_i32 :: proc "contextless" (target: u32, index: u32) -> i32 {
-    value: i32 = ---
+    value: i32 = 0
     gl.GetIndexedParameter(target, index, &value)
     return value
 }
-
 
 get_parameter_indexed_string :: proc "contextless" (
     parameter: u32,
@@ -1166,47 +1471,108 @@ get_parameter_string :: proc "contextless" (parameter: u32, buf: []u8) -> string
     return gl.GetParameterString(parameter, buf)
 }
 
-// TODO: get_parameter_buffer - unimplemented
+get_parameter_buffer :: proc "contextless" (parameter: u32) -> Buffer {
+    return Buffer(gl.GetParameterBuffer(parameter))
+}
 
-// TODO: get_parameter_framebuffer - unimplemented
+get_parameter_framebuffer :: proc "contextless" (parameter: u32) -> Framebuffer {
+    return Framebuffer(gl.GetParameterFramebuffer(parameter))
+}
 
-// TODO: get_parameter_program - unimplemented
+get_parameter_program :: proc "contextless" (parameter: u32) -> Program {
+    return Program(gl.GetParameterProgram(parameter))
+}
 
-// TODO: get_parameter_renderbuffer - unimplemented
+get_parameter_renderbuffer :: proc "contextless" (parameter: u32) -> Renderbuffer {
+    return Renderbuffer(gl.GetParameterRenderbuffer(parameter))
+}
 
-// TODO: get_parameter_sampler - unimplemented
+get_parameter_sampler :: proc "contextless" (parameter: u32) -> Sampler {
+    return Sampler(gl.GetParameterSampler(parameter))
+}
 
-// TODO: get_parameter_texture - unimplemented
+get_parameter_texture :: proc "contextless" (parameter: u32) -> Texture {
+    return Texture(gl.GetParameterTexture(parameter))
+}
 
-// TODO: get_parameter_transform_feedback - unimplemented
+get_parameter_transform_feedback :: proc "contextless" (parameter: u32) -> TransformFeedback {
+    return TransformFeedback(gl.GetParameterTransformFeedback(parameter))
+}
 
-// TODO: get_parameter_vertex_array - unimplemented
+get_parameter_vertex_array :: proc "contextless" (parameter: u32) -> VertexArray {
+    return VertexArray(gl.GetParameterVertexArray(parameter))
+}
 
-// get_framebuffer_parameter_i32 :: proc "contextless" (_target: u32, _parameter: u32) -> i32 {
-//     unimplemented_contextless("Get framebuffer parameter is not supported")
-// }
+get_framebuffer_parameter_i32 :: proc "contextless" (_target: u32, _parameter: u32) -> i32 {
+    unimplemented_contextless("Get framebuffer parameter is not supported in WebGL")
+}
 
-// TODO: get_renderbuffer_parameter_i32 - unimplemented
+get_renderbuffer_parameter_i32 :: proc "contextless" (target: u32, parameter: u32) -> i32 {
+    return gl.GetRenderbufferParameterI32(target, parameter)
+}
 
-// TODO: get_named_framebuffer_parameter_i32 - unimplemented
+get_named_framebuffer_parameter_i32 :: proc "contextless" (
+    _framebuffer: Framebuffer,
+    _parameter: u32,
+) -> i32 {
+    unimplemented_contextless("Named framebuffer parameter queries are not supported in WebGL")
+}
 
-// TODO: get_framebuffer_attachment_parameter_i32 - unimplemented
+get_framebuffer_attachment_parameter_i32 :: proc "contextless" (
+    target: u32,
+    attachment: u32,
+    parameter: u32,
+) -> i32 {
+    return gl.GetFramebufferAttachmentParameterI32(target, attachment, parameter)
+}
 
-// TODO: get_named_framebuffer_attachment_parameter_i32 - unimplemented
+get_named_framebuffer_attachment_parameter_i32 :: proc "contextless" (
+    framebuffer: Framebuffer,
+    attachment: u32,
+    parameter: u32,
+) -> i32 {
+    return gl.GetNamedFramebufferAttachmentParameterI32(u32(framebuffer), attachment, parameter)
+}
 
-// TODO: get_uniform_location - unimplemented
+get_uniform_location :: proc "contextless" (program: Program, name: string) -> i32 {
+    return gl.GetUniformLocation(u32(program), name)
+}
 
-// TODO: get_attrib_location - unimplemented
+get_attrib_location :: proc "contextless" (program: Program, name: string) -> i32 {
+    return gl.GetAttribLocation(u32(program), name)
+}
 
-// TODO: bind_attrib_location - unimplemented
+bind_attrib_location :: proc "contextless" (program: Program, index: u32, name: string) {
+    gl.BindAttribLocation(u32(program), i32(index), name)
+}
 
-// TODO: get_active_attributes - unimplemented
+get_active_attributes :: proc "contextless" (program: Program) -> u32 {
+    count := gl.GetProgramParameter(u32(program), ACTIVE_ATTRIBUTES)
+    if count < 0 {return 0}
+    return u32(count)
+}
 
-// TODO: get_active_attribute - unimplemented
+get_active_attribute :: proc "contextless" (
+    program: Program,
+    index: u32,
+    name_buf: []u8,
+) -> ActiveAttribute {
+    info: ActiveAttribute
+    if len(name_buf) == 0 {return info}
+    ginfo := gl.GetActiveAttribBuf(u32(program), index, name_buf)
+    info.size = i32(ginfo.size)
+    info.atype = ginfo.type
+    info.name = ginfo.name
+    return info
+}
 
-// TODO: get_sync_status - unimplemented
+get_sync_status :: proc "contextless" (fence: Fence) -> u32 {
+    return u32(gl.GetSyncParameterI32(u32(uintptr(fence)), SYNC_STATUS))
+}
 
-// TODO: is_sync - unimplemented
+is_sync :: proc "contextless" (fence: Fence) -> bool {
+    return gl.IsSync(u32(uintptr(fence)))
+}
 
 renderbuffer_storage :: proc "contextless" (
     target: u32,
@@ -1231,55 +1597,60 @@ sampler_parameter_f32 :: proc "contextless" (sampler: Sampler, name: u32, value:
     gl.SamplerParameterf(u32(sampler), name, value)
 }
 
-sampler_parameter_f32_slice :: proc "contextless" (
-    sampler: Sampler,
-    name: u32,
-    value: []f32,
-) {
-    unimplemented_contextless("Sampler parameter for `f32` slice is not supported")
+sampler_parameter_f32_slice :: proc "contextless" (sampler: Sampler, name: u32, value: []f32) {
+    if len(value) == 0 {return}
+    gl.SamplerParameterfv(u32(sampler), name, value)
 }
 
 sampler_parameter_i32 :: proc "contextless" (sampler: Sampler, name: u32, value: i32) {
     gl.SamplerParameteri(u32(sampler), name, value)
 }
 
-// get_sampler_parameter_i32 :: proc "contextless" (sampler: Sampler, name: u32) -> i32 {
-//     value: i32 = ---
-//     gl.GetSamplerParameter(u32(sampler), name, &value)
-//     return value
-// }
-
-// TODO: get_sampler_parameter_i32 - unimplemented
-
-// TODO: get_sampler_parameter_f32 - unimplemented
-
-get_sampler_parameter_f32_slice :: proc "contextless" (
-    sampler: Sampler,
-    name: u32,
-    out: []f32,
-) {
-    // There is no current WebGL API to access this like there is for C
-    unimplemented_contextless("Sampler parameter for `f32_slice` is not supported")
+get_sampler_parameter_i32 :: proc "contextless" (sampler: Sampler, name: u32) -> i32 {
+    return gl.GetSamplerParameterI32(u32(sampler), name)
 }
 
-// TODO: generate_mipmap - unimplemented
+get_sampler_parameter_f32 :: proc "contextless" (sampler: Sampler, name: u32) -> f32 {
+    return gl.GetSamplerParameterF32(u32(sampler), name)
+}
 
-// TODO: generate_texture_mipmap - unimplemented
+get_sampler_parameter_f32_slice :: proc "contextless" (sampler: Sampler, name: u32, out: []f32) {
+    if len(out) == 0 {return}
+    gl.GetSamplerParameterF32Array(u32(sampler), name, out)
+}
 
-// tex_image_1d :: proc "contextless" (
-//     _target: u32,
-//     _level: i32,
-//     _internal_format: i32,
-//     _width: i32,
-//     _border: i32,
-//     _format: u32,
-//     _ty: u32,
-//     _pixels: PixelData,
-// ) {
-//     unimplemented_contextless("Tex image 1D is not supported")
-// }
+generate_mipmap :: proc "contextless" (target: u32) {
+    gl.GenerateMipmap(target)
+}
 
-// TODO: compressed_tex_image_1d - unimplemented
+generate_texture_mipmap :: proc "contextless" (texture: Texture) {
+    unimplemented_contextless("generate_texture_mipmap is not supported in WebGL")
+}
+
+tex_image_1d :: proc "contextless" (
+    _target: u32,
+    _level: i32,
+    _internal_format: i32,
+    _width: i32,
+    _border: i32,
+    _format: u32,
+    _type: u32,
+    _pixels: PixelUnpackData,
+) {
+    unimplemented_contextless("1D textures are not supported in WebGL")
+}
+
+compressed_tex_image_1d :: proc "contextless" (
+    _target: u32,
+    _level: i32,
+    _internal_format: i32,
+    _width: i32,
+    _border: i32,
+    _image_size: i32,
+    _pixels: []u8,
+) {
+    unimplemented_contextless("1D textures are not supported in WebGL")
+}
 
 tex_image_2d :: proc "contextless" (
     target: u32,
@@ -1303,19 +1674,29 @@ tex_image_2d :: proc "contextless" (
         ptr = nil
     }
     gl.TexImage2D(
-        target, level, u32(internal_format), width, height, border, format, type, size, ptr)
+        target,
+        level,
+        u32(internal_format),
+        width,
+        height,
+        border,
+        format,
+        type,
+        size,
+        ptr,
+    )
 }
 
-// tex_image_2d_multisample :: proc "contextless" (
-//     _target: u32,
-//     _samples: i32,
-//     _internal_format: i32,
-//     _width: i32,
-//     _height: i32,
-//     _fixed_sample_locations: bool,
-// ) {
-//     unimplemented_contextless("Tex image 2D multisample is not supported")
-// }
+tex_image_2d_multisample :: proc "contextless" (
+    _target: u32,
+    _samples: i32,
+    _internal_format: i32,
+    _width: i32,
+    _height: i32,
+    _fixed_sample_locations: bool,
+) {
+    unimplemented_contextless("Multisample textures are not supported in WebGL")
+}
 
 compressed_tex_image_2d :: proc "contextless" (
     target: u32,
@@ -1362,19 +1743,52 @@ tex_image_3d :: proc "contextless" (
         ptr = nil
     }
     gl.TexImage3D(
-        target, level, u32(internal_format), width, height, depth, border, format, type, size, ptr)
+        target,
+        level,
+        u32(internal_format),
+        width,
+        height,
+        depth,
+        border,
+        format,
+        type,
+        size,
+        ptr,
+    )
 }
 
-// TODO: compressed_tex_image_3d - unimplemented
+compressed_tex_image_3d :: proc "contextless" (
+    target: u32,
+    level: i32,
+    internal_format: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    border: i32,
+    image_size: i32,
+    pixels: []u8,
+) {
+    gl.CompressedTexImage3D(
+        target,
+        level,
+        u32(internal_format),
+        width,
+        height,
+        depth,
+        border,
+        int(image_size),
+        raw_data(pixels),
+    )
+}
 
-// tex_storage_1d :: proc "contextless" (
-//     _target: u32,
-//     _levels: i32,
-//     _internal_format: u32,
-//     _width: i32,
-// ) {
-//     unimplemented_contextless("Tex storage 1D is not supported")
-// }
+tex_storage_1d :: proc "contextless" (
+    _target: u32,
+    _levels: i32,
+    _internal_format: u32,
+    _width: i32,
+) {
+    unimplemented_contextless("1D textures are not supported in WebGL")
+}
 
 tex_storage_2d :: proc "contextless" (
     target: u32,
@@ -1386,17 +1800,25 @@ tex_storage_2d :: proc "contextless" (
     gl.TexStorage2D(target, levels, internal_format, width, height)
 }
 
-// TODO: texture_storage_2d - unimplemented
+texture_storage_2d :: proc "contextless" (
+    _texture: Texture,
+    _levels: i32,
+    _internal_format: u32,
+    _width: i32,
+    _height: i32,
+) {
+    unimplemented_contextless("texture_storage_2d is not supported in WebGL")
+}
 
 tex_storage_2d_multisample :: proc "contextless" (
-    target: u32,
-    samples: i32,
-    internal_format: u32,
-    width: i32,
-    height: i32,
-    fixed_sample_locations: bool,
+    _target: u32,
+    _samples: i32,
+    _internal_format: u32,
+    _width: i32,
+    _height: i32,
+    _fixed_sample_locations: bool,
 ) {
-    unimplemented_contextless("Tex storage 2D multisample is not supported")
+    unimplemented_contextless("Multisample textures are not supported in WebGL")
 }
 
 tex_storage_3d :: proc "contextless" (
@@ -1410,76 +1832,188 @@ tex_storage_3d :: proc "contextless" (
     gl.TexStorage3D(target, levels, internal_format, width, height, depth)
 }
 
-// TODO: uniform_1_i32 - unimplemented
+get_uniform_i32 :: proc "contextless" (program: Program, location: i32, v: []i32) {
+    if location < 0 || len(v) == 0 {return}
+    gl.GetUniformI32(u32(program), location, v)
+}
 
-// TODO: uniform_2_i32 - unimplemented
+get_uniform_u32 :: proc "contextless" (program: Program, location: i32, v: []u32) {
+    if location < 0 || len(v) == 0 {return}
+    gl.GetUniformU32(u32(program), location, v)
+}
 
-// TODO: uniform_3_i32 - unimplemented
+get_uniform_f32 :: proc "contextless" (program: Program, location: i32, v: []f32) {
+    if location < 0 || len(v) == 0 {return}
+    gl.GetUniformF32(u32(program), location, v)
+}
 
-// TODO: uniform_4_i32 - unimplemented
+uniform_1_i32 :: proc "contextless" (location: i32, x: i32) {
+    if location < 0 {return}
+    gl.Uniform1i(location, x)
+}
 
-// TODO: uniform_1_i32_slice - unimplemented
+uniform_2_i32 :: proc "contextless" (location: i32, x: i32, y: i32) {
+    if location < 0 {return}
+    gl.Uniform2i(location, x, y)
+}
 
-// TODO: uniform_2_i32_slice - unimplemented
+uniform_3_i32 :: proc "contextless" (location: i32, x: i32, y: i32, z: i32) {
+    if location < 0 {return}
+    gl.Uniform3i(location, x, y, z)
+}
 
-// TODO: uniform_3_i32_slice - unimplemented
+uniform_4_i32 :: proc "contextless" (location: i32, x: i32, y: i32, z: i32, w: i32) {
+    if location < 0 {return}
+    gl.Uniform4i(location, x, y, z, w)
+}
 
-// TODO: uniform_4_i32_slice - unimplemented
+uniform_1_i32_slice :: proc "contextless" (location: i32, v: []i32) {
+    if location < 0 || len(v) < 1 {return}
+    gl.Uniform1iv_raw(location, i32(len(v)), raw_data(v))
+}
+
+uniform_2_i32_slice :: proc "contextless" (location: i32, v: []i32) {
+    if location < 0 || len(v) < 2 {return}
+    gl.Uniform2iv_raw(location, i32(len(v) / 2), raw_data(v))
+}
+
+uniform_3_i32_slice :: proc "contextless" (location: i32, v: []i32) {
+    if location < 0 || len(v) < 3 {return}
+    gl.Uniform3iv_raw(location, i32(len(v) / 3), raw_data(v))
+}
+
+uniform_4_i32_slice :: proc "contextless" (location: i32, v: []i32) {
+    if location < 0 || len(v) < 4 {return}
+    gl.Uniform4iv_raw(location, i32(len(v) / 4), raw_data(v))
+}
 
 uniform_1_u32 :: proc "contextless" (location: i32, x: u32) {
+    if location < 0 {return}
     gl.Uniform1ui(location, x)
 }
 
-// TODO: uniform_2_u32 - unimplemented
+uniform_2_u32 :: proc "contextless" (location: i32, x: u32, y: u32) {
+    if location < 0 {return}
+    gl.Uniform2ui(location, x, y)
+}
 
-// TODO: uniform_3_u32 - unimplemented
+uniform_3_u32 :: proc "contextless" (location: i32, x: u32, y: u32, z: u32) {
+    if location < 0 {return}
+    gl.Uniform3ui(location, x, y, z)
+}
 
-// TODO: uniform_4_u32 - unimplemented
+uniform_4_u32 :: proc "contextless" (location: i32, x: u32, y: u32, z: u32, w: u32) {
+    if location < 0 {return}
+    gl.Uniform4ui(location, x, y, z, w)
+}
 
-// TODO: uniform_1_u32_slice - unimplemented
+uniform_1_u32_slice :: proc "contextless" (location: i32, v: []u32) {
+    if location < 0 || len(v) < 1 {return}
+    gl.Uniform1uiv_raw(location, i32(len(v)), raw_data(v))
+}
 
-// TODO: uniform_2_u32_slice - unimplemented
+uniform_2_u32_slice :: proc "contextless" (location: i32, v: []u32) {
+    if location < 0 || len(v) < 2 {return}
+    gl.Uniform2uiv_raw(location, i32(len(v) / 2), raw_data(v))
+}
 
-// TODO: uniform_3_u32_slice - unimplemented
+uniform_3_u32_slice :: proc "contextless" (location: i32, v: []u32) {
+    if location < 0 || len(v) < 3 {return}
+    gl.Uniform3uiv_raw(location, i32(len(v) / 3), raw_data(v))
+}
 
-// TODO: uniform_4_u32_slice - unimplemented
+uniform_4_u32_slice :: proc "contextless" (location: i32, v: []u32) {
+    if location < 0 || len(v) < 4 {return}
+    gl.Uniform4uiv_raw(location, i32(len(v) / 4), raw_data(v))
+}
 
-// TODO: uniform_1_f32 - unimplemented
+uniform_1_f32 :: proc "contextless" (location: i32, x: f32) {
+    if location < 0 {return}
+    gl.Uniform1f(location, x)
+}
 
-// TODO: uniform_2_f32 - unimplemented
+uniform_2_f32 :: proc "contextless" (location: i32, x: f32, y: f32) {
+    if location < 0 {return}
+    gl.Uniform2f(location, x, y)
+}
 
-// TODO: uniform_3_f32 - unimplemented
+uniform_3_f32 :: proc "contextless" (location: i32, x: f32, y: f32, z: f32) {
+    if location < 0 {return}
+    gl.Uniform3f(location, x, y, z)
+}
 
-// TODO: uniform_4_f32 - unimplemented
+uniform_4_f32 :: proc "contextless" (location: i32, x: f32, y: f32, z: f32, w: f32) {
+    if location < 0 {return}
+    gl.Uniform4f(location, x, y, z, w)
+}
 
-// TODO: uniform_1_f32_slice - unimplemented
+uniform_1_f32_slice :: proc "contextless" (location: i32, v: []f32) {
+    if location < 0 || len(v) < 1 {return}
+    gl.Uniform1fv_raw(location, i32(len(v)), raw_data(v))
+}
 
-// TODO: uniform_2_f32_slice - unimplemented
+uniform_2_f32_slice :: proc "contextless" (location: i32, v: []f32) {
+    if location < 0 || len(v) < 2 {return}
+    gl.Uniform2fv_raw(location, i32(len(v) / 2), raw_data(v))
+}
 
-// TODO: uniform_3_f32_slice - unimplemented
+uniform_3_f32_slice :: proc "contextless" (location: i32, v: []f32) {
+    if location < 0 || len(v) < 3 {return}
+    gl.Uniform3fv_raw(location, i32(len(v) / 3), raw_data(v))
+}
 
-// TODO: uniform_4_f32_slice - unimplemented
+uniform_4_f32_slice :: proc "contextless" (location: i32, v: []f32) {
+    if location < 0 || len(v) < 4 {return}
+    gl.Uniform4fv_raw(location, i32(len(v) / 4), raw_data(v))
+}
 
-// TODO: uniform_matrix_2_f32_slice - unimplemented
+uniform_matrix_2_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 4 {return}
+    gl.UniformMatrix2fv_raw(location, transpose, raw_data(v), i32(len(v) / 4))
+}
 
-// TODO: uniform_matrix_2x3_f32_slice - unimplemented
+uniform_matrix_2x3_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 6 {return}
+    gl.UniformMatrix2x3fv_raw(location, transpose, raw_data(v), i32(len(v) / 6))
+}
 
-// TODO: uniform_matrix_2x4_f32_slice - unimplemented
+uniform_matrix_2x4_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 8 {return}
+    gl.UniformMatrix2x4fv_raw(location, transpose, raw_data(v), i32(len(v) / 8))
+}
 
-// TODO: uniform_matrix_3x2_f32_slice - unimplemented
+uniform_matrix_3x2_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 6 {return}
+    gl.UniformMatrix3x2fv_raw(location, transpose, raw_data(v), i32(len(v) / 6))
+}
 
-// TODO: uniform_matrix_3_f32_slice - unimplemented
+uniform_matrix_3_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 9 {return}
+    gl.UniformMatrix3fv_raw(location, transpose, raw_data(v), i32(len(v) / 9))
+}
 
-// TODO: uniform_matrix_3x4_f32_slice - unimplemented
+uniform_matrix_3x4_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 12 {return}
+    gl.UniformMatrix3x4fv_raw(location, transpose, raw_data(v), i32(len(v) / 12))
+}
 
-// TODO: uniform_matrix_4x2_f32_slice - unimplemented
+uniform_matrix_4x2_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 8 {return}
+    gl.UniformMatrix4x2fv_raw(location, transpose, raw_data(v), i32(len(v) / 8))
+}
 
-// TODO: uniform_matrix_4x3_f32_slice - unimplemented
+uniform_matrix_4x3_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 12 {return}
+    gl.UniformMatrix4x3fv_raw(location, transpose, raw_data(v), i32(len(v) / 12))
+}
 
-// TODO: uniform_matrix_4_f32_slice - unimplemented
+uniform_matrix_4_f32_slice :: proc "contextless" (location: i32, transpose: bool, v: []f32) {
+    if location < 0 || len(v) < 16 {return}
+    gl.UniformMatrix4fv_raw(location, transpose, raw_data(v), i32(len(v) / 16))
+}
 
 unmap_buffer :: proc "contextless" (_target: u32) {
-    unimplemented_contextless()
+    unimplemented_contextless("Buffer mapping is not supported in WebGL")
 }
 
 cull_face :: proc "contextless" (value: u32) {
@@ -1497,7 +2031,7 @@ color_mask_draw_buffer :: proc "contextless" (
     blue: bool,
     alpha: bool,
 ) {
-    unimplemented_contextless("Draw buffer color masks are not supported")
+    gl.ColorMaski(draw_buffer, red, green, blue, alpha)
 }
 
 depth_mask :: proc "contextless" (value: bool) {
@@ -1518,30 +2052,44 @@ map_buffer_range :: proc "contextless" (
     length: i32,
     access: u32,
 ) -> rawptr {
-    unimplemented_contextless()
+    unimplemented_contextless("Buffer mapping is not supported in WebGL")
 }
 
 flush_mapped_buffer_range :: proc "contextless" (target: u32, offset: i32, length: i32) {
-    unimplemented_contextless()
+    unimplemented_contextless("Buffer mapping is not supported in WebGL")
 }
 
-// invalidate_buffer_sub_data :: proc "contextless" (_target: u32, _offset: i32, _length: i32) {
-//     unimplemented_contextless("Invalidate buffer sub data is not supported")
-// }
+invalidate_buffer_sub_data :: proc "contextless" (_target: u32, _offset: i32, _length: i32) {
+    unimplemented_contextless("invalidate_buffer_sub_data is not supported in WebGL")
+}
 
 invalidate_framebuffer :: proc "contextless" (target: u32, attachments: []u32) {
     gl.InvalidateFramebuffer(target, attachments)
 }
 
-
-// TODO: invalidate_sub_framebuffer - unimplemented
+invalidate_sub_framebuffer :: proc "contextless" (
+    target: u32,
+    attachments: []u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
+    gl.InvalidateSubFramebuffer(target, attachments, x, y, width, height)
+}
 
 polygon_offset :: proc "contextless" (factor: f32, units: f32) {
     gl.PolygonOffset(factor, units)
 }
 
+polygon_offset_clamp :: proc "contextless" (factor: f32, units: f32, clamp: f32) {
+    gl.PolygonOffsetClampEXT(factor, units, clamp)
+}
+
 polygon_mode :: proc "contextless" (face: u32, mode: u32) {
-    unimplemented_contextless("Polygon mode other than FILL is not supported")
+    if mode != FILL {
+        unimplemented_contextless("Polygon mode other than FILL is not supported in WebGL")
+    }
 }
 
 finish :: proc "contextless" () {
@@ -1553,7 +2101,7 @@ bind_texture :: proc "contextless" (target: u32, texture: Texture) {
 }
 
 bind_texture_unit :: proc "contextless" (unit: u32, texture: Texture) {
-    unimplemented_contextless()
+    unimplemented_contextless("bind_texture_unit is not supported in WebGL")
 }
 
 bind_sampler :: proc "contextless" (unit: u32, sampler: Sampler) {
@@ -1564,22 +2112,29 @@ active_texture :: proc "contextless" (unit: u32) {
     gl.ActiveTexture(unit)
 }
 
-// TODO: fence_sync - unimplemented
+fence_sync :: proc "contextless" (condition: u32, flags: u32) -> Fence {
+    return Fence(uintptr(gl.FenceSync(condition, flags)))
+}
 
-// TODO: tex_parameter_f32 - unimplemented
+tex_parameter_f32 :: proc "contextless" (target: u32, parameter: u32, value: f32) {
+    gl.TexParameterf(target, parameter, value)
+}
 
 tex_parameter_i32 :: proc "contextless" (target: u32, parameter: u32, value: i32) {
     gl.TexParameteri(target, parameter, value)
 }
 
-// TODO: texture_parameter_i32 - unimplemented
+texture_parameter_i32 :: proc "contextless" (_texture: Texture, _parameter: u32, _value: i32) {
+    unimplemented_contextless("texture_parameter_i32 is not supported in WebGL")
+}
 
-// tex_parameter_f32_slice :: proc "contextless" (_target: u32, _parameter: u32, _values: []f32) {
-//     // Blocked by https://github.com/rustwasm/wasm-bindgen/issues/1038
-//     unimplemented_contextless("Texture parameters for `[]f32` are not supported yet")
-// }
+tex_parameter_f32_slice :: proc "contextless" (target: u32, parameter: u32, values: []f32) {
+    gl.TexParameterfv(target, parameter, values)
+}
 
-// TODO: tex_parameter_i32_slice - unimplemented
+tex_parameter_i32_slice :: proc "contextless" (target: u32, parameter: u32, values: []i32) {
+    gl.TexParameteriv(target, parameter, values)
+}
 
 tex_sub_image_2d :: proc "contextless" (
     target: u32,
@@ -1602,38 +2157,37 @@ tex_sub_image_2d :: proc "contextless" (
         size = int(p)
         ptr = nil
     }
-    gl.TexSubImage2D(
-        target, level, x_offset, y_offset, width, height, format, type, size, ptr)
+    gl.TexSubImage2D(target, level, x_offset, y_offset, width, height, format, type, size, ptr)
 }
 
 texture_sub_image_2d :: proc "contextless" (
-    texture: Texture,
-    level: i32,
-    x_offset: i32,
-    y_offset: i32,
-    width: i32,
-    height: i32,
-    format: u32,
-    ty: u32,
-    pixels: PixelUnpackData,
+    _texture: Texture,
+    _level: i32,
+    _x_offset: i32,
+    _y_offset: i32,
+    _width: i32,
+    _height: i32,
+    _format: u32,
+    _type: u32,
+    _pixels: PixelUnpackData,
 ) {
-    unimplemented_contextless()
+    unimplemented_contextless("texture_sub_image_2d is not supported in WebGL")
 }
 
 texture_sub_image_3d :: proc "contextless" (
-    texture: Texture,
-    level: i32,
-    x_offset: i32,
-    y_offset: i32,
-    z_offset: i32,
-    width: i32,
-    height: i32,
-    depth: i32,
-    format: u32,
-    ty: u32,
-    pixels: PixelUnpackData,
+    _texture: Texture,
+    _level: i32,
+    _x_offset: i32,
+    _y_offset: i32,
+    _z_offset: i32,
+    _width: i32,
+    _height: i32,
+    _depth: i32,
+    _format: u32,
+    _ty: u32,
+    _pixels: PixelUnpackData,
 ) {
-    unimplemented_contextless()
+    unimplemented_contextless("texture_sub_image_3d is not supported in WebGL")
 }
 
 compressed_tex_sub_image_2d :: proc "contextless" (
@@ -1656,8 +2210,17 @@ compressed_tex_sub_image_2d :: proc "contextless" (
         image_size = int(p.end - p.start)
         ptr = rawptr(uintptr(p.start))
     }
-    gl.CompressedTexSubImage2D(target, level, x_offset, y_offset,
-        width, height, format, image_size, ptr)
+    gl.CompressedTexSubImage2D(
+        target,
+        level,
+        x_offset,
+        y_offset,
+        width,
+        height,
+        format,
+        image_size,
+        ptr,
+    )
 }
 
 tex_sub_image_3d :: proc "contextless" (
@@ -1699,7 +2262,6 @@ tex_sub_image_3d :: proc "contextless" (
     )
 }
 
-
 compressed_tex_sub_image_3d :: proc "contextless" (
     target: u32,
     level: i32,
@@ -1722,10 +2284,20 @@ compressed_tex_sub_image_3d :: proc "contextless" (
         image_size = int(p.end - p.start)
         ptr = rawptr(uintptr(p.start))
     }
-    gl.CompressedTexSubImage3D(target, level, x_offset, y_offset, z_offset,
-        width, height, depth, format, image_size, ptr)
+    gl.CompressedTexSubImage3D(
+        target,
+        level,
+        x_offset,
+        y_offset,
+        z_offset,
+        width,
+        height,
+        depth,
+        format,
+        image_size,
+        ptr,
+    )
 }
-
 
 depth_func :: proc "contextless" (func: u32) {
     gl.DepthFunc(func)
@@ -1736,38 +2308,89 @@ depth_range_f32 :: proc "contextless" (near: f32, far: f32) {
 }
 
 depth_range_f64 :: proc "contextless" (near: f64, far: f64) {
-    unimplemented_contextless("Depth range with 64-bit float values is not supported")
+    gl.DepthRange(f32(near), f32(far))
 }
 
 depth_range :: proc "contextless" (near: f64, far: f64) {
     depth_range_f32(f32(near), f32(far))
 }
 
-// TODO: depth_range_f64_slice - unimplemented
+depth_range_f64_slice :: proc "contextless" (_first: u32, _count: i32, _values: [][2]f64) {
+    unimplemented_contextless("depth_range_f64_slice is not supported in WebGL")
+}
 
 scissor :: proc "contextless" (x: i32, y: i32, width: i32, height: i32) {
     gl.Scissor(x, y, width, height)
 }
 
-// TODO: scissor_slice - unimplemented
+scissor_slice :: proc "contextless" (_first: u32, _count: i32, _scissors: [][4]i32) {
+    unimplemented_contextless("scissor_slice is not supported in WebGL")
+}
 
-// TODO: vertex_array_attrib_binding_f32 - unimplemented
+vertex_array_attrib_binding_f32 :: proc "contextless" (
+    _vao: VertexArray,
+    _index: u32,
+    _binding_index: u32,
+) {
+    unimplemented_contextless("vertex_array_attrib_binding_f32 is not supported in WebGL")
+}
 
-// TODO: vertex_array_attrib_format_f32 - unimplemented
+vertex_array_attrib_format_f32 :: proc "contextless" (
+    _vao: VertexArray,
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _normalized: bool,
+    _relative_offset: u32,
+) {
+    unimplemented_contextless("vertex_array_attrib_format_f32 is not supported in WebGL")
+}
 
-// TODO: vertex_array_attrib_format_i32 - unimplemented
+vertex_array_attrib_format_i32 :: proc "contextless" (
+    _vao: VertexArray,
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _relative_offset: u32,
+) {
+    unimplemented_contextless("vertex_array_attrib_format_i32 is not supported in WebGL")
+}
 
-// TODO: vertex_array_attrib_format_f64 - unimplemented
+vertex_array_attrib_format_f64 :: proc "contextless" (
+    _vao: VertexArray,
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _relative_offset: u32,
+) {
+    unimplemented_contextless("vertex_array_attrib_format_f64 is not supported in WebGL")
+}
 
-// TODO: vertex_array_element_buffer - unimplemented
+vertex_array_element_buffer :: proc "contextless" (_vao: VertexArray, _buffer: Buffer) {
+    unimplemented_contextless("vertex_array_element_buffer is not supported in WebGL")
+}
 
-// TODO: vertex_array_vertex_buffer - unimplemented
+vertex_array_vertex_buffer :: proc "contextless" (
+    _vao: VertexArray,
+    _binding_index: u32,
+    _buffer: Buffer,
+    _offset: i32,
+    _stride: i32,
+) {
+    unimplemented_contextless("vertex_array_vertex_buffer is not supported in WebGL")
+}
 
 vertex_attrib_divisor :: proc "contextless" (index: u32, divisor: u32) {
     gl.VertexAttribDivisor(index, divisor)
 }
 
-// TODO: get_vertex_attrib_parameter_f32_slice - unimplemented
+get_vertex_attrib_parameter_f32_slice :: proc "contextless" (
+    index: u32,
+    pname: u32,
+    result: []f32,
+) {
+    gl.GetVertexAttribF32(i32(index), pname, result)
+}
 
 vertex_attrib_pointer :: proc "contextless" (
     index: u32,
@@ -1794,87 +2417,105 @@ vertex_attrib_pointer_i32 :: proc "contextless" (
     stride: i32,
     offset: i32,
 ) {
-    gl.VertexAttribIPointer(
-        i32(index),
-        int(size),
-        data_type,
-        int(stride),
-        uintptr(offset),
-    )
+    gl.VertexAttribIPointer(i32(index), int(size), data_type, int(stride), uintptr(offset))
 }
 
 vertex_attrib_pointer_f64 :: proc "contextless" (
-    index: u32,
-    size: i32,
-    data_type: u32,
-    stride: i32,
-    offset: i32,
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _stride: i32,
+    _offset: i32,
 ) {
-    unimplemented_contextless()
+    unimplemented_contextless("64-bit vertex attributes are not supported in WebGL")
 }
 
 vertex_attrib_format_f32 :: proc "contextless" (
-    index: u32,
-    size: i32,
-    data_type: u32,
-    normalized: bool,
-    relative_offset: u32,
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _normalized: bool,
+    _relative_offset: u32,
 ) {
     unimplemented_contextless("Vertex attrib format is not supported in WebGL")
 }
 
 vertex_attrib_format_i32 :: proc "contextless" (
-    index: u32,
-    size: i32,
-    data_type: u32,
-    relative_offset: u32,
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _relative_offset: u32,
 ) {
     unimplemented_contextless("Vertex attrib format is not supported in WebGL")
 }
 
-// vertex_attrib_format_f64 :: proc "contextless" (
-//     _index: u32,
-//     _size: i32,
-//     _data_type: u32,
-//     _relative_offset: u32,
-// ) {
-//     unimplemented_contextless("Vertex attrib format is not supported in WebGL")
-// }
+vertex_attrib_format_f64 :: proc "contextless" (
+    _index: u32,
+    _size: i32,
+    _data_type: u32,
+    _relative_offset: u32,
+) {
+    unimplemented_contextless("Vertex attrib format is not supported in WebGL")
+}
 
-// TODO: vertex_attrib_1_f32 - unimplemented
+vertex_attrib_1_f32 :: proc "contextless" (index: u32, x: f32) {
+    gl.VertexAttrib1f(i32(index), x)
+}
 
-// TODO: vertex_attrib_2_f32 - unimplemented
+vertex_attrib_2_f32 :: proc "contextless" (index: u32, x: f32, y: f32) {
+    gl.VertexAttrib2f(i32(index), x, y)
+}
 
-// TODO: vertex_attrib_3_f32 - unimplemented
+vertex_attrib_3_f32 :: proc "contextless" (index: u32, x: f32, y: f32, z: f32) {
+    gl.VertexAttrib3f(i32(index), x, y, z)
+}
 
-// TODO: vertex_attrib_4_f32 - unimplemented
+vertex_attrib_4_f32 :: proc "contextless" (index: u32, x: f32, y: f32, z: f32, w: f32) {
+    gl.VertexAttrib4f(i32(index), x, y, z, w)
+}
 
-// TODO: vertex_attrib_4_i32 - unimplemented
+vertex_attrib_4_i32 :: proc "contextless" (index: u32, x: i32, y: i32, z: i32, w: i32) {
+    gl.VertexAttribI4i(i32(index), x, y, z, w)
+}
 
-// TODO: vertex_attrib_4_u32 - unimplemented
+vertex_attrib_4_u32 :: proc "contextless" (index: u32, x: u32, y: u32, z: u32, w: u32) {
+    gl.VertexAttribI4ui(i32(index), x, y, z, w)
+}
 
-// TODO: vertex_attrib_1_f32_slice - unimplemented
+vertex_attrib_1_f32_slice :: proc "contextless" (index: u32, v: []f32) {
+    if len(v) < 1 {return}
+    gl.VertexAttrib1f(i32(index), v[0])
+}
 
-// TODO: vertex_attrib_2_f32_slice - unimplemented
+vertex_attrib_2_f32_slice :: proc "contextless" (index: u32, v: []f32) {
+    if len(v) < 2 {return}
+    gl.VertexAttrib2f(i32(index), v[0], v[1])
+}
 
-// TODO: vertex_attrib_3_f32_slice - unimplemented
+vertex_attrib_3_f32_slice :: proc "contextless" (index: u32, v: []f32) {
+    if len(v) < 3 {return}
+    gl.VertexAttrib3f(i32(index), v[0], v[1], v[2])
+}
 
-// TODO: vertex_attrib_4_f32_slice - unimplemented
+vertex_attrib_4_f32_slice :: proc "contextless" (index: u32, v: []f32) {
+    if len(v) < 4 {return}
+    gl.VertexAttrib4f(i32(index), v[0], v[1], v[2], v[3])
+}
 
 vertex_attrib_binding :: proc "contextless" (attrib_index: u32, binding_index: u32) {
-    unimplemented_contextless("Vertex attrib binding is not supported")
+    unimplemented_contextless("Vertex attrib binding is not supported in WebGL")
 }
 
 vertex_binding_divisor :: proc "contextless" (binding_index: u32, divisor: u32) {
-    unimplemented_contextless("Vertex binding divisor is not supported")
+    unimplemented_contextless("Vertex binding divisor is not supported in WebGL")
 }
 
 viewport :: proc "contextless" (x: i32, y: i32, width: i32, height: i32) {
     gl.Viewport(x, y, width, height)
 }
 
-viewport_f32_slice :: proc "contextless" (first: u32, count: i32, values: [4]f32) {
-    unimplemented_contextless("Viewport `f32` slice is not supported")
+viewport_f32_slice :: proc "contextless" (_first: u32, _count: i32, _values: [4]f32) {
+    unimplemented_contextless("viewport_f32_slice is not supported in WebGL")
 }
 
 blend_func :: proc "contextless" (src: u32, dst: u32) {
@@ -1882,7 +2523,7 @@ blend_func :: proc "contextless" (src: u32, dst: u32) {
 }
 
 blend_func_draw_buffer :: proc "contextless" (draw_buffer: u32, src: u32, dst: u32) {
-    unimplemented_contextless("Draw buffer blend func is not supported")
+    gl.BlendFunci(draw_buffer, src, dst)
 }
 
 blend_func_separate :: proc "contextless" (
@@ -1891,12 +2532,7 @@ blend_func_separate :: proc "contextless" (
     src_alpha: u32,
     dst_alpha: u32,
 ) {
-    gl.BlendFuncSeparate(
-        src_rgb,
-        dst_rgb,
-        src_alpha,
-        dst_alpha,
-    )
+    gl.BlendFuncSeparate(src_rgb, dst_rgb, src_alpha, dst_alpha)
 }
 
 blend_func_separate_draw_buffer :: proc "contextless" (
@@ -1906,7 +2542,7 @@ blend_func_separate_draw_buffer :: proc "contextless" (
     src_alpha: u32,
     dst_alpha: u32,
 ) {
-    unimplemented_contextless("Draw buffer blend func separate is not supported")
+    gl.BlendFuncSeparatei(draw_buffer, src_rgb, dst_rgb, src_alpha, dst_alpha)
 }
 
 blend_equation :: proc "contextless" (mode: u32) {
@@ -1914,7 +2550,7 @@ blend_equation :: proc "contextless" (mode: u32) {
 }
 
 blend_equation_draw_buffer :: proc "contextless" (draw_buffer: u32, mode: u32) {
-    unimplemented_contextless("Draw buffer blend equation is not supported")
+    gl.BlendEquationi(draw_buffer, mode)
 }
 
 blend_equation_separate :: proc "contextless" (mode_rgb: u32, mode_alpha: u32) {
@@ -1926,7 +2562,7 @@ blend_equation_separate_draw_buffer :: proc "contextless" (
     mode_rgb: u32,
     mode_alpha: u32,
 ) {
-    unimplemented_contextless("Draw buffer blend equation separate is not supported")
+    gl.BlendEquationSeparatei(draw_buffer, mode_rgb, mode_alpha)
 }
 
 stencil_func :: proc "contextless" (func: u32, reference: i32, mask: u32) {
@@ -1945,7 +2581,9 @@ stencil_mask_separate :: proc "contextless" (face: u32, mask: u32) {
     gl.StencilMaskSeparate(face, mask)
 }
 
-// TODO: stencil_op - unimplemented
+stencil_op :: proc "contextless" (stencil_fail: u32, depth_fail: u32, pass: u32) {
+    gl.StencilOp(stencil_fail, depth_fail, pass)
+}
 
 stencil_op_separate :: proc "contextless" (
     face: u32,
@@ -1956,24 +2594,44 @@ stencil_op_separate :: proc "contextless" (
     gl.StencilOpSeparate(face, stencil_fail, depth_fail, pass)
 }
 
-// TODO: debug_message_control - unimplemented
-
-
-// TODO: debug_message_insert - unimplemented
-
-
-debug_message_callback :: proc "contextless" (callback: debug_proc_t, userParam: rawptr) {
-    unimplemented_contextless()
+debug_message_control :: proc "contextless" (
+    _source: u32,
+    _msg_type: u32,
+    _severity: u32,
+    _ids: []u32,
+    _enabled: bool,
+) {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
 }
 
-// TODO: get_debug_message_log - unimplemented
+debug_message_insert :: proc "contextless" (
+    _source: u32,
+    _msg_type: u32,
+    _id: u32,
+    _severity: u32,
+    _message: string,
+) {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
+debug_message_callback :: proc "contextless" (callback: debug_proc_t, userParam: rawptr) {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
-// TODO: push_debug_group - unimplemented
+get_debug_message_log :: proc(
+    count: u32,
+    allocator := context.allocator,
+) -> []DebugMessageLogEntry {
+    unimplemented("WebGL does not support the KHR_debug extension")
+}
 
+push_debug_group :: proc "contextless" (_source: u32, _id: u32, _message: string) {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
-// TODO: pop_debug_group - unimplemented
-
+pop_debug_group :: proc "contextless" () {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
 object_label :: proc "contextless" (
     #any_int identifier: u32,
@@ -1981,38 +2639,56 @@ object_label :: proc "contextless" (
     label: string,
     loc := #caller_location,
 ) {
-    unimplemented_contextless(loc = loc)
+    unimplemented_contextless("WebGL does not support the KHR_debug extension", loc = loc)
 }
 
-// TODO: get_object_label - unimplemented
+get_object_label :: proc "contextless" (_identifier: u32, _name: u32, _buf: []u8) -> string {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
+object_ptr_label :: proc "contextless" (_sync: Fence, _label: string) {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
-// TODO: object_ptr_label - unimplemented
+get_object_ptr_label :: proc "contextless" (_sync: Fence, _buf: []u8) -> string {
+    unimplemented_contextless("WebGL does not support the KHR_debug extension")
+}
 
-// TODO: get_object_ptr_label - unimplemented
+get_uniform_block_index :: proc "contextless" (program: Program, name: string) -> u32 {
+    idx := gl.GetUniformBlockIndex(u32(program), name)
+    return u32(idx)
+}
 
+get_uniform_indices :: proc(program: Program, names: []string, out: []u32) -> []u32 {
+    n := min(len(names), len(out))
+    if n == 0 {return out[:0]}
+    gl.GetUniformIndices(u32(program), names[:n], out[:n])
+    return out[:n]
+}
 
-// TODO: get_uniform_block_index - unimplemented
+uniform_block_binding :: proc "contextless" (program: Program, index: u32, binding: u32) {
+    gl.UniformBlockBinding(u32(program), i32(index), i32(binding))
+}
 
-// TODO: get_uniform_indices - unimplemented
+get_shader_storage_block_index :: proc "contextless" (_program: Program, _name: string) -> u32 {
+    unimplemented_contextless("Shader storage buffers are not supported in WebGL")
+}
 
-// TODO: uniform_block_binding - unimplemented
-
-// TODO: get_shader_storage_block_index - unimplemented
-
-// shader_storage_block_binding :: proc "contextless" (
-//     _program: Program,
-//     _index: u32,
-//     _binding: u32,
-// ) {
-//     unimplemented_contextless("Shader Storage Buffers are not supported by webgl")
-// }
+shader_storage_block_binding :: proc "contextless" (
+    _program: Program,
+    _index: u32,
+    _binding: u32,
+) {
+    unimplemented_contextless("Shader storage buffers are not supported in WebGL")
+}
 
 read_buffer :: proc "contextless" (src: u32) {
     gl.ReadBuffer(src)
 }
 
-// TODO: named_framebuffer_read_buffer - unimplemented
+named_framebuffer_read_buffer :: proc "contextless" (framebuffer: Framebuffer, src: u32) {
+    gl.NamedFramebufferReadBuffer(u32(framebuffer), src)
+}
 
 read_pixels :: proc "contextless" (
     x: i32,
@@ -2036,28 +2712,37 @@ read_pixels :: proc "contextless" (
     gl.ReadnPixels(x, y, width, height, format, gltype, size, ptr)
 }
 
-// TODO: texture_storage_3d - unimplemented
-
-// TODO: get_uniform_i32 - unimplemented
-
-// TODO: get_uniform_u32 - unimplemented
-
-// TODO: get_uniform_f32 - unimplemented
+texture_storage_3d :: proc "contextless" (
+    _texture: Texture,
+    _levels: i32,
+    _internal_format: u32,
+    _width: i32,
+    _height: i32,
+    _depth: i32,
+) {
+    unimplemented_contextless("texture_storage_3d is not supported in WebGL")
+}
 
 begin_query :: proc "contextless" (target: u32, query: Query) {
     gl.BeginQuery(target, u32(query))
 }
 
-
 end_query :: proc "contextless" (target: u32) {
     gl.EndQuery(target)
 }
 
-// TODO: query_counter - unimplemented
+get_query :: proc "contextless" (target: u32, pname: u32) -> u32 {
+    return gl.GetQuery(target, pname)
+}
 
+query_counter :: proc "contextless" (query: Query, target: u32) {
+    if !gl.QueryCounter(u32(query), target) {
+        unimplemented_contextless("Timer queries require EXT_disjoint_timer_query_webgl2")
+    }
+}
 
 get_query_parameter_u32 :: proc "contextless" (query: Query, parameter: u32) -> u32 {
-    return gl.GetQueryParameter(u32(query), parameter)
+    return u32(gl.GetQueryParameter(u32(query), parameter))
 }
 
 get_query_parameter_u64 :: proc "contextless" (query: Query, parameter: u32) -> u64 {
@@ -2072,61 +2757,129 @@ get_query_parameter_u64_with_offset :: proc "contextless" (
     unimplemented_contextless("Query buffers are not supported")
 }
 
-// TODO: create_transform_feedback - unimplemented
+create_transform_feedback :: proc "contextless" () -> TransformFeedback {
+    return TransformFeedback(gl.CreateTransformFeedback())
+}
 
+is_transform_feedback :: proc "contextless" (transform_feedback: TransformFeedback) -> bool {
+    return gl.IsTransformFeedback(u32(transform_feedback))
+}
 
-// TODO: is_transform_feedback - unimplemented
+delete_transform_feedback :: proc "contextless" (transform_feedback: TransformFeedback) {
+    gl.DeleteTransformFeedback(u32(transform_feedback))
+}
 
-// TODO: delete_transform_feedback - unimplemented
+bind_transform_feedback :: proc "contextless" (
+    target: u32,
+    transform_feedback: TransformFeedback,
+) {
+    gl.BindTransformFeedback(target, u32(transform_feedback))
+}
 
-// TODO: bind_transform_feedback - unimplemented
+begin_transform_feedback :: proc "contextless" (primitive_mode: u32) {
+    gl.BeginTransformFeedback(primitive_mode)
+}
 
-// TODO: begin_transform_feedback - unimplemented
+end_transform_feedback :: proc "contextless" () {
+    gl.EndTransformFeedback()
+}
 
-// TODO: end_transform_feedback - unimplemented
+pause_transform_feedback :: proc "contextless" () {
+    gl.PauseTransformFeedback()
+}
 
-// TODO: pause_transform_feedback - unimplemented
+resume_transform_feedback :: proc "contextless" () {
+    gl.ResumeTransformFeedback()
+}
 
-// TODO: resume_transform_feedback - unimplemented
+transform_feedback_varyings :: proc(program: Program, varyings: []string, buffer_mode: u32) {
+    gl.TransformFeedbackVaryings(u32(program), varyings, buffer_mode)
+}
 
-// TODO: transform_feedback_varyings - unimplemented
-
-// TODO: get_transform_feedback_varying - unimplemented
+get_transform_feedback_varying :: proc "contextless" (
+    program: Program,
+    index: u32,
+    name_buf: []u8,
+) -> ActiveTransformFeedback {
+    info: ActiveTransformFeedback
+    if len(name_buf) == 0 {return info}
+    info.name = gl.GetTransformFeedbackVaryingBuf(
+        u32(program),
+        index,
+        name_buf,
+        &info.size,
+        &info.tftype,
+    )
+    return info
+}
 
 memory_barrier :: proc "contextless" (_barriers: u32) {
-    unimplemented_contextless()
+    unimplemented_contextless("Memory barriers are not supported in WebGL")
 }
 
 memory_barrier_by_region :: proc "contextless" (_barriers: u32) {
-    unimplemented_contextless()
+    unimplemented_contextless("Memory barriers are not supported in WebGL")
 }
 
 bind_image_texture :: proc "contextless" (
-    unit: u32,
-    texture: Texture,
-    level: i32,
-    layered: bool,
-    layer: i32,
-    access: u32,
-    format: u32,
+    _unit: u32,
+    _texture: Texture,
+    _level: i32,
+    _layered: bool,
+    _layer: i32,
+    _access: u32,
+    _format: u32,
 ) {
-    unimplemented_contextless()
+    unimplemented_contextless("Image load/store is not supported in WebGL")
 }
 
-// TODO: get_active_uniform_block_parameter_i32 - unimplemented
+get_active_uniform_block_parameter_i32 :: proc "contextless" (
+    program: Program,
+    uniform_block_index: u32,
+    parameter: u32,
+) -> i32 {
+    value: [1]i32
+    gl.GetActiveUniformBlockParameter(u32(program), i32(uniform_block_index), parameter, value[:])
+    return value[0]
+}
 
+get_active_uniform_block_parameter_i32_slice :: proc "contextless" (
+    program: Program,
+    uniform_block_index: u32,
+    parameter: u32,
+    out: []i32,
+) {
+    if len(out) == 0 {return}
+    gl.GetActiveUniformBlockParameter(u32(program), i32(uniform_block_index), parameter, out)
+}
 
-// TODO: get_active_uniform_block_parameter_i32_slice - unimplemented
+get_active_uniform_block_name :: proc "contextless" (
+    program: Program,
+    uniform_block_index: u32,
+    name_buf: []u8,
+) -> string {
+    if len(name_buf) == 0 {return ""}
+    return gl.GetActiveUniformBlockNameBuf(u32(program), i32(uniform_block_index), name_buf)
+}
 
-// TODO: get_active_uniform_block_name - unimplemented
+max_shader_compiler_threads :: proc "contextless" (_count: u32) {
+    // WebGL doesn't use this
+}
 
+hint :: proc "contextless" (target: u32, mode: u32) {
+    gl.Hint(target, mode)
+}
 
-// max_shader_compiler_threads :: proc "contextless" (_count: u32) {
-//     // WebGL doesn't use this
-// }
+sample_coverage :: proc "contextless" (value: f32, invert: bool) {
+    gl.SampleCoverage(value, invert)
+}
 
-// TODO: hint - unimplemented
-
-// TODO: sample_coverage - unimplemented
-
-// TODO: get_internal_format_i32_slice - unimplemented
+get_internal_format_i32_slice :: proc "contextless" (
+    target: u32,
+    internal_format: u32,
+    pname: u32,
+    result: []i32,
+) {
+    if len(result) == 0 {return}
+    gl.GetInternalFormatParameter(target, internal_format, pname, result)
+}

@@ -1,39 +1,38 @@
 package vma
 
 when ODIN_OS == .Windows {
+    // Built with /MT (static CRT) to match Odin's default libcmt.
     when ODIN_ARCH == .amd64 {
-        @export
-        @(extra_linker_flags="/NODEFAULTLIB:libcmt /NODEFAULTLIB:libucrt")
+        @(export)
         foreign import vmalib "vma_windows_x86_64.lib"
     } else when ODIN_ARCH == .arm64 {
-        @export
-        @(extra_linker_flags="/NODEFAULTLIB:libcmt /NODEFAULTLIB:libucrt")
+        @(export)
         foreign import vmalib "vma_windows_ARM64.lib"
     } else {
         #panic("Unsupported architecture for VMA library on Windows")
     }
 } else when ODIN_OS == .Darwin {
     when ODIN_ARCH == .amd64 {
-        @export
-        foreign import vmalib { "libvma_macosx_x86_64.a", "system:stdc++" }
+        @(export)
+        foreign import vmalib {"libvma_macosx_x86_64.a", "system:stdc++"}
     } else when ODIN_ARCH == .arm64 {
-        @export
-        foreign import vmalib { "libvma_macosx_ARM64.a", "system:stdc++" }
+        @(export)
+        foreign import vmalib {"libvma_macosx_ARM64.a", "system:stdc++"}
     } else {
         #panic("Unsupported architecture for VMA library on MacOSX")
     }
 } else when ODIN_OS == .Linux {
     when ODIN_ARCH == .amd64 {
-        @export
-        foreign import vmalib { "libvma_linux_x86_64.a", "system:stdc++" }
+        @(export)
+        foreign import vmalib {"libvma_linux_x86_64.a", "system:stdc++"}
     } else when ODIN_ARCH == .arm64 {
-        @export
-        foreign import vmalib { "libvma_linux_ARM64.a", "system:stdc++" }
+        @(export)
+        foreign import vmalib {"libvma_linux_ARM64.a", "system:stdc++"}
     } else {
         #panic("Unsupported architecture for VMA library on Linux")
     }
 } else {
-    @export
+    @(export)
     foreign import vmalib "system:libvma"
 }
 
@@ -44,14 +43,13 @@ import vk "vendor:vulkan"
 VMA_VERSION: u32 : (3 << 22) | (4 << 12) | (0)
 
 // Flags for created `Allocator`.
-AllocatorCreateFlags :: bit_set[AllocatorCreateFlag; vk.Flags]
-AllocatorCreateFlag :: enum i32 {
+AllocatorCreateFlags :: bit_set[AllocatorCreateFlag;vk.Flags]
+AllocatorCreateFlag  :: enum i32 {
     // Allocator and all objects created from it will not be synchronized
     // internally, so you must guarantee they are used from only one thread at a
     // time or synchronized externally by you.
     //
     // Using this flag may increase performance because internal mutexes are not used.
-
     EXTERNALLY_SYNCHRONIZED,
     // Enables usage of `VK_KHR_dedicated_allocation` extension.
     //
@@ -275,8 +273,8 @@ MemoryUsage :: enum i32 {
 }
 
 // Flags to be passed as AllocationCreateInfo::flags.
-AllocationCreateFlags :: bit_set[AllocationCreateFlag; vk.Flags]
-AllocationCreateFlag :: enum {
+AllocationCreateFlags :: bit_set[AllocationCreateFlag;vk.Flags]
+AllocationCreateFlag  :: enum {
     // Set this flag if the allocation should have its own memory block.
     //
     // Use it for special, big resources, like fullscreen images used as attachments.
@@ -413,8 +411,8 @@ ALLOCATION_CREATE_FLAGS_STRATEGY_MASK :: AllocationCreateFlags {
 }
 
 // Flags to be passed as `vma.PoolCreateInfo.flags`.
-PoolCreateFlags :: bit_set[PoolCreateFlag; vk.Flags]
-PoolCreateFlag :: enum i32 {
+PoolCreateFlags :: bit_set[PoolCreateFlag;vk.Flags]
+PoolCreateFlag  :: enum i32 {
     // Use this flag if you always allocate only buffers and linear images or
     // only optimal images out of this pool and so Buffer-Image Granularity can
     // be ignored.
@@ -453,8 +451,8 @@ PoolCreateFlag :: enum i32 {
 POOL_CREATE_FLAGS_ALGORITHM_MASK :: PoolCreateFlags{.LINEAR_ALGORITHM}
 
 // Flags to be passed as DefragmentationInfo::flags.
-DefragmentationFlags :: bit_set[DefragmentationFlag; vk.Flags]
-DefragmentationFlag :: enum i32 {
+DefragmentationFlags :: bit_set[DefragmentationFlag;vk.Flags]
+DefragmentationFlag  :: enum i32 {
     // Use simple but fast algorithm for defragmentation.
     //
     // May not achieve best results but will require least time to compute and
@@ -482,11 +480,12 @@ DefragmentationFlag :: enum i32 {
 }
 
 // A bit mask to extract only `ALGORITHM` bits from entire set of flags.
-DEFRAGMENTATION_FLAGS_ALGORITHM_MASK :: DefragmentationFlags{
+DEFRAGMENTATION_FLAGS_ALGORITHM_MASK :: DefragmentationFlags {
     .ALGORITHM_FAST,
     .ALGORITHM_BALANCED,
     .ALGORITHM_FULL,
-    .ALGORITHM_EXTENSIVE}
+    .ALGORITHM_EXTENSIVE,
+}
 
 // Operation performed on single defragmentation move. See structure #DefragmentationMove.
 DefragmentationMoveOperation :: enum {
@@ -505,8 +504,8 @@ DefragmentationMoveOperation :: enum {
 }
 
 // Flags to be passed as `vma.VirtualBlockCreateInfo.flags`.
-VirtualBlockCreateFlags :: bit_set[VirtualBlockCreateFlag; vk.Flags]
-VirtualBlockCreateFlag :: enum i32 {
+VirtualBlockCreateFlags :: bit_set[VirtualBlockCreateFlag;vk.Flags]
+VirtualBlockCreateFlag  :: enum i32 {
     // Enables alternative, linear allocation algorithm in this virtual block.
     //
     // Specify this flag to enable linear allocation algorithm, which always creates
@@ -522,13 +521,13 @@ VirtualBlockCreateFlag :: enum i32 {
 }
 
 // Bit mask to extract only `ALGORITHM` bits from entire set of flags.
-VIRTUAL_BLOCK_CREATE_FLAGS_ALGORITHM_MASK :: VirtualBlockCreateFlags{
+VIRTUAL_BLOCK_CREATE_FLAGS_ALGORITHM_MASK :: VirtualBlockCreateFlags {
     .LINEAR_ALGORITHM,
 }
 
 // Flags to be passed as `vma.VirtualAllocationCreateInfo.flags`.
-VirtualAllocationCreateFlags :: bit_set[VirtualAllocationCreateFlag; vk.Flags]
-VirtualAllocationCreateFlag :: enum i32 {
+VirtualAllocationCreateFlags :: bit_set[VirtualAllocationCreateFlag;vk.Flags]
+VirtualAllocationCreateFlag  :: enum i32 {
     // Allocation will be created from upper stack in a double stack pool.
     //
     // This flag is only allowed for virtual blocks created with
@@ -547,7 +546,7 @@ VirtualAllocationCreateFlag :: enum i32 {
 //
 // These strategy flags are binary compatible with equivalent flags in
 // `vma.AllocationCreateFlags`.
-VIRTUAL_ALLOCATION_CREATE_FLAGS_STRATEGY_MASK :: VirtualAllocationCreateFlags{
+VIRTUAL_ALLOCATION_CREATE_FLAGS_STRATEGY_MASK :: VirtualAllocationCreateFlags {
     .STRATEGY_MIN_MEMORY,
     .STRATEGY_MIN_TIME,
     .STRATEGY_MIN_OFFSET,
@@ -620,7 +619,8 @@ AllocateDeviceMemoryProc :: #type proc "c" (
     memoryType: u32,
     memory: vk.DeviceMemory,
     size: vk.DeviceSize,
-    pUserData: rawptr)
+    pUserData: rawptr,
+)
 
 // Callback function called before vk.FreeMemory.
 FreeDeviceMemoryProc :: #type proc "c" (
@@ -628,7 +628,8 @@ FreeDeviceMemoryProc :: #type proc "c" (
     memoryType: u32,
     memory: vk.DeviceMemory,
     size: vk.DeviceSize,
-    pUserData: rawptr)
+    pUserData: rawptr,
+)
 
 // Set of callbacks that the library will call for `vk.AllocateMemory` and `vk.FreeMemory`.
 //
@@ -970,7 +971,7 @@ AllocationCreateInfo :: struct {
     // (`vk.PhysicalDeviceAccelerationStructurePropertiesKHR.
     // minAccelerationStructureScratchOffsetAlignment`,
     // see also issue #523) or when doing interop with OpenGL.
-    minAlignment: vk.DeviceSize,
+    minAlignment:   vk.DeviceSize,
 }
 
 // Describes parameter of created #Pool.
@@ -1229,10 +1230,10 @@ VirtualBlockCreateInfo :: struct {
     // Sizes can be expressed in bytes or any units you want as long as you are
     // consistent in using them. For example, if you allocate from some array of
     // structures, 1 can mean single instance of entire structure.
-    size:                 vk.DeviceSize,
+    size: vk.DeviceSize,
 
     // Use combination of `vma.VirtualBlockCreateFlags`.
-    flags:                VirtualBlockCreateFlags,
+    flags: VirtualBlockCreateFlags,
 
     // Custom CPU memory allocation callbacks. Optional.
     //
@@ -1266,11 +1267,11 @@ VirtualAllocationInfo :: struct {
     // Offset of the allocation.
     //
     // Offset at which the allocation was made.
-    offset: vk.DeviceSize,
+    offset:    vk.DeviceSize,
     // Size of the allocation.
     //
     // Same value as passed in `vma.VirtualAllocationCreateInfo.size`.
-    size: vk.DeviceSize,
+    size:      vk.DeviceSize,
     // Custom pointer associated with the allocation.
     //
     // Same value as passed in `vma.VirtualAllocationCreateInfo.pUserData` or to
@@ -1278,17 +1279,14 @@ VirtualAllocationInfo :: struct {
     pUserData: rawptr,
 }
 
-@(link_prefix="vma")
-@(default_calling_convention="c")
+@(link_prefix = "vma")
+@(default_calling_convention = "c")
 foreign vmalib {
     // Creates `vma.Allocator` object.
-    CreateAllocator :: proc(
-        #by_ptr pCreateInfo: AllocatorCreateInfo,
-        pAllocator: ^Allocator) -> vk.Result ---
+    CreateAllocator :: proc(#by_ptr pCreateInfo: AllocatorCreateInfo, pAllocator: ^Allocator) -> vk.Result ---
 
     // Destroys allocator object.
-    DestroyAllocator :: proc(
-        allocator: Allocator) ---
+    DestroyAllocator :: proc(allocator: Allocator) ---
 
     // Returns information about existing `Allocator` object - handle to Vulkan
     // device etc.
@@ -1296,35 +1294,24 @@ foreign vmalib {
     // It might be useful if you want to keep just the `Allocator` handle and
     // fetch other required handles to `vk.PhysicalDevice`, `vk.Device` etc.
     // every time using this function.
-    GetAllocatorInfo :: proc(
-        allocator: Allocator,
-        pAllocatorInfo: ^AllocatorInfo) ---
+    GetAllocatorInfo :: proc(allocator: Allocator, pAllocatorInfo: ^AllocatorInfo) ---
 
     // `vk.PhysicalDeviceProperties` are fetched from `physicalDevice` by the
     // `allocator`. You can access it here, without fetching it again on your own.
-    GetPhysicalDeviceProperties :: proc(
-        allocator: Allocator,
-        ppPhysicalDeviceProperties: ^^vk.PhysicalDeviceProperties) ---
+    GetPhysicalDeviceProperties :: proc(allocator: Allocator, ppPhysicalDeviceProperties: ^^vk.PhysicalDeviceProperties) ---
 
     // `vk.PhysicalDeviceMemoryProperties` are fetched from `physicalDevice` by the
     // `allocator`. You can access it here, without fetching it again on your own.
-    GetMemoryProperties :: proc(
-        allocator: Allocator,
-        ppPhysicalDeviceMemoryProperties: ^^vk.PhysicalDeviceMemoryProperties) ---
+    GetMemoryProperties :: proc(allocator: Allocator, ppPhysicalDeviceMemoryProperties: ^^vk.PhysicalDeviceMemoryProperties) ---
 
     // Given Memory Type Index, returns Property Flags of this memory type.
     //
     // This is just a convenience function. Same information can be obtained using
     // `vma.GetMemoryProperties()`.
-    GetMemoryTypeProperties :: proc(
-        allocator: Allocator,
-        memoryTypeIndex: u32,
-        pFlags: ^vk.MemoryPropertyFlags) ---
+    GetMemoryTypeProperties :: proc(allocator: Allocator, memoryTypeIndex: u32, pFlags: ^vk.MemoryPropertyFlags) ---
 
     // Sets index of the current frame.
-    SetCurrentFrameIndex :: proc(
-        allocator: Allocator,
-        frameIndex: u32) ---
+    SetCurrentFrameIndex :: proc(allocator: Allocator, frameIndex: u32) ---
 
     // Retrieves statistics from current state of the Allocator.
     //
@@ -1335,9 +1322,7 @@ foreign vmalib {
     //
     // Note that when using allocator from multiple threads, returned
     // information may immediately become outdated.
-    CalculateStatistics :: proc(
-        allocator: Allocator,
-        pStats: ^TotalStatistics) ---
+    CalculateStatistics :: proc(allocator: Allocator, pStats: ^TotalStatistics) ---
 
     // Retrieves information about current memory usage and budget for all memory heaps.
     //
@@ -1351,9 +1336,7 @@ foreign vmalib {
     //
     // Note that when using allocator from multiple threads, returned information may
     // immediately become outdated.
-    GetHeapBudgets :: proc(
-        allocator: Allocator,
-        pBudgets: ^Budget) ---
+    GetHeapBudgets :: proc(allocator: Allocator, pBudgets: ^Budget) ---
 
     // Helps to find `memoryTypeIndex`, given `memoryTypeBits` and `AllocationCreateInfo`.
     //
@@ -1369,11 +1352,7 @@ foreign vmalib {
     // device doesn't support any memory type with requested features for the specific
     // type of resource you want to use it for. Please check parameters of your
     // resource, like image layout (`OPTIMAL` versus `LINEAR`) or mip level count.
-    FindMemoryTypeIndex :: proc(
-        allocator: Allocator,
-        memoryTypeBits: u32,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pMemoryTypeIndex: ^u32) -> vk.Result ---
+    FindMemoryTypeIndex :: proc(allocator: Allocator, memoryTypeBits: u32, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pMemoryTypeIndex: ^u32) -> vk.Result ---
 
     // Helps to find `memoryTypeIndex`, given `VkBufferCreateInfo` and
     // `AllocationCreateInfo`.
@@ -1381,11 +1360,7 @@ foreign vmalib {
     // It can be useful e.g. to determine value to be used as
     // `PoolCreateInfo.memoryTypeIndex`. It may need to internally create a
     // temporary, dummy buffer that never has memory bound.
-    FindMemoryTypeIndexForBufferInfo :: proc(
-        allocator: Allocator,
-        #by_ptr pBufferCreateInfo: vk.BufferCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pMemoryTypeIndex: ^u32) -> vk.Result ---
+    FindMemoryTypeIndexForBufferInfo :: proc(allocator: Allocator, #by_ptr pBufferCreateInfo: vk.BufferCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pMemoryTypeIndex: ^u32) -> vk.Result ---
 
     // Helps to find `memoryTypeIndex`, given `VkImageCreateInfo` and
     // `AllocationCreateInfo`.
@@ -1393,26 +1368,17 @@ foreign vmalib {
     // It can be useful e.g. to determine value to be used as
     // `PoolCreateInfo.memoryTypeIndex`. It may need to internally create a
     // temporary, dummy image that never has memory bound.
-    FindMemoryTypeIndexForImageInfo :: proc(
-        allocator: Allocator,
-        #by_ptr pImageCreateInfo: vk.ImageCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pMemoryTypeIndex: ^u32) -> vk.Result ---
+    FindMemoryTypeIndexForImageInfo :: proc(allocator: Allocator, #by_ptr pImageCreateInfo: vk.ImageCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pMemoryTypeIndex: ^u32) -> vk.Result ---
 
     // Allocates Vulkan device memory and creates #Pool object.
     //
     // - `allocator` Allocator object.
     // - `pCreateInfo` Parameters of pool to create.
     // - `[out] pPool` Handle to created pool.
-    CreatePool :: proc(
-        allocator: Allocator,
-        #by_ptr pCreateInfo: PoolCreateInfo,
-        pPool: ^Pool) -> vk.Result ---
+    CreatePool :: proc(allocator: Allocator, #by_ptr pCreateInfo: PoolCreateInfo, pPool: ^Pool) -> vk.Result ---
 
     // Destroys #Pool object and frees Vulkan device memory.
-    DestroyPool :: proc(
-        allocator: Allocator,
-        pool: Pool) ---
+    DestroyPool :: proc(allocator: Allocator, pool: Pool) ---
 
     // Retrieves statistics of existing #Pool object.
     //
@@ -1422,20 +1388,14 @@ foreign vmalib {
     //
     // Note that when using the pool from multiple threads, returned information may
     // immediately become outdated.
-    GetPoolStatistics :: proc(
-        allocator: Allocator,
-        pool: Pool,
-        pPoolStats: ^Statistics) ---
+    GetPoolStatistics :: proc(allocator: Allocator, pool: Pool, pPoolStats: ^Statistics) ---
 
     // Retrieves detailed statistics of existing #Pool object.
     //
     // - `allocator` Allocator object.
     // - `pool` Pool object.
     // - `[out] pPoolStats` Statistics of specified pool.
-    CalculatePoolStatistics :: proc(
-        allocator: Allocator,
-        pool: Pool,
-        pPoolStats: ^DetailedStatistics) ---
+    CalculatePoolStatistics :: proc(allocator: Allocator, pool: Pool, pPoolStats: ^DetailedStatistics) ---
 
     // Checks magic number in margins around all allocations in given memory
     // pool in search for corruptions.
@@ -1454,9 +1414,7 @@ foreign vmalib {
     //   memory corruptions around one of the allocations. `VMA_ASSERT` is also
     //   fired in that case.
     // - Other value: Error returned by Vulkan, e.g. memory mapping failure.
-    CheckPoolCorruption :: proc(
-        allocator: Allocator,
-        pool: Pool) -> vk.Result ---
+    CheckPoolCorruption :: proc(allocator: Allocator, pool: Pool) -> vk.Result ---
 
     // Retrieves name of a custom pool.
     //
@@ -1464,20 +1422,14 @@ foreign vmalib {
     // nil-terminated string containing name of the pool that was previously set. The
     // pointer becomes invalid when the pool is destroyed or its name is changed using
     // `vma.SetPoolName()`.
-    GetPoolName :: proc(
-        allocator: Allocator,
-        pool: Pool,
-        ppName: ^cstring) ---
+    GetPoolName :: proc(allocator: Allocator, pool: Pool, ppName: ^cstring) ---
 
     // Sets name of a custom pool.
     //
     // `pName` can be either nil or pointer to a nil-terminated string with new name
     // for the pool. Function makes internal copy of the string, so it can be changed
     // or freed immediately after this call.
-    SetPoolName :: proc(
-        allocator: Allocator,
-        pool: Pool,
-        pName: cstring) ---
+    SetPoolName :: proc(allocator: Allocator, pool: Pool, pName: cstring) ---
 
     // General purpose memory allocation.
     //
@@ -1505,12 +1457,7 @@ foreign vmalib {
     //
     // There is also extended version of this function: `vma.AllocateDedicatedMemory()`
     // that offers additional parameter `pMemoryAllocateNext`.
-    AllocateMemory :: proc(
-        allocator: Allocator,
-        #by_ptr pVkMemoryRequirements: vk.MemoryRequirements,
-        #by_ptr pCreateInfo: AllocationCreateInfo,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    AllocateMemory :: proc(allocator: Allocator, #by_ptr pVkMemoryRequirements: vk.MemoryRequirements, #by_ptr pCreateInfo: AllocationCreateInfo, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // General purpose allocation of a dedicated memory.
     //
@@ -1519,13 +1466,7 @@ foreign vmalib {
     // implied. It offers additional parameter `pMemoryAllocateNext`, which can
     // be used to attach `pNext` chain to the `vk.MemoryAllocateInfo` structure.
     // It can be useful for importing external memory.
-    AllocateDedicatedMemory :: proc(
-        allocator: Allocator,
-        #by_ptr pVkMemoryRequirements: vk.MemoryRequirements,
-        #by_ptr pCreateInfo: AllocationCreateInfo,
-        pMemoryAllocateNext: rawptr,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    AllocateDedicatedMemory :: proc(allocator: Allocator, #by_ptr pVkMemoryRequirements: vk.MemoryRequirements, #by_ptr pCreateInfo: AllocationCreateInfo, pMemoryAllocateNext: rawptr, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // General purpose memory allocation for multiple allocation objects at once.
     //
@@ -1550,13 +1491,7 @@ foreign vmalib {
     // the same memory pool and type. If any allocation fails, all allocations already
     // made within this function call are also freed, so that when returned result is
     // not `vk.Result.SUCCESS`, `pAllocation` array is always entirely filled with `{}`.
-    AllocateMemoryPages :: proc(
-        allocator: Allocator,
-        #by_ptr pVkMemoryRequirements: vk.MemoryRequirements,
-        #by_ptr pCreateInfo: AllocationCreateInfo,
-        allocationCount: uint,
-        pAllocations: [^]Allocation,
-        pAllocationInfo: [^]AllocationInfo) -> vk.Result ---
+    AllocateMemoryPages :: proc(allocator: Allocator, #by_ptr pVkMemoryRequirements: vk.MemoryRequirements, #by_ptr pCreateInfo: AllocationCreateInfo, allocationCount: uint, pAllocations: [^]Allocation, pAllocationInfo: [^]AllocationInfo) -> vk.Result ---
 
     // Allocates memory suitable for given `vk.Buffer`.
     //
@@ -1574,12 +1509,7 @@ foreign vmalib {
     // `vma.CreateBuffer()`.
     //
     // You must free the allocation using `vma.FreeMemory()` when no longer needed.
-    AllocateMemoryForBuffer :: proc(
-        allocator: Allocator,
-        buffer: vk.Buffer,
-        #by_ptr pCreateInfo: AllocationCreateInfo,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    AllocateMemoryForBuffer :: proc(allocator: Allocator, buffer: vk.Buffer, #by_ptr pCreateInfo: AllocationCreateInfo, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Allocates memory suitable for given `vk.Image`.
     //
@@ -1597,20 +1527,13 @@ foreign vmalib {
     // `vma.CreateImage()`.
     //
     // You must free the allocation using `vma.FreeMemory()` when no longer needed.
-    AllocateMemoryForImage :: proc(
-        allocator: Allocator,
-        image: vk.Image,
-        #by_ptr pCreateInfo: AllocationCreateInfo,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    AllocateMemoryForImage :: proc(allocator: Allocator, image: vk.Image, #by_ptr pCreateInfo: AllocationCreateInfo, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Frees memory previously allocated using `vma.AllocateMemory()`,
     // `vma.AllocateMemoryForBuffer()`, or `vma.AllocateMemoryForImage()`.
     //
     // Passing `{}` as `allocation` is valid. Such function call is just skipped.
-    FreeMemory :: proc(
-        allocator: Allocator,
-        allocation: Allocation) ---
+    FreeMemory :: proc(allocator: Allocator, allocation: Allocation) ---
 
     // Frees memory and destroys multiple allocations.
     //
@@ -1622,10 +1545,7 @@ foreign vmalib {
     //
     // Allocations in `pAllocations` array can come from any memory pools and types.
     // Passing `{}` as elements of `pAllocations` array is valid. Such entries are just skipped.
-    FreeMemoryPages :: proc(
-        allocator: Allocator,
-        allocationCount: uint,
-        pAllocations: [^]Allocation) ---
+    FreeMemoryPages :: proc(allocator: Allocator, allocationCount: uint, pAllocations: [^]Allocation) ---
 
     // Returns current information about specified allocation.
     //
@@ -1639,10 +1559,7 @@ foreign vmalib {
     //
     // There is also a new function vmaGetAllocationInfo2() that offers extended
     // information about the allocation, returned using new structure `AllocationInfo2`.
-    GetAllocationInfo :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        pAllocationInfo: ^AllocationInfo) ---
+    GetAllocationInfo :: proc(allocator: Allocator, allocation: Allocation, pAllocationInfo: ^AllocationInfo) ---
 
     // Returns extended information about specified allocation.
     //
@@ -1650,20 +1567,14 @@ foreign vmalib {
     // Extended parameters in structure `AllocationInfo2` include memory block size
     // and a flag telling whether the allocation has dedicated memory.
     // It can be useful e.g. for interop with OpenGL.
-    GetAllocationInfo2 :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        pAllocationInfo: ^AllocationInfo2) ---
+    GetAllocationInfo2 :: proc(allocator: Allocator, allocation: Allocation, pAllocationInfo: ^AllocationInfo2) ---
 
     // Sets `pUserData` in given allocation to new value.
     //
     // The value of pointer `pUserData` is copied to allocation's `pUserData`.
     // It is opaque, so you can use it however you want - e.g.
     // as a pointer, ordinal number or some handle to you own data.
-    SetAllocationUserData :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        pUserData: rawptr) ---
+    SetAllocationUserData :: proc(allocator: Allocator, allocation: Allocation, pUserData: rawptr) ---
 
     // Sets pName in given allocation to new value.
     //
@@ -1672,19 +1583,13 @@ foreign vmalib {
     // passed as pName doesn't need to be valid for whole lifetime of the allocation -
     // you can free it after this call. String previously pointed by allocation's
     // `pName` is freed from memory.
-    SetAllocationName :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        pName: cstring) ---
+    SetAllocationName :: proc(allocator: Allocator, allocation: Allocation, pName: cstring) ---
 
     // Given an allocation, returns Property Flags of its memory type.
     //
     // This is just a convenience function. Same information can be obtained using
     // `vma.GetAllocationInfo()` + `vma.GetMemoryProperties()`.
-    GetAllocationMemoryProperties :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        pFlags: ^vk.MemoryPropertyFlags) ---
+    GetAllocationMemoryProperties :: proc(allocator: Allocator, allocation: Allocation, pFlags: ^vk.MemoryPropertyFlags) ---
 
     // Maps memory represented by given allocation and returns pointer to it.
     //
@@ -1725,10 +1630,7 @@ foreign vmalib {
     // allocation is made from a memory types that is not `HOST_COHERENT`, you also
     // need to use `vma.InvalidateAllocation()` / `vma.FlushAllocation()`, as required
     // by Vulkan specification.
-    MapMemory :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        ppData: ^rawptr) -> vk.Result ---
+    MapMemory :: proc(allocator: Allocator, allocation: Allocation, ppData: ^rawptr) -> vk.Result ---
 
     // Unmaps memory represented by given allocation, mapped previously using `vma.MapMemory()`.
     //
@@ -1738,9 +1640,7 @@ foreign vmalib {
     // allocation is made from a memory types that is not `HOST_COHERENT`, you also
     // need to use `vma.InvalidateAllocation()` / `vma.FlushAllocation()`, as required
     // by Vulkan specification.
-    UnmapMemory :: proc(
-        allocator: Allocator,
-        allocation: Allocation) ---
+    UnmapMemory :: proc(allocator: Allocator, allocation: Allocation) ---
 
     // Flushes memory of given allocation.
     //
@@ -1764,11 +1664,7 @@ foreign vmalib {
     //
     // This function returns the `vk.Result` from `vk.FlushMappedMemoryRanges` if it is
     // called, otherwise `VK_SUCCESS`.
-    FlushAllocation :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        offset: vk.DeviceSize,
-        size: vk.DeviceSize) -> vk.Result ---
+    FlushAllocation :: proc(allocator: Allocator, allocation: Allocation, offset: vk.DeviceSize, size: vk.DeviceSize) -> vk.Result ---
 
     // Invalidates memory of given allocation.
     //
@@ -1792,11 +1688,7 @@ foreign vmalib {
     //
     // This function returns the `vk.Result` from `vk.InvalidateMappedMemoryRanges` if
     // it is called, otherwise `vk.Result.SUCCESS`.
-    InvalidateAllocation :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        offset: vk.DeviceSize,
-        size: vk.DeviceSize) -> vk.Result ---
+    InvalidateAllocation :: proc(allocator: Allocator, allocation: Allocation, offset: vk.DeviceSize, size: vk.DeviceSize) -> vk.Result ---
 
     // Flushes memory of given set of allocations.
     //
@@ -1815,12 +1707,7 @@ foreign vmalib {
     //
     // This function returns the `vk.Result` from `vk.FlushMappedMemoryRanges` if it is
     // called, otherwise `vk.Result.SUCCESS`.
-    FlushAllocations :: proc(
-        allocator: Allocator,
-        allocationCount: u32,
-        allocations: [^]Allocation,
-        offsets: [^]vk.DeviceSize,
-        sizes: [^]vk.DeviceSize) -> vk.Result ---
+    FlushAllocations :: proc(allocator: Allocator, allocationCount: u32, allocations: [^]Allocation, offsets: [^]vk.DeviceSize, sizes: [^]vk.DeviceSize) -> vk.Result ---
 
     // Invalidates memory of given set of allocations.
     //
@@ -1839,12 +1726,7 @@ foreign vmalib {
     //
     // This function returns the `vk.Result` from `vk.InvalidateMappedMemoryRanges` if
     // it is called, otherwise `vk.Result.SUCCESS`.
-    InvalidateAllocations :: proc(
-        allocator: Allocator,
-        allocationCount: u32,
-        allocations: [^]Allocation,
-        offsets: [^]vk.DeviceSize,
-        sizes: [^]vk.DeviceSize) -> vk.Result ---
+    InvalidateAllocations :: proc(allocator: Allocator, allocationCount: u32, allocations: [^]Allocation, offsets: [^]vk.DeviceSize, sizes: [^]vk.DeviceSize) -> vk.Result ---
 
     // Maps the allocation temporarily if needed, copies data from specified host
     // pointer to it, and flushes the memory from the host caches if needed.
@@ -1870,12 +1752,7 @@ foreign vmalib {
     // `dstAllocationLocalOffset` is relative to the contents of given `dstAllocation`.
     // If you mean whole allocation, you should pass 0. Do not pass allocation's offset
     // within device memory block this parameter!
-    CopyMemoryToAllocation :: proc(
-        allocator: Allocator,
-        pSrcHostPointer: rawptr,
-        dstAllocation: Allocation,
-        dstAllocationLocalOffset: vk.DeviceSize,
-        size: vk.DeviceSize) -> vk.Result ---
+    CopyMemoryToAllocation :: proc(allocator: Allocator, pSrcHostPointer: rawptr, dstAllocation: Allocation, dstAllocationLocalOffset: vk.DeviceSize, size: vk.DeviceSize) -> vk.Result ---
 
     // Invalidates memory in the host caches if needed, maps the allocation temporarily
     // if needed, and copies data from it to a specified host pointer.
@@ -1901,12 +1778,7 @@ foreign vmalib {
     // `srcAllocationLocalOffset` is relative to the contents of given `srcAllocation`.
     // If you mean whole allocation, you should pass 0. Do not pass allocation's offset
     // within device memory block as this parameter!
-    CopyAllocationToMemory :: proc(
-        allocator: Allocator,
-        srcAllocation: Allocation,
-        srcAllocationLocalOffset: vk.DeviceSize,
-        pDstHostPointer: rawptr,
-        size: vk.DeviceSize) -> vk.Result ---
+    CopyAllocationToMemory :: proc(allocator: Allocator, srcAllocation: Allocation, srcAllocationLocalOffset: vk.DeviceSize, pDstHostPointer: rawptr, size: vk.DeviceSize) -> vk.Result ---
 
     // Checks magic number in margins around all allocations in given memory types (in
     // both default and custom pools) in search for corruptions.
@@ -1928,9 +1800,7 @@ foreign vmalib {
     // - `.ERROR_UNKNOWN` - corruption detection has been performed and found memory
     //   corruptions around one of the allocations. `VMA_ASSERT` is also fired in that case.
     // - Other value: Error returned by Vulkan, e.g. memory mapping failure.
-    CheckCorruption :: proc(
-        allocator: Allocator,
-        memoryTypeBits: u32) -> vk.Result ---
+    CheckCorruption :: proc(allocator: Allocator, memoryTypeBits: u32) -> vk.Result ---
 
     // Begins defragmentation process.
     //
@@ -1946,10 +1816,7 @@ foreign vmalib {
     //
     // For more information about defragmentation, see documentation chapter for
     // Defragmentation.
-    BeginDefragmentation :: proc(
-        allocator: Allocator,
-        #by_ptr pInfo: DefragmentationInfo,
-        pContext: ^DefragmentationContext) -> vk.Result ---
+    BeginDefragmentation :: proc(allocator: Allocator, #by_ptr pInfo: DefragmentationInfo, pContext: ^DefragmentationContext) -> vk.Result ---
 
     // Ends defragmentation process.
     //
@@ -1958,10 +1825,7 @@ foreign vmalib {
     // - `[out] pStats` Optional stats for the defragmentation. Can be nil.
     //
     // Use this function to finish defragmentation started by `vma.BeginDefragmentation()`.
-    EndDefragmentation :: proc(
-        allocator: Allocator,
-        ctx: DefragmentationContext,
-        pStats: ^DefragmentationStats) ---
+    EndDefragmentation :: proc(allocator: Allocator, ctx: DefragmentationContext, pStats: ^DefragmentationStats) ---
 
     // Starts single defragmentation pass.
     //
@@ -1977,10 +1841,7 @@ foreign vmalib {
     // - `.INCOMPLETE` if there are pending moves returned in `pPassInfo`. You need to
     //   perform them, call `vma.EndDefragmentationPass()`, and then preferably try
     //   another pass with `vma.BeginDefragmentationPass()`.
-    BeginDefragmentationPass :: proc(
-        allocator: Allocator,
-        ctx: DefragmentationContext,
-        pPassInfo: ^DefragmentationPassMoveInfo) -> vk.Result ---
+    BeginDefragmentationPass :: proc(allocator: Allocator, ctx: DefragmentationContext, pPassInfo: ^DefragmentationPassMoveInfo) -> vk.Result ---
 
     // Ends single defragmentation pass.
     //
@@ -2002,10 +1863,7 @@ foreign vmalib {
     //   == `DefragmentationMoveOperation.DESTROY` will be freed.
     //
     // If no more moves are possible you can end whole defragmentation.
-    EndDefragmentationPass :: proc(
-        allocator: Allocator,
-        ctx: DefragmentationContext,
-        pPassInfo: ^DefragmentationPassMoveInfo) -> vk.Result ---
+    EndDefragmentationPass :: proc(allocator: Allocator, ctx: DefragmentationContext, pPassInfo: ^DefragmentationPassMoveInfo) -> vk.Result ---
 
     // Binds buffer to allocation.
     //
@@ -2019,10 +1877,7 @@ foreign vmalib {
     // illegal in Vulkan).
     //
     // It is recommended to use function `vma.CreateBuffer()` instead of this one.
-    BindBufferMemory :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        buffer: vk.Buffer) -> vk.Result ---
+    BindBufferMemory :: proc(allocator: Allocator, allocation: Allocation, buffer: vk.Buffer) -> vk.Result ---
 
     // Binds buffer to allocation with additional parameters.
     //
@@ -2041,12 +1896,7 @@ foreign vmalib {
     // `AllocatorCreateFlags.KHR_BIND_MEMORY2` flag or with
     // `AllocatorCreateInfo.vulkanApiVersion` >= `vk.API_VERSION_1_1`. Otherwise the
     // call fails.
-    BindBufferMemory2 :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        allocationLocalOffset: vk.DeviceSize,
-        buffer: vk.Buffer,
-        pNext: rawptr) -> vk.Result ---
+    BindBufferMemory2 :: proc(allocator: Allocator, allocation: Allocation, allocationLocalOffset: vk.DeviceSize, buffer: vk.Buffer, pNext: rawptr) -> vk.Result ---
 
     // Binds image to allocation.
     //
@@ -2060,10 +1910,7 @@ foreign vmalib {
     // illegal in Vulkan).
     //
     // It is recommended to use function `vmaC.reateImage()` instead of this one.
-    BindImageMemory :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        image: vk.Image) -> vk.Result ---
+    BindImageMemory :: proc(allocator: Allocator, allocation: Allocation, image: vk.Image) -> vk.Result ---
 
     // Binds image to allocation with additional parameters.
     //
@@ -2082,12 +1929,7 @@ foreign vmalib {
     // `AllocatorCreateFlags.KHR_BIND_MEMORY2` flag or with
     // `AllocatorCreateInfo.vulkanApiVersion` >= `vk.API_VERSION_1_1`. Otherwise the
     // call fails.
-    BindImageMemory2 :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        allocationLocalOffset: vk.DeviceSize,
-        image: vk.Image,
-        pNext: rawptr) -> vk.Result ---
+    BindImageMemory2 :: proc(allocator: Allocator, allocation: Allocation, allocationLocalOffset: vk.DeviceSize, image: vk.Image, pNext: rawptr) -> vk.Result ---
 
     // Creates a new `vk.Buffer`, allocates and binds memory for it.
     //
@@ -2128,13 +1970,7 @@ foreign vmalib {
     // There is also an extended versions of this function available with
     // additional parameter `pMemoryAllocateNext` - see
     // `vma.CreateDedicatedBuffer()`.
-    CreateBuffer :: proc(
-        allocator: Allocator,
-        #by_ptr pBufferCreateInfo: vk.BufferCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pBuffer: ^vk.Buffer,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    CreateBuffer :: proc(allocator: Allocator, #by_ptr pBufferCreateInfo: vk.BufferCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pBuffer: ^vk.Buffer, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Creates a buffer with additional minimum alignment.
     //
@@ -2146,15 +1982,8 @@ foreign vmalib {
     // **Deprecated**: This function in obsolete since new
     // `AllocationCreateInfo.minAlignment` member allows specifying custom alignment
     // while using any allocation function, like the standard `vma.CreateBuffer()`.
-    @(deprecated="Use AllocationCreateInfo.minAlignment instead")
-    CreateBufferWithAlignment :: proc(
-        allocator: Allocator,
-        #by_ptr pBufferCreateInfo: vk.BufferCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        minAlignment: vk.DeviceSize,
-        pBuffer: ^vk.Buffer,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    @(deprecated = "Use AllocationCreateInfo.minAlignment instead")
+    CreateBufferWithAlignment :: proc(allocator: Allocator, #by_ptr pBufferCreateInfo: vk.BufferCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, minAlignment: vk.DeviceSize, pBuffer: ^vk.Buffer, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Creates a dedicated buffer while offering extra parameter `pMemoryAllocateNext`.
     //
@@ -2164,14 +1993,7 @@ foreign vmalib {
     // to attach `pNext` chain to the `vk.MemoryAllocateInfo` structure. It can be
     // useful for importing external memory. For more information, see \ref
     // other_api_interop.
-    CreateDedicatedBuffer :: proc(
-        allocator: Allocator,
-        #by_ptr pBufferCreateInfo: vk.BufferCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pMemoryAllocateNext: rawptr,
-        pBuffer: ^vk.Buffer,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    CreateDedicatedBuffer :: proc(allocator: Allocator, #by_ptr pBufferCreateInfo: vk.BufferCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pMemoryAllocateNext: rawptr, pBuffer: ^vk.Buffer, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Creates a new `vk.Buffer`, binds already created memory for it.
     //
@@ -2195,11 +2017,7 @@ foreign vmalib {
     //
     // **Note**: There is a new version of this function augmented with parameter
     // `allocationLocalOffset` - see `vma.CreateAliasingBuffer2()`.
-    CreateAliasingBuffer :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        #by_ptr pBufferCreateInfo: vk.BufferCreateInfo,
-        pBuffer: ^vk.Buffer) -> vk.Result ---
+    CreateAliasingBuffer :: proc(allocator: Allocator, allocation: Allocation, #by_ptr pBufferCreateInfo: vk.BufferCreateInfo, pBuffer: ^vk.Buffer) -> vk.Result ---
 
     // Creates a new `vk.Buffer`, binds already created memory for it.
     //
@@ -2225,12 +2043,7 @@ foreign vmalib {
     //
     // Note: This is a new version of the function augmented with parameter
     // `allocationLocalOffset`.
-    CreateAliasingBuffer2 :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        allocationLocalOffset: vk.DeviceSize,
-        #by_ptr pBufferCreateInfo: vk.BufferCreateInfo,
-        pBuffer: ^vk.Buffer) -> vk.Result ---
+    CreateAliasingBuffer2 :: proc(allocator: Allocator, allocation: Allocation, allocationLocalOffset: vk.DeviceSize, #by_ptr pBufferCreateInfo: vk.BufferCreateInfo, pBuffer: ^vk.Buffer) -> vk.Result ---
 
     // Destroys Vulkan buffer and frees allocated memory.
     //
@@ -2240,23 +2053,14 @@ foreign vmalib {
     //    vma.FreeMemory(allocator, allocation)
     //
     // It is safe to pass nil as buffer and/or allocation.
-    DestroyBuffer :: proc(
-        allocator: Allocator,
-        buffer: vk.Buffer,
-        allocation: Allocation) ---
+    DestroyBuffer :: proc(allocator: Allocator, buffer: vk.Buffer, allocation: Allocation) ---
 
     // Function similar to `vma.CreateBuffer()` but for images.
     //
     // There is also an extended version of this function available:
     // `vma.CreateDedicatedImage()` which offers additional parameter
     // `pMemoryAllocateNext`.
-    CreateImage :: proc(
-        allocator: Allocator,
-        #by_ptr pImageCreateInfo: vk.ImageCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pImage: ^vk.Image,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    CreateImage :: proc(allocator: Allocator, #by_ptr pImageCreateInfo: vk.ImageCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pImage: ^vk.Image, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Function similar to `vma.CreateDedicatedBuffer()` but for images.
     //
@@ -2266,29 +2070,13 @@ foreign vmalib {
     // to attach `pNext` chain to the `VkMemoryAllocateInfo` structure. It can be
     // useful for importing external memory. For more information, see \ref
     // other_api_interop.
-    CreateDedicatedImage :: proc(
-        allocator: Allocator,
-        #by_ptr pImageCreateInfo: vk.ImageCreateInfo,
-        #by_ptr pAllocationCreateInfo: AllocationCreateInfo,
-        pMemoryAllocateNext: rawptr,
-        pImage: ^vk.Image,
-        pAllocation: ^Allocation,
-        pAllocationInfo: ^AllocationInfo) -> vk.Result ---
+    CreateDedicatedImage :: proc(allocator: Allocator, #by_ptr pImageCreateInfo: vk.ImageCreateInfo, #by_ptr pAllocationCreateInfo: AllocationCreateInfo, pMemoryAllocateNext: rawptr, pImage: ^vk.Image, pAllocation: ^Allocation, pAllocationInfo: ^AllocationInfo) -> vk.Result ---
 
     // Function similar to `vma.CreateAliasingBuffer()` but for images.
-    CreateAliasingImage :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        #by_ptr pImageCreateInfo: vk.ImageCreateInfo,
-        pImage: ^vk.Image) -> vk.Result ---
+    CreateAliasingImage :: proc(allocator: Allocator, allocation: Allocation, #by_ptr pImageCreateInfo: vk.ImageCreateInfo, pImage: ^vk.Image) -> vk.Result ---
 
     // Function similar to `vma.CreateAliasingBuffer2()` but for images.
-    CreateAliasingImage2 :: proc(
-        allocator: Allocator,
-        allocation: Allocation,
-        allocationLocalOffset: vk.DeviceSize,
-        #by_ptr pImageCreateInfo: vk.ImageCreateInfo,
-        pImage: ^vk.Image) -> vk.Result ---
+    CreateAliasingImage2 :: proc(allocator: Allocator, allocation: Allocation, allocationLocalOffset: vk.DeviceSize, #by_ptr pImageCreateInfo: vk.ImageCreateInfo, pImage: ^vk.Image) -> vk.Result ---
 
     // Destroys Vulkan image and frees allocated memory.
     //
@@ -2298,18 +2086,13 @@ foreign vmalib {
     //    vma.FreeMemory(allocator, allocation)
     //
     // It is safe to pass nil as image and/or allocation.
-    DestroyImage :: proc(
-        allocator: Allocator,
-        image: vk.Image,
-        allocation: Allocation) ---
+    DestroyImage :: proc(allocator: Allocator, image: vk.Image, allocation: Allocation) ---
 
     // Creates new `VirtualBlock` object.
     //
     // - `pCreateInfo` Parameters for creation.
     // - `[out] pVirtualBlock` Returned virtual block object or `nil` if creation failed.
-    CreateVirtualBlock :: proc(
-        #by_ptr pCreateInfo: VirtualBlockCreateInfo,
-        pVirtualBlock: ^VirtualBlock) -> vk.Result ---
+    CreateVirtualBlock :: proc(#by_ptr pCreateInfo: VirtualBlockCreateInfo, pVirtualBlock: ^VirtualBlock) -> vk.Result ---
 
     // Destroys `VirtualBlock` object.
     //
@@ -2320,20 +2103,15 @@ foreign vmalib {
     //
     // If you keep pointers to some additional metadata associated with your virtual
     // allocations in their `pUserData`, don't forget to free them.
-    DestroyVirtualBlock :: proc(
-        virtualBlock: VirtualBlock) ---
+    DestroyVirtualBlock :: proc(virtualBlock: VirtualBlock) ---
 
     // Returns true of the `VirtualBlock` is empty - contains 0 virtual allocations and
     // has all its space available for new allocations.
-    IsVirtualBlockEmpty :: proc(
-        virtualBlock: VirtualBlock) -> b32 ---
+    IsVirtualBlockEmpty :: proc(virtualBlock: VirtualBlock) -> b32 ---
 
     // Returns information about a specific virtual allocation within a virtual block,
     // like its size and `pUserData` pointer.
-    GetVirtualAllocationInfo :: proc(
-        virtualBlock: VirtualBlock,
-        allocation: VirtualAllocation,
-        pVirtualAllocInfo: ^VirtualAllocationInfo) ---
+    GetVirtualAllocationInfo :: proc(virtualBlock: VirtualBlock, allocation: VirtualAllocation, pVirtualAllocInfo: ^VirtualAllocationInfo) ---
 
     // Allocates new virtual allocation inside given `VirtualBlock`.
     //
@@ -2346,18 +2124,12 @@ foreign vmalib {
     // - `pCreateInfo` Parameters for the allocation
     // - `[out] pAllocation` Returned handle of the new allocation
     // - `[out] pOffset` Returned offset of the new allocation. Optional, can be nil.
-    VirtualAllocate :: proc(
-        virtualBlock: VirtualBlock,
-        #by_ptr pCreateInfo: VirtualAllocationCreateInfo,
-        pAllocation: ^VirtualAllocation,
-        pOffset: ^vk.DeviceSize) -> vk.Result ---
+    VirtualAllocate :: proc(virtualBlock: VirtualBlock, #by_ptr pCreateInfo: VirtualAllocationCreateInfo, pAllocation: ^VirtualAllocation, pOffset: ^vk.DeviceSize) -> vk.Result ---
 
     // Frees virtual allocation inside given `VirtualBlock`.
     //
     // It is correct to call this function with `allocation == {}` - it does nothing.
-    VirtualFree :: proc(
-        virtualBlock: VirtualBlock,
-        allocation: VirtualAllocation) ---
+    VirtualFree :: proc(virtualBlock: VirtualBlock, allocation: VirtualAllocation) ---
 
     // Frees all virtual allocations inside given `VirtualBlock`.
     //
@@ -2367,32 +2139,24 @@ foreign vmalib {
     //
     // If you keep pointer to some additional metadata associated with your virtual
     // allocation in its `pUserData`, don't forget to free it as well.
-    ClearVirtualBlock :: proc(
-        virtualBlock: VirtualBlock) ---
+    ClearVirtualBlock :: proc(virtualBlock: VirtualBlock) ---
 
     // Changes custom pointer associated with given virtual allocation.
-    SetVirtualAllocationUserData :: proc(
-        virtualBlock: VirtualBlock,
-        allocation: VirtualAllocation,
-        pUserData: rawptr) ---
+    SetVirtualAllocationUserData :: proc(virtualBlock: VirtualBlock, allocation: VirtualAllocation, pUserData: rawptr) ---
 
     // Calculates and returns statistics about virtual allocations and memory usage in
     // given `VirtualBlock`.
     //
     // This function is fast to call. For more detailed statistics, see
     // `vma.CalculateVirtualBlockStatistics()`.
-    GetVirtualBlockStatistics :: proc(
-        virtualBlock: VirtualBlock,
-        pStats: ^Statistics) ---
+    GetVirtualBlockStatistics :: proc(virtualBlock: VirtualBlock, pStats: ^Statistics) ---
 
     // Calculates and returns detailed statistics about virtual allocations and memory
     // usage in given `VirtualBlock`.
     //
     // This function is slow to call. Use for debugging purposes. For less detailed
     // statistics, see `vma.GetVirtualBlockStatistics()`.
-    CalculateVirtualBlockStatistics :: proc(
-        virtualBlock: VirtualBlock,
-        pStats: ^DetailedStatistics) ---
+    CalculateVirtualBlockStatistics :: proc(virtualBlock: VirtualBlock, pStats: ^DetailedStatistics) ---
 
     // Builds and returns a nil-terminated string in JSON format with information about
     // given `VirtualBlock`.
@@ -2404,29 +2168,19 @@ foreign vmalib {
     //   allocations and free spaces.
     //
     // Returned string must be freed using `vma.FreeVirtualBlockStatsString()`.
-    BuildVirtualBlockStatsString :: proc(
-        virtualBlock: VirtualBlock,
-        ppStatsString: ^cstring,
-        detailedMap: b32) ---
+    BuildVirtualBlockStatsString :: proc(virtualBlock: VirtualBlock, ppStatsString: ^cstring, detailedMap: b32) ---
 
     // Frees a string returned by `vma.BuildVirtualBlockStatsString()`.
-    FreeVirtualBlockStatsString :: proc(
-        virtualBlock: VirtualBlock,
-        pStatsString: cstring) ---
+    FreeVirtualBlockStatsString :: proc(virtualBlock: VirtualBlock, pStatsString: cstring) ---
 
     // Builds and returns statistics as a nil-terminated string in JSON format.
     //
     // - `allocator`
     // - `[out] ppStatsString` Must be freed using vmaFreeStatsString() function.
     // - `detailedMap`
-    BuildStatsString :: proc(
-        allocator: Allocator,
-        ppStatsString: ^cstring,
-        detailedMap: b32) ---
+    BuildStatsString :: proc(allocator: Allocator, ppStatsString: ^cstring, detailedMap: b32) ---
 
-    FreeStatsString :: proc(
-        allocator: Allocator,
-        pStatsString: cstring) ---
+    FreeStatsString :: proc(allocator: Allocator, pStatsString: cstring) ---
 }
 
 // Bind Vulkan procedures to VMA.
@@ -2503,7 +2257,6 @@ create_device_vulkan_functions :: proc(fp: vk.Device_VTable) -> (functions: Vulk
         GetPhysicalDeviceMemoryProperties     = vk.GetPhysicalDeviceMemoryProperties,
         GetPhysicalDeviceMemoryProperties2KHR = vk.GetPhysicalDeviceMemoryProperties2KHR,
         GetPhysicalDeviceProperties2KHR       = vk.GetPhysicalDeviceProperties2KHR,
-
         AllocateMemory                        = fp.AllocateMemory,
         FreeMemory                            = fp.FreeMemory,
         MapMemory                             = fp.MapMemory,

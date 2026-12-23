@@ -2,10 +2,10 @@
 package egl
 
 when ODIN_OS == .Windows {
-    @export
-    foreign import egl {"libEGL.dll.lib"}
+    @(export)
+    foreign import egl "libEGL.dll.lib"
 } else {
-    @export
+    @(export)
     foreign import egl "system:EGL"
 }
 
@@ -13,6 +13,10 @@ Display :: distinct rawptr
 Config  :: distinct rawptr
 Surface :: distinct rawptr
 Context :: distinct rawptr
+
+Boolean :: b32
+Enum    :: u32
+Int     :: i32
 
 NativeDisplayType :: distinct rawptr
 NativePixmapType  :: distinct rawptr
@@ -80,118 +84,55 @@ VERSION                 :: 0x3054
 WIDTH                   :: 0x3057
 WINDOW_BIT              :: 0x0004
 
-@(default_calling_convention="c", link_prefix="egl")
+@(default_calling_convention = "c", link_prefix = "egl")
 foreign egl {
-    ChooseConfig :: proc (
-        dpy: Display,
-        attrib_list: ^i32,
-        configs: [^]Config,
-        config_size: i32,
-        num_config: ^i32) -> b32 ---
+    ChooseConfig :: proc(dpy: Display, attrib_list: ^i32, configs: [^]Config, config_size: i32, num_config: ^i32) -> b32 ---
 
-    CopyBuffers :: proc(
-        dpy: Display,
-        surface: Surface,
-        target: NativePixmapType) -> b32 ---
+    CopyBuffers :: proc(dpy: Display, surface: Surface, target: NativePixmapType) -> b32 ---
 
-    CreateContext :: proc(
-        dpy: Display,
-        config: Config,
-        share_context: Context,
-        attrib_list: ^i32,
-    ) -> Context ---
+    CreateContext :: proc(dpy: Display, config: Config, share_context: Context, attrib_list: ^i32) -> Context ---
 
-    CreatePbufferSurface :: proc(
-        dpy: Display,
-        config: Config,
-        attrib_list: ^i32) -> Surface ---
+    CreatePbufferSurface :: proc(dpy: Display, config: Config, attrib_list: ^i32) -> Surface ---
 
-    CreatePixmapSurface :: proc(
-        dpy: Display,
-        config: Config,
-        pixmap: NativePixmapType,
-        attrib_list: ^i32,
-    ) -> Surface ---
+    CreatePixmapSurface :: proc(dpy: Display, config: Config, pixmap: NativePixmapType, attrib_list: ^i32) -> Surface ---
 
-    CreateWindowSurface :: proc(
-        dpy: Display,
-        config: Config,
-        win: NativeWindowType,
-        attrib_list: ^i32,
-    ) -> Surface ---
+    CreateWindowSurface :: proc(dpy: Display, config: Config, win: NativeWindowType, attrib_list: ^i32) -> Surface ---
 
-    DestroyContext :: proc(
-        dpy: Display,
-        ctx: Context) -> b32 ---
+    DestroyContext :: proc(dpy: Display, ctx: Context) -> b32 ---
 
-    DestroySurface :: proc(
-        dpy: Display,
-        surface: Surface) -> b32 ---
+    DestroySurface :: proc(dpy: Display, surface: Surface) -> b32 ---
 
-    GetConfigAttrib :: proc(
-        dpy: Display,
-        config: Config,
-        attribute: i32,
-        value: ^i32,
-    ) -> b32 ---
+    GetConfigAttrib :: proc(dpy: Display, config: Config, attribute: i32, value: ^i32) -> b32 ---
 
-    GetConfigs :: proc(
-        dpy: Display,
-        configs: [^]Config,
-        config_size: i32,
-        num_config: ^i32,
-    ) -> b32 ---
+    GetConfigs :: proc(dpy: Display, configs: [^]Config, config_size: i32, num_config: ^i32) -> b32 ---
 
     GetCurrentDisplay :: proc() -> Display ---
 
-    GetCurrentSurface :: proc(
-        readdraw: i32) -> Surface ---
+    GetCurrentSurface :: proc(readdraw: i32) -> Surface ---
 
-    GetDisplay :: proc(
-        display_id: NativeDisplayType) -> Display ---
+    GetDisplay :: proc(display_id: NativeDisplayType) -> Display ---
 
     GetError :: proc() -> i32 ---
 
-    GetProcAddress :: proc(
-        procname: cstring) -> rawptr ---
+    GetProcAddress :: proc(procname: cstring) -> rawptr ---
 
-    Initialize :: proc(
-        dpy: Display,
-        major, minor: ^i32) -> b32 ---
+    Initialize :: proc(dpy: Display, major, minor: ^i32) -> b32 ---
 
-    MakeCurrent :: proc(
-        dpy: Display,
-        draw: Surface,
-        read: Surface,
-        ctx: Context) -> b32 ---
+    MakeCurrent :: proc(dpy: Display, draw: Surface, read: Surface, ctx: Context) -> b32 ---
 
-    QueryContext :: proc(
-        dpy: Display,
-        ctx: Context,
-        attribute: i32,
-        value: ^i32) -> b32 ---
+    QueryContext :: proc(dpy: Display, ctx: Context, attribute: i32, value: ^i32) -> b32 ---
 
-    QueryString :: proc(
-        dpy: Display,
-        name: i32) -> cstring ---
+    QueryString :: proc(dpy: Display, name: i32) -> cstring ---
 
-    QuerySurface :: proc(
-        dpy: Display,
-        surface: Surface,
-        attribute: i32,
-        value: ^i32) -> b32 ---
+    QuerySurface :: proc(dpy: Display, surface: Surface, attribute: i32, value: ^i32) -> b32 ---
 
-    SwapBuffers :: proc(
-        dpy: Display,
-        surface: Surface) -> b32 ---
+    SwapBuffers :: proc(dpy: Display, surface: Surface) -> b32 ---
 
-    Terminate :: proc(
-        dpy: Display) -> b32 ---
+    Terminate :: proc(dpy: Display) -> b32 ---
 
     WaitGL :: proc() -> b32 ---
 
-    WaitNative :: proc(
-        engine: i32) -> b32 ---
+    WaitNative :: proc(engine: i32) -> b32 ---
 }
 
 BACK_BUFFER          :: 0x3084
@@ -209,27 +150,15 @@ TEXTURE_RGB          :: 0x305D
 TEXTURE_RGBA         :: 0x305E
 TEXTURE_TARGET       :: 0x3081
 
-@(default_calling_convention="c", link_prefix="egl")
+@(default_calling_convention = "c", link_prefix = "egl")
 foreign egl {
-    BindTexImage :: proc(
-        dpy: Display,
-        surface: Surface,
-        buffer: i32) -> b32 ---
+    BindTexImage :: proc(dpy: Display, surface: Surface, buffer: i32) -> b32 ---
 
-    ReleaseTexImage :: proc(
-        dpy: Display,
-        surface: Surface,
-        buffer: i32) -> b32 ---
+    ReleaseTexImage :: proc(dpy: Display, surface: Surface, buffer: i32) -> b32 ---
 
-    SurfaceAttrib :: proc(
-        dpy: Display,
-        surface: Surface,
-        attribute: i32,
-        value: i32) -> b32 ---
+    SurfaceAttrib :: proc(dpy: Display, surface: Surface, attribute: i32, value: i32) -> b32 ---
 
-    SwapInterval :: proc(
-        dpy: Display,
-        interval: i32) -> b32 ---
+    SwapInterval :: proc(dpy: Display, interval: i32) -> b32 ---
 }
 
 ClientBuffer :: distinct rawptr
@@ -264,19 +193,13 @@ SWAP_BEHAVIOR         :: 0x3093
 UNKNOWN               :: -1
 VERTICAL_RESOLUTION   :: 0x3091
 
-@(default_calling_convention="c", link_prefix="egl")
+@(default_calling_convention = "c", link_prefix = "egl")
 foreign egl {
-    BindAPI :: proc(api: u32) -> b32 ---
-    QueryAPI :: proc() -> u32 ---
-    CreatePbufferFromClientBuffer :: proc(
-        dpy: Display,
-        buftype: u32,
-        buffer: ClientBuffer,
-        config: Config,
-        attrib_list: ^i32,
-    ) -> Surface ---
-    ReleaseThread :: proc() -> b32 ---
-    WaitClient :: proc() -> b32 ---
+    BindAPI                       :: proc(api: u32) -> b32 ---
+    QueryAPI                      :: proc() -> u32 ---
+    CreatePbufferFromClientBuffer :: proc(dpy: Display, buftype: u32, buffer: ClientBuffer, config: Config, attrib_list: ^i32) -> Surface ---
+    ReleaseThread                 :: proc() -> b32 ---
+    WaitClient                    :: proc() -> b32 ---
 }
 
 CONFORMANT               :: 0x3042
@@ -301,7 +224,7 @@ OPENGL_API                  :: 0x30A2
 OPENGL_BIT                  :: 0x0008
 SWAP_BEHAVIOR_PRESERVED_BIT :: 0x0400
 
-@(default_calling_convention="c", link_prefix="egl")
+@(default_calling_convention = "c", link_prefix = "egl")
 foreign egl {
     GetCurrentContext :: proc() -> Context ---
 }
@@ -355,66 +278,35 @@ GL_TEXTURE_CUBE_MAP_NEGATIVE_Z             :: 0x30B8
 IMAGE_PRESERVED                            :: 0x30D2
 NO_IMAGE                                   :: Image(uintptr(0))
 
-@(default_calling_convention="c", link_prefix="egl")
+@(default_calling_convention = "c", link_prefix = "egl")
 foreign egl {
-    CreateSync :: proc(
-        dpy: Display,
-        type: u32,
-        attrib_list: ^Attrib) -> Sync ---
+    CreateSync :: proc(dpy: Display, type: u32, attrib_list: ^Attrib) -> Sync ---
 
-    DestroySync :: proc(
-        dpy: Display,
-        sync: Sync) -> b32 ---
+    DestroySync :: proc(dpy: Display, sync: Sync) -> b32 ---
 
-    ClientWaitSync :: proc(
-        dpy: Display,
-        sync: Sync,
-        flags: i32,
-        timeout: u64) -> i32 ---
+    ClientWaitSync :: proc(dpy: Display, sync: Sync, flags: i32, timeout: u64) -> i32 ---
 
-    GetSyncAttrib :: proc(
-        dpy: Display,
-        sync: Sync,
-        attribute: i32,
-        value: ^Attrib) -> b32 ---
+    GetSyncAttrib :: proc(dpy: Display, sync: Sync, attribute: i32, value: ^Attrib) -> b32 ---
 
-    CreateImage :: proc(
-        dpy: Display,
-        ctx: Context,
-        target: u32,
-        buffer: ClientBuffer,
-        attrib_list: ^Attrib,
-    ) -> Image ---
+    CreateImage :: proc(dpy: Display, ctx: Context, target: u32, buffer: ClientBuffer, attrib_list: ^Attrib) -> Image ---
 
-    DestroyImage :: proc(
-        dpy: Display,
-        image: Image) -> b32 ---
+    DestroyImage :: proc(dpy: Display, image: Image) -> b32 ---
 
-    GetPlatformDisplay :: proc(
-        platform: u32,
-        native_display: rawptr,
-        attrib_list: ^Attrib) -> Display ---
+    GetPlatformDisplay :: proc(platform: u32, native_display: rawptr, attrib_list: ^Attrib) -> Display ---
 
-    CreatePlatformWindowSurface :: proc(
-        dpy: Display,
-        config: Config,
-        native_window: rawptr,
-        attrib_list: ^Attrib,
-    ) -> Surface ---
+    CreatePlatformWindowSurface :: proc(dpy: Display, config: Config, native_window: rawptr, attrib_list: ^Attrib) -> Surface ---
 
-    CreatePlatformPixmapSurface :: proc(
-        dpy: Display,
-        config: Config,
-        native_pixmap: rawptr,
-        attrib_list: ^Attrib,
-    ) -> Surface ---
+    CreatePlatformPixmapSurface :: proc(dpy: Display, config: Config, native_pixmap: rawptr, attrib_list: ^Attrib) -> Surface ---
 
-    WaitSync :: proc(
-        dpy: Display,
-        sync: Sync,
-        flags: i32) -> b32 ---
+    WaitSync :: proc(dpy: Display, sync: Sync, flags: i32) -> b32 ---
 }
 
 gl_set_proc_address :: proc(p: rawptr, name: cstring) {
     (^rawptr)(p)^ = GetProcAddress(name)
+}
+
+@(private)
+load_extension_proc :: proc "contextless" (p: rawptr, name: cstring) -> bool {
+    (^rawptr)(p)^ = GetProcAddress(name)
+    return (^rawptr)(p)^ != nil
 }

@@ -46,18 +46,18 @@ import mu "vendor:microui"
 
 // Local packages
 import "../../gpu"
-import app "../framework"
 import mur "../../utils/microui"
+import app "../framework"
 
 TITLE :: "Render Bundles"
 
 // The reference uses 4 * 16 bytes for a bare mat4; group 0 holds the frame
 // view-projection and group 1 holds this object's model matrix.
-Frame_Uniforms :: struct #align(16) {
+Frame_Uniforms :: struct #align (16) {
     view_projection: linalg.Matrix4x4f32,
 }
 
-Object_Uniforms :: struct #align(16) {
+Object_Uniforms :: struct #align (16) {
     model: linalg.Matrix4x4f32,
 }
 
@@ -84,8 +84,8 @@ SHARED_BINDS :: #config(SHARED_BINDS, false)
 ASTEROID_VARIANTS :: 5
 
 // Ring placement: radius range and vertical scatter, in world units.
-RING_INNER :: 1.25
-RING_OUTER :: 2.95
+RING_INNER   :: 1.25
+RING_OUTER   :: 2.95
 RING_FLATTEN :: 0.015
 
 // Texture size for the two procedural maps.
@@ -110,32 +110,32 @@ Object :: struct {
 
 State :: struct {
     // Shared geometry. The planet mesh is index 0 for clarity at the call site.
-    planet_mesh:  Sphere_Mesh,
+    planet_mesh:   Sphere_Mesh,
     planet_vertex: gpu.Buffer,
     planet_index:  gpu.Buffer,
     planet_object: Object,
 
-    asteroid_meshes:  [ASTEROID_VARIANTS]Sphere_Mesh,
-    asteroid_vertex:  [ASTEROID_VARIANTS]gpu.Buffer,
-    asteroid_index:   [ASTEROID_VARIANTS]gpu.Buffer,
+    asteroid_meshes: [ASTEROID_VARIANTS]Sphere_Mesh,
+    asteroid_vertex: [ASTEROID_VARIANTS]gpu.Buffer,
+    asteroid_index:  [ASTEROID_VARIANTS]gpu.Buffer,
 
     // All asteroid slots exist up front, so changing the draw count only has to
     // rebuild the bundle — no allocation mid-run, no lazy growth bookkeeping.
     asteroids: [ASTEROID_MAX]Object,
 
-    frame_uniforms: gpu.Buffer,
+    frame_uniforms:   gpu.Buffer,
     frame_bind_group: gpu.Bind_Group,
 
-    group0_layout: gpu.Bind_Group_Layout,
-    group1_layout: gpu.Bind_Group_Layout,
+    group0_layout:   gpu.Bind_Group_Layout,
+    group1_layout:   gpu.Bind_Group_Layout,
     pipeline_layout: gpu.Pipeline_Layout,
-    pipeline: gpu.Render_Pipeline,
+    pipeline:        gpu.Render_Pipeline,
 
     planet_map:   Texture_Map,
     asteroid_map: Texture_Map,
 
     // The bundle is rebuilt whenever the draw count changes.
-    bundle:        gpu.Render_Bundle,
+    bundle:         gpu.Render_Bundle,
     bundle_objects: int,
 
     depth_texture: app.Depth_Stencil_Texture,
@@ -179,21 +179,21 @@ init_geometry :: proc(ctx: ^app.Application) {
     state.planet_mesh = create_sphere_mesh(1.0, 32, 16, 0)
 
     state.planet_vertex = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Planet vertices",
-        usage = {.Vertex, .Copy_Dst},
-    }, state.planet_mesh.vertices)
+            label = TITLE + " - Planet vertices",
+            usage = {.Vertex, .Copy_Dst},
+        }, state.planet_mesh.vertices)
 
     state.planet_index = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Planet indices",
-        usage = {.Index, .Copy_Dst},
-    }, state.planet_mesh.indices)
+            label = TITLE + " - Planet indices",
+            usage = {.Index, .Copy_Dst},
+        }, state.planet_mesh.indices)
 
     // The data is in GPU buffers now; the CPU copies would otherwise leak.
     sphere_mesh_free(&state.planet_mesh)
 
     // The five asteroid meshes differ in radius and tessellation, matching the
     // reference; the smallest ones are cheap enough to keep thousands on screen.
-    radii := [ASTEROID_VARIANTS]f32 {0.01, 0.013, 0.017, 0.02, 0.03}
+    radii := [ASTEROID_VARIANTS]f32{0.01, 0.013, 0.017, 0.02, 0.03}
 
     for variant in 0 ..< ASTEROID_VARIANTS {
         width, height: u32 = 8, 6
@@ -205,14 +205,14 @@ init_geometry :: proc(ctx: ^app.Application) {
         state.asteroid_meshes[variant] = mesh
 
         state.asteroid_vertex[variant] = gpu.device_create_buffer_with_data(ctx.device, {
-            label = TITLE + " - Asteroid vertices",
-            usage = {.Vertex, .Copy_Dst},
-        }, mesh.vertices)
+                label = TITLE + " - Asteroid vertices",
+                usage = {.Vertex, .Copy_Dst},
+            }, mesh.vertices)
 
         state.asteroid_index[variant] = gpu.device_create_buffer_with_data(ctx.device, {
-            label = TITLE + " - Asteroid indices",
-            usage = {.Index, .Copy_Dst},
-        }, mesh.indices)
+                label = TITLE + " - Asteroid indices",
+                usage = {.Index, .Copy_Dst},
+            }, mesh.indices)
 
         // Uploaded; keep only the index count. `state.asteroid_meshes` holds the
         // freed (zeroed) struct, so the draw reads `index_count`.
@@ -364,16 +364,19 @@ create_texture_map :: proc(ctx: ^app.Application, texels: []u8, label: string) -
         view    = gpu.texture_create_view(texture),
         // Linear filtering matters here: the asteroids are only a few pixels
         // across, so nearest sampling would make them flicker.
-        sampler = gpu.device_create_sampler(ctx.device, {
-            label            = label,
-            mag_filter       = .Linear,
-            min_filter       = .Linear,
-            mipmap_filter    = .Linear,
-            address_mode_u   = .Repeat,
-            address_mode_v   = .Repeat,
-            // Must be at least 1: zero is out of range and rejected on the web.
-            anisotropy_clamp = 1,
-        }),
+        sampler = gpu.device_create_sampler(
+            ctx.device,
+            {
+                label            = label,
+                mag_filter       = .Linear,
+                min_filter       = .Linear,
+                mipmap_filter    = .Linear,
+                address_mode_u   = .Repeat,
+                address_mode_v   = .Repeat,
+                // Must be at least 1: zero is out of range and rejected on the web.
+                anisotropy_clamp = 1,
+            },
+        ),
     }
 }
 
@@ -383,26 +386,28 @@ create_texture_map :: proc(ctx: ^app.Application, texels: []u8, label: string) -
 
 init_layouts :: proc(ctx: ^app.Application) {
     state.group0_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        label   = TITLE + " - Frame layout",
-        entries = {
-            {
-                binding    = 0,
-                visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout {
-                    type             = .Uniform,
-                    min_binding_size = u64(size_of(Frame_Uniforms)),
+            label   = TITLE + " - Frame layout",
+            entries = {
+                {
+                    binding = 0,
+                    visibility = {.Vertex},
+                    type = gpu.Buffer_Binding_Layout {
+                        type             = .Uniform,
+                        min_binding_size = u64(size_of(Frame_Uniforms)),
+                    },
                 },
             },
-        },
-    })
+        })
 
-    state.group1_layout = gpu.device_create_bind_group_layout(ctx.device, {
+    state.group1_layout = gpu.device_create_bind_group_layout(
+    ctx.device,
+    {
         label   = TITLE + " - Object layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout {
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Object_Uniforms)),
                 },
@@ -411,20 +416,21 @@ init_layouts :: proc(ctx: ^app.Application) {
                 // Texture at 1, sampler at 2, matching `textured_cube`: the GLSL
                 // path compiles the pair as one combined `Sampler2D` at binding
                 // 1, which only lines up if the texture takes the lower slot.
-                binding    = 1,
+                binding = 1,
                 visibility = {.Fragment},
-                type       = gpu.Texture_Binding_Layout {
+                type = gpu.Texture_Binding_Layout {
                     sample_type    = .Float,
                     view_dimension = .D2,
                 },
             },
             {
-                binding    = 2,
+                binding = 2,
                 visibility = {.Fragment},
-                type       = gpu.Sampler_Binding_Layout {type = .Filtering},
+                type = gpu.Sampler_Binding_Layout{type = .Filtering},
             },
         },
-    })
+    },
+    )
 
     state.pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
         label              = TITLE + " - Pipeline layout",
@@ -443,21 +449,17 @@ create_object :: proc(
 ) {
     object.mesh = mesh
 
-    object.uniform_buffer = gpu.device_create_buffer_with_data(
-        ctx.device,
-        {
-            label = TITLE + " - Object uniforms",
-            usage = {.Uniform, .Copy_Dst},
-        },
-        Object_Uniforms{model = model},
-    )
+    object.uniform_buffer = gpu.device_create_buffer_with_data(ctx.device, {
+        label = TITLE + " - Object uniforms",
+        usage = {.Uniform, .Copy_Dst},
+    }, Object_Uniforms{model = model})
 
     object.bind_group = gpu.device_create_bind_group(ctx.device, {
         label   = TITLE + " - Object bind group",
         layout  = state.group1_layout,
         entries = {
             {
-                binding  = 0,
+                binding = 0,
                 resource = gpu.Buffer_Binding {
                     buffer = object.uniform_buffer,
                     offset = 0,
@@ -482,7 +484,7 @@ init_objects :: proc(ctx: ^app.Application) {
         layout  = state.group0_layout,
         entries = {
             {
-                binding  = 0,
+                binding = 0,
                 resource = gpu.Buffer_Binding {
                     buffer = state.frame_uniforms,
                     offset = 0,
@@ -532,11 +534,8 @@ init_objects :: proc(ctx: ^app.Application) {
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "render_bundles"
 
-    vert_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader)
-
-    frag_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     depth_stencil_state := app.create_depth_stencil_state({
         format              = DEPTH_FORMAT,
@@ -544,11 +543,13 @@ init_pipeline :: proc(ctx: ^app.Application) {
     })
     depth_stencil_state.depth_compare = .Less
 
-    state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+    state.pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
+        label = TITLE + " - Render pipeline",
         layout = state.pipeline_layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
             buffers     = {
                 {
@@ -575,7 +576,7 @@ init_pipeline :: proc(ctx: ^app.Application) {
             },
         },
         fragment = &gpu.Fragment_State {
-            module      = frag_shader,
+            module      = shader_module,
             entry_point = "fs_main",
             targets     = {
                 {
@@ -595,7 +596,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
             count = 1,
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init_depth_texture :: proc(ctx: ^app.Application) {
@@ -716,16 +718,16 @@ rebuild_bundle :: proc(ctx: ^app.Application) {
         state.bundle = {}
     }
 
-    color_formats := [1]gpu.Texture_Format {ctx.render_format}
+    color_formats := [1]gpu.Texture_Format{ctx.render_format}
     depth_stencil := gpu.Render_Bundle_Depth_Stencil {
         depth_stencil_format = DEPTH_FORMAT,
     }
 
     encoder := gpu.device_create_render_bundle_encoder(ctx.device, {
-        label           = TITLE + " - Scene bundle encoder",
-        color_formats   = color_formats[:],
-        depth_stencil   = &depth_stencil,
-        sample_count    = 1,
+        label         = TITLE + " - Scene bundle encoder",
+        color_formats = color_formats[:],
+        depth_stencil = &depth_stencil,
+        sample_count  = 1,
     })
     defer gpu.render_bundle_encoder_release(encoder)
 
@@ -759,8 +761,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     }
 
     state.planet_map = create_texture_map(ctx, create_planet_texels(), TITLE + " - Planet")
-    state.asteroid_map = create_texture_map(
-        ctx, create_asteroid_texels(), TITLE + " - Asteroid")
+    state.asteroid_map = create_texture_map(ctx, create_asteroid_texels(), TITLE + " - Asteroid")
 
     init_layouts(ctx)
     init_geometry(ctx)
@@ -781,9 +782,9 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device                     = ctx.device,
-        target_format              = ctx.render_format,
-        depth_stencil_format       = DEPTH_FORMAT,
+        device = ctx.device,
+        target_format = ctx.render_format,
+        depth_stencil_format = DEPTH_FORMAT,
         pipeline_multisample_state = {count = 1, mask = max(u32)},
     })
     mur.resize(&state.mu_renderer, ctx.width, ctx.height)
@@ -805,10 +806,10 @@ update_camera :: proc(ctx: ^app.Application) {
     view = view * linalg.matrix4_rotate_f32(now * 0.05, {0, 1, 0})
 
     gpu.queue_write_buffer_bytes(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.frame_uniforms,
         offset = 0,
-        data   = gpu.to_bytes(Frame_Uniforms{view_projection = projection * view}),
+        data = gpu.to_bytes(Frame_Uniforms{view_projection = projection * view}),
     )
 }
 
@@ -886,8 +887,12 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
 update_ui :: proc(ctx: ^app.Application) {
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, "Settings", {10, 10, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        "Settings",
+        {10, 10, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
@@ -896,7 +901,8 @@ update_ui :: proc(ctx: ^app.Application) {
         // microui sizes an unrow-ed item from `style.size.x` (64px), which clips
         // a label this long; a full-width row is what gives it the space.
         mu.layout_row(&state.mu_ctx, {-1}, 0)
-        if .CHANGE in mu.checkbox(&state.mu_ctx, "Use render bundles", &state.settings.use_bundle) {
+        if .CHANGE in
+           mu.checkbox(&state.mu_ctx, "Use render bundles", &state.settings.use_bundle) {
             // The two paths have different costs; keep an average spanning both
             // from showing a number that belongs to neither.
             state.record_samples = 0
@@ -905,8 +911,15 @@ update_ui :: proc(ctx: ^app.Application) {
         asteroids := i32(state.settings.asteroids)
         mu.layout_row(&state.mu_ctx, {LABEL_WIDTH, -1}, 0)
         mu.label(&state.mu_ctx, "Asteroids")
-        if .CHANGE in mur.slider(&state.mu_ctx, &asteroids, ASTEROID_MIN, ASTEROID_MAX,
-                ASTEROID_STEP, "%.0f") {
+        if .CHANGE in
+           mur.slider(
+               &state.mu_ctx,
+               &asteroids,
+               ASTEROID_MIN,
+               ASTEROID_MAX,
+               ASTEROID_STEP,
+               "%.0f",
+           ) {
             // Snap so the slider lands on round numbers rather than wherever the
             // drag ended.
             snapped := (asteroids + ASTEROID_STEP / 2) / ASTEROID_STEP * ASTEROID_STEP
@@ -976,7 +989,7 @@ quit :: proc(ctx: ^app.Application) {
 }
 
 main :: proc() {
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

@@ -929,9 +929,11 @@ vk_instance_get_wgsl_language_features :: proc(
     instance: Instance,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features {
-    // The Vulkan backend consumes SPIR-V, so no WGSL language features are
-    // advertised. Return an empty, freeable view for API symmetry.
-    return Supported_WGSL_Language_Features{}
+    _ = instance
+    _ = loc
+    features := make([]WGSL_Language_Feature_Name, len(WGSL_LANGUAGE_FEATURES_VULKAN))
+    copy(features, WGSL_LANGUAGE_FEATURES_VULKAN)
+    return Supported_WGSL_Language_Features{features = features}
 }
 
 @(require_results)
@@ -940,6 +942,13 @@ vk_instance_has_wgsl_language_feature :: proc(
     feature: WGSL_Language_Feature_Name,
     loc := #caller_location,
 ) -> bool {
+    _ = instance
+    _ = loc
+    for supported in WGSL_LANGUAGE_FEATURES_VULKAN {
+        if supported == feature {
+            return true
+        }
+    }
     return false
 }
 

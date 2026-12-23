@@ -30,8 +30,8 @@ import mu "vendor:microui"
 
 // Local packages
 import "../../gpu"
-import app "../framework"
 import mur "../../utils/microui"
+import app "../framework"
 
 TITLE :: "Timestamp Query"
 
@@ -46,7 +46,7 @@ TIMESTAMP_COUNT :: 2
 // of 256, and the readback buffer needs `Map_Read`, so it is padded to that
 // alignment rather than sized exactly.
 QUERY_RESULT_SIZE :: 8
-READBACK_SIZE :: 256
+READBACK_SIZE     :: 256
 
 // A resolve may not run in the frame that wrote the timestamps if the GPU is a
 // frame behind, so the value shown is the previous frame's. Averaging over a
@@ -56,15 +56,15 @@ SAMPLE_WINDOW :: 20
 // Time uniform shared with the fragment shader; must match `TimeParams`, which
 // declares four scalars on purpose — a `float3` would be 16-byte aligned inside
 // the constant buffer and pad the block to 32.
-Time_Params :: struct #align(16) {
+Time_Params :: struct #align (16) {
     time: f32,
     pad:  [3]f32,
 }
 
 State :: struct {
-    query_set:      gpu.Query_Set,
+    query_set:       gpu.Query_Set,
     // GPU-to-GPU destination of the resolve.
-    resolve_buffer: gpu.Buffer,
+    resolve_buffer:  gpu.Buffer,
     // Staging copy that is mapped and read.
     readback_buffer: gpu.Buffer,
 
@@ -72,7 +72,7 @@ State :: struct {
     timestamp_period: f32,
 
     // Whether the device granted `Timestamp_Query`.
-    supported:        bool,
+    supported: bool,
 
     // Rolling average of the measured GPU pass time, in milliseconds.
     // `f64`: a timestamp delta of ~1e8 ns loses too many bits in an `f32`,
@@ -94,19 +94,19 @@ State :: struct {
 
     // A deliberately shader-heavy fullscreen pass, so the timestamps have
     // measurable work to report.
-    pipeline:         gpu.Render_Pipeline,
-    bind_group:       gpu.Bind_Group,
+    pipeline:          gpu.Render_Pipeline,
+    bind_group:        gpu.Bind_Group,
     bind_group_layout: gpu.Bind_Group_Layout,
-    pipeline_layout:  gpu.Pipeline_Layout,
-    params_buffer:    gpu.Buffer,
-    params:           Time_Params,
-    total_time:       f32,
+    pipeline_layout:   gpu.Pipeline_Layout,
+    params_buffer:     gpu.Buffer,
+    params:            Time_Params,
+    total_time:        f32,
 
-    mu_ctx:           mu.Context,
-    mu_renderer:      mur.Renderer,
+    mu_ctx:      mu.Context,
+    mu_renderer: mur.Renderer,
 
     // Cache the render pass descriptor
-    rpass:            struct {
+    rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -156,11 +156,8 @@ init_query_resources :: proc(ctx: ^app.Application) {
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "timestamp_query"
 
-    vert_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader)
-
-    frag_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     state.params_buffer = gpu.device_create_buffer(ctx.device, {
         label = TITLE + " - Time params",
@@ -172,9 +169,9 @@ init_pipeline :: proc(ctx: ^app.Application) {
         label   = TITLE + " - Bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Fragment},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Time_Params)),
                 },
@@ -187,8 +184,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
         layout  = state.bind_group_layout,
         entries = {
             {
-                binding  = 0,
-                resource = gpu.Buffer_Binding{
+                binding = 0,
+                resource = gpu.Buffer_Binding {
                     buffer = state.params_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
@@ -202,15 +199,17 @@ init_pipeline :: proc(ctx: ^app.Application) {
         bind_group_layouts = {state.bind_group_layout},
     })
 
-    state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+    state.pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
+        label = TITLE + " - Render pipeline",
         layout = state.pipeline_layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
         },
-        fragment = &gpu.Fragment_State{
-            module      = frag_shader,
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
             entry_point = "fs_main",
             targets     = {
                 {
@@ -229,7 +228,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
             count = 1, // 1 means no sampling
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -252,9 +252,9 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device                     = ctx.device,
-        target_format              = ctx.render_format,
-        depth_stencil_format       = {},
+        device = ctx.device,
+        target_format = ctx.render_format,
+        depth_stencil_format = {},
         pipeline_multisample_state = {count = 1, mask = max(u32)},
     })
     mur.resize(&state.mu_renderer, ctx.width, ctx.height)
@@ -325,8 +325,12 @@ read_timestamps :: proc() {
 
 update_ui :: proc(ctx: ^app.Application, dt: f32) {
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, "Settings", {10, 10, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        "Settings",
+        {10, 10, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
@@ -384,10 +388,10 @@ update_params :: proc(ctx: ^app.Application, dt: f32) {
     state.params.time = state.total_time
 
     gpu.queue_write_buffer_bytes(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.params_buffer,
         offset = 0,
-        data   = gpu.to_bytes(state.params),
+        data = gpu.to_bytes(state.params),
     )
 }
 
@@ -426,11 +430,19 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     if state.supported {
         // Resolve the pair into the GPU buffer, then copy it to the mapped one.
         gpu.command_encoder_resolve_query_set(
-            encoder, state.query_set, 0, TIMESTAMP_COUNT, state.resolve_buffer, 0)
+            encoder,
+            state.query_set,
+            0,
+            TIMESTAMP_COUNT,
+            state.resolve_buffer,
+            0,
+        )
         gpu.command_encoder_copy_buffer_to_buffer(
             encoder,
-            state.resolve_buffer, 0,
-            state.readback_buffer, 0,
+            state.resolve_buffer,
+            0,
+            state.readback_buffer,
+            0,
             u64(TIMESTAMP_COUNT * QUERY_RESULT_SIZE),
         )
     }
@@ -474,7 +486,7 @@ quit :: proc(ctx: ^app.Application) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title             = TITLE,
         required_features = []gpu.Feature_Name{.Timestamp_Query},
         init_cb           = init,

@@ -194,3 +194,12 @@ has_any_features :: proc(
     }
     return false
 }
+
+// Whether the device can create and use acceleration structures. Ray queries
+// and ray tracing pipelines both enable the same acceleration-structure stack.
+device_supports_acceleration_structures :: proc(device: Device, loc := #caller_location) -> bool {
+    return(
+        device_has_feature(device, .Ray_Query, loc) ||
+        device_has_feature(device, .Ray_Tracing_Pipelines, loc) \
+    )
+}

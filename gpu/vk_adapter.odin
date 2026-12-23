@@ -33,6 +33,7 @@ VK_Physical_Device_Properties :: struct {
 VK_Physical_Device_Features :: struct {
     using core:                       vk.PhysicalDeviceFeatures,
     descriptor_indexing:              Maybe(vk.PhysicalDeviceDescriptorIndexingFeaturesEXT),
+    uniform_buffer_standard_layout:   Maybe(vk.PhysicalDeviceUniformBufferStandardLayoutFeatures),
     timeline_semaphore:               Maybe(vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR),
     image_robustness:                 Maybe(vk.PhysicalDeviceImageRobustnessFeaturesEXT),
     robustness2:                      Maybe(vk.PhysicalDeviceRobustness2FeaturesEXT),
@@ -87,6 +88,7 @@ VK_Private_Capabilities :: struct {
     scratch_buffer_alignment:             u32,
     ray_tracing_pipeline_group_data_size: u32,
     store_op_none:                        bool,
+    uniform_buffer_standard_layout:       bool,
 }
 
 VK_Adapter_Impl :: struct {
@@ -440,6 +442,22 @@ vk_create_adapter :: proc(
                 sType = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
             }
         append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.descriptor_indexing)
+    }
+
+    // VK_KHR_uniform_buffer_standard_layout (core in Vulkan 1.2)
+    if api_version >= vk.API_VERSION_1_2 ||
+       vk_has_extension(
+           out.vk_properties.extensions,
+           vk.KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
+       ) {
+        out.vk_features.uniform_buffer_standard_layout =
+            vk.PhysicalDeviceUniformBufferStandardLayoutFeatures {
+                sType = .PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES,
+            }
+        append(
+            &features_chain,
+            cast(^vk.BaseOutStructure)&out.vk_features.uniform_buffer_standard_layout,
+        )
     }
 
     // VK_KHR_timeline_semaphore
@@ -1014,6 +1032,13 @@ vk_create_adapter :: proc(
                 }
             }
         }
+        if feature, feature_ok := out.vk_features.subgroup_size_control.?;
+           feature_ok && feature.subgroupSizeControl && feature.computeFullSubgroups {
+            if props_subgroup, subgroup_props_ok := out.vk_properties.subgroup_size_control.?;
+               subgroup_props_ok && .COMPUTE in props_subgroup.requiredSubgroupSizeStages {
+                append(&out.features, Feature_Name.Subgroup_Size_Control)
+            }
+        }
     }
 
     supports_acceleration_structure :=
@@ -1192,6 +1217,10 @@ vk_create_adapter :: proc(
 
     if props, props_ok := out.vk_features.timeline_semaphore.?; props_ok {
         out.caps.timeline_semaphores = bool(props.timelineSemaphore)
+    }
+
+    if props, props_ok := out.vk_features.uniform_buffer_standard_layout.?; props_ok {
+        out.caps.uniform_buffer_standard_layout = bool(props.uniformBufferStandardLayout)
     }
 
     out.caps.texture_d24 = vk_supports_depth_format(pd, .X8_D24_UNORM_PACK32)

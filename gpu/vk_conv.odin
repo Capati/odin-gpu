@@ -1221,6 +1221,8 @@ vk_conv_to_descriptor_type :: proc(entry: Bind_Group_Layout_Entry) -> vk.Descrip
         return .SAMPLED_IMAGE
     case Storage_Texture_Binding_Layout:
         return .STORAGE_IMAGE
+    case Acceleration_Structure_Binding_Layout:
+        return .ACCELERATION_STRUCTURE_KHR
     case External_Texture_Binding_Layout:
         // no direct VkDescriptorType equivalent
         unreachable()
@@ -1239,12 +1241,24 @@ vk_conv_to_shader_stage_flags :: proc(stage: Shader_Stages) -> (flags: vk.Shader
     if .Compute in stage {
         flags += {.COMPUTE}
     }
-    // if .Task in stage {
-    //     flags += { .TASK_EXT }
-    // }
-    // if .Mesh in stage {
-    //     flags += { .MESH_EXT }
-    // }
+    if .Task in stage {
+        flags += {.TASK_EXT}
+    }
+    if .Mesh in stage {
+        flags += {.MESH_EXT}
+    }
+    if .Ray_Generation in stage {
+        flags += {.RAYGEN_KHR}
+    }
+    if .Ray_Miss in stage {
+        flags += {.MISS_KHR}
+    }
+    if .Ray_Any_Hit in stage {
+        flags += {.ANY_HIT_KHR}
+    }
+    if .Ray_Closest_Hit in stage {
+        flags += {.CLOSEST_HIT_KHR}
+    }
     return
 }
 

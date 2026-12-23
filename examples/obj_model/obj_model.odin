@@ -15,10 +15,10 @@ import la "core:math/linalg"
 
 // Local packages
 import "../../gpu"
-import app "../framework"
 import "../../utils/tobj"
+import app "../framework"
 
-TITLE :: "OBJ Model"
+TITLE    :: "OBJ Model"
 OBJ_PATH :: "assets/models/pyramid.obj"
 
 My_Uniforms :: struct {
@@ -121,7 +121,10 @@ update_uniforms :: proc(ctx: ^app.Application, dt: f32) {
 
     state.uniforms.projection_matrix = state.camera.matrices.perspective
     app.camera_projection_matrix_convert_clip_space_near_z(
-        &state.uniforms.projection_matrix, .Zero, .Negative_One)
+        &state.uniforms.projection_matrix,
+        .Zero,
+        .Negative_One,
+    )
     state.uniforms.view_matrix = state.camera.matrices.view
     // Model stays static; OBJ is Z-up, the camera looks at Y-up.
     state.uniforms.model_matrix = la.matrix4_rotate_f32(-math.PI / 2, {1, 0, 0})
@@ -141,14 +144,11 @@ init_camera :: proc(ctx: ^app.Application) {
     app.camera_set_rotation(&state.camera, {0, -35, 0})
     app.camera_set_perspective(&state.camera, 55, f32(ctx.width) / f32(ctx.height), 0.1, 100)
 
-    state.uniform_buffer = gpu.device_create_buffer(
-        ctx.device,
-        {
-            label = TITLE + " - Uniform buffer",
-            usage = {.Uniform, .Copy_Dst},
-            size = size_of(My_Uniforms),
-        },
-    )
+    state.uniform_buffer = gpu.device_create_buffer(ctx.device, {
+        label = TITLE + " - Uniform buffer",
+        usage = {.Uniform, .Copy_Dst},
+        size  = size_of(My_Uniforms),
+    })
     update_uniforms(ctx, 0)
 }
 
@@ -156,122 +156,105 @@ init_depth_texture :: proc(ctx: ^app.Application) {
     if state.depth_texture.texture != {} {
         app.depth_stencil_texture_uninit(&state.depth_texture)
     }
-    app.depth_stencil_texture_init(
-        &state.depth_texture,
-        ctx.device,
-        {
-            format = app.DEFAULT_DEPTH_FORMAT,
-            width = ctx.width,
-            height = ctx.height,
-            sample_count = 1,
-        },
-    )
+    app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
+        format       = app.DEFAULT_DEPTH_FORMAT,
+        width        = ctx.width,
+        height       = ctx.height,
+        sample_count = 1,
+    })
 }
 
 init_bind_group :: proc(ctx: ^app.Application) {
-    state.bind_group_layout = gpu.device_create_bind_group_layout(
-        ctx.device,
-        {
-            label = TITLE + " - Bind group layout",
-            entries = {
-                {
-                    binding = 0,
-                    visibility = {.Vertex},
-                    type = gpu.Buffer_Binding_Layout {
-                        type = .Uniform,
-                        has_dynamic_offset = false,
-                        min_binding_size = size_of(My_Uniforms),
-                    },
+    state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - Bind group layout",
+        entries = {
+            {
+                binding = 0,
+                visibility = {.Vertex},
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
+                    has_dynamic_offset = false,
+                    min_binding_size   = size_of(My_Uniforms),
                 },
             },
         },
-    )
+    })
 
-    state.bind_group = gpu.device_create_bind_group(
-        ctx.device,
-        {
-            label = TITLE + " - Bind group",
-            layout = state.bind_group_layout,
-            entries = {
-                {
-                    binding = 0,
-                    resource = gpu.Buffer_Binding {
-                        buffer = state.uniform_buffer,
-                        offset = 0,
-                        size = size_of(My_Uniforms),
-                    },
+    state.bind_group = gpu.device_create_bind_group(ctx.device, {
+        label   = TITLE + " - Bind group",
+        layout  = state.bind_group_layout,
+        entries = {
+            {
+                binding = 0,
+                resource = gpu.Buffer_Binding {
+                    buffer = state.uniform_buffer,
+                    offset = 0,
+                    size   = size_of(My_Uniforms),
                 },
             },
         },
-    )
+    })
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
-    vert_shader := app.load_shader(ctx.device, #directory, "obj_model.vert")
-    defer gpu.shader_module_release(vert_shader)
-    frag_shader := app.load_shader(ctx.device, #directory, "obj_model.frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, "obj_model")
+    defer gpu.shader_module_release(shader_module)
 
     layout := gpu.device_create_pipeline_layout(ctx.device, {
-        label = TITLE + " - Pipeline layout",
+        label              = TITLE + " - Pipeline layout",
         bind_group_layouts = {state.bind_group_layout},
     })
     defer gpu.pipeline_layout_release(layout)
 
-    depth_stencil := app.create_depth_stencil_state(
-        {
-            format = app.DEFAULT_DEPTH_FORMAT,
-            depth_write_enabled = true,
-        },
-    )
-    state.pipeline = gpu.device_create_render_pipeline(
-        ctx.device,
-        {
-            label = TITLE + " - Render pipeline",
-            layout = layout,
-            vertex = {
-                module = vert_shader,
-                entry_point = "vs_main",
-                buffers = {
-                    {
-                        array_stride = size_of(Vertex),
-                        step_mode = .Vertex,
-                        attributes = {
-                            {
-                                format = .Float32x3,
-                                offset = u64(offset_of(Vertex, position)),
-                                shader_location = 0,
-                            },
-                            {
-                                format = .Float32x3,
-                                offset = u64(offset_of(Vertex, normal)),
-                                shader_location = 1,
-                            },
-                            {
-                                format = .Float32x3,
-                                offset = u64(offset_of(Vertex, color)),
-                                shader_location = 2,
-                            },
+    depth_stencil := app.create_depth_stencil_state({
+        format              = app.DEFAULT_DEPTH_FORMAT,
+        depth_write_enabled = true,
+    })
+    state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
+        label = TITLE + " - Render pipeline",
+        layout = layout,
+        vertex = {
+            module      = shader_module,
+            entry_point = "vs_main",
+            buffers     = {
+                {
+                    array_stride = size_of(Vertex),
+                    step_mode    = .Vertex,
+                    attributes   = {
+                        {
+                            format          = .Float32x3,
+                            offset          = u64(offset_of(Vertex, position)),
+                            shader_location = 0,
+                        },
+                        {
+                            format          = .Float32x3,
+                            offset          = u64(offset_of(Vertex, normal)),
+                            shader_location = 1,
+                        },
+                        {
+                            format          = .Float32x3,
+                            offset          = u64(offset_of(Vertex, color)),
+                            shader_location = 2,
                         },
                     },
                 },
             },
-            fragment = &gpu.Fragment_State {
-                module = frag_shader,
-                entry_point = "fs_main",
-                targets = {
-                    {
-                        format = ctx.render_format,
-                        blend = &gpu.BLEND_STATE_NORMAL,
-                        write_mask = gpu.COLOR_WRITES_ALL,
-                    },
+        },
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
+            entry_point = "fs_main",
+            targets     = {
+                {
+                    format     = ctx.render_format,
+                    blend      = &gpu.BLEND_STATE_NORMAL,
+                    write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
-            primitive = {topology = .Triangle_List, front_face = .CCW, cull_mode = .None},
-            depth_stencil = &depth_stencil,
-            multisample = {count = 1, mask = max(u32)},
         },
-    )
+        primitive = {topology = .Triangle_List, front_face = .CCW, cull_mode = .None},
+        depth_stencil = &depth_stencil,
+        multisample = {count = 1, mask = max(u32)},
+    })
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -351,13 +334,11 @@ quit :: proc(ctx: ^app.Application) {
 }
 
 main :: proc() {
-    app.run(
-        app.Application_Descriptor {
-            title = TITLE,
-            init_cb = init,
-            iterate_cb = iterate,
-            quit_cb = quit,
-            event_cb = event,
-        },
-    )
+    app.run(app.Application_Descriptor {
+        title      = TITLE,
+        init_cb    = init,
+        iterate_cb = iterate,
+        quit_cb    = quit,
+        event_cb   = event,
+    })
 }

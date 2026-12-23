@@ -190,8 +190,11 @@ buffer, then a render pass draws that buffer as instanced quads in the same
 frame. Exercises compute pipeline creation, `compute_pass_dispatch_workgroups`,
 and the compute-to-vertex barrier between the two passes.
 
-Uses the `.comp.slang` naming, which `build_shader.bat|sh` compiles as a compute
-stage.
+Each example keeps its shaders in a single readable `.wgsl` file at the
+example's root, with the vertex, fragment and (where needed) compute entry
+points together. Vulkan builds compile that WGSL to SPIR-V with the in-tree
+compiler; the web build hands the same source to WebGPU. There are no
+per-backend shader artifacts to rebuild.
 
 ### Game of Life
 

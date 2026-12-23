@@ -15,23 +15,17 @@ import "core:time"
 // Local
 import gpu "../../gpu"
 
-VERT_SPIRV_BYTES :: #load("../../examples/render_bundles/shaders/SPIRV/render_bundles.vert.spv")
-FRAG_SPIRV_BYTES :: #load("../../examples/render_bundles/shaders/SPIRV/render_bundles.frag.spv")
+VERT_WGSL :: #load("../../examples/render_bundles/render_bundles.wgsl", string)
 
 // Minimal compute shader: `void main() {}` at local size 1, with group 0 binding 0 storage buffer.
-COMPUTE_SPIRV :: []u32 {
-    0x07230203, 0x00010000, 0x00000000, 0x00000005, 0x00000000,
-    0x00020011, 1,
-    0x0003000E, 0, 1,
-    0x0005000F, 5, 3, 0x6E69616D, 0,
-    0x00060010, 3, 17, 1, 1, 1,
-    0x00020013, 1,
-    0x00030021, 2, 1,
-    0x00050036, 1, 3, 0, 2,
-    0x000200F8, 4,
-    0x000100FD,
-    0x00010038,
+COMPUTE_WGSL :: `
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+
+@compute @workgroup_size(1, 1, 1)
+fn main() {
+    data[0] = data[0];
 }
+`
 
 TARGET_SIZE   :: 256
 COLOR_FORMAT  :: gpu.Texture_Format.RGBA8_Unorm
@@ -78,19 +72,6 @@ Bench_Context :: struct {
     device:       gpu.Device,
     queue:        gpu.Queue,
     adapter_info: gpu.Adapter_Info,
-}
-
-spirv_words :: proc(bytes: []u8) -> []u32 {
-    words := make([]u32, len(bytes) / 4, context.temp_allocator)
-    for i in 0 ..< len(words) {
-        base := i * 4
-        words[i] =
-            u32(bytes[base]) |
-            (u32(bytes[base + 1]) << 8) |
-            (u32(bytes[base + 2]) << 16) |
-            (u32(bytes[base + 3]) << 24)
-    }
-    return words
 }
 
 parse_args :: proc() -> Bench_Config {
@@ -461,14 +442,10 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
         bind_group_layouts = {res.group0_layout, res.dynamic_layout},
     })
 
-    vert_mod := gpu.device_create_shader_module(ctx.device, {
-        source = gpu.Shader_Source_SPIRV{code = spirv_words(VERT_SPIRV_BYTES)},
+    shader_mod := gpu.device_create_shader_module(ctx.device, {
+        source = gpu.Shader_Source_WGSL{code = VERT_WGSL},
     })
-    frag_mod := gpu.device_create_shader_module(ctx.device, {
-        source = gpu.Shader_Source_SPIRV{code = spirv_words(FRAG_SPIRV_BYTES)},
-    })
-    defer gpu.shader_module_release(vert_mod)
-    defer gpu.shader_module_release(frag_mod)
+    defer gpu.shader_module_release(shader_mod)
 
     ds_state := gpu.Depth_Stencil_State {
         format              = DEPTH_FORMAT,
@@ -495,7 +472,7 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
         {format = COLOR_FORMAT, write_mask = gpu.COLOR_WRITES_ALL},
     }
     frag_state := gpu.Fragment_State {
-        module      = frag_mod,
+        module      = shader_mod,
         entry_point = "fs_main",
         targets     = color_targets[:],
     }
@@ -503,7 +480,7 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
     pipe_desc := gpu.Render_Pipeline_Descriptor {
         layout = res.pipeline_layout,
         vertex = {
-            module      = vert_mod,
+            module      = shader_mod,
             entry_point = "vs_main",
             buffers     = vb_layouts[:],
         },
@@ -991,7 +968,7 @@ run_compute :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     defer gpu.pipeline_layout_release(pl)
 
     cs_mod := gpu.device_create_shader_module(ctx.device, {
-        source = gpu.Shader_Source_SPIRV{code = COMPUTE_SPIRV},
+        source = gpu.Shader_Source_WGSL{code = COMPUTE_WGSL},
     })
     defer gpu.shader_module_release(cs_mod)
 

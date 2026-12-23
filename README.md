@@ -116,29 +116,111 @@ import "libs:gpu"
 
 ### Shader Model
 
-One major difference from the WebGPU specification is the shader language.
-WebGPU uses WGSL as its shading language, but Odin GPU does **not** require
-WGSL for native backends.
+WGSL is the primary shader language. Each example ships one readable `.wgsl`
+file at the example root containing all of its entry points (`vs_main`,
+`fs_main`, compute, ...). Vulkan compiles that WGSL to SPIR-V with the in-tree
+compiler in `gpu/shader/`; Direct3D 11 compiles it at runtime through the
+in-tree HLSL backend and `D3DCompile` (FXC SM 5.0); WebGPU consumes the same
+WGSL directly; WebGL2 translates it to GLSL ES 3.00 with the in-tree backend.
+No generated shader artifacts are checked in for the examples.
 
-WGSL is only used when targeting WebAssembly/WebGPU in the browser. For native
-platforms, you’re free to bring your own shaders in whatever format or language
-your backend supports (SPIR-V, GLSL, DXIL, MSL and WGSL).
+The in-tree WGSL compiler supports feature-gated extensions for packed 4x8
+integer dot products, subgroups, atomic storage textures, cooperative matrices,
+binding arrays, ray queries, mesh/task shaders, ray tracing pipelines, hit
+objects/invocation reordering, `clip_distances`, `primitive_index`,
+`draw_index`, and `per_vertex`, plus `debugPrintf` and dual-source blending,
+and the F8 extensions (`fragment_depth`, `linear_indexing`, `subgroup_id`,
+`subgroup_size_control`, `atomic_vec2u_min_max`,
+`readonly_and_readwrite_storage_textures`, `texture_formats_tier1`,
+`uniform_buffer_standard_layout`, `texture_and_sampler_let`,
+`pointer_composite_access`, `swizzle_assignment`,
+`unrestricted_pointer_parameters`, `unrestricted_aliasing`, `buffer_view` and
+`subgroup_uniformity`), with SPIR-V generation (SPIR-V 1.4 and KHR/EXT
+extensions for mesh and ray features) and WGSL round-trip output. HLSL and
+GLSL ES reject unsupported stages, operations and resource types explicitly
+because those targets do not support them. The frontend is regression-tested
+against the baseline (6,405 cases) and extension (5,048 cases, 63 specs)
+WebGPU CTS shader-validation corpora.
 
-That said, we **strongly recommend
-using [Slang](https://github.com/shader-slang/slang)**. Slang lets you write
-modern HLSL-style shaders and compile them to multiple targets. The current
-examples is using slang to compile for the supported backends.
+The HLSL emitter also carries D3D12-ready options: per-bind-group register
+spaces, SM 5.1/6.x profile and FXC/DXC metadata, and a sidecar rich enough for
+a future root-signature backend. The D3D12 runtime itself is not implemented
+yet. Precompiled DXBC plus `.dxbc.bindings` sidecars remain supported for the
+Direct3D 11 `Shader_Source_DXBC` path.
+
+The native backends still accept other source/artifact formats where their
+implementation needs them (SPIR-V, DXBC, GLSL, DXIL and MSL), but the
+repository's examples, tests and internal helpers are WGSL-only. No offline
+shader artifacts are checked in. For tools that need a precompiled artifact,
+`wgslc` (`gpu/shader/cmd/wgslc`) compiles WGSL to SPIR-V, HLSL or GLSL ES
+together with the matching binding sidecar; see
+[`gpu/shader/README.md`](gpu/shader/README.md).
+
+DXBC modules use `device_create_shader_module_dxbc()` (or the file-based
+`device_create_shader_module_dxbc_from_file()`) with a precompiled `.dxbc`
+artifact and its adjacent format-v2 `.dxbc.bindings` sidecar.
+
+On Vulkan, the runtime consumes the in-tree compiler directly: WGSL modules
+are compiled to SPIR-V with attached reflection metadata (entry point stages
+including task/mesh/ray stages, workgroup/subgroup sizes, overrides, resource
+bindings and acceleration-structure bindings). Pipeline creation uses that
+reflection to validate explicit layouts, infer default layouts when
+`Render_Pipeline_Descriptor.layout` / `Compute_Pipeline_Descriptor.layout` is
+empty, validate bind groups and pipeline stages, and map override constants to
+`VkSpecializationInfo`.
+
+The F9 runtime features are implemented on Vulkan: storage texture reads/writes
+and tier-1 formats, uniform buffer standard layout/views, subgroup size
+control, `atomic<vec2u>` min/max, descriptor-indexing binding arrays, BLAS/TLAS
+with ray queries, ray tracing pipelines with an internal shader binding table,
+and task/mesh render pipelines with `render_pass_draw_mesh_tasks` (including
+indirect). Adapter feature/limit queries expose the corresponding native
+capabilities, and missing features or invalid usage report explicit validation
+errors. Direct3D 11 and GLES reject the unsupported native features and commands
+explicitly; WebGPU delegates WGSL language support to the browser and advances
+the new native fields as unsupported. Live coverage lives in
+`tests/vulkan/vk_f9_*.odin`.
 
 ### Bind Group Layout
 
-Unlike WebGPU `"auto"` layout that allows the API to infer bind group layouts
-from shader reflection at pipeline creation time, Odin GPU **requires explicit
-bind group layout creation**. The procedure
-`render_pipeline_get_bind_group_layout()` is currently **not available**.
+On Vulkan, a WGSL shader module carries reflection metadata, so pipelines can
+use a default inferred layout by leaving `layout` empty in the pipeline
+descriptor. Retrieve the inferred group layouts with
+`render_pipeline_get_bind_group_layout()` or
+`compute_pipeline_get_bind_group_layout()` and use them to create bind groups;
+an out-of-range index reports a validation error and returns `{}`. Explicit
+`Pipeline_Layout` / `Bind_Group_Layout` objects remain supported and are
+validated against shader reflection (binding types/access/format, visibility,
+array counts, dynamic offsets and immediates). Raw SPIR-V modules have no
+reflection metadata, so they require explicit layouts for reflection-based
+validation. Direct3D 11 and WebGL2 continue to require explicit bind group
+layouts.
 
-You must explicitly create and provide `Bind_Group_Layout` objects when creating
-pipelines and bind groups. This gives you full control over resource bindings
-and makes the relationship between shaders and resources explicit.
+```odin
+// Vulkan default layout: create the pipeline without a Pipeline_Layout,
+// then query the inferred bind group layout.
+render_pipeline := gpu.device_create_render_pipeline(device, {
+    label = "My Render Pipeline",
+    vertex = {
+        // vertex state configuration
+    },
+    // ... rest of pipeline descriptor (layout left empty)
+})
+defer gpu.render_pipeline_release(render_pipeline)
+
+bind_group_layout := gpu.render_pipeline_get_bind_group_layout(render_pipeline, 0)
+defer gpu.bind_group_layout_release(bind_group_layout)
+
+uniform_bind_group := gpu.device_create_bind_group(device, {
+    layout  = bind_group_layout,
+    entries = {
+        // actual resource bindings
+    },
+})
+defer gpu.bind_group_release(uniform_bind_group)
+```
+
+An explicit layout follows the same steps as before:
 
 ```odin
 // 1. Create the bind group layout first

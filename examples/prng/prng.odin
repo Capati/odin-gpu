@@ -32,19 +32,19 @@ Vertex :: struct {
     position: [2]f32,
 }
 
-UBO :: struct #align(16) {
+UBO :: struct #align (16) {
     offset: u32,
     _pad:   [3]u32,
 }
 
 State :: struct {
-    vertices: gpu.Buffer,
-    uniform_buffer: gpu.Buffer,
+    vertices:                  gpu.Buffer,
+    uniform_buffer:            gpu.Buffer,
     uniform_bind_group_layout: gpu.Bind_Group_Layout,
-    uniform_bind_group: gpu.Bind_Group,
-    pipeline: gpu.Render_Pipeline,
-    ubo: UBO,
-    rpass:       struct {
+    uniform_bind_group:        gpu.Bind_Group,
+    pipeline:                  gpu.Render_Pipeline,
+    ubo:                       UBO,
+    rpass:                     struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -53,32 +53,27 @@ State :: struct {
 state: State
 
 @(rodata)
-VERTICES := []Vertex{
+VERTICES := []Vertex {
     {{-1.0, -1.0}},
-    {{ 1.0, -1.0}},
-    {{ 1.0,  1.0}},
+    {{1.0, -1.0}},
+    {{1.0, 1.0}},
     {{-1.0, -1.0}},
-    {{ 1.0,  1.0}},
-    {{-1.0,  1.0}},
+    {{1.0, 1.0}},
+    {{-1.0, 1.0}},
 }
 
 init_vertex_buffer :: proc(ctx: ^app.Application) {
     state.vertices = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Quad - Vertex buffer",
-        usage = {.Vertex, .Copy_Dst},
-    }, VERTICES)
+            label = TITLE + " - Quad - Vertex buffer",
+            usage = {.Vertex, .Copy_Dst},
+        }, VERTICES)
 }
 
 // Upload the uniform buffer to the GPU
 update_uniform_buffer :: proc(ctx: ^app.Application) {
     state.ubo.offset = u32(math.round_f32(rand.float32() * 4294967295.0))
 
-    gpu.queue_write_buffer(
-        ctx.queue,
-        state.uniform_buffer,
-        0,
-        gpu.to_bytes(state.ubo),
-    )
+    gpu.queue_write_buffer(ctx.queue, state.uniform_buffer, 0, gpu.to_bytes(state.ubo))
 }
 
 init_uniform_buffer :: proc(ctx: ^app.Application) {
@@ -93,16 +88,16 @@ init_uniform_buffer :: proc(ctx: ^app.Application) {
 
 init_bind_group_layout :: proc(ctx: ^app.Application) {
     // Bind group layout
-    state.uniform_bind_group_layout = gpu.device_create_bind_group_layout(ctx.device,{
-        label = TITLE + " - Bind group layout",
+    state.uniform_bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - Bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Fragment},
-                type       = gpu.Buffer_Binding_Layout{
-                    type              = .Uniform,
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
                     has_dynamic_offset = false,
-                    min_binding_size  = u64(size_of(UBO)),
+                    min_binding_size   = u64(size_of(UBO)),
                 },
             },
         },
@@ -115,12 +110,12 @@ init_bind_group :: proc(ctx: ^app.Application) {
     }
 
     state.uniform_bind_group = gpu.device_create_bind_group(ctx.device, {
-        label  = TITLE + " - Bind group",
-        layout = state.uniform_bind_group_layout,
+        label   = TITLE + " - Bind group",
+        layout  = state.uniform_bind_group_layout,
         entries = {
             {
                 binding = 0,
-                resource = gpu.Buffer_Binding{
+                resource = gpu.Buffer_Binding {
                     buffer = state.uniform_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
@@ -139,14 +134,11 @@ init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "prng"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     pipeline_layout := gpu.device_create_pipeline_layout(ctx.device, {
-        label = TITLE + " - Pipeline layout",
+        label              = TITLE + " - Pipeline layout",
         bind_group_layouts = {state.uniform_bind_group_layout},
     })
     defer gpu.pipeline_layout_release(pipeline_layout)
@@ -156,9 +148,9 @@ init_pipelines :: proc(ctx: ^app.Application) {
         label = TITLE + " - Render Pipeline",
         layout = pipeline_layout,
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = u64(size_of(Vertex)),
                     step_mode    = .Vertex,
@@ -169,20 +161,20 @@ init_pipelines :: proc(ctx: ^app.Application) {
             },
         },
         fragment = &{
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.render_format,
-                    blend = &gpu.BLEND_STATE_NORMAL,
+                    format     = ctx.render_format,
+                    blend      = &gpu.BLEND_STATE_NORMAL,
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_List,
+            topology   = .Triangle_List,
             front_face = .CCW,
-            cull_mode = .Back,
+            cull_mode  = .Back,
         },
         multisample = gpu.DEFAULT_MULTISAMPLE_STATE,
     })
@@ -226,7 +218,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt)
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -258,14 +250,14 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
 
 event :: proc(ctx: ^app.Application, event: app.Event) {
     #partial switch ev in event {
-        case app.Resize_Event:
-            resize(ctx, ev.width, ev.height)
+    case app.Resize_Event:
+        resize(ctx, ev.width, ev.height)
     }
 }
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

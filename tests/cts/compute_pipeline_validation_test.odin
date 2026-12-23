@@ -44,15 +44,18 @@ cts_compute_pipeline_module_device :: proc(t: ^testing.T) {
     other := cts_make_device(f.adapter)
     defer gpu.device_release(other)
     for mismatched in 0 ..< 2 {
-        module := gpu.device_create_shader_module(mismatched != 0 ? other : f.device, {
-            source = gpu.Shader_Source_SPIRV{code = COMPUTE_SPIRV},
-        })
+        module := cts_create_compute_module(mismatched != 0 ? other : f.device)
         before := cts_errors()
         pipeline := gpu.device_create_compute_pipeline(f.device, {
-            module = module, entry_point = "main",
+            module      = module,
+            entry_point = "main",
         })
-        cts_expect_outcome(t, cts_errors() - before, mismatched != 0,
-            "compute pipeline shader module device")
+        cts_expect_outcome(
+            t,
+            cts_errors() - before,
+            mismatched != 0,
+            "compute pipeline shader module device",
+        )
         if pipeline != {} {
             gpu.compute_pipeline_release(pipeline)
         }
@@ -70,15 +73,19 @@ cts_compute_pipeline_layout_device :: proc(t: ^testing.T) {
         layout := gpu.device_create_pipeline_layout(mismatched != 0 ? other : f.device, {
             bind_group_layouts = nil,
         })
-        module := gpu.device_create_shader_module(f.device, {
-            source = gpu.Shader_Source_SPIRV{code = COMPUTE_SPIRV},
-        })
+        module := cts_create_compute_module(f.device)
         before := cts_errors()
         pipeline := gpu.device_create_compute_pipeline(f.device, {
-            layout = layout, module = module, entry_point = "main",
+            layout      = layout,
+            module      = module,
+            entry_point = "main",
         })
-        cts_expect_outcome(t, cts_errors() - before, mismatched != 0,
-            "compute pipeline layout device")
+        cts_expect_outcome(
+            t,
+            cts_errors() - before,
+            mismatched != 0,
+            "compute pipeline layout device",
+        )
         if pipeline != {} {
             gpu.compute_pipeline_release(pipeline)
         }

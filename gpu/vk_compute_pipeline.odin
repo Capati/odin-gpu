@@ -14,6 +14,7 @@ VK_Compute_Pipeline_Handle :: distinct hm.Handle64
 VK_Compute_Pipeline_Impl :: struct {
     using base:  _Compute_Pipeline_Impl,
     vk_pipeline: vk.Pipeline,
+    owns_layout: bool,
     handle:      VK_Compute_Pipeline_Handle,
 }
 
@@ -83,23 +84,83 @@ vk_create_compute_pipeline :: proc(
 
     module_impl := vk_shader_module_get_impl(descriptor.module, loc)
 
+    reflected, reflected_ok := vk_reflected_stage_find(
+        descriptor.module,
+        descriptor.entry_point,
+        .Compute,
+        .Compute,
+        loc,
+    )
+    if !reflected_ok {
+        return {}
+    }
+
+    specialization_info, specialization_ok := vk_build_specialization_info(
+        device,
+        module_impl.compiled.reflection,
+        descriptor.compilation_options,
+    )
+    if !specialization_ok {
+        return {}
+    }
+
+    resolved_layout, owns_layout, use_fallback, layout_ok := vk_pipeline_layout_resolve_reflected(
+        device,
+        descriptor.layout,
+        {reflected},
+        descriptor.label,
+        loc,
+    )
+    if !layout_ok {
+        return {}
+    }
+
+    subgroup_options, subgroup_ok := vk_subgroup_stage_options(
+        device,
+        descriptor.module,
+        descriptor.entry_point,
+        .Compute,
+        reflected,
+        loc,
+    )
+    if !subgroup_ok {
+        if owns_layout {
+            vk_pipeline_layout_release(resolved_layout, loc)
+        } else if !use_fallback {
+            vk_pipeline_layout_drop_borrow(descriptor.layout, loc)
+        }
+        return {}
+    }
+    subgroup_info: vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo
+    has_subgroup_info := subgroup_options.required_size != 0
+    if has_subgroup_info {
+        subgroup_info = vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
+            sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+            requiredSubgroupSize = subgroup_options.required_size,
+        }
+    }
+
     stage := vk.PipelineShaderStageCreateInfo {
-        sType  = .PIPELINE_SHADER_STAGE_CREATE_INFO,
-        stage  = {.COMPUTE},
-        module = module_impl.vk_shader_module,
-        pName  = strings.clone_to_cstring(descriptor.entry_point, ta),
+        sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+        flags               = subgroup_options.flags,
+        stage               = {.COMPUTE},
+        module              = module_impl.vk_shader_module,
+        pName               = strings.clone_to_cstring(descriptor.entry_point, ta),
+        pSpecializationInfo = specialization_info,
+    }
+    if has_subgroup_info {
+        stage.pNext = &subgroup_info
     }
 
     vk_pipeline_layout: vk.PipelineLayout
-    is_empty_layout: bool
-
-    if descriptor.layout != {} {
-        layout_impl := vk_pipeline_layout_get_impl(descriptor.layout, loc)
-        vk_pipeline_layout = layout_impl.raw
-        vk_pipeline_layout_borrow(descriptor.layout)
-    } else {
-        is_empty_layout = true
+    if use_fallback {
         vk_pipeline_layout = impl.vk_empty_pipeline_layout
+    } else {
+        layout_impl := vk_pipeline_layout_get_impl(resolved_layout, loc)
+        vk_pipeline_layout = layout_impl.raw
+        if !owns_layout {
+            vk_pipeline_layout_borrow(descriptor.layout)
+        }
     }
 
     create_info := vk.ComputePipelineCreateInfo {
@@ -118,15 +179,21 @@ vk_create_compute_pipeline :: proc(
         nil,
         &vk_pipeline,
     ); res != .SUCCESS {
+        if owns_layout {
+            vk_pipeline_layout_release(resolved_layout, loc)
+        } else if !use_fallback {
+            vk_pipeline_layout_drop_borrow(descriptor.layout, loc)
+        }
         vk_try(device, res, "vkCreateComputePipelines", loc)
         return {}
     }
 
     _, compute_pipeline_handle := add_impl(&impl.compute_pipelines, VK_Compute_Pipeline_Impl {
         device          = device,
-        layout          = descriptor.layout,
+        layout          = resolved_layout,
         vk_pipeline     = vk_pipeline,
-        is_empty_layout = is_empty_layout,
+        is_empty_layout = use_fallback,
+        owns_layout     = owns_layout,
     })
 
     vk_label_set(
@@ -230,7 +297,9 @@ vk_compute_pipeline_release :: proc(compute_pipeline: Compute_Pipeline, loc := #
     impl := vk_compute_pipeline_get_impl(compute_pipeline, loc)
     if release_ref(impl) {
         device_impl := vk_device_get_impl(impl.device, loc)
-        if !impl.is_empty_layout {
+        if impl.owns_layout {
+            vk_pipeline_layout_release(impl.layout, loc)
+        } else if !impl.is_empty_layout {
             vk_pipeline_layout_drop_borrow(impl.layout)
         }
         vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.vk_pipeline)

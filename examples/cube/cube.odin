@@ -41,49 +41,48 @@ init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "cube"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        label = EXAMPLE_TITLE + " Bind Group Layout",
+        label   = EXAMPLE_TITLE + " Bind Group Layout",
         entries = {
             {
                 binding = 0,
                 visibility = {.Vertex},
-                type = gpu.Buffer_Binding_Layout{
-                    type = .Uniform,
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
                     has_dynamic_offset = false,
-                    min_binding_size = size_of(la.Matrix4f32),
+                    min_binding_size   = size_of(la.Matrix4f32),
                 },
             },
         },
     })
 
     pipeline_layout := gpu.device_create_pipeline_layout(ctx.device, {
-        label = EXAMPLE_TITLE + " Pipeline Layout",
+        label              = EXAMPLE_TITLE + " Pipeline Layout",
         bind_group_layouts = {state.bind_group_layout},
     })
     defer gpu.pipeline_layout_release(pipeline_layout)
 
     // Create the triangle pipeline
-    state.render_pipeline = gpu.device_create_render_pipeline(ctx.device, {
+    state.render_pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
         label = EXAMPLE_TITLE + " Render Pipeline",
         layout = pipeline_layout,
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = size_of(Vertex),
-                    step_mode = .Vertex,
-                    attributes = {
-                        { format = .Float32x3, offset = 0, shader_location = 0 },
+                    step_mode    = .Vertex,
+                    attributes   = {
+                        {format = .Float32x3, offset = 0, shader_location = 0},
                         {
-                            format = .Float32x3,
-                            offset = u64(offset_of(Vertex, color)),
+                            format          = .Float32x3,
+                            offset          = u64(offset_of(Vertex, color)),
                             shader_location = 1,
                         },
                     },
@@ -91,20 +90,20 @@ init_pipeline :: proc(ctx: ^app.Application) {
             },
         },
         fragment = &{
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.config.format,
-                    blend = &gpu.BLEND_STATE_NORMAL,
+                    format     = ctx.config.format,
+                    blend      = &gpu.BLEND_STATE_NORMAL,
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_List,
+            topology   = .Triangle_List,
             front_face = .CCW,
-            cull_mode = .Back,
+            cull_mode  = .Back,
         },
         // Enable depth testing so that the fragment closest to the camera
         // is rendered in front.
@@ -114,16 +113,16 @@ init_pipeline :: proc(ctx: ^app.Application) {
             depth_compare = .Less,
             stencil = {
                 front = {
-                    compare = .Always,
-                    fail_op = .Keep,
+                    compare       = .Always,
+                    fail_op       = .Keep,
                     depth_fail_op = .Keep,
-                    pass_op = .Keep,
+                    pass_op       = .Keep,
                 },
                 back = {
-                    compare = .Always,
-                    fail_op = .Keep,
+                    compare       = .Always,
+                    fail_op       = .Keep,
                     depth_fail_op = .Keep,
-                    pass_op = .Keep,
+                    pass_op       = .Keep,
                 },
                 read_mask = max(u32),
                 write_mask = max(u32),
@@ -133,7 +132,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
             count = 1, // 1 means no sampling
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init_vertex_buffer :: proc(ctx: ^app.Application) {
@@ -142,61 +142,65 @@ init_vertex_buffer :: proc(ctx: ^app.Application) {
         usage = {.Vertex},
     }
     state.vertex_buffer = gpu.device_create_buffer_with_data(
-        ctx.device, vertex_buffer_desc, vertex_data)
+        ctx.device,
+        vertex_buffer_desc,
+        vertex_data,
+    )
 }
 
 init_uniform_buffer :: proc(ctx: ^app.Application) {
     aspect := f32(ctx.config.width) / f32(ctx.config.height)
     mvp_mat := app.create_view_projection_matrix(aspect)
 
-    state.uniform_buffer = gpu.device_create_buffer_with_data(ctx.device,
-        {
+    state.uniform_buffer = gpu.device_create_buffer_with_data(ctx.device, {
             label = "Uniform buffer",
             usage = {.Uniform, .Copy_Dst},
-        },
-        gpu.to_bytes(mvp_mat),
-    )
+        }, gpu.to_bytes(mvp_mat))
 
     state.bind_group = gpu.device_create_bind_group(ctx.device, {
-        layout = state.bind_group_layout,
-        entries = {
-            {
-                binding = 0,
-                resource = gpu.Buffer_Binding{
-                    buffer = state.uniform_buffer,
-                    size = gpu.WHOLE_SIZE,
+            layout  = state.bind_group_layout,
+            entries = {
+                {
+                    binding = 0,
+                    resource = gpu.Buffer_Binding {
+                        buffer = state.uniform_buffer,
+                        size   = gpu.WHOLE_SIZE,
+                    },
                 },
             },
-        },
-    })
+        })
 }
 
 init_depth_framebuffer :: proc(ctx: ^app.Application) {
     adapter_features := gpu.adapter_get_features(ctx.adapter)
-    format_features :=
-        gpu.texture_format_guaranteed_format_features(DEPTH_FORMAT, adapter_features[:])
+    format_features := gpu.texture_format_guaranteed_format_features(
+        DEPTH_FORMAT,
+        adapter_features[:],
+    )
 
     // Check if render attachment is supported
-    assert(.Render_Attachment in format_features.allowed_usages,
-           "Depth format does not support render attachment")
+    assert(
+        .Render_Attachment in format_features.allowed_usages,
+        "Depth format does not support render attachment",
+    )
 
     width, height := app.get_framebuffer_size()
 
     texture := gpu.device_create_texture(ctx.device, {
-        size            = { width, height, 1 },
-        mip_level_count = 1,
-        sample_count    = 1,
-        dimension       = .D2,
-        format          = DEPTH_FORMAT,
-        usage           = { .Copy_Src, .Copy_Dst, .Render_Attachment },
-    })
+            size            = {width, height, 1},
+            mip_level_count = 1,
+            sample_count    = 1,
+            dimension       = .D2,
+            format          = DEPTH_FORMAT,
+            usage           = {.Copy_Src, .Copy_Dst, .Render_Attachment},
+        })
     defer gpu.texture_release(texture)
 
     state.depth_view = gpu.texture_create_view(texture)
 
     // Setup depth stencil attachment
     state.rpass.depth_stencil_attachment = {
-        view              = state.depth_view,
+        view = state.depth_view,
         depth_ops = {
             clear_value = 1.0,
             load        = .Clear,
@@ -218,7 +222,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.rpass.colors[0] = {
         view        = {}, // Assigned later
         depth_slice = gpu.DEPTH_SLICE_UNDEFINED,
-        ops         = { .Clear, .Store, COLOR_DARK_GRAY },
+        ops         = {.Clear, .Store, COLOR_DARK_GRAY},
     }
 
     state.rpass.descriptor = {
@@ -234,7 +238,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 
 iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     frame := app.get_current_frame()
-    if frame.skip { return }
+    if frame.skip {return}
     defer app.release_current_frame(&frame)
 
     encoder := gpu.device_create_command_encoder(ctx.device)
@@ -266,8 +270,8 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
 event :: proc(ctx: ^app.Application, event: app.Event) {
     #partial switch ev in event {
-        case app.Resize_Event:
-            resize(ctx, ev.width, ev.height)
+    case app.Resize_Event:
+        resize(ctx, ev.width, ev.height)
     }
 }
 
@@ -287,13 +291,12 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
     // Update uniform buffer with new aspect ratio
     aspect := f32(width) / f32(height)
     new_matrix := app.create_view_projection_matrix(aspect)
-    gpu.queue_write_buffer_bytes(
-        ctx.queue, state.uniform_buffer, 0, gpu.to_bytes(new_matrix))
+    gpu.queue_write_buffer_bytes(ctx.queue, state.uniform_buffer, 0, gpu.to_bytes(new_matrix))
 }
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = EXAMPLE_TITLE,
         init_cb    = init,
         iterate_cb = iterate,

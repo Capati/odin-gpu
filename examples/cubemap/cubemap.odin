@@ -24,8 +24,8 @@ package cubemap
 import "base:runtime"
 import "core:image"
 import "core:math"
-import "core:time"
 import la "core:math/linalg"
+import "core:time"
 
 import _ "core:image/jpeg"
 
@@ -33,7 +33,7 @@ import _ "core:image/jpeg"
 import "../../gpu"
 import app "../framework"
 
-TITLE :: "Cubemap"
+TITLE      :: "Cubemap"
 FACE_COUNT :: 6
 
 // Texture layers follow WebGPU's cube-view order: +X, -X, +Y, -Y, +Z, -Z.
@@ -47,19 +47,19 @@ CUBEMAP_FACE_PATHS :: [FACE_COUNT]string {
 }
 
 State :: struct {
-    cubemap: struct {
+    cubemap:                 struct {
         texture: gpu.Texture,
         view:    gpu.Texture_View,
         sampler: gpu.Sampler,
     },
-    bind_group:        gpu.Bind_Group,
-    bind_group_layout: gpu.Bind_Group_Layout,
-    uniform_buffer:    gpu.Buffer,
-    pipeline:          gpu.Render_Pipeline,
-    projection:        la.Matrix4f32,
-    model:             la.Matrix4f32,
+    bind_group:              gpu.Bind_Group,
+    bind_group_layout:       gpu.Bind_Group_Layout,
+    uniform_buffer:          gpu.Buffer,
+    pipeline:                gpu.Render_Pipeline,
+    projection:              la.Matrix4f32,
+    model:                   la.Matrix4f32,
     inverse_view_projection: la.Matrix4f32,
-    start:             time.Tick,
+    start:                   time.Tick,
 
     rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
@@ -122,22 +122,20 @@ init_cubemap_texture :: proc(ctx: ^app.Application) {
         }
 
         // Upload one image to the matching array layer.
-        gpu.queue_write_texture(
-            queue       = ctx.queue,
-            destination = {
+        gpu.queue_write_texture(queue = ctx.queue, destination = {
                 texture   = state.cubemap.texture,
                 mip_level = 0,
                 origin    = {0, 0, u32(face)},
                 aspect    = .All,
-            },
-            data_layout = {
-                offset          = 0,
-                bytes_per_row   = u32(decoded.width * 4),
-                rows_per_image  = u32(decoded.height),
-            },
-            write_size = {u32(decoded.width), u32(decoded.height), 1},
-            data       = gpu.to_bytes(decoded.pixels),
-        )
+            }, data_layout = {
+                offset         = 0,
+                bytes_per_row  = u32(decoded.width * 4),
+                rows_per_image = u32(decoded.height),
+            }, write_size = {
+                u32(decoded.width),
+                u32(decoded.height),
+                1,
+            }, data = gpu.to_bytes(decoded.pixels))
     }
 }
 
@@ -151,10 +149,10 @@ init_uniform_buffer :: proc(ctx: ^app.Application) {
     state.model = la.MATRIX4F32_IDENTITY
 
     state.uniform_buffer = gpu.device_create_buffer(ctx.device, {
-        label = TITLE + " - Inverse view projection - Uniform buffer",
-        usage = {.Uniform, .Copy_Dst},
-        size  = size_of(la.Matrix4f32),
-    })
+            label = TITLE + " - Inverse view projection - Uniform buffer",
+            usage = {.Uniform, .Copy_Dst},
+            size  = size_of(la.Matrix4f32),
+        })
 }
 
 update_uniform_buffer :: proc(ctx: ^app.Application) {
@@ -170,52 +168,52 @@ update_uniform_buffer :: proc(ctx: ^app.Application) {
     state.inverse_view_projection = la.matrix4_inverse_f32(view_projection)
 
     gpu.queue_write_buffer(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.uniform_buffer,
         offset = 0,
-        data   = gpu.to_bytes(state.inverse_view_projection),
+        data = gpu.to_bytes(state.inverse_view_projection),
     )
 }
 
 init_bind_group_layout :: proc(ctx: ^app.Application) {
     state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        label = TITLE + " - Bind group layout",
-        entries = {
-            {
-                binding    = 0,
-                visibility = {.Vertex, .Fragment},
-                type = gpu.Buffer_Binding_Layout{
-                    type               = .Uniform,
-                    has_dynamic_offset = false,
-                    min_binding_size   = size_of(la.Matrix4f32),
+            label   = TITLE + " - Bind group layout",
+            entries = {
+                {
+                    binding = 0,
+                    visibility = {.Vertex, .Fragment},
+                    type = gpu.Buffer_Binding_Layout {
+                        type               = .Uniform,
+                        has_dynamic_offset = false,
+                        min_binding_size   = size_of(la.Matrix4f32),
+                    },
+                },
+                {
+                    binding = 1,
+                    visibility = {.Fragment},
+                    type = gpu.Sampler_Binding_Layout{type = .Filtering},
+                },
+                {
+                    binding = 2,
+                    visibility = {.Fragment},
+                    type = gpu.Texture_Binding_Layout {
+                        sample_type    = .Float,
+                        view_dimension = .Cube,
+                        multisampled   = false,
+                    },
                 },
             },
-            {
-                binding    = 1,
-                visibility = {.Fragment},
-                type = gpu.Sampler_Binding_Layout{type = .Filtering},
-            },
-            {
-                binding    = 2,
-                visibility = {.Fragment},
-                type = gpu.Texture_Binding_Layout{
-                    sample_type    = .Float,
-                    view_dimension = .Cube,
-                    multisampled   = false,
-                },
-            },
-        },
-    })
+        })
 }
 
 init_bind_group :: proc(ctx: ^app.Application) {
     state.bind_group = gpu.device_create_bind_group(ctx.device, {
-        label  = TITLE + " - Cubemap bind group",
-        layout = state.bind_group_layout,
+        label   = TITLE + " - Cubemap bind group",
+        layout  = state.bind_group_layout,
         entries = {
             {
                 binding = 0,
-                resource = gpu.Buffer_Binding{
+                resource = gpu.Buffer_Binding {
                     buffer = state.uniform_buffer,
                     offset = 0,
                     size   = size_of(la.Matrix4f32),
@@ -228,10 +226,8 @@ init_bind_group :: proc(ctx: ^app.Application) {
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
-    vert_shader := app.load_shader(ctx.device, #directory, "cubemap.vert")
-    defer gpu.shader_module_release(vert_shader)
-    frag_shader := app.load_shader(ctx.device, #directory, "cubemap.frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, "cubemap")
+    defer gpu.shader_module_release(shader_module)
 
     layout := gpu.device_create_pipeline_layout(ctx.device, {
         label              = TITLE + " - Pipeline layout",
@@ -240,16 +236,16 @@ init_pipeline :: proc(ctx: ^app.Application) {
     defer gpu.pipeline_layout_release(layout)
 
     state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+        label = TITLE + " - Render pipeline",
         layout = layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
         },
-        fragment = &gpu.Fragment_State{
-            module      = frag_shader,
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
                     format     = ctx.config.format,
                     blend      = &gpu.BLEND_STATE_NORMAL,
@@ -292,7 +288,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 
 iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     update_uniform_buffer(ctx)
@@ -316,7 +312,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 }
 
 resize :: proc(ctx: ^app.Application, width, height: u32) {
-    if height == 0 { return }
+    if height == 0 {return}
     state.projection = la.matrix4_perspective_f32(
         2 * math.PI / 5,
         f32(width) / f32(height),
@@ -343,7 +339,7 @@ quit :: proc(ctx: ^app.Application) {
 }
 
 main :: proc() {
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

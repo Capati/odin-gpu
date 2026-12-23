@@ -18,25 +18,25 @@ import app "../framework"
 TITLE :: "Fractal Cube"
 
 State :: struct {
-    vertex_buffer:      gpu.Buffer,
-    index_buffer:       gpu.Buffer,
-    render_pipeline:    gpu.Render_Pipeline,
-    uniform_buffer:     gpu.Buffer,
-    bind_group_layout:  gpu.Bind_Group_Layout,
-    bind_group:         gpu.Bind_Group,
-    projection_matrix:  la.Matrix4f32,
-    depth_texture:      app.Depth_Stencil_Texture,
+    vertex_buffer:     gpu.Buffer,
+    index_buffer:      gpu.Buffer,
+    render_pipeline:   gpu.Render_Pipeline,
+    uniform_buffer:    gpu.Buffer,
+    bind_group_layout: gpu.Bind_Group_Layout,
+    bind_group:        gpu.Bind_Group,
+    projection_matrix: la.Matrix4f32,
+    depth_texture:     app.Depth_Stencil_Texture,
 
     // Centered square-crop factors for the full-frame feedback texture.
     // (1,1) at square windows; shrinks U when wider than tall and V when
     // taller than wide so faces stay undistorted.
-    uv_scale:           [2]f32,
+    uv_scale: [2]f32,
 
     // The frame's rendering results are copied into this texture and sampled
     // on the next frame.
-    cube_texture:       gpu.Texture,
-    cube_view:          gpu.Texture_View,
-    sampler:            gpu.Sampler,
+    cube_texture: gpu.Texture,
+    cube_view:    gpu.Texture_View,
+    sampler:      gpu.Sampler,
 
     rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
@@ -49,23 +49,15 @@ state: State
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
-    state.vertex_buffer = gpu.device_create_buffer_with_data(
-        ctx.device,
-        {
+    state.vertex_buffer = gpu.device_create_buffer_with_data(ctx.device, {
             label = TITLE + " - Vertex Data",
             usage = {.Vertex, .Copy_Dst},
-        },
-        gpu.to_bytes(CUBE_VERTEX_DATA),
-    )
+        }, gpu.to_bytes(CUBE_VERTEX_DATA))
 
-    state.index_buffer = gpu.device_create_buffer_with_data(
-        ctx.device,
-        {
+    state.index_buffer = gpu.device_create_buffer_with_data(ctx.device, {
             label = TITLE + " - Index Buffer",
             usage = {.Index, .Copy_Dst},
-        },
-        gpu.to_bytes(CUBE_INDICES_DATA),
-    )
+        }, gpu.to_bytes(CUBE_INDICES_DATA))
 
     vertex_buffer_layout := gpu.Vertex_Buffer_Layout {
         array_stride = size_of(Vertex),
@@ -73,51 +65,46 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         attributes   = {
             {format = .Float32x4, offset = 0, shader_location = 0},
             {
-                format = .Float32x2,
-                offset = u64(offset_of(Vertex, tex_coords)),
+                format          = .Float32x2,
+                offset          = u64(offset_of(Vertex, tex_coords)),
                 shader_location = 1,
             },
         },
     }
 
-    vert_shader := app.load_shader(ctx.device, #directory, "fractal_cube.vert")
-    defer gpu.shader_module_release(vert_shader)
-    frag_shader := app.load_shader(ctx.device, #directory, "fractal_cube.frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, "fractal_cube")
+    defer gpu.shader_module_release(shader_module)
 
-    state.bind_group_layout = gpu.device_create_bind_group_layout(
-        ctx.device,
-        {
-            label = TITLE + " - Bind Group Layout",
-            entries = {
-                {
-                    binding = 0,
-                    visibility = {.Vertex, .Fragment},
-                    type = gpu.Buffer_Binding_Layout {
-                        type = .Uniform,
-                        has_dynamic_offset = false,
-                        min_binding_size = size_of(Fractal_Uniforms),
-                    },
+    state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - Bind Group Layout",
+        entries = {
+            {
+                binding = 0,
+                visibility = {.Vertex, .Fragment},
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
+                    has_dynamic_offset = false,
+                    min_binding_size   = size_of(Fractal_Uniforms),
                 },
-                {
-                    binding = 1,
-                    visibility = {.Fragment},
-                    type = gpu.Texture_Binding_Layout {
-                        sample_type = .Float,
-                        view_dimension = .D2,
-                        multisampled = false,
-                    },
+            },
+            {
+                binding = 1,
+                visibility = {.Fragment},
+                type = gpu.Texture_Binding_Layout {
+                    sample_type    = .Float,
+                    view_dimension = .D2,
+                    multisampled   = false,
                 },
-                {
-                    binding = 2,
-                    visibility = {.Fragment},
-                    type = gpu.Sampler_Binding_Layout {
-                        type = .Filtering,
-                    },
+            },
+            {
+                binding = 2,
+                visibility = {.Fragment},
+                type = gpu.Sampler_Binding_Layout {
+                    type = .Filtering,
                 },
             },
         },
-    )
+    })
 
     layout := gpu.device_create_pipeline_layout(
         ctx.device,
@@ -134,17 +121,17 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
             label = TITLE + " - Render Pipeline",
             layout = layout,
             vertex = {
-                module = vert_shader,
+                module      = shader_module,
                 entry_point = "vs_main",
-                buffers = {vertex_buffer_layout},
+                buffers     = {vertex_buffer_layout},
             },
             fragment = &gpu.Fragment_State {
-                module = frag_shader,
+                module      = shader_module,
                 entry_point = "fs_main",
-                targets = {
+                targets     = {
                     {
-                        format = ctx.render_format,
-                        blend = &gpu.BLEND_STATE_NORMAL,
+                        format     = ctx.render_format,
+                        blend      = &gpu.BLEND_STATE_NORMAL,
                         write_mask = gpu.COLOR_WRITES_ALL,
                     },
                 },
@@ -164,14 +151,11 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         },
     )
 
-    state.uniform_buffer = gpu.device_create_buffer(
-        ctx.device,
-        {
+    state.uniform_buffer = gpu.device_create_buffer(ctx.device, {
             label = TITLE + " - Uniform Buffer",
             size  = size_of(Fractal_Uniforms),
             usage = {.Uniform, .Copy_Dst},
-        },
-    )
+        })
     update_uv_scale(ctx)
 
     create_cube_texture(ctx, ctx.width, ctx.height)
@@ -186,8 +170,8 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.rpass.colors[0] = gpu.DEFAULT_RENDER_PASS_COLOR_ATTACHMENT
     state.rpass.colors[0].view = {}
     state.rpass.colors[0].ops = {
-        load  = .Clear,
-        store = .Store,
+        load        = .Clear,
+        store       = .Store,
         // The clear color serves as the initial background and seed for the
         // fractal generation. The mid-gray value (0.5, 0.5, 0.5) provides a
         // neutral starting point for the fractal algorithm. In the fractal
@@ -208,7 +192,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     return true
 }
 
-// Mirrors the `Uniforms` block in shaders/fractal_cube.slang (std140:
+// Mirrors the `Uniforms` block in `fractal_cube.wgsl` (std140:
 // mat4 + vec2 + trailing pad).
 Fractal_Uniforms :: struct {
     transform: la.Matrix4f32,
@@ -238,9 +222,7 @@ update_uv_scale :: proc(ctx: ^app.Application) {
 }
 
 create_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
-    state.cube_texture = gpu.device_create_texture(
-        ctx.device,
-        {
+    state.cube_texture = gpu.device_create_texture(ctx.device, {
             label = "Fractal Cube Texture",
             usage = {.Texture_Binding, .Copy_Dst, .Render_Attachment},
             format = ctx.render_format,
@@ -248,16 +230,13 @@ create_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
             mip_level_count = 1,
             sample_count = 1,
             size = {
-                width = width,
-                height = height,
+                width                 = width,
+                height                = height,
                 depth_or_array_layers = 1,
             },
-        },
-    )
+        })
 
-    state.cube_view = gpu.texture_create_view(
-        state.cube_texture,
-        {
+    state.cube_view = gpu.texture_create_view(state.cube_texture, {
             format            = ctx.render_format,
             dimension         = .D2,
             base_mip_level    = 0,
@@ -265,8 +244,7 @@ create_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
             base_array_layer  = 0,
             array_layer_count = 1,
             aspect            = .All,
-        },
-    )
+        })
 }
 
 recreate_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
@@ -284,30 +262,27 @@ destroy_cube_texture :: proc() {
 }
 
 create_fractal_bind_group :: proc(ctx: ^app.Application) {
-    state.bind_group = gpu.device_create_bind_group(
-        ctx.device,
-        {
-            label = TITLE + " - Bind group",
-            layout = state.bind_group_layout,
-            entries = {
-                {
-                    binding = 0,
-                    resource = gpu.Buffer_Binding {
-                        buffer = state.uniform_buffer,
-                        size = gpu.buffer_get_size(state.uniform_buffer),
-                    },
-                },
-                {
-                    binding = 1,
-                    resource = state.cube_view,
-                },
-                {
-                    binding = 2,
-                    resource = state.sampler,
+    state.bind_group = gpu.device_create_bind_group(ctx.device, {
+        label   = TITLE + " - Bind group",
+        layout  = state.bind_group_layout,
+        entries = {
+            {
+                binding = 0,
+                resource = gpu.Buffer_Binding {
+                    buffer = state.uniform_buffer,
+                    size   = gpu.buffer_get_size(state.uniform_buffer),
                 },
             },
+            {
+                binding  = 1,
+                resource = state.cube_view,
+            },
+            {
+                binding  = 2,
+                resource = state.sampler,
+            },
         },
-    )
+    })
 }
 
 recreate_fractal_bind_group :: proc(ctx: ^app.Application) {
@@ -404,22 +379,22 @@ init_depth_texture :: proc(ctx: ^app.Application) {
     if state.depth_texture.texture != {} {
         app.depth_stencil_texture_uninit(&state.depth_texture)
     }
-    app.depth_stencil_texture_init(
-        &state.depth_texture,
-        ctx.device,
-        {
-            format = app.DEFAULT_DEPTH_FORMAT,
-            width = ctx.width,
-            height = ctx.height,
-            sample_count = 1,
-        },
-    )
+    app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
+        format       = app.DEFAULT_DEPTH_FORMAT,
+        width        = ctx.width,
+        height       = ctx.height,
+        sample_count = 1,
+    })
 }
 
 set_projection_matrix :: proc(ctx: ^app.Application, width, height: u32) {
     aspect := f32(width) / f32(height)
     state.projection_matrix = la.matrix4_perspective_f32(2 * math.PI / 5, aspect, 1, 100)
-    app.camera_projection_matrix_convert_clip_space_near_z(&state.projection_matrix, .Zero, .Negative_One)
+    app.camera_projection_matrix_convert_clip_space_near_z(
+        &state.projection_matrix,
+        .Zero,
+        .Negative_One,
+    )
 }
 
 get_transformation_matrix :: proc() -> (mvp_mat: la.Matrix4f32) {
@@ -438,13 +413,11 @@ get_transformation_matrix :: proc() -> (mvp_mat: la.Matrix4f32) {
 }
 
 main :: proc() {
-    app.run(
-        app.Application_Descriptor {
-            title = TITLE,
-            init_cb = init,
-            iterate_cb = iterate,
-            quit_cb = quit,
-            event_cb = event,
-        },
-    )
+    app.run(app.Application_Descriptor {
+        title      = TITLE,
+        init_cb    = init,
+        iterate_cb = iterate,
+        quit_cb    = quit,
+        event_cb   = event,
+    })
 }

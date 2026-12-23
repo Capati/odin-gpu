@@ -8,12 +8,45 @@ import "core:strings"
 // Vendor
 import vk "vendor:vulkan"
 
+import ir "shader/ir"
+import shader_reflect "shader/reflect"
+
 VK_Render_Pipeline_Handle :: distinct hm.Handle64
 
 VK_Render_Pipeline_Impl :: struct {
-    using base:  _Render_Pipeline_Impl,
-    vk_pipeline: vk.Pipeline,
-    handle:      VK_Render_Pipeline_Handle,
+    using base:     _Render_Pipeline_Impl,
+    vk_pipeline:    vk.Pipeline,
+    owns_layout:    bool,
+    handle:         VK_Render_Pipeline_Handle,
+}
+
+// Vulkan-specific: directly compiled WGSL modules retain the reflected
+// fragment entry-point outputs here. The D3D11 and GLES shader module metadata
+// only tracks bindings/inputs (not output builtins), so the shared pipeline
+// validation cannot reject a `@builtin(sample_mask)` output combined with
+// alpha-to-coverage on those backends without backend-specific reflection.
+@(private = "file")
+vk_render_pipeline_fragment_outputs_ok :: proc(
+    device: Device,
+    entry: ^shader_reflect.Entry_Point_Info,
+    alpha_to_coverage_enabled: bool,
+    loc := #caller_location,
+) -> bool {
+    if entry == nil || !alpha_to_coverage_enabled {
+        return true
+    }
+    for output in entry.outputs {
+        builtin, is_builtin := output.binding.(ir.Io_Builtin)
+        if is_builtin && builtin.builtin == .Sample_Mask {
+            gpu_report_validation_error(
+                device,
+                "alpha-to-coverage cannot be combined with a fragment shader sample_mask output",
+                loc,
+            )
+            return false
+        }
+    }
+    return true
 }
 
 @(require_results)
@@ -34,17 +67,116 @@ vk_create_render_pipeline :: proc(
 
     // Shader stages
     vk_shader_stages: [dynamic; 5]vk.PipelineShaderStageCreateInfo
+    subgroup_infos: [5]vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo
+    subgroup_info_count := 0
+
+    reflected_stages: [3]VK_Reflected_Stage
+    reflected_count := 0
 
     vertex_module_impl := vk_shader_module_get_impl(descriptor.vertex.module, loc)
+    vertex_reflected, vertex_reflected_ok := vk_reflected_stage_find(
+        descriptor.vertex.module,
+        descriptor.vertex.entry_point,
+        .Vertex,
+        .Vertex,
+        loc,
+    )
+    if !vertex_reflected_ok {
+        return {}
+    }
+    vertex_specialization, vertex_specialization_ok := vk_build_specialization_info(
+        device,
+        vertex_module_impl.compiled.reflection,
+        descriptor.vertex.compilation_options,
+    )
+    if !vertex_specialization_ok {
+        return {}
+    }
+    vertex_subgroup, vertex_subgroup_ok := vk_subgroup_stage_options(
+        device,
+        descriptor.vertex.module,
+        descriptor.vertex.entry_point,
+        .Vertex,
+        vertex_reflected,
+        loc,
+    )
+    if !vertex_subgroup_ok {
+        return {}
+    }
+    reflected_stages[reflected_count] = vertex_reflected
+    reflected_count += 1
+    vertex_stage := vk.PipelineShaderStageCreateInfo {
+        sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+        flags               = vertex_subgroup.flags,
+        stage               = {.VERTEX},
+        module              = vertex_module_impl.vk_shader_module,
+        pName               = strings.clone_to_cstring(descriptor.vertex.entry_point, ta),
+        pSpecializationInfo = vertex_specialization,
+    }
+    if vertex_subgroup.required_size != 0 {
+        subgroup_infos[subgroup_info_count] =
+            vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
+                sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                requiredSubgroupSize = vertex_subgroup.required_size,
+            }
+        vertex_stage.pNext = &subgroup_infos[subgroup_info_count]
+        subgroup_info_count += 1
+    }
+    append(&vk_shader_stages, vertex_stage)
 
-    append(&vk_shader_stages, vk.PipelineShaderStageCreateInfo {
-        sType  = .PIPELINE_SHADER_STAGE_CREATE_INFO,
-        stage  = {.VERTEX},
-        module = vertex_module_impl.vk_shader_module,
-        pName  = strings.clone_to_cstring(descriptor.vertex.entry_point, ta),
-    })
+    fragment_specialization: ^vk.SpecializationInfo
+    fragment_subgroup_options: VK_Subgroup_Stage_Options
+    if descriptor.fragment != nil {
+        frag := descriptor.fragment
+        fragment_module_impl := vk_shader_module_get_impl(frag.module, loc)
+        fragment_reflected, fragment_reflected_ok := vk_reflected_stage_find(
+            frag.module,
+            frag.entry_point,
+            .Fragment,
+            .Fragment,
+            loc,
+        )
+        if !fragment_reflected_ok {
+            return {}
+        }
+        if !vk_render_pipeline_fragment_outputs_ok(
+            device,
+            fragment_reflected.entry,
+            descriptor.multisample.alpha_to_coverage_enabled,
+            loc,
+        ) {
+            return {}
+        }
+        reflected_stages[reflected_count] = fragment_reflected
+        reflected_count += 1
 
-    // Vertex input state
+        fragment_spec, fragment_spec_ok := vk_build_specialization_info(
+            device,
+            fragment_module_impl.compiled.reflection,
+            frag.compilation_options,
+        )
+        if !fragment_spec_ok {
+            return {}
+        }
+        fragment_specialization = fragment_spec
+        fragment_subgroup_ok: bool
+        fragment_subgroup_options, fragment_subgroup_ok = vk_subgroup_stage_options(
+            device,
+            frag.module,
+            frag.entry_point,
+            .Fragment,
+            fragment_reflected,
+            loc,
+        )
+        if !fragment_subgroup_ok {
+            return {}
+        }
+    }
+
+    // Vertex input state.
+    vk_vertex_input_state := vk.PipelineVertexInputStateCreateInfo {
+        sType = .PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    }
     vertex_bindings := make(
         [dynamic]vk.VertexInputBindingDescription,
         0,
@@ -71,13 +203,10 @@ vk_create_render_pipeline :: proc(
         }
     }
 
-    vk_vertex_input_state := vk.PipelineVertexInputStateCreateInfo {
-        sType                           = .PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        vertexBindingDescriptionCount   = u32(len(vertex_bindings)),
-        pVertexBindingDescriptions      = raw_data(vertex_bindings),
-        vertexAttributeDescriptionCount = u32(len(vertex_attributes)),
-        pVertexAttributeDescriptions    = raw_data(vertex_attributes),
-    }
+    vk_vertex_input_state.vertexBindingDescriptionCount = u32(len(vertex_bindings))
+    vk_vertex_input_state.pVertexBindingDescriptions = raw_data(vertex_bindings)
+    vk_vertex_input_state.vertexAttributeDescriptionCount = u32(len(vertex_attributes))
+    vk_vertex_input_state.pVertexAttributeDescriptions = raw_data(vertex_attributes)
 
     primitive := descriptor.primitive
     vk_input_assembly := vk.PipelineInputAssemblyStateCreateInfo {
@@ -231,18 +360,30 @@ vk_create_render_pipeline :: proc(
 
         fragment_module_impl := vk_shader_module_get_impl(frag.module, loc)
 
-        append(&vk_shader_stages, vk.PipelineShaderStageCreateInfo {
-            sType  = .PIPELINE_SHADER_STAGE_CREATE_INFO,
-            stage  = {.FRAGMENT},
-            module = fragment_module_impl.vk_shader_module,
-            pName  = strings.clone_to_cstring(frag.entry_point, ta),
-        })
+        fragment_stage := vk.PipelineShaderStageCreateInfo {
+            sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+            flags               = fragment_subgroup_options.flags,
+            stage               = {.FRAGMENT},
+            module              = fragment_module_impl.vk_shader_module,
+            pName               = strings.clone_to_cstring(frag.entry_point, ta),
+            pSpecializationInfo = fragment_specialization,
+        }
+        if fragment_subgroup_options.required_size != 0 {
+            subgroup_infos[subgroup_info_count] =
+                vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
+                    sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                    requiredSubgroupSize = fragment_subgroup_options.required_size,
+                }
+            fragment_stage.pNext = &subgroup_infos[subgroup_info_count]
+            subgroup_info_count += 1
+        }
+        append(&vk_shader_stages, fragment_stage)
 
         for &target in frag.targets {
             attachment := vk.PipelineColorBlendAttachmentState {
-                blendEnable    = false,
-                colorWriteMask = {.R, .G, .B, .A},
-            }
+                    blendEnable    = false,
+                    colorWriteMask = {.R, .G, .B, .A},
+                }
 
             if target.blend != nil {
                 color := target.blend.color
@@ -263,23 +404,36 @@ vk_create_render_pipeline :: proc(
             append(&color_blend_attachment_states, attachment)
 
             rp_key.colors[color_count] = VK_Color_Attachment_Key {
-                format       = attachment_format,
-                layout       = .COLOR_ATTACHMENT_OPTIMAL,
-                // Compatibility placeholder, as for load/store ops above.
-                final_layout = .COLOR_ATTACHMENT_OPTIMAL,
-                load_op      = .Load, // compatibility placeholder
-                store_op     = .Store, // compatibility placeholder
-            }
+                    format       = attachment_format,
+                    layout       = .COLOR_ATTACHMENT_OPTIMAL,
+                    // Compatibility placeholder, as for load/store ops above.
+                    final_layout = .COLOR_ATTACHMENT_OPTIMAL,
+                    load_op      = .Load, // compatibility placeholder
+                    store_op     = .Store, // compatibility placeholder
+                }
             color_count += 1
         }
     }
 
     vk_color_blend_state := vk.PipelineColorBlendStateCreateInfo {
-        sType           = .PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        logicOpEnable   = false,
-        logicOp         = .COPY,
-        attachmentCount = u32(len(color_blend_attachment_states)),
-        pAttachments    = raw_data(color_blend_attachment_states[:]),
+            sType           = .PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            logicOpEnable   = false,
+            logicOp         = .COPY,
+            attachmentCount = u32(len(color_blend_attachment_states)),
+            pAttachments    = raw_data(color_blend_attachment_states[:]),
+        }
+
+    // Resolve and validate the pipeline layout before creating any cached
+    // objects, so a mismatch leaves no partial state behind.
+    resolved_layout, owns_layout, use_fallback, layout_ok := vk_pipeline_layout_resolve_reflected(
+        device,
+        descriptor.layout,
+        reflected_stages[:reflected_count],
+        descriptor.label,
+        loc,
+    )
+    if !layout_ok {
+        return {}
     }
 
     // Get-or-create the render pass this pipeline is compatible with.
@@ -302,15 +456,14 @@ vk_create_render_pipeline :: proc(
     }
 
     vk_pipeline_layout: vk.PipelineLayout
-    is_empty_layout: bool
-
-    if descriptor.layout != {} {
-        layout_impl := vk_pipeline_layout_get_impl(descriptor.layout, loc)
-        vk_pipeline_layout = layout_impl.raw
-        vk_pipeline_layout_borrow(descriptor.layout)
-    } else {
-        is_empty_layout = true
+    if use_fallback {
         vk_pipeline_layout = impl.vk_empty_pipeline_layout
+    } else {
+        layout_impl := vk_pipeline_layout_get_impl(resolved_layout, loc)
+        vk_pipeline_layout = layout_impl.raw
+        if !owns_layout {
+            vk_pipeline_layout_borrow(descriptor.layout)
+        }
     }
 
     create_info := vk.GraphicsPipelineCreateInfo {
@@ -343,15 +496,21 @@ vk_create_render_pipeline :: proc(
         nil,
         &vk_pipeline,
     ); res != .SUCCESS {
+        if owns_layout {
+            vk_pipeline_layout_release(resolved_layout, loc)
+        } else if !use_fallback {
+            vk_pipeline_layout_drop_borrow(descriptor.layout, loc)
+        }
         vk_try(device, res, "vkCreateGraphicsPipelines", loc)
         return {}
     }
 
     pipeline_impl := VK_Render_Pipeline_Impl {
         device          = device,
-        layout          = descriptor.layout,
+        layout          = resolved_layout,
         vk_pipeline     = vk_pipeline,
-        is_empty_layout = is_empty_layout,
+        is_empty_layout = use_fallback,
+        owns_layout     = owns_layout,
     }
     if descriptor.fragment != nil {
         pipeline_impl.color_count = min(
@@ -491,7 +650,9 @@ vk_render_pipeline_release :: proc(render_pipeline: Render_Pipeline, loc := #cal
     impl := vk_render_pipeline_get_impl(render_pipeline, loc)
     if release_ref(impl) {
         device_impl := vk_device_get_impl(impl.device, loc)
-        if !impl.is_empty_layout {
+        if impl.owns_layout {
+            vk_pipeline_layout_release(impl.layout, loc)
+        } else if !impl.is_empty_layout {
             vk_pipeline_layout_drop_borrow(impl.layout)
         }
         vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.vk_pipeline)

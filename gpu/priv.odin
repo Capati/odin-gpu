@@ -417,7 +417,7 @@ bind_group_view_internal_use :: proc(
         }
     case:
         panic("Expected texture or storage texture binding", loc)
-    case Buffer_Binding_Layout, Sampler_Binding_Layout, External_Texture_Binding_Layout:
+    case Buffer_Binding_Layout, Sampler_Binding_Layout, External_Texture_Binding_Layout, Acceleration_Structure_Binding_Layout:
         panic("Expected texture or storage texture binding", loc)
     }
 

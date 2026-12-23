@@ -18,12 +18,8 @@ cts_pipeline_state_accepted :: proc(
     multisample: ^gpu.Multisample_State,
     depth_stencil: ^gpu.Depth_Stencil_State,
 ) -> bool {
-    vertex_module := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = cts_spirv_words(TRIANGLE_VERT_BYTES)},
-    })
-    fragment_module := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = cts_spirv_words(TRIANGLE_FRAG_BYTES)},
-    })
+    vertex_module := cts_create_vertex_module(device)
+    fragment_module := cts_create_fragment_module(device)
     if vertex_module == {} || fragment_module == {} {
         return false
     }

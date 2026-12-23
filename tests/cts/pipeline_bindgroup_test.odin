@@ -30,25 +30,39 @@ cts_pb_pipeline_layout :: proc(
     return gpu.device_create_pipeline_layout(device, {bind_group_layouts = children})
 }
 
-cts_pb_compute_pipeline :: proc(device: gpu.Device, layout: gpu.Pipeline_Layout) -> gpu.Compute_Pipeline {
-    module := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = COMPUTE_SPIRV},
-    })
+cts_pb_compute_pipeline :: proc(
+    device: gpu.Device,
+    layout: gpu.Pipeline_Layout,
+) -> gpu.Compute_Pipeline {
+    module := cts_create_compute_module(device)
     if module == {} {
         return {}
     }
     defer gpu.shader_module_release(module)
     return gpu.device_create_compute_pipeline(device, {
-        layout = layout, module = module, entry_point = "main",
+        layout      = layout,
+        module      = module,
+        entry_point = "main",
     })
 }
 
-cts_pb_render_pipeline :: proc(device: gpu.Device, layout: gpu.Pipeline_Layout) -> gpu.Render_Pipeline {
+cts_pb_render_pipeline :: proc(
+    device: gpu.Device,
+    layout: gpu.Pipeline_Layout,
+) -> gpu.Render_Pipeline {
     targets := [1]gpu.Color_Target_State {
         {format = .RGBA8_Unorm, write_mask = gpu.COLOR_WRITES_ALL},
     }
     return cts_make_render_pipeline_full(
-        device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, layout)
+        device,
+        targets[:],
+        nil,
+        1,
+        .Triangle_List,
+        .Undefined,
+        nil,
+        layout,
+    )
 }
 
 cts_pb_group :: proc(

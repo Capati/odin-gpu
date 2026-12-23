@@ -301,6 +301,14 @@ vk_create_device :: proc(
             append(&extensions_to_enable, vk.KHR_DRIVER_PROPERTIES_EXTENSION_NAME)
         }
 
+        // Optional VK_KHR_uniform_buffer_standard_layout
+        if vk_has_extension(
+               available_extensions,
+               vk.KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
+           ) {
+            append(&extensions_to_enable, vk.KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME)
+        }
+
         // Optional VK_KHR_timeline_semaphore
         if vk_has_extension(available_extensions, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)
@@ -538,6 +546,22 @@ vk_create_device :: proc(
             descriptorBindingPartiallyBound               = b32(needs_partially_bound),
         }
         append(&pnext_chain, cast(^vk.BaseOutStructure)&features_to_enable.descriptor_indexing)
+    }
+
+    // VK_KHR_uniform_buffer_standard_layout (core in Vulkan 1.2). Required by
+    // SPIR-V uniform blocks containing arrays with stride 4, such as the
+    // buffer-view lowering. Enable it whenever the adapter exposes it.
+    if f, feature_ok := adapter_impl.vk_features.uniform_buffer_standard_layout.?;
+       feature_ok && f.uniformBufferStandardLayout {
+        features_to_enable.uniform_buffer_standard_layout =
+            vk.PhysicalDeviceUniformBufferStandardLayoutFeatures {
+                sType                       = .PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES,
+                uniformBufferStandardLayout = true,
+            }
+        append(
+            &pnext_chain,
+            cast(^vk.BaseOutStructure)&features_to_enable.uniform_buffer_standard_layout,
+        )
     }
 
     if api_version >= vk.API_VERSION_1_2 ||

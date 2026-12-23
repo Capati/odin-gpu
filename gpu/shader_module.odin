@@ -14,7 +14,8 @@ Shader_Source_SPIRV :: struct {
     code: []u32,
 }
 
-// WGSL module as a string.
+// WGSL module as a string. Consumed directly by WebGPU, lowered to GLSL ES on
+// WebGL2, to SPIR-V on Vulkan, and to HLSL + D3DCompile on Direct3D 11.
 Shader_Source_WGSL :: struct {
     code: string,
 }
@@ -98,10 +99,63 @@ Shader_Module_Descriptor :: struct {
     source: Shader_Source,
 }
 
+// How a shader stage chooses its subgroup size.
+Subgroup_Size_Mode :: enum u8 {
+    // Let the implementation pick the subgroup size.
+    Auto,
+    // Require full subgroups of an implementation-chosen size.
+    Full,
+    // Require full subgroups of a fixed, power-of-two size.
+    Fixed,
+}
+
+Subgroup_Size_Option :: struct {
+    mode: Subgroup_Size_Mode,
+    // Effective size when `mode == .Fixed`; ignored otherwise.
+    size: u32,
+}
+
+SUBGROUP_SIZE_AUTO :: Subgroup_Size_Option {
+    mode = .Auto,
+}
+SUBGROUP_SIZE_FULL :: Subgroup_Size_Option {
+    mode = .Full,
+}
+
+// Returns a fixed subgroup size requirement.
+subgroup_size_fixed :: proc(size: u32) -> Subgroup_Size_Option {
+    return {mode = .Fixed, size = size}
+}
+
+// Describes one entry point of a raw SPIR-V module.
+Passthrough_Shader_Entry_Point :: struct {
+    // Entry point name as it appears in the SPIR-V module.
+    name:           string,
+    // Workgroup dimensions declared by the shader. Used to validate `subgroup_size`.
+    workgroup_size: [3]u32,
+    // Subgroup size requirement for this entry point. Anything other than
+    // `Auto` requires the `[Subgroup_Size_Control]` feature.
+    subgroup_size:  Subgroup_Size_Option,
+}
+
 // Descriptor for creating a SPIR-V shader module.
 Shader_Module_Descriptor_SpirV :: struct {
-    label:  string,
-    source: []u32,
+    label:        string,
+    source:       []u32,
+    // Optional passthrough entry point metadata. Entries omitted here use
+    // `Subgroup_Size_Option.Auto`.
+    entry_points: []Passthrough_Shader_Entry_Point,
+}
+
+// Descriptor for creating a Direct3D 11 DXBC shader module.
+//
+// `bytecode` and `bindings` are a precompiled DXBC artifact and its adjacent
+// v2 `.dxbc.bindings` sidecar.
+Shader_Module_Descriptor_DXBC :: struct {
+    label:    string,
+    bytecode: []u8,
+    bindings: string,
+    stage:    Shader_Stage,
 }
 
 // Optional runtime checks applied when trusted shader source is translated.

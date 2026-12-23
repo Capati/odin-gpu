@@ -55,6 +55,11 @@ vk_create_bind_group_layout :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Format for the device-derived maximum of an unbounded binding array.
+    // Kept finite because descriptor sets are currently allocated with a fixed
+    // layout capacity rather than VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT.
+    BINDING_ARRAY_UNBOUNDED_CAP :: 4096
+
     // A storage texture binding needs a format the device may use as a storage
     // image (which can be feature-gated, e.g. bgra8unorm). The layout also
     // enforces unique in-budget binding numbers, non-empty visibility and the
@@ -76,7 +81,29 @@ vk_create_bind_group_layout :: proc(
                 normalized.type = t
             }
         }
-        if normalized.type != entry.type {
+        if normalized.count == BINDING_ARRAY_UNBOUNDED {
+            valid &= gpu_validate(
+                device,
+                device_has_feature(device, .Partially_Bound_Binding_Array),
+                "unbounded binding arrays require Partially_Bound_Binding_Array",
+                loc,
+            )
+            max_count := limits.max_binding_array_elements_per_shader_stage
+            if _, is_sampler := normalized.type.(Sampler_Binding_Layout); is_sampler {
+                max_count = limits.max_binding_array_sampler_elements_per_shader_stage
+            }
+            max_count = min(max_count, BINDING_ARRAY_UNBOUNDED_CAP)
+            if !gpu_validate(
+                device,
+                max_count > 0 && max_count != BINDING_ARRAY_UNBOUNDED,
+                "device does not expose a usable binding-array element limit",
+                loc,
+            ) {
+                max_count = 1
+            }
+            normalized.count = max_count
+        }
+        if normalized.type != entry.type || normalized.count != entry.count {
             if raw_data(entries) == raw_data(descriptor.entries) {
                 copied_entries := make([]Bind_Group_Layout_Entry, len(descriptor.entries), ta)
                 copy(copied_entries, descriptor.entries)
@@ -329,6 +356,28 @@ vk_create_bind_group_layout :: proc(
                 loc,
             )
             valid = false
+        case Acceleration_Structure_Binding_Layout:
+            valid &= gpu_validate(
+                device,
+                device_supports_acceleration_structures(device),
+                "acceleration structure bindings require [Ray_Query] or [Ray_Tracing_Pipelines]",
+                loc,
+            )
+            if entry.count != 0 {
+                valid &= gpu_validate(
+                    device,
+                    device_has_feature(device, .Acceleration_Structure_Binding_Array),
+                    "acceleration structure binding arrays require Acceleration_Structure_Binding_Array",
+                    loc,
+                )
+            }
+            for stage in 0 ..< 3 {
+                if vk_stage_visible(entry.visibility, stage) {
+                    if entry.count != 0 {
+                        array_elements[stage] += array_count
+                    }
+                }
+            }
         case:
             gpu_report_validation_error(device, "bind group layout entry has no binding type", loc)
             valid = false
@@ -404,7 +453,6 @@ vk_create_bind_group_layout :: proc(
 
     binding_map := make([dynamic]VK_Binding_Info, impl.allocator)
 
-    next_binding: u32
     contains_binding_arrays: bool
     desc_count: VK_Descriptor_Counts
 
@@ -427,8 +475,11 @@ vk_create_bind_group_layout :: proc(
 
         count := max(1, entry.count)
 
+        // Preserve the application's binding numbers: SPIR-V decorations use
+        // the WGSL `@binding` values directly, so remapping to a dense range
+        // would only work for contiguous bindings and breaks sparse layouts.
         append(&vk_bindings, vk.DescriptorSetLayoutBinding {
-            binding            = next_binding,
+            binding            = entry.binding,
             descriptorType     = vk_conv_to_descriptor_type(entry),
             descriptorCount    = count,
             stageFlags         = vk_conv_to_shader_stage_flags(entry.visibility),
@@ -437,10 +488,9 @@ vk_create_bind_group_layout :: proc(
         append(&vk_binding_flags, flags)
         append(&binding_map, VK_Binding_Info {
             key                = entry.binding,
-            binding            = next_binding,
+            binding            = entry.binding,
             binding_array_size = count,
         })
-        next_binding += 1
 
         switch t in entry.type {
         case Buffer_Binding_Layout:
@@ -466,6 +516,8 @@ vk_create_bind_group_layout :: proc(
             desc_count.sampled_image += count
         case Storage_Texture_Binding_Layout:
             desc_count.storage_image += count
+        case Acceleration_Structure_Binding_Layout:
+            desc_count.acceleration_structure += count
         case External_Texture_Binding_Layout:
             return {}
         case:

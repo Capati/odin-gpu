@@ -22,8 +22,8 @@ import "core:time"
 import "../../gpu"
 import app "../framework"
 
-TITLE :: "Compute Shader"
-CLIENT_WIDTH :: 640
+TITLE         :: "Compute Shader"
+CLIENT_WIDTH  :: 640
 CLIENT_HEIGHT :: 480
 
 // One workgroup of 64 threads per dispatch, matching `numthreads(64, 1, 1)`.
@@ -35,8 +35,8 @@ PARTICLE_COUNT :: WORKGROUP_SIZE * DISPATCH_COUNT
 PARTICLE_SIZE :: 6.0
 
 // Values shared with both shaders; the layout must match `SimParams` in
-// `compute_shader.comp.slang` / `compute_shader.vert.slang` exactly.
-Sim_Params :: struct #align(16) {
+// `compute_shader.wgsl` exactly.
+Sim_Params :: struct #align (16) {
     resolution: [2]f32,
     time:       f32,
     delta:      f32,
@@ -66,7 +66,7 @@ State :: struct {
     start:                   time.Tick,
 
     // Cache the render pass descriptor
-    rpass:                   struct {
+    rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -93,9 +93,9 @@ init_particles :: proc(ctx: ^app.Application) {
     }
 
     state.particles_buffer = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Particles storage buffer",
-        usage = {.Storage, .Copy_Dst},
-    }, particles[:])
+            label = TITLE + " - Particles storage buffer",
+            usage = {.Storage, .Copy_Dst},
+        }, particles[:])
 }
 
 init_params_buffer :: proc(ctx: ^app.Application) {
@@ -115,17 +115,17 @@ init_bind_group :: proc(ctx: ^app.Application) {
         label   = TITLE + " - Compute bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Compute},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Sim_Params)),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Compute},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type = .Storage,
                 },
             },
@@ -136,17 +136,17 @@ init_bind_group :: proc(ctx: ^app.Application) {
         label   = TITLE + " - Render bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Sim_Params)),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type = .Read_Only_Storage,
                 },
             },
@@ -158,16 +158,16 @@ init_bind_group :: proc(ctx: ^app.Application) {
         layout  = state.compute_layout,
         entries = {
             {
-                binding  = 0,
-                resource = gpu.Buffer_Binding{
+                binding = 0,
+                resource = gpu.Buffer_Binding {
                     buffer = state.params_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
                 },
             },
             {
-                binding  = 1,
-                resource = gpu.Buffer_Binding{
+                binding = 1,
+                resource = gpu.Buffer_Binding {
                     buffer = state.particles_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
@@ -181,16 +181,16 @@ init_bind_group :: proc(ctx: ^app.Application) {
         layout  = state.render_layout,
         entries = {
             {
-                binding  = 0,
-                resource = gpu.Buffer_Binding{
+                binding = 0,
+                resource = gpu.Buffer_Binding {
                     buffer = state.params_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
                 },
             },
             {
-                binding  = 1,
-                resource = gpu.Buffer_Binding{
+                binding = 1,
+                resource = gpu.Buffer_Binding {
                     buffer = state.particles_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
@@ -203,15 +203,8 @@ init_bind_group :: proc(ctx: ^app.Application) {
 init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "compute_shader"
 
-    comp_shader := app.load_shader_entry(
-        ctx.device, #directory, SHADER_NAME + ".comp", "cs_main", .Compute)
-    defer gpu.shader_module_release(comp_shader)
-
-    vert_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader)
-
-    frag_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     state.compute_pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
         label              = TITLE + " - Compute pipeline layout",
@@ -226,19 +219,21 @@ init_pipelines :: proc(ctx: ^app.Application) {
     state.compute_pipeline = gpu.device_create_compute_pipeline(ctx.device, {
         label       = TITLE + " - Compute pipeline",
         layout      = state.compute_pipeline_layout,
-        module      = comp_shader,
+        module      = shader_module,
         entry_point = "cs_main",
     })
 
-    state.render_pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+    state.render_pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
+        label = TITLE + " - Render pipeline",
         layout = state.render_pipeline_layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
         },
-        fragment = &gpu.Fragment_State{
-            module      = frag_shader,
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
             entry_point = "fs_main",
             targets     = {
                 {
@@ -257,7 +252,8 @@ init_pipelines :: proc(ctx: ^app.Application) {
             count = 1, // 1 means no sampling
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -293,10 +289,10 @@ update_params :: proc(ctx: ^app.Application, dt: f32) {
     state.params.delta = math.clamp(dt, 0.0, 1.0 / 15.0)
 
     gpu.queue_write_buffer_bytes(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.params_buffer,
         offset = 0,
-        data   = gpu.to_bytes(state.params),
+        data = gpu.to_bytes(state.params),
     )
 }
 
@@ -360,7 +356,7 @@ quit :: proc(ctx: ^app.Application) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

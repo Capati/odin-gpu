@@ -1024,6 +1024,8 @@ Wait_Status :: enum i32 {
 }
 
 WGSL_Language_Feature_Name :: enum i32 {
+    // WebGPU standard WGSL language features. These values match the
+    // browser/WASM ABI and must keep their order.
     Readonly_And_Readwrite_Storage_Textures,
     Packed4X8_Integer_Dot_Product,
     Unrestricted_Pointer_Parameters,
@@ -1036,6 +1038,87 @@ WGSL_Language_Feature_Name :: enum i32 {
     Linear_Indexing,
     Immediate_Address_Space,
     Buffer_View,
+
+    // Native-only extensions supported by the in-tree WGSL compiler.
+    F16,
+    Subgroups,
+    Clip_Distances,
+    Primitive_Index,
+    Dual_Source_Blending,
+    Per_Vertex,
+    Debug_Printf,
+    Binding_Array,
+    Cooperative_Matrix,
+    Ray_Query,
+    Mesh_Shader,
+    Ray_Tracing_Pipeline,
+    Ray_Tracing_Invocation_Reorder,
+    Fragment_Depth,
+    Swizzle_Assignment,
+    Unrestricted_Aliasing,
+    Subgroup_Size_Control,
+    Atomic_Vec2u_Min_Max,
+}
+
+// WGSL language features advertised by the Vulkan instance. The in-tree
+// compiler supports every feature in this list to SPIR-V; hardware-dependent
+// features are still gated by the adapter/device and pipeline validation.
+WGSL_LANGUAGE_FEATURES_VULKAN :: []WGSL_Language_Feature_Name {
+    .Readonly_And_Readwrite_Storage_Textures,
+    .Packed4X8_Integer_Dot_Product,
+    .Unrestricted_Pointer_Parameters,
+    .Pointer_Composite_Access,
+    .Uniform_Buffer_Standard_Layout,
+    .Subgroup_Id,
+    .Texture_And_Sampler_Let,
+    .Subgroup_Uniformity,
+    .Texture_Formats_Tier1,
+    .Linear_Indexing,
+    .Immediate_Address_Space,
+    .Buffer_View,
+    .F16,
+    .Subgroups,
+    .Clip_Distances,
+    .Primitive_Index,
+    .Dual_Source_Blending,
+    .Per_Vertex,
+    .Debug_Printf,
+    .Binding_Array,
+    .Cooperative_Matrix,
+    .Ray_Query,
+    .Mesh_Shader,
+    .Ray_Tracing_Pipeline,
+    .Ray_Tracing_Invocation_Reorder,
+    .Fragment_Depth,
+    .Swizzle_Assignment,
+    .Unrestricted_Aliasing,
+    .Subgroup_Size_Control,
+    .Atomic_Vec2u_Min_Max,
+}
+
+// WGSL language features supported by the HLSL/D3D11 backend.
+WGSL_LANGUAGE_FEATURES_D3D11 :: []WGSL_Language_Feature_Name {
+    .Readonly_And_Readwrite_Storage_Textures,
+    .Packed4X8_Integer_Dot_Product,
+    .Unrestricted_Pointer_Parameters,
+    .Pointer_Composite_Access,
+    .Texture_And_Sampler_Let,
+    .Texture_Formats_Tier1,
+    .Linear_Indexing,
+    .Immediate_Address_Space,
+    .Fragment_Depth,
+    .Swizzle_Assignment,
+    .Unrestricted_Aliasing,
+}
+
+// WGSL language features supported by the GLSL ES / WebGL2 backend.
+WGSL_LANGUAGE_FEATURES_GLES :: []WGSL_Language_Feature_Name {
+    .Packed4X8_Integer_Dot_Product,
+    .Unrestricted_Pointer_Parameters,
+    .Pointer_Composite_Access,
+    .Texture_And_Sampler_Let,
+    .Swizzle_Assignment,
+    .Unrestricted_Aliasing,
 }
 
 // Color write mask. Disabled color channels will not be written to.
@@ -1075,6 +1158,18 @@ Shader_Stage :: enum i32 {
     Fragment,
     //  is visible from the compute shader of a compute pipeline.
     Compute,
+    // Binding is visible from the task shader of a mesh render pipeline.
+    Task,
+    // Binding is visible from the mesh shader of a mesh render pipeline.
+    Mesh,
+    // Binding is visible from the ray generation shader of a ray tracing pipeline.
+    Ray_Generation,
+    // Binding is visible from the miss shader of a ray tracing pipeline.
+    Ray_Miss,
+    // Binding is visible from the any-hit shader of a ray tracing pipeline.
+    Ray_Any_Hit,
+    // Binding is visible from the closest-hit shader of a ray tracing pipeline.
+    Ray_Closest_Hit,
 }
 
 // Describes the shader stages that a binding will be visible from.

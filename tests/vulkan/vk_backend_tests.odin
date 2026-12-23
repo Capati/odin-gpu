@@ -3,6 +3,7 @@ package vulkan_tests
 
 // Core
 import "core:math"
+import "core:strings"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -1866,5 +1867,403 @@ test_vk_sampler_feature_validation :: proc(t: ^testing.T) {
         "zero anisotropy should resolve to the default")
     if no_anisotropy != {} {
         gpu.sampler_release(no_anisotropy)
+    }
+}
+
+@(test)
+test_vk_passthrough_subgroup_size_validation :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    full_entry := gpu.Passthrough_Shader_Entry_Point {
+        name           = "main",
+        workgroup_size = {128, 1, 1},
+        subgroup_size  = gpu.SUBGROUP_SIZE_FULL,
+    }
+    module := gpu.device_create_shader_module_spirv(fixture.device, {
+        source       = COMPUTE_TEST_SPIRV,
+        entry_points = []gpu.Passthrough_Shader_Entry_Point{full_entry},
+    })
+    testing.expect(
+        t,
+        module == {},
+        "subgroup size control must be rejected without the [Subgroup_Size_Control] feature",
+    )
+    if module != {} {
+        gpu.shader_module_release(module)
+    }
+
+    auto_entry := full_entry
+    auto_entry.subgroup_size = gpu.SUBGROUP_SIZE_AUTO
+    module = gpu.device_create_shader_module_spirv(fixture.device, {
+        source       = COMPUTE_TEST_SPIRV,
+        entry_points = []gpu.Passthrough_Shader_Entry_Point{auto_entry},
+    })
+    testing.expect(t, module != {}, "Auto subgroup size metadata should not require the feature")
+    if module != {} {
+        gpu.shader_module_release(module)
+    }
+
+    if !gpu.adapter_has_feature(fixture.adapter, .Subgroup_Size_Control) {
+        return
+    }
+    device_descriptor := gpu.Device_Descriptor {
+        required_features = {.Subgroup_Size_Control},
+        required_limits   = gpu.DEFAULT_DOWNLEVEL_LIMITS,
+    }
+    device_descriptor.uncaptured_error_callback_info = {
+        callback = vk_test_record_error,
+    }
+    device := gpu.adapter_create_device(fixture.adapter, device_descriptor)
+    if device == nil {
+        return
+    }
+    defer gpu.device_release(device)
+
+    adapter_impl := gpu.vk_adapter_get_impl(fixture.adapter)
+    subgroup_props, have_subgroup_props := adapter_impl.vk_properties.subgroup_size_control.?
+    if !have_subgroup_props {
+        return
+    }
+    min_size := subgroup_props.minSubgroupSize
+    max_size := subgroup_props.maxSubgroupSize
+
+    vk_test_error_message = ""
+    conflicting := [2]gpu.Passthrough_Shader_Entry_Point {
+        full_entry,
+        auto_entry,
+    }
+    module = gpu.device_create_shader_module_spirv(device, {
+        source       = COMPUTE_TEST_SPIRV,
+        entry_points = conflicting[:],
+    })
+    testing.expectf(
+        t,
+        module == {} && strings.contains(vk_test_error_message, "different subgroup sizes"),
+        "conflicting subgroup sizes should be rejected: %s",
+        vk_test_error_message,
+    )
+    if module != {} {
+        gpu.shader_module_release(module)
+    }
+
+    for bad_size in ([4]u32{min_size / 2, max_size * 2, 3, 0}) {
+        vk_test_error_message = ""
+        bad_entry := full_entry
+        bad_entry.subgroup_size = gpu.subgroup_size_fixed(bad_size)
+        module = gpu.device_create_shader_module_spirv(device, {
+            source       = COMPUTE_TEST_SPIRV,
+            entry_points = []gpu.Passthrough_Shader_Entry_Point{bad_entry},
+        })
+        testing.expectf(
+            t,
+            module == {} && strings.contains(vk_test_error_message, "power of two"),
+            "fixed subgroup size %d should be rejected: %s",
+            bad_size,
+            vk_test_error_message,
+        )
+        if module != {} {
+            gpu.shader_module_release(module)
+        }
+    }
+
+    vk_test_error_message = ""
+    bad_workgroup := full_entry
+    bad_workgroup.workgroup_size = {max_size + 1, 1, 1}
+    module = gpu.device_create_shader_module_spirv(device, {
+        source       = COMPUTE_TEST_SPIRV,
+        entry_points = []gpu.Passthrough_Shader_Entry_Point{bad_workgroup},
+    })
+    testing.expectf(
+        t,
+        module == {} && strings.contains(vk_test_error_message, "non-zero multiple"),
+        "non-multiple workgroup size should be rejected: %s",
+        vk_test_error_message,
+    )
+    if module != {} {
+        gpu.shader_module_release(module)
+    }
+
+    // Valid metadata is stored and translated into stage create flags.
+    vk_test_error_message = ""
+    fixed_entry := full_entry
+    fixed_entry.workgroup_size = {max_size, 1, 1}
+    fixed_entry.subgroup_size = gpu.subgroup_size_fixed(max_size)
+    raw_module := gpu.device_create_shader_module_spirv(device, {
+        source       = COMPUTE_TEST_SPIRV,
+        entry_points = []gpu.Passthrough_Shader_Entry_Point{fixed_entry},
+    })
+    testing.expectf(
+        t,
+        raw_module != {},
+        "valid passthrough subgroup metadata was rejected: %s",
+        vk_test_error_message,
+    )
+    if raw_module == {} {
+        return
+    }
+    defer gpu.shader_module_release(raw_module)
+
+    options, options_ok := gpu.vk_subgroup_stage_options(device, raw_module, "main", .Compute, {})
+    testing.expect(t, options_ok, "fixed subgroup stage options should validate")
+    testing.expect(t, options.required_size == max_size, "fixed size should be propagated")
+    testing.expect(t, options.flags == {.REQUIRE_FULL_SUBGROUPS})
+
+    full_entry_for_pipeline := full_entry
+    full_entry_for_pipeline.workgroup_size = {max_size, 1, 1}
+    full_module := gpu.device_create_shader_module_spirv(device, {
+        source       = COMPUTE_TEST_SPIRV,
+        entry_points = []gpu.Passthrough_Shader_Entry_Point{full_entry_for_pipeline},
+    })
+    testing.expectf(
+        t,
+        full_module != {},
+        "valid full-subgroup metadata was rejected: %s",
+        vk_test_error_message,
+    )
+    if full_module != {} {
+        defer gpu.shader_module_release(full_module)
+        full_options, full_ok := gpu.vk_subgroup_stage_options(
+            device,
+            full_module,
+            "main",
+            .Compute,
+            {},
+        )
+        testing.expect(t, full_ok, "full subgroup stage options should validate")
+        testing.expect(
+            t,
+            full_options.flags == {.REQUIRE_FULL_SUBGROUPS, .ALLOW_VARYING_SUBGROUP_SIZE},
+        )
+        testing.expect_value(t, full_options.required_size, u32(0))
+    }
+
+    vk_test_error_message = ""
+    _, unsupported_ok := gpu.vk_subgroup_stage_options(device, raw_module, "main", .Vertex, {})
+    testing.expectf(
+        t,
+        !unsupported_ok && strings.contains(vk_test_error_message, "not supported"),
+        "fixed subgroup size should be rejected in vertex stage: %s",
+        vk_test_error_message,
+    )
+}
+
+@(test)
+test_vk_explicit_bind_group_layout_preserves_sparse_binding :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    src := `
+@group(0) @binding(2) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(1)
+fn main() {
+    out[0] = 42u;
+}
+`
+    module := gpu.device_create_shader_module(fixture.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    testing.expectf(t, module != {}, "WGSL compile failed: %s", vk_test_error_message)
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    entries := [1]gpu.Bind_Group_Layout_Entry {
+        {
+            binding = 2,
+            visibility = {.Compute},
+            type = gpu.Buffer_Binding_Layout{type = .Storage},
+        },
+    }
+    bg_layout := gpu.device_create_bind_group_layout(fixture.device, {entries = entries[:]})
+    testing.expect(t, bg_layout != {}, "sparse bind group layout creation failed")
+    if bg_layout == {} {
+        return
+    }
+    defer gpu.bind_group_layout_release(bg_layout)
+
+    pipeline_layout := gpu.device_create_pipeline_layout(fixture.device, {
+        bind_group_layouts = []gpu.Bind_Group_Layout{bg_layout},
+    })
+    testing.expect(t, pipeline_layout != {}, "sparse pipeline layout creation failed")
+    if pipeline_layout == {} {
+        return
+    }
+    defer gpu.pipeline_layout_release(pipeline_layout)
+
+    pipeline := gpu.device_create_compute_pipeline(fixture.device, {
+        layout      = pipeline_layout,
+        module      = module,
+        entry_point = "main",
+    })
+    testing.expect(t, pipeline != {}, "sparse-binding pipeline creation failed")
+    if pipeline == {} {
+        return
+    }
+    defer gpu.compute_pipeline_release(pipeline)
+
+    out_buffer := gpu.device_create_buffer(fixture.device, {
+        size  = 16,
+        usage = {.Storage, .Copy_Src},
+    })
+    readback := gpu.device_create_buffer(fixture.device, {
+        size  = 16,
+        usage = {.Copy_Dst, .Map_Read},
+    })
+    testing.expect(t, out_buffer != {} && readback != {}, "buffer creation failed")
+    defer gpu.buffer_release(out_buffer)
+    defer gpu.buffer_release(readback)
+
+    group := gpu.device_create_bind_group(fixture.device, {
+        layout  = bg_layout,
+        entries = []gpu.Bind_Group_Entry {
+            {
+                binding = 2,
+                resource = gpu.Buffer_Binding{buffer = out_buffer, size = gpu.WHOLE_SIZE},
+            },
+        },
+    })
+    testing.expect(t, group != {}, "sparse bind group creation failed")
+    if group == {} {
+        return
+    }
+    defer gpu.bind_group_release(group)
+
+    queue := gpu.device_get_queue(fixture.device)
+    defer gpu.queue_release(queue)
+    encoder := gpu.device_create_command_encoder(fixture.device)
+    pass := gpu.command_encoder_begin_compute_pass(encoder)
+    gpu.compute_pass_set_pipeline(pass, pipeline)
+    gpu.compute_pass_set_bind_group(pass, 0, group)
+    gpu.compute_pass_dispatch_workgroups(pass, 1, 1, 1)
+    gpu.compute_pass_end(pass)
+    gpu.command_encoder_copy_buffer_to_buffer(encoder, out_buffer, 0, readback, 0, 16)
+    cb := gpu.command_encoder_finish(encoder)
+    gpu.command_encoder_release(encoder)
+    if cb == {} {
+        return
+    }
+    defer gpu.command_buffer_release(cb)
+    gpu.queue_submit(queue, []gpu.Command_Buffer{cb})
+
+    future := gpu.buffer_map_async(readback, .Read, 0, 16, {})
+    info := gpu.Future_Wait_Info {
+        future = future,
+    }
+    status := gpu.instance_wait_any(fixture.instance, []^gpu.Future_Wait_Info{&info})
+    testing.expect(t, status == .Success, "readback map did not complete")
+    if status == .Success {
+        ptr := gpu.buffer_get_const_mapped_range(readback, 0, 4)
+        if ptr != nil {
+            testing.expect_value(t, (cast(^u32)ptr)^, u32(42))
+            gpu.buffer_unmap(readback)
+        }
+    }
+}
+
+@(test)
+test_vk_alpha_to_coverage_rejects_sample_mask_output :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    descriptor := gpu.Device_Descriptor {
+        required_limits = gpu.DEFAULT_DOWNLEVEL_LIMITS,
+    }
+    descriptor.uncaptured_error_callback_info = {
+        callback = vk_test_record_error,
+    }
+    device := gpu.adapter_create_device(fixture.adapter, descriptor)
+    if device == nil {
+        return
+    }
+    defer gpu.device_release(device)
+
+    src := `
+struct Out {
+    @builtin(sample_mask) mask: u32,
+    @location(0) color: vec4f,
+}
+@vertex fn vs() -> @builtin(position) vec4f { return vec4f(); }
+@fragment fn fs_mask() -> Out { return Out(1u, vec4f()); }
+@fragment fn fs_ok() -> @location(0) vec4f { return vec4f(); }
+`
+    vk_test_error_message = ""
+    module := gpu.device_create_shader_module(device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    testing.expectf(t, module != {}, "WGSL compile failed: %s", vk_test_error_message)
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    target := [1]gpu.Color_Target_State{{format = .RGBA8_Unorm, write_mask = gpu.COLOR_WRITES_ALL}}
+    make := proc(
+        device: gpu.Device,
+        module: gpu.Shader_Module,
+        targets: []gpu.Color_Target_State,
+        entry: string,
+        a2c: bool,
+    ) -> gpu.Render_Pipeline {
+        fragment := gpu.Fragment_State {
+            module      = module,
+            entry_point = entry,
+            targets     = targets,
+        }
+        multisample := gpu.DEFAULT_MULTISAMPLE_STATE
+        multisample.count = 4
+        multisample.alpha_to_coverage_enabled = a2c
+        return gpu.device_create_render_pipeline(device, {
+            vertex = {module = module, entry_point = "vs"},
+            fragment = &fragment,
+            multisample = multisample,
+        })
+    }
+
+    Case :: struct {
+        entry: string,
+        a2c:   bool,
+        fail:  bool,
+        what:  string,
+    }
+    cases := [3]Case {
+        {"fs_ok", true, false, "alpha-to-coverage with plain fragment output"},
+        {"fs_mask", false, false, "sample_mask output without alpha-to-coverage"},
+        {"fs_mask", true, true, "sample_mask output with alpha-to-coverage"},
+    }
+    for c in cases {
+        vk_test_error_message = ""
+        pipeline := make(device, module, target[:], c.entry, c.a2c)
+        if c.fail {
+            testing.expectf(
+                t,
+                pipeline == {} && len(vk_test_error_message) > 0,
+                "%s was accepted: %s",
+                c.what,
+                vk_test_error_message,
+            )
+        } else {
+            testing.expectf(
+                t,
+                pipeline != {},
+                "%s was rejected: %s",
+                c.what,
+                vk_test_error_message,
+            )
+        }
+        if pipeline != {} {
+            gpu.render_pipeline_release(pipeline)
+        }
     }
 }

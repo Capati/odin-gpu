@@ -33,8 +33,8 @@ import mu "vendor:microui"
 
 // Local packages
 import "../../gpu"
-import app "../framework"
 import mur "../../utils/microui"
+import app "../framework"
 
 TITLE :: "Occlusion Query"
 
@@ -53,25 +53,25 @@ CUBE_COUNT :: 6
 // Query results are 8 bytes each, and the buffer holding them needs
 // `Query_Resolve`; the copy destination needs `Map_Read` and `Copy_Dst`.
 QUERY_RESULT_SIZE :: 8
-RESULT_COUNT :: CUBE_COUNT
-RESOLVE_SIZE :: u64(RESULT_COUNT * QUERY_RESULT_SIZE)
+RESULT_COUNT      :: CUBE_COUNT
+RESOLVE_SIZE      :: u64(RESULT_COUNT * QUERY_RESULT_SIZE)
 
 // Orbit radius and cube half-extent, in world units.
 ORBIT_RADIUS :: 10.0
-CUBE_EXTENT :: 1.0
+CUBE_EXTENT  :: 1.0
 
 // Camera distance range, matching the reference sample: the eye dollies between
 // these, which is what eventually brings all six cubes into view. A fixed close
 // distance clips the ones behind the eye, so only four ever show.
 CAMERA_NEAR :: 5.0
-CAMERA_FAR :: 40.0
+CAMERA_FAR  :: 40.0
 
 // Scales every animated quantity, so the whole camera move slows or speeds up
 // together. 0.7 is noticeably gentler than the reference sample's pace.
 ANIMATION_SPEED :: 0.7
 
 // Values shared with the shader; must match `Uniforms`.
-Uniforms :: struct #align(16) {
+Uniforms :: struct #align (16) {
     world_view_projection: linalg.Matrix4x4f32,
     world:                 linalg.Matrix4x4f32,
     color:                 [4]f32,
@@ -84,20 +84,20 @@ Vertex :: struct {
 
 // A cube's per-frame state: where it orbits, and the query slot it owns.
 Object :: struct {
-    color:           [4]f32,
-    direction:       linalg.Vector3f32,
-    uniforms:        Uniforms,
-    uniform_buffer:  gpu.Buffer,
-    bind_group:      gpu.Bind_Group,
+    color:             [4]f32,
+    direction:         linalg.Vector3f32,
+    uniforms:          Uniforms,
+    uniform_buffer:    gpu.Buffer,
+    bind_group:        gpu.Bind_Group,
     // Last resolved fragment count: 0 means fully occluded this frame.
     visible_fragments: u64,
 }
 
 State :: struct {
-    objects:        [CUBE_COUNT]Object,
-    vertex_buffer:  gpu.Buffer,
-    index_buffer:   gpu.Buffer,
-    index_count:    u32,
+    objects:       [CUBE_COUNT]Object,
+    vertex_buffer: gpu.Buffer,
+    index_buffer:  gpu.Buffer,
+    index_count:   u32,
 
     bind_group_layout: gpu.Bind_Group_Layout,
     pipeline_layout:   gpu.Pipeline_Layout,
@@ -110,21 +110,21 @@ State :: struct {
     supported:       bool,
 
     // Animation clock, in seconds. Drives the camera rotation and dolly.
-    time:            f32,
-    animation:       bool,
+    time:          f32,
+    animation:     bool,
     // Number of cubes whose last resolved query reported fragments.
-    visible_count:   int,
+    visible_count: int,
 
-    depth_texture:   app.Depth_Stencil_Texture,
+    depth_texture: app.Depth_Stencil_Texture,
 
-    mu_ctx:          mu.Context,
-    mu_renderer:     mur.Renderer,
+    mu_ctx:      mu.Context,
+    mu_renderer: mur.Renderer,
 
     // Cache the render pass descriptor
-    rpass:           struct {
-        colors:     [1]gpu.Render_Pass_Color_Attachment,
+    rpass: struct {
+        colors:                   [1]gpu.Render_Pass_Color_Attachment,
         depth_stencil_attachment: gpu.Render_Pass_Depth_Stencil_Attachment,
-        descriptor: gpu.Render_Pass_Descriptor,
+        descriptor:               gpu.Render_Pass_Descriptor,
     },
 }
 
@@ -134,28 +134,70 @@ state: State
 // flat normal, with 36 indices.
 @(rodata)
 CUBE_VERTICES := [24]Vertex {
-    {{ 1,  1, -1}, { 1,  0,  0}}, {{ 1,  1,  1}, { 1,  0,  0}},
-    {{ 1, -1,  1}, { 1,  0,  0}}, {{ 1, -1, -1}, { 1,  0,  0}},
-    {{-1,  1,  1}, {-1,  0,  0}}, {{-1,  1, -1}, {-1,  0,  0}},
-    {{-1, -1, -1}, {-1,  0,  0}}, {{-1, -1,  1}, {-1,  0,  0}},
-    {{-1,  1,  1}, { 0,  1,  0}}, {{ 1,  1,  1}, { 0,  1,  0}},
-    {{ 1,  1, -1}, { 0,  1,  0}}, {{-1,  1, -1}, { 0,  1,  0}},
-    {{-1, -1, -1}, { 0, -1,  0}}, {{ 1, -1, -1}, { 0, -1,  0}},
-    {{ 1, -1,  1}, { 0, -1,  0}}, {{-1, -1,  1}, { 0, -1,  0}},
-    {{ 1,  1,  1}, { 0,  0,  1}}, {{-1,  1,  1}, { 0,  0,  1}},
-    {{-1, -1,  1}, { 0,  0,  1}}, {{ 1, -1,  1}, { 0,  0,  1}},
-    {{-1,  1, -1}, { 0,  0, -1}}, {{ 1,  1, -1}, { 0,  0, -1}},
-    {{ 1, -1, -1}, { 0,  0, -1}}, {{-1, -1, -1}, { 0,  0, -1}},
+    {{1, 1, -1}, {1, 0, 0}},
+    {{1, 1, 1}, {1, 0, 0}},
+    {{1, -1, 1}, {1, 0, 0}},
+    {{1, -1, -1}, {1, 0, 0}},
+    {{-1, 1, 1}, {-1, 0, 0}},
+    {{-1, 1, -1}, {-1, 0, 0}},
+    {{-1, -1, -1}, {-1, 0, 0}},
+    {{-1, -1, 1}, {-1, 0, 0}},
+    {{-1, 1, 1}, {0, 1, 0}},
+    {{1, 1, 1}, {0, 1, 0}},
+    {{1, 1, -1}, {0, 1, 0}},
+    {{-1, 1, -1}, {0, 1, 0}},
+    {{-1, -1, -1}, {0, -1, 0}},
+    {{1, -1, -1}, {0, -1, 0}},
+    {{1, -1, 1}, {0, -1, 0}},
+    {{-1, -1, 1}, {0, -1, 0}},
+    {{1, 1, 1}, {0, 0, 1}},
+    {{-1, 1, 1}, {0, 0, 1}},
+    {{-1, -1, 1}, {0, 0, 1}},
+    {{1, -1, 1}, {0, 0, 1}},
+    {{-1, 1, -1}, {0, 0, -1}},
+    {{1, 1, -1}, {0, 0, -1}},
+    {{1, -1, -1}, {0, 0, -1}},
+    {{-1, -1, -1}, {0, 0, -1}},
 }
 
 @(rodata)
 CUBE_INDICES := [36]u16 {
-    0,  1,  2,  0,  2,  3, // +x
-    4,  5,  6,  4,  6,  7, // -x
-    8,  9, 10,  8, 10, 11, // +y
-    12, 13, 14, 12, 14, 15, // -y
-    16, 17, 18, 16, 18, 19, // +z
-    20, 21, 22, 20, 22, 23, // -z
+    0,
+    1,
+    2,
+    0,
+    2,
+    3, // +x
+    4,
+    5,
+    6,
+    4,
+    6,
+    7, // -x
+    8,
+    9,
+    10,
+    8,
+    10,
+    11, // +y
+    12,
+    13,
+    14,
+    12,
+    14,
+    15, // -y
+    16,
+    17,
+    18,
+    16,
+    18,
+    19, // +z
+    20,
+    21,
+    22,
+    20,
+    22,
+    23, // -z
 }
 
 init_query_resources :: proc(ctx: ^app.Application) {
@@ -186,23 +228,26 @@ init_query_resources :: proc(ctx: ^app.Application) {
 
 init_geometry :: proc(ctx: ^app.Application) {
     state.vertex_buffer = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Cube vertex buffer",
-        usage = {.Vertex, .Copy_Dst},
-    }, CUBE_VERTICES[:])
+            label = TITLE + " - Cube vertex buffer",
+            usage = {.Vertex, .Copy_Dst},
+        }, CUBE_VERTICES[:])
 
     state.index_buffer = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Cube index buffer",
-        usage  = {.Index, .Copy_Dst},
-    }, CUBE_INDICES[:])
+            label = TITLE + " - Cube index buffer",
+            usage = {.Index, .Copy_Dst},
+        }, CUBE_INDICES[:])
     state.index_count = u32(len(CUBE_INDICES))
 }
 
 init_objects :: proc(ctx: ^app.Application) {
     // The six cube colours and the cardinal directions they orbit along.
     directions := [CUBE_COUNT]linalg.Vector3f32 {
-        {-1,  0,  0}, { 1,  0,  0},
-        { 0, -1,  0}, { 0,  1,  0},
-        { 0,  0, -1}, { 0,  0,  1},
+        {-1, 0, 0},
+        {1, 0, 0},
+        {0, -1, 0},
+        {0, 1, 0},
+        {0, 0, -1},
+        {0, 0, 1},
     }
     colors := [CUBE_COUNT][4]f32 {
         {1.0, 0.0, 0.0, 1.0},
@@ -230,8 +275,8 @@ init_objects :: proc(ctx: ^app.Application) {
             layout  = state.bind_group_layout,
             entries = {
                 {
-                    binding  = 0,
-                    resource = gpu.Buffer_Binding{
+                    binding = 0,
+                    resource = gpu.Buffer_Binding {
                         buffer = object.uniform_buffer,
                         offset = 0,
                         size   = gpu.WHOLE_SIZE,
@@ -245,19 +290,16 @@ init_objects :: proc(ctx: ^app.Application) {
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "occlusion_query"
 
-    vert_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader)
-
-    frag_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
         label   = TITLE + " - Bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex, .Fragment},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Uniforms)),
                 },
@@ -276,11 +318,13 @@ init_pipeline :: proc(ctx: ^app.Application) {
     })
     depth_stencil_state.depth_compare = .Less
 
-    state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+    state.pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
+        label = TITLE + " - Render pipeline",
         layout = state.pipeline_layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
             buffers     = {
                 {
@@ -301,8 +345,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
                 },
             },
         },
-        fragment = &gpu.Fragment_State{
-            module      = frag_shader,
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
             entry_point = "fs_main",
             targets     = {
                 {
@@ -324,7 +368,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
             count = 1, // 1 means no sampling
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init_depth_texture :: proc(ctx: ^app.Application) {
@@ -340,7 +385,7 @@ init_depth_texture :: proc(ctx: ^app.Application) {
     })
 
     state.rpass.depth_stencil_attachment = {
-        view      = state.depth_texture.view,
+        view = state.depth_texture.view,
         depth_ops = {
             clear_value = 1.0,
             load        = .Clear,
@@ -383,9 +428,9 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device                     = ctx.device,
-        target_format              = ctx.render_format,
-        depth_stencil_format       = DEPTH_FORMAT,
+        device = ctx.device,
+        target_format = ctx.render_format,
+        depth_stencil_format = DEPTH_FORMAT,
         pipeline_multisample_state = {count = 1, mask = max(u32)},
     })
     mur.resize(&state.mu_renderer, ctx.width, ctx.height)
@@ -462,17 +507,16 @@ update :: proc(ctx: ^app.Application, dt: f32) {
         object := &state.objects[index]
 
         position := object.direction * ORBIT_RADIUS
-        world := linalg.matrix4_translate_f32(position) *
-                 linalg.matrix4_scale_f32(CUBE_EXTENT)
+        world := linalg.matrix4_translate_f32(position) * linalg.matrix4_scale_f32(CUBE_EXTENT)
 
         object.uniforms.world = world
         object.uniforms.world_view_projection = view_projection * world
 
         gpu.queue_write_buffer_bytes(
-            queue  = ctx.queue,
+            queue = ctx.queue,
             buffer = object.uniform_buffer,
             offset = 0,
-            data   = gpu.to_bytes(object.uniforms),
+            data = gpu.to_bytes(object.uniforms),
         )
     }
 }
@@ -498,8 +542,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
     gpu.render_pass_set_pipeline(rpass, state.pipeline)
     gpu.render_pass_set_vertex_buffer(rpass, 0, state.vertex_buffer)
-    gpu.render_pass_set_index_buffer(
-        rpass, state.index_buffer, .Uint16, 0, gpu.WHOLE_SIZE)
+    gpu.render_pass_set_index_buffer(rpass, state.index_buffer, .Uint16, 0, gpu.WHOLE_SIZE)
 
     for index in 0 ..< CUBE_COUNT {
         gpu.render_pass_set_bind_group(rpass, 0, state.objects[index].bind_group)
@@ -522,11 +565,19 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
     if state.supported {
         gpu.command_encoder_resolve_query_set(
-            encoder, state.query_set, 0, RESULT_COUNT, state.resolve_buffer, 0)
+            encoder,
+            state.query_set,
+            0,
+            RESULT_COUNT,
+            state.resolve_buffer,
+            0,
+        )
         gpu.command_encoder_copy_buffer_to_buffer(
             encoder,
-            state.resolve_buffer, 0,
-            state.readback_buffer, 0,
+            state.resolve_buffer,
+            0,
+            state.readback_buffer,
+            0,
             RESOLVE_SIZE,
         )
     }
@@ -555,8 +606,12 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
     }
 
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, "Settings", {10, 10, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        "Settings",
+        {10, 10, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
@@ -626,7 +681,7 @@ quit :: proc(ctx: ^app.Application) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

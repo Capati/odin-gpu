@@ -6,8 +6,8 @@ import "core:log"
 import la "core:math/linalg"
 
 // Vendor
-import mu "vendor:microui"
 import "../../gpu"
+import mu "vendor:microui"
 
 BUFFER_SIZE :: 16384
 
@@ -64,7 +64,7 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
 
     r.const_buffer = gpu.device_create_buffer(r.device, {
         label = "MicroUI Constant buffer",
-        usage = { .Uniform, .Copy_Dst },
+        usage = {.Uniform, .Copy_Dst},
         size  = size_of(la.Matrix4x4f32),
     })
 
@@ -94,11 +94,11 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
     bytes_per_row: u32 = mu.DEFAULT_ATLAS_WIDTH * 4 // 4 bytes per pixel for RGBA8
 
     gpu.queue_write_texture(
-        queue       = r.queue,
-        destination = { texture = r.atlas_texture },
-        data        = gpu.to_bytes(pixels),
-        data_layout = { 0, bytes_per_row, mu.DEFAULT_ATLAS_HEIGHT },
-        write_size  = { mu.DEFAULT_ATLAS_WIDTH, mu.DEFAULT_ATLAS_HEIGHT, 1 },
+        queue = r.queue,
+        destination = {texture = r.atlas_texture},
+        data = gpu.to_bytes(pixels),
+        data_layout = {0, bytes_per_row, mu.DEFAULT_ATLAS_HEIGHT},
+        write_size = {mu.DEFAULT_ATLAS_WIDTH, mu.DEFAULT_ATLAS_HEIGHT, 1},
     )
 
     sampler_descriptor := gpu.DEFAULT_SAMPLER_DESCRIPTOR
@@ -112,24 +112,24 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
     r.sampler = gpu.device_create_sampler(r.device, sampler_descriptor)
 
     r.vertex_buffer = gpu.device_create_buffer(r.device, {
-        label = "MicroUI Vertex Buffer",
-        usage = { .Vertex, .Copy_Dst },
-        size  = size_of(r.vert_buf),
-    })
+            label = "MicroUI Vertex Buffer",
+            usage = {.Vertex, .Copy_Dst},
+            size  = size_of(r.vert_buf),
+        })
     r.index_buffer = gpu.device_create_buffer(r.device, {
         label = "MicroUI Index Buffer",
-        usage = { .Index, .Copy_Dst },
+        usage = {.Index, .Copy_Dst},
         size  = size_of(r.index_buf),
     })
 
     r.bind_group_layout = gpu.device_create_bind_group_layout(r.device, {
-        label = "MicroUI Bind Group Layout",
+        label   = "MicroUI Bind Group Layout",
         entries = {
             {
                 binding = 0,
-                visibility = { .Vertex },
+                visibility = {.Vertex},
                 type = gpu.Buffer_Binding_Layout {
-                    type = .Uniform,
+                    type             = .Uniform,
                     min_binding_size = size_of(la.Matrix4x4f32),
                 },
             },
@@ -137,47 +137,42 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
                 binding = 1,
                 visibility = {.Fragment},
                 type = gpu.Texture_Binding_Layout {
-                    multisampled = false,
+                    multisampled   = false,
                     view_dimension = .D2,
-                    sample_type = .Float,
+                    sample_type    = .Float,
                 },
             },
             {
                 binding = 2,
                 visibility = {.Fragment},
-                type = gpu.Sampler_Binding_Layout{ type = .Filtering },
+                type = gpu.Sampler_Binding_Layout{type = .Filtering},
             },
         },
     })
 
     r.bind_group = gpu.device_create_bind_group(r.device, {
-        label = "MicroUI Bind Group",
-        layout     = r.bind_group_layout,
+        label   = "MicroUI Bind Group",
+        layout  = r.bind_group_layout,
         entries = {
             {
                 binding = 0,
-                resource = gpu.Buffer_Binding{
+                resource = gpu.Buffer_Binding {
                     buffer = r.const_buffer,
-                    size = gpu.WHOLE_SIZE,
+                    size   = gpu.WHOLE_SIZE,
                 },
             },
-            { binding = 1, resource = r.atlas_texture_view },
-            { binding = 2, resource = r.sampler },
+            {binding = 1, resource = r.atlas_texture_view},
+            {binding = 2, resource = r.sampler},
         },
     })
 
     r.pipeline_layout = gpu.device_create_pipeline_layout(r.device, {
-        label = "MicroUI Pipeline Layout",
-        bind_group_layouts = { r.bind_group_layout },
+        label              = "MicroUI Pipeline Layout",
+        bind_group_layouts = {r.bind_group_layout},
     })
 
-    // Load vertex shader
-    vertex_shader := load_shader(r.device, .Vertex)
-    defer gpu.shader_module_release(vertex_shader)
-
-    // Load fragment shader
-    fragment_shader := load_shader(r.device, .Fragment)
-    defer gpu.shader_module_release(fragment_shader)
+    shader_module := load_shader(r.device)
+    defer gpu.shader_module_release(shader_module)
 
     depth_stencil_state := gpu.Depth_Stencil_State {
         format = info.depth_stencil_format,
@@ -185,16 +180,16 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
         depth_compare = .Always,
         stencil = {
             front = {
-                compare = .Always,
-                fail_op = .Keep,
+                compare       = .Always,
+                fail_op       = .Keep,
                 depth_fail_op = .Keep,
-                pass_op = .Keep,
+                pass_op       = .Keep,
             },
             back = {
-                compare = .Always,
-                fail_op = .Keep,
+                compare       = .Always,
+                fail_op       = .Keep,
                 depth_fail_op = .Keep,
-                pass_op = .Keep,
+                pass_op       = .Keep,
             },
         },
     }
@@ -202,39 +197,39 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
     r.pipeline = gpu.device_create_render_pipeline(r.device, {
         layout = r.pipeline_layout,
         vertex = {
-            module      = vertex_shader,
-            entry_point  = "vs_main",
-            buffers = {
+            module      = shader_module,
+            entry_point = "vs_main",
+            buffers     = {
                 {
                     array_stride = size_of(Vertex),
-                    step_mode = .Vertex,
-                    attributes = {
+                    step_mode    = .Vertex,
+                    attributes   = {
                         {
-                            offset = u64(offset_of(Vertex, position)),
+                            offset          = u64(offset_of(Vertex, position)),
                             shader_location = 0,
-                            format = .Float32x2,
+                            format          = .Float32x2,
                         },
                         {
-                            offset = u64(offset_of(Vertex, tex_coord)),
+                            offset          = u64(offset_of(Vertex, tex_coord)),
                             shader_location = 1,
-                            format = .Float32x2,
+                            format          = .Float32x2,
                         },
                         {
-                            offset = u64(offset_of(Vertex, color)),
+                            offset          = u64(offset_of(Vertex, color)),
                             shader_location = 2,
-                            format = .Unorm8x4,
+                            format          = .Unorm8x4,
                         },
                     },
                 },
             },
         },
         fragment = &{
-            module      = fragment_shader,
-            entry_point  = "fs_main",
-            targets = {
+            module      = shader_module,
+            entry_point = "fs_main",
+            targets     = {
                 {
-                    format = info.target_format,
-                    blend = &{
+                    format     = info.target_format,
+                    blend      = &{
                         alpha = {
                             src_factor = .Src_Alpha,
                             dst_factor = .One_Minus_Src_Alpha,
@@ -252,7 +247,7 @@ init :: proc(r: ^Renderer, info: Init_Info, loc := #caller_location) {
         },
         depth_stencil = info.depth_stencil_format != .Undefined ? &depth_stencil_state : nil,
         primitive = {
-            topology = .Triangle_List,
+            topology  = .Triangle_List,
             cull_mode = .None,
         },
         multisample = info.pipeline_multisample_state,
@@ -305,11 +300,16 @@ render :: proc(r: ^Renderer, ctx: ^mu.Context, pass: gpu.Render_Pass, loc := #ca
     command_backing: ^mu.Command
     for variant in mu.next_command_iterator(ctx, &command_backing) {
         switch cmd in variant {
-        case ^mu.Command_Text: draw_text(r, cmd.str, cmd.pos, cmd.color)
-        case ^mu.Command_Rect: draw_rect(r, cmd.rect, cmd.color)
-        case ^mu.Command_Icon: draw_icon(r, cmd.id, cmd.rect, cmd.color)
-        case ^mu.Command_Clip: set_clip_rect(r, cmd.rect)
-        case ^mu.Command_Jump: unreachable()
+        case ^mu.Command_Text:
+            draw_text(r, cmd.str, cmd.pos, cmd.color)
+        case ^mu.Command_Rect:
+            draw_rect(r, cmd.rect, cmd.color)
+        case ^mu.Command_Icon:
+            draw_icon(r, cmd.id, cmd.rect, cmd.color)
+        case ^mu.Command_Clip:
+            set_clip_rect(r, cmd.rect)
+        case ^mu.Command_Jump:
+            unreachable()
         }
     }
 
@@ -321,16 +321,16 @@ render :: proc(r: ^Renderer, ctx: ^mu.Context, pass: gpu.Render_Pass, loc := #ca
     }
 
     gpu.queue_write_buffer_bytes(
-        queue  = r.queue,
+        queue = r.queue,
         buffer = r.vertex_buffer,
         offset = 0,
-        data   = gpu.to_bytes(r.vert_buf[:r.buf_idx * 4]),
+        data = gpu.to_bytes(r.vert_buf[:r.buf_idx * 4]),
     )
     gpu.queue_write_buffer_bytes(
-        queue  = r.queue,
+        queue = r.queue,
         buffer = r.index_buffer,
         offset = 0,
-        data   = gpu.to_bytes(r.index_buf[:r.buf_idx * 6]),
+        data = gpu.to_bytes(r.index_buf[:r.buf_idx * 6]),
     )
 
     r.curr_pass = {}
@@ -346,7 +346,7 @@ bind :: proc(r: ^Renderer) {
 
 @(private = "file")
 flush :: proc(r: ^Renderer) {
-    if r.buf_idx == 0 || r.buf_idx == r.prev_buf_idx { return }
+    if r.buf_idx == 0 || r.buf_idx == r.prev_buf_idx {return}
 
     delta := uint(r.buf_idx - r.prev_buf_idx)
     gpu.render_pass_draw_indexed(r.curr_pass, u32(delta * 6), 1, r.prev_buf_idx * 6, 0, 0)
@@ -361,9 +361,9 @@ push_quad :: proc(r: ^Renderer, dst, src: mu.Rect, color: mu.Color) #no_bounds_c
         panic("microui vertex buffer overflow")
     }
 
-    vert_idx    := r.buf_idx * 4
+    vert_idx := r.buf_idx * 4
     element_idx := u32(r.buf_idx * 4)
-    index_idx   := r.buf_idx * 6
+    index_idx := r.buf_idx * 6
 
     r.buf_idx += 1
 
@@ -374,14 +374,14 @@ push_quad :: proc(r: ^Renderer, dst, src: mu.Rect, color: mu.Color) #no_bounds_c
 
     dx, dy, dw, dh := f32(dst.x), f32(dst.y), f32(dst.w), f32(dst.h)
 
-    col: [4]u8 = { color.r, color.g, color.b, color.a }
+    col: [4]u8 = {color.r, color.g, color.b, color.a}
 
-    r.vert_buf[vert_idx + 0] ={ {dx,      dy},      {x,     y},     col }
-    r.vert_buf[vert_idx + 1] ={ {dx + dw, dy},      {x + w, y},     col }
-    r.vert_buf[vert_idx + 2] ={ {dx,      dy + dh}, {x,     y + h}, col }
-    r.vert_buf[vert_idx + 3] ={ {dx + dw, dy + dh}, {x + w, y + h}, col }
+    r.vert_buf[vert_idx + 0] = {{dx, dy}, {x, y}, col}
+    r.vert_buf[vert_idx + 1] = {{dx + dw, dy}, {x + w, y}, col}
+    r.vert_buf[vert_idx + 2] = {{dx, dy + dh}, {x, y + h}, col}
+    r.vert_buf[vert_idx + 3] = {{dx + dw, dy + dh}, {x + w, y + h}, col}
 
-    copy(r.index_buf[index_idx:], []u32{
+    copy(r.index_buf[index_idx:], []u32 {
         element_idx + 0,
         element_idx + 1,
         element_idx + 2,
@@ -398,9 +398,9 @@ draw_rect :: proc(r: ^Renderer, rect: mu.Rect, color: mu.Color) {
 
 @(private = "file")
 draw_text :: proc(r: ^Renderer, text: string, pos: mu.Vec2, color: mu.Color) {
-    dst := mu.Rect{ pos.x, pos.y, 0, 0 }
+    dst := mu.Rect{pos.x, pos.y, 0, 0}
     for ch in text {
-        if ch&0xc0 != 0x80 {
+        if ch & 0xc0 != 0x80 {
             ch := min(int(ch), 127)
             src := mu.default_atlas[mu.DEFAULT_ATLAS_FONT + ch]
             dst.w = src.w
@@ -423,14 +423,10 @@ draw_icon :: proc(r: ^Renderer, id: mu.Icon, rect: mu.Rect, color: mu.Color) {
 set_clip_rect :: proc(r: ^Renderer, rect: mu.Rect) {
     flush(r)
 
-    x0 := clamp(rect.x,          0, i32(r.target_width))
-    y0 := clamp(rect.y,          0, i32(r.target_height))
+    x0 := clamp(rect.x, 0, i32(r.target_width))
+    y0 := clamp(rect.y, 0, i32(r.target_height))
     x1 := clamp(rect.x + rect.w, 0, i32(r.target_width))
     y1 := clamp(rect.y + rect.h, 0, i32(r.target_height))
 
-    gpu.render_pass_set_scissor_rect(
-        r.curr_pass,
-        u32(x0), u32(y0),
-        u32(x1 - x0), u32(y1 - y0),
-    )
+    gpu.render_pass_set_scissor_rect(r.curr_pass, u32(x0), u32(y0), u32(x1 - x0), u32(y1 - y0))
 }

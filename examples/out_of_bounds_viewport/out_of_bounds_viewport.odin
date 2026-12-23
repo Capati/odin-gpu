@@ -21,9 +21,9 @@ import _ "core:image/png"
 
 // Local packages
 import "../../gpu"
+import mur "../../utils/microui"
 import app "../framework"
-import mu "vendor:microui"
-import mur "../../utils/microui" /* microui renderer */
+import mu "vendor:microui" /* microui renderer */
 
 TITLE :: "Out-of-bounds Viewport"
 
@@ -39,15 +39,15 @@ Viewport_Params :: struct {
 }
 
 State :: struct {
-    texture: app.Texture,
-    uniform_buffer: gpu.Buffer,
-    viewport_params: Viewport_Params,
+    texture:           app.Texture,
+    uniform_buffer:    gpu.Buffer,
+    viewport_params:   Viewport_Params,
     bind_group_layout: gpu.Bind_Group_Layout,
-    bind_group: gpu.Bind_Group,
-    pipeline: gpu.Render_Pipeline,
-    mu_ctx: mu.Context,
-    mu_renderer: mur.Renderer,
-    rpass:       struct {
+    bind_group:        gpu.Bind_Group,
+    pipeline:          gpu.Render_Pipeline,
+    mu_ctx:            mu.Context,
+    mu_renderer:       mur.Renderer,
+    rpass:             struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -55,7 +55,7 @@ State :: struct {
 
 state: State
 
-init_texture :: proc (ctx: ^app.Application) {
+init_texture :: proc(ctx: ^app.Application) {
     ta := context.temp_allocator
     data, data_ok := app.load_file("assets/textures/Di-3d.png", ta)
     assert(data_ok)
@@ -63,8 +63,8 @@ init_texture :: proc (ctx: ^app.Application) {
     assert(img_err == nil)
     app.texture_init(&state.texture, {
         size = {
-            width = u32(img.width),
-            height = u32(img.height),
+            width                 = u32(img.width),
+            height                = u32(img.height),
             depth_or_array_layers = 1,
         },
         format = .RGBA8_Unorm,
@@ -74,12 +74,7 @@ init_texture :: proc (ctx: ^app.Application) {
 
 // Update uniform buffer with current viewport parameters
 update_uniform_buffer :: proc(ctx: ^app.Application) {
-    gpu.queue_write_buffer(
-        ctx.queue,
-        state.uniform_buffer,
-        0,
-        gpu.to_bytes(state.viewport_params),
-    )
+    gpu.queue_write_buffer(ctx.queue, state.uniform_buffer, 0, gpu.to_bytes(state.viewport_params))
 }
 
 init_uniform_buffer :: proc(ctx: ^app.Application) {
@@ -100,32 +95,32 @@ init_uniform_buffer :: proc(ctx: ^app.Application) {
     update_uniform_buffer(ctx)
 }
 
-init_bind_group_layout :: proc (ctx: ^app.Application) {
-    state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device,{
-        label = TITLE + " - Bind group layout",
+init_bind_group_layout :: proc(ctx: ^app.Application) {
+    state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - Bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout{
-                    type              = .Uniform,
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
                     has_dynamic_offset = false,
-                    min_binding_size  = u64(size_of(Viewport_Params)),
+                    min_binding_size   = u64(size_of(Viewport_Params)),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Fragment},
-                type       = gpu.Texture_Binding_Layout{
+                type = gpu.Texture_Binding_Layout {
                     sample_type    = .Float,
                     view_dimension = .D2,
                     multisampled   = false,
                 },
             },
             {
-                binding    = 2,
+                binding = 2,
                 visibility = {.Fragment},
-                type       = gpu.Sampler_Binding_Layout{
+                type = gpu.Sampler_Binding_Layout {
                     type = .Filtering,
                 },
             },
@@ -133,18 +128,18 @@ init_bind_group_layout :: proc (ctx: ^app.Application) {
     })
 }
 
-init_bind_group :: proc (ctx: ^app.Application) {
+init_bind_group :: proc(ctx: ^app.Application) {
     if state.bind_group != {} {
         gpu.bind_group_release(state.bind_group)
     }
 
     state.bind_group = gpu.device_create_bind_group(ctx.device, {
-        label  = TITLE + " - Bind group",
-        layout = state.bind_group_layout,
+        label   = TITLE + " - Bind group",
+        layout  = state.bind_group_layout,
         entries = {
             {
                 binding = 0,
-                resource = gpu.Buffer_Binding{
+                resource = gpu.Buffer_Binding {
                     buffer = state.uniform_buffer,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
@@ -162,7 +157,7 @@ init_bind_group :: proc (ctx: ^app.Application) {
     })
 }
 
-init_pipeline :: proc (ctx: ^app.Application) {
+init_pipeline :: proc(ctx: ^app.Application) {
     // Cleanup existing pipeline
     if state.pipeline != {} {
         gpu.render_pipeline_release(state.pipeline)
@@ -171,14 +166,11 @@ init_pipeline :: proc (ctx: ^app.Application) {
     SHADER_NAME :: "out_of_bounds_viewport"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     pipeline_layout := gpu.device_create_pipeline_layout(ctx.device, {
-        label = TITLE + " - Pipeline layout",
+        label              = TITLE + " - Pipeline layout",
         bind_group_layouts = {state.bind_group_layout},
     })
     defer gpu.pipeline_layout_release(pipeline_layout)
@@ -188,24 +180,24 @@ init_pipeline :: proc (ctx: ^app.Application) {
         label = TITLE + " - Render Pipeline",
         layout = pipeline_layout,
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
         },
         fragment = &{
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.render_format,
-                    blend = &gpu.BLEND_STATE_NORMAL,
+                    format     = ctx.render_format,
+                    blend      = &gpu.BLEND_STATE_NORMAL,
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_List,
+            topology   = .Triangle_List,
             front_face = .CCW,
-            cull_mode = .None,
+            cull_mode  = .None,
         },
         multisample = gpu.DEFAULT_MULTISAMPLE_STATE,
     })
@@ -217,8 +209,8 @@ init_microui :: proc(ctx: ^app.Application) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device = ctx.device,
-        target_format = ctx.render_format,
+        device                     = ctx.device,
+        target_format              = ctx.render_format,
         pipeline_multisample_state = gpu.DEFAULT_MULTISAMPLE_STATE,
     })
 
@@ -269,8 +261,12 @@ update :: proc(ctx: ^app.Application, dt: f32) {
     uniforms_changed: bool
 
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, "Viewport Parameters", {10, 10, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        "Viewport Parameters",
+        {10, 10, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
@@ -278,10 +274,10 @@ update :: proc(ctx: ^app.Application, dt: f32) {
 
         mu.layout_row(&state.mu_ctx, {-LABEL_WIDTH, -1}, 0)
 
-        uniforms_changed |= slider_row(&state.viewport_params.x,      -0.5, 0.5, "X")
-        uniforms_changed |= slider_row(&state.viewport_params.y,      -0.5, 0.5, "Y")
-        uniforms_changed |= slider_row(&state.viewport_params.width,   0.0, 2.0, "Width")
-        uniforms_changed |= slider_row(&state.viewport_params.height,  0.0, 2.0, "Height")
+        uniforms_changed |= slider_row(&state.viewport_params.x, -0.5, 0.5, "X")
+        uniforms_changed |= slider_row(&state.viewport_params.y, -0.5, 0.5, "Y")
+        uniforms_changed |= slider_row(&state.viewport_params.width, 0.0, 2.0, "Width")
+        uniforms_changed |= slider_row(&state.viewport_params.height, 0.0, 2.0, "Height")
     }
     mu.end(&state.mu_ctx)
 
@@ -294,7 +290,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt)
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -330,14 +326,14 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
 event :: proc(ctx: ^app.Application, event: app.Event) {
     app.mu_handle_events(&state.mu_ctx, event)
     #partial switch ev in event {
-        case app.Resize_Event:
-            resize(ctx, ev.width, ev.height)
+    case app.Resize_Event:
+        resize(ctx, ev.width, ev.height)
     }
 }
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

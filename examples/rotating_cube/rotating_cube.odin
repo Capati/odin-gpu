@@ -7,7 +7,6 @@ Ref:
 
 - https://github.com/samdauwe/webgpu-native-examples/blob/master/src/examples/textured_cube.c
 - https://github.com/webgpu/webgpu-samples/tree/main/sample/texturedCube
-- https://github.com/gfx-rs/wgpu-rs/tree/master/examples/cube
 */
 package rotating_cube
 
@@ -15,8 +14,8 @@ package rotating_cube
 import "base:runtime"
 import "core:image"
 import "core:math"
-import "core:time"
 import la "core:math/linalg"
+import "core:time"
 
 import _ "core:image/png"
 
@@ -27,33 +26,33 @@ import app "../framework"
 TITLE :: "Textured Cube"
 
 State :: struct {
-    cube_mesh: app.Cube_Mesh,
-    vertices: gpu.Buffer,
-    cube: struct {
-        bind_group: struct {
-            handle: gpu.Bind_Group,
+    cube_mesh:         app.Cube_Mesh,
+    vertices:          gpu.Buffer,
+    cube:              struct {
+        bind_group:        struct {
+            handle:   gpu.Bind_Group,
             is_dirty: bool,
         },
         bind_group_layout: gpu.Bind_Group_Layout,
-        view_mtx: struct {
+        view_mtx:          struct {
             model_view_projection: la.Matrix4x4f32,
         },
     },
     uniform_buffer_vs: gpu.Buffer,
-    view_matrices: struct {
+    view_matrices:     struct {
         projection: la.Matrix4x4f32,
-        view: la.Matrix4x4f32,
+        view:       la.Matrix4x4f32,
     },
-    texture: app.Texture,
-    depth_texture: app.Depth_Stencil_Texture,
-    pipeline: gpu.Render_Pipeline,
-    start: time.Tick,
+    texture:           app.Texture,
+    depth_texture:     app.Depth_Stencil_Texture,
+    pipeline:          gpu.Render_Pipeline,
+    start:             time.Tick,
 
     // Cache the render pass descriptor
     rpass: struct {
-        colors: [1]gpu.Render_Pass_Color_Attachment,
+        colors:                   [1]gpu.Render_Pass_Color_Attachment,
         depth_stencil_attachment: gpu.Render_Pass_Depth_Stencil_Attachment,
-        descriptor: gpu.Render_Pass_Descriptor,
+        descriptor:               gpu.Render_Pass_Descriptor,
     },
 }
 
@@ -66,11 +65,10 @@ init_cube_mesh :: proc(ctx: ^app.Application) {
 
 // Create a vertex buffer from the cube data
 init_vertex_buffer :: proc(ctx: ^app.Application) {
-    state.vertices = gpu.device_create_buffer_with_data(
-        ctx.device, {
-        label = TITLE + " - Vertex buffer",
-        usage = {.Vertex, .Copy_Dst},
-    }, state.cube_mesh.vertex_array[:])
+    state.vertices = gpu.device_create_buffer_with_data(ctx.device, {
+            label = TITLE + " - Vertex buffer",
+            usage = {.Vertex, .Copy_Dst},
+        }, state.cube_mesh.vertex_array[:])
 }
 
 init_view_matrices :: proc(ctx: ^app.Application) {
@@ -90,11 +88,14 @@ init_uniform_buffers :: proc(ctx: ^app.Application) {
     init_view_matrices(ctx)
 
     // Uniform buffer
-    state.uniform_buffer_vs = gpu.device_create_buffer(ctx.device, {
+    state.uniform_buffer_vs = gpu.device_create_buffer(
+    ctx.device,
+    {
         label = TITLE + " - Camera view matrices - Uniform buffer",
         usage = {.Uniform, .Copy_Dst},
         size  = size_of(la.Matrix4x4f32), // 4x4 matrix
-    })
+    },
+    )
 }
 
 update_transformation_matrix :: proc() {
@@ -117,10 +118,10 @@ update_uniform_buffers :: proc(ctx: ^app.Application) {
 
     // Update the uniform buffer
     gpu.queue_write_buffer(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.uniform_buffer_vs,
         offset = 0,
-        data   = gpu.to_bytes(state.cube.view_mtx.model_view_projection),
+        data = gpu.to_bytes(state.cube.view_mtx.model_view_projection),
     )
 }
 
@@ -132,8 +133,8 @@ init_texture :: proc(ctx: ^app.Application) {
     assert(img_err == nil)
     app.texture_init(&state.texture, {
         size = {
-            width = u32(img.width),
-            height = u32(img.height),
+            width                 = u32(img.width),
+            height                = u32(img.height),
             depth_or_array_layers = 1,
         },
         format = .RGBA8_Unorm,
@@ -148,32 +149,34 @@ init_depth_texture :: proc(ctx: ^app.Application) {
         state.depth_texture = {}
     }
     app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
-        format = app.DEFAULT_DEPTH_FORMAT,
-        width = ctx.width,
-        height = ctx.height,
+        format       = app.DEFAULT_DEPTH_FORMAT,
+        width        = ctx.width,
+        height       = ctx.height,
         sample_count = 1,
     })
 }
 
 init_bind_group_layout :: proc(ctx: ^app.Application) {
-    state.cube.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        label = TITLE + " - Bind group layout",
+    state.cube.bind_group_layout = gpu.device_create_bind_group_layout(
+    ctx.device,
+    {
+        label   = TITLE + " - Bind group layout",
         entries = {
             {
                 // Transform
                 binding = 0,
                 visibility = {.Vertex},
                 type = gpu.Buffer_Binding_Layout {
-                    type = .Uniform,
+                    type               = .Uniform,
                     has_dynamic_offset = false,
-                    min_binding_size = size_of(la.Matrix4x4f32),
+                    min_binding_size   = size_of(la.Matrix4x4f32),
                 },
             },
             {
                 // Sampler
                 binding = 1,
                 visibility = {.Fragment},
-                type = gpu.Sampler_Binding_Layout{
+                type = gpu.Sampler_Binding_Layout {
                     type = .Filtering,
                 },
             },
@@ -181,14 +184,15 @@ init_bind_group_layout :: proc(ctx: ^app.Application) {
                 // Texture view
                 binding = 2,
                 visibility = {.Fragment},
-                type = gpu.Texture_Binding_Layout{
-                    sample_type = .Float,
+                type = gpu.Texture_Binding_Layout {
+                    sample_type    = .Float,
                     view_dimension = .D2,
-                    multisampled = false,
+                    multisampled   = false,
                 },
             },
         },
-    })
+    },
+    )
 }
 
 init_bind_group :: proc(ctx: ^app.Application) {
@@ -197,12 +201,12 @@ init_bind_group :: proc(ctx: ^app.Application) {
     }
 
     state.cube.bind_group.handle = gpu.device_create_bind_group(ctx.device, {
-        label  = TITLE + " - Cube uniform - Buffer bind group",
-        layout = state.cube.bind_group_layout,
+        label   = TITLE + " - Cube uniform - Buffer bind group",
+        layout  = state.cube.bind_group_layout,
         entries = {
             {
                 binding = 0,
-                resource = gpu.Buffer_Binding{
+                resource = gpu.Buffer_Binding {
                     buffer = state.uniform_buffer_vs,
                     offset = 0,
                     size   = gpu.WHOLE_SIZE,
@@ -224,49 +228,48 @@ init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "rotating_cube"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     // Color blend state
     blend_state := app.create_blend_state(enable_blend = true)
 
     // Depth stencil state
     depth_stencil_state := app.create_depth_stencil_state({
-        format = app.DEFAULT_DEPTH_FORMAT,
+        format              = app.DEFAULT_DEPTH_FORMAT,
         depth_write_enabled = true,
     })
 
     pipeline_layout := gpu.device_create_pipeline_layout(ctx.device, {
-        label = TITLE + " - Pipeline layout",
+        label              = TITLE + " - Pipeline layout",
         bind_group_layouts = {state.cube.bind_group_layout},
     })
     defer gpu.pipeline_layout_release(pipeline_layout)
 
     // Create pipeline
-    state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
+    state.pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
         label = TITLE + " - Render Pipeline",
         layout = pipeline_layout,
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = state.cube_mesh.vertex_size,
-                    step_mode = .Vertex,
-                    attributes = {
+                    step_mode    = .Vertex,
+                    attributes   = {
                         // Position
                         {
-                            format = .Float32x4,
-                            offset = state.cube_mesh.position_offset,
+                            format          = .Float32x4,
+                            offset          = state.cube_mesh.position_offset,
                             shader_location = 0,
                         },
                         // UV
                         {
-                            format = .Float32x2,
-                            offset = state.cube_mesh.uv_offset,
+                            format          = .Float32x2,
+                            offset          = state.cube_mesh.uv_offset,
                             shader_location = 1,
                         },
                     },
@@ -274,27 +277,28 @@ init_pipelines :: proc(ctx: ^app.Application) {
             },
         },
         fragment = &{
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.render_format,
-                    blend = &blend_state,
+                    format     = ctx.render_format,
+                    blend      = &blend_state,
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_List,
+            topology   = .Triangle_List,
             front_face = .CCW,
-            cull_mode = .Back,
+            cull_mode  = .Back,
         },
         depth_stencil = &depth_stencil_state,
         multisample = {
             count = 1,
-            mask = max(u32),
+            mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -361,7 +365,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt)
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -396,14 +400,14 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
 
 event :: proc(ctx: ^app.Application, event: app.Event) {
     #partial switch ev in event {
-        case app.Resize_Event:
-            resize(ctx, ev.width, ev.height)
+    case app.Resize_Event:
+        resize(ctx, ev.width, ev.height)
     }
 }
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

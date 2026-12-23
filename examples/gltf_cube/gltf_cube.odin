@@ -16,8 +16,8 @@ import la "core:math/linalg"
 import "../../gpu"
 import app "../framework"
 
-TITLE :: "glTF Cube"
-GLTF_PATH :: "assets/models/cube.gltf"
+TITLE       :: "glTF Cube"
+GLTF_PATH   :: "assets/models/cube.gltf"
 MODEL_SCALE :: 0.15
 
 Vertex :: struct {
@@ -115,14 +115,11 @@ init_camera :: proc(ctx: ^app.Application) {
     app.camera_set_rotation(&state.camera, {20, 20, 0})
     app.camera_set_perspective(&state.camera, 55, f32(ctx.width) / f32(ctx.height), 0.1, 100)
 
-    state.uniform_buffer = gpu.device_create_buffer(
-        ctx.device,
-        {
-            label = TITLE + " - MVP uniform buffer",
-            usage = {.Uniform, .Copy_Dst},
-            size = size_of(la.Matrix4f32),
-        },
-    )
+    state.uniform_buffer = gpu.device_create_buffer(ctx.device, {
+        label = TITLE + " - MVP uniform buffer",
+        usage = {.Uniform, .Copy_Dst},
+        size  = size_of(la.Matrix4f32),
+    })
     update_mvp(ctx, 0)
 }
 
@@ -130,61 +127,49 @@ init_depth_texture :: proc(ctx: ^app.Application) {
     if state.depth_texture.texture != {} {
         app.depth_stencil_texture_uninit(&state.depth_texture)
     }
-    app.depth_stencil_texture_init(
-        &state.depth_texture,
-        ctx.device,
-        {
-            format = app.DEFAULT_DEPTH_FORMAT,
-            width = ctx.width,
-            height = ctx.height,
-            sample_count = 1,
-        },
-    )
+    app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
+        format       = app.DEFAULT_DEPTH_FORMAT,
+        width        = ctx.width,
+        height       = ctx.height,
+        sample_count = 1,
+    })
 }
 
 init_bind_group :: proc(ctx: ^app.Application) {
-    state.bind_group_layout = gpu.device_create_bind_group_layout(
-        ctx.device,
-        {
-            label = TITLE + " - Bind group layout",
-            entries = {
-                {
-                    binding = 0,
-                    visibility = {.Vertex},
-                    type = gpu.Buffer_Binding_Layout {
-                        type = .Uniform,
-                        has_dynamic_offset = false,
-                        min_binding_size = size_of(la.Matrix4f32),
-                    },
+    state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - Bind group layout",
+        entries = {
+            {
+                binding = 0,
+                visibility = {.Vertex},
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
+                    has_dynamic_offset = false,
+                    min_binding_size   = size_of(la.Matrix4f32),
                 },
             },
         },
-    )
+    })
 
-    state.bind_group = gpu.device_create_bind_group(
-        ctx.device,
-        {
-            label = TITLE + " - Bind group",
-            layout = state.bind_group_layout,
-            entries = {
-                {
-                    binding = 0,
-                    resource = gpu.Buffer_Binding {
-                        buffer = state.uniform_buffer,
-                        offset = 0,
-                        size = size_of(la.Matrix4f32),
-                    },
+    state.bind_group = gpu.device_create_bind_group(ctx.device, {
+        label   = TITLE + " - Bind group",
+        layout  = state.bind_group_layout,
+        entries = {
+            {
+                binding = 0,
+                resource = gpu.Buffer_Binding {
+                    buffer = state.uniform_buffer,
+                    offset = 0,
+                    size   = size_of(la.Matrix4f32),
                 },
             },
         },
-    )
+    })
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
-    vert_shader := app.load_shader(ctx.device, #directory, "gltf_cube.vert")
-    defer gpu.shader_module_release(vert_shader)
-    frag_shader := app.load_shader(ctx.device, #directory, "gltf_cube.frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, "gltf_cube")
+    defer gpu.shader_module_release(shader_module)
 
     layout := gpu.device_create_pipeline_layout(
         ctx.device,
@@ -195,19 +180,17 @@ init_pipeline :: proc(ctx: ^app.Application) {
     depth_stencil := app.create_depth_stencil_state(
         {format = app.DEFAULT_DEPTH_FORMAT, depth_write_enabled = true},
     )
-    state.pipeline = gpu.device_create_render_pipeline(
-        ctx.device,
-        {
+    state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
             label = TITLE + " - Render pipeline",
             layout = layout,
             vertex = {
-                module = vert_shader,
+                module      = shader_module,
                 entry_point = "vs_main",
-                buffers = {
+                buffers     = {
                     {
                         array_stride = size_of(Vertex),
-                        step_mode = .Vertex,
-                        attributes = {
+                        step_mode    = .Vertex,
+                        attributes   = {
                             {format = .Float32x3, offset = 0, shader_location = 0},
                             {format = .Float32x3, offset = 12, shader_location = 1},
                         },
@@ -215,12 +198,12 @@ init_pipeline :: proc(ctx: ^app.Application) {
                 },
             },
             fragment = &gpu.Fragment_State {
-                module = frag_shader,
+                module      = shader_module,
                 entry_point = "fs_main",
-                targets = {
+                targets     = {
                     {
-                        format = ctx.render_format,
-                        blend = &gpu.BLEND_STATE_NORMAL,
+                        format     = ctx.render_format,
+                        blend      = &gpu.BLEND_STATE_NORMAL,
                         write_mask = gpu.COLOR_WRITES_ALL,
                     },
                 },
@@ -228,8 +211,7 @@ init_pipeline :: proc(ctx: ^app.Application) {
             primitive = {topology = .Triangle_List, front_face = .CCW, cull_mode = .None},
             depth_stencil = &depth_stencil,
             multisample = {count = 1, mask = max(u32)},
-        },
-    )
+        })
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -311,13 +293,11 @@ quit :: proc(ctx: ^app.Application) {
 }
 
 main :: proc() {
-    app.run(
-        app.Application_Descriptor {
-            title = TITLE,
-            init_cb = init,
-            iterate_cb = iterate,
-            quit_cb = quit,
-            event_cb = event,
-        },
-    )
+    app.run(app.Application_Descriptor {
+        title      = TITLE,
+        init_cb    = init,
+        iterate_cb = iterate,
+        quit_cb    = quit,
+        event_cb   = event,
+    })
 }

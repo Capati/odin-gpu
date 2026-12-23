@@ -23,8 +23,8 @@ not be visible from the vertex stage without `Vertex_Writable_Storage`.
 The reference implementation makes the workgroup size a *pipeline constant*.
 This backend accepts `Pipeline_Compilation_Options` in the descriptor but does
 not forward it to `vkCreateComputePipelines`, so an override would be silently
-ignored. The block size is therefore a plain `#define` in
-`game_of_life.comp.slang`, mirrored by `BLOCK_SIZE` in the Odin source.
+ignored. The block size is therefore the literal `@workgroup_size(16, 16, 1)` in
+`game_of_life.wgsl`, mirrored by `BLOCK_SIZE` in the Odin source.
 
 ## Settings UI
 

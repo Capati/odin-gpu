@@ -12,13 +12,12 @@ import gpu "../../gpu"
 
 cts_render_validation_modules :: proc(
     device: gpu.Device,
-) -> (gpu.Shader_Module, gpu.Shader_Module) {
-    vertex := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = cts_spirv_words(TRIANGLE_VERT_BYTES)},
-    })
-    fragment := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = cts_spirv_words(TRIANGLE_FRAG_BYTES)},
-    })
+) -> (
+    gpu.Shader_Module,
+    gpu.Shader_Module,
+) {
+    vertex := cts_create_vertex_module(device)
+    fragment := cts_create_fragment_module(device)
     return vertex, fragment
 }
 

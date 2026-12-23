@@ -17,8 +17,8 @@ package square
 import "../../gpu"
 import app "../framework"
 
-TITLE :: "Colored Square"
-CLIENT_WIDTH :: 640
+TITLE         :: "Colored Square"
+CLIENT_WIDTH  :: 640
 CLIENT_HEIGHT :: 480
 
 State :: struct {
@@ -27,7 +27,7 @@ State :: struct {
     render_pipeline:  gpu.Render_Pipeline,
 
     // Cache the render pass descriptor
-    rpass:            struct {
+    rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -53,18 +53,38 @@ state: State
 //
 @(rodata)
 POSITIONS := []f32 {
-    -0.5,  0.5, 0.0, // v0
-     0.5,  0.5, 0.0, // v1
-    -0.5, -0.5, 0.0, // v2
-     0.5, -0.5, 0.0, // v3
+    -0.5,
+    0.5,
+    0.0, // v0
+    0.5,
+    0.5,
+    0.0, // v1
+    -0.5,
+    -0.5,
+    0.0, // v2
+    0.5,
+    -0.5,
+    0.0, // v3
 }
 
 @(rodata)
 COLORS := []f32 {
-    1.0, 0.0, 0.0, 1.0, // v0
-    0.0, 1.0, 0.0, 1.0, // v1
-    0.0, 0.0, 1.0, 1.0, // v2
-    1.0, 1.0, 0.0, 1.0, // v3
+    1.0,
+    0.0,
+    0.0,
+    1.0, // v0
+    0.0,
+    1.0,
+    0.0,
+    1.0, // v1
+    0.0,
+    0.0,
+    1.0,
+    1.0, // v2
+    1.0,
+    1.0,
+    0.0,
+    1.0, // v3
 }
 
 init_vertex_buffers :: proc(ctx: ^app.Application) {
@@ -74,7 +94,10 @@ init_vertex_buffers :: proc(ctx: ^app.Application) {
         usage = {.Vertex, .Copy_Dst},
     }
     state.positions_buffer = gpu.device_create_buffer_with_data(
-        ctx.device, positions_buffer_desc, POSITIONS)
+        ctx.device,
+        positions_buffer_desc,
+        POSITIONS,
+    )
 
     // Create the colors vertex buffer
     colors_buffer_desc := gpu.Buffer_Data_Descriptor {
@@ -82,60 +105,63 @@ init_vertex_buffers :: proc(ctx: ^app.Application) {
         usage = {.Vertex, .Copy_Dst},
     }
     state.colors_buffer = gpu.device_create_buffer_with_data(
-        ctx.device, colors_buffer_desc, COLORS)
+        ctx.device,
+        colors_buffer_desc,
+        COLORS,
+    )
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "square"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     // Create the render pipeline
-    state.render_pipeline = gpu.device_create_render_pipeline(ctx.device, {
+    state.render_pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
         label = TITLE + " Render Pipeline",
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = 3 * 4,
-                    step_mode = .Vertex,
-                    attributes = {{shader_location = 0, format = .Float32x3, offset = 0}},
+                    step_mode    = .Vertex,
+                    attributes   = {{shader_location = 0, format = .Float32x3, offset = 0}},
                 },
                 {
                     array_stride = 4 * 4,
-                    step_mode = .Vertex,
-                    attributes = {{shader_location = 1, format = .Float32x4, offset = 0}},
+                    step_mode    = .Vertex,
+                    attributes   = {{shader_location = 1, format = .Float32x4, offset = 0}},
                 },
             },
         },
         fragment = &gpu.Fragment_State {
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.config.format,
-                    blend = &gpu.BLEND_STATE_NORMAL,
+                    format     = ctx.config.format,
+                    blend      = &gpu.BLEND_STATE_NORMAL,
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_Strip,
+            topology           = .Triangle_Strip,
             strip_index_format = .Uint32,
-            front_face = .CCW,
-            cull_mode = .Front,
+            front_face         = .CCW,
+            cull_mode          = .Front,
         },
         multisample = {
             count = 1, // 1 means no sampling
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -146,7 +172,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.rpass.colors[0] = {
         view        = {}, // Assigned later
         depth_slice = gpu.DEPTH_SLICE_UNDEFINED,
-        ops         = { .Clear, .Store, gpu.COLOR_BLACK },
+        ops         = {.Clear, .Store, gpu.COLOR_BLACK},
     }
 
     state.rpass.descriptor = {
@@ -201,7 +227,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

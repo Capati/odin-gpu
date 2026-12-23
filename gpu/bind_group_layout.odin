@@ -214,6 +214,12 @@ External_Texture_Binding_Layout :: struct {
     external_texture: External_Texture,
 }
 
+// An acceleration-structure binding.
+//
+// Requires the `Ray_Query` feature. The shader must declare an
+// `acceleration_structure` binding at the same group and binding index.
+Acceleration_Structure_Binding_Layout :: struct {}
+
 // Type of a binding in a bind group layout.
 //
 // For each binding in a layout, a `Bind_Group` must provide a
@@ -228,7 +234,16 @@ Binding_Type :: union {
     Texture_Binding_Layout,
     Storage_Texture_Binding_Layout,
     External_Texture_Binding_Layout,
+    Acceleration_Structure_Binding_Layout,
 }
+
+// Sentinel for a runtime-sized/unbounded `binding_array<T>` layout entry.
+//
+// `count == 0` means "not an array", a finite non-zero value declares a fixed
+// array, and `BINDING_ARRAY_UNBOUNDED` requests a descriptor-indexed array with
+// a device-derived upper bound. The sentinel keeps the WebGPU ABI struct layout
+// unchanged.
+BINDING_ARRAY_UNBOUNDED :: max(u32)
 
 // Describes a single binding inside a bind group.
 //
@@ -256,11 +271,17 @@ Bind_Group_Layout_Entry :: struct {
     //   `Buffer_Binding_Array` and `Storage_Resource_Binding_Array`.
     // - `Storage_Texture_Binding_Layout`: `Texture_Binding_Array` and
     //   `Storage_Resource_Binding_Array`.
+    // - `Acceleration_Structure_Binding_Layout`:
+    //   `Acceleration_Structure_Binding_Array`.
     // - `External_Texture_Binding_Layout`: arrays are not supported.
     //
     // A bind group must provide exactly `count` resources for the binding. When
     // `Partially_Bound_Binding_Array` is enabled, `count` is an upper bound
     // instead, and the bind group may provide between 1 and `count` resources.
+    //
+    // `BINDING_ARRAY_UNBOUNDED` declares a runtime-sized array. It requires
+    // `Partially_Bound_Binding_Array`; the backend resolves the effective
+    // descriptor count from the device's binding-array limits.
     //
     // When any binding in the layout is an array, no `Buffer_Binding_Layout` in
     // the same layout may set `has_dynamic_offset`, and none may use

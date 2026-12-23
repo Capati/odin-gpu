@@ -29,20 +29,20 @@ import la "core:math/linalg"
 
 // Local packages
 import "../../gpu"
+import mur "../../utils/microui"
 import app "../framework"
 import mu "vendor:microui"
-import mur "../../utils/microui"
 
 TITLE :: "3D Texture"
 
-NOISE_TEX_WIDTH  :: 128
-NOISE_TEX_HEIGHT :: 128
-NOISE_TEX_DEPTH  :: 128
-NOISE_TEX_SIZE   :: NOISE_TEX_WIDTH * NOISE_TEX_HEIGHT * NOISE_TEX_DEPTH
-NOISE_OCTAVES    :: 6
+NOISE_TEX_WIDTH   :: 128
+NOISE_TEX_HEIGHT  :: 128
+NOISE_TEX_DEPTH   :: 128
+NOISE_TEX_SIZE    :: NOISE_TEX_WIDTH * NOISE_TEX_HEIGHT * NOISE_TEX_DEPTH
+NOISE_OCTAVES     :: 6
 NOISE_PERSISTENCE :: 0.5
-NOISE_SCALE      :: 8.0
-UI_WINDOW_WIDTH  :: 240
+NOISE_SCALE       :: 8.0
+UI_WINDOW_WIDTH   :: 240
 
 Perlin_Noise :: struct {
     permutations: [512]int,
@@ -64,12 +64,12 @@ Uniforms :: struct {
 
 State :: struct {
     // vertex / index buffers
-    vertices:       gpu.Buffer,
-    indices:        gpu.Buffer,
+    vertices: gpu.Buffer,
+    indices:  gpu.Buffer,
 
     // Uniform data
-    uniform_buffer: gpu.Buffer,
-    texture: struct {
+    uniform_buffer:    gpu.Buffer,
+    texture:           struct {
         handle:  gpu.Texture,
         view:    gpu.Texture_View,
         sampler: gpu.Sampler,
@@ -110,7 +110,7 @@ perlin_grad :: #force_inline proc "contextless" (hash: int, x, y, z: f32) -> f32
 
 perlin_noise_init :: proc "contextless" (noise: ^Perlin_Noise, seed: u64) {
     lookup: [256]int
-    for i in 0..<len(lookup) {
+    for i in 0 ..< len(lookup) {
         lookup[i] = i
     }
 
@@ -127,7 +127,7 @@ perlin_noise_init :: proc "contextless" (noise: ^Perlin_Noise, seed: u64) {
         lookup[i], lookup[j] = lookup[j], lookup[i]
     }
 
-    for i in 0..<len(lookup) {
+    for i in 0 ..< len(lookup) {
         noise.permutations[i] = lookup[i]
         noise.permutations[256 + i] = lookup[i]
     }
@@ -185,7 +185,7 @@ fractal_noise :: proc "contextless" (noise: ^Perlin_Noise, x, y, z: f32) -> f32 
     amplitude: f32 = 1
     max_value: f32 = 0
 
-    for _ in 0..<NOISE_OCTAVES {
+    for _ in 0 ..< NOISE_OCTAVES {
         sum += perlin_noise_sample(noise, x * frequency, y * frequency, z * frequency) * amplitude
         max_value += amplitude
         amplitude *= NOISE_PERSISTENCE
@@ -195,16 +195,18 @@ fractal_noise :: proc "contextless" (noise: ^Perlin_Noise, x, y, z: f32) -> f32 
     return (sum / max_value + 1) * 0.5
 }
 
-@(optimization_mode="favor_size")
+@(optimization_mode = "favor_size")
 generate_noise_slice :: proc "contextless" (
-    noise: ^Perlin_Noise, data: []u8, z: int,
+    noise: ^Perlin_Noise,
+    data: []u8,
+    z: int,
 ) #no_bounds_check {
     nz := f32(z) / f32(NOISE_TEX_DEPTH) * NOISE_SCALE
 
-    for y in 0..<NOISE_TEX_HEIGHT {
+    for y in 0 ..< NOISE_TEX_HEIGHT {
         ny := f32(y) / f32(NOISE_TEX_HEIGHT) * NOISE_SCALE
         row := (z * NOISE_TEX_HEIGHT + y) * NOISE_TEX_WIDTH
-        for x in 0..<NOISE_TEX_WIDTH {
+        for x in 0 ..< NOISE_TEX_WIDTH {
             nx := f32(x) / f32(NOISE_TEX_WIDTH) * NOISE_SCALE
             value := fractal_noise(noise, nx, ny, nz)
             data[row + x] = u8(clamp(value, 0, 1) * 255)
@@ -220,41 +222,35 @@ generate_noise_texture :: proc(ctx: ^app.Application, seed: u64) {
     perlin_noise_init(&noise, seed)
     generate_noise_texture_data(&noise, data)
 
-    gpu.queue_write_texture(
-        queue       = ctx.queue,
-        destination = {
+    gpu.queue_write_texture(queue = ctx.queue, destination = {
             texture   = state.texture.handle,
             mip_level = 0,
             origin    = {},
             aspect    = .All,
-        },
-        data_layout = {
-            offset          = 0,
-            bytes_per_row   = NOISE_TEX_WIDTH,
-            rows_per_image  = NOISE_TEX_HEIGHT,
-        },
-        write_size = {NOISE_TEX_WIDTH, NOISE_TEX_HEIGHT, NOISE_TEX_DEPTH},
-        data       = data,
-    )
+        }, data_layout = {
+            offset         = 0,
+            bytes_per_row  = NOISE_TEX_WIDTH,
+            rows_per_image = NOISE_TEX_HEIGHT,
+        }, write_size = {NOISE_TEX_WIDTH, NOISE_TEX_HEIGHT, NOISE_TEX_DEPTH}, data = data)
 }
 
 init_geometry :: proc(ctx: ^app.Application) {
-    vertices := [4]Vertex{
-        {{ 1,  1, 0}, {1, 0}, {0, 0, 1}},
-        {{-1,  1, 0}, {0, 0}, {0, 0, 1}},
+    vertices := [4]Vertex {
+        {{1, 1, 0}, {1, 0}, {0, 0, 1}},
+        {{-1, 1, 0}, {0, 0}, {0, 0, 1}},
         {{-1, -1, 0}, {0, 1}, {0, 0, 1}},
-        {{ 1, -1, 0}, {1, 1}, {0, 0, 1}},
+        {{1, -1, 0}, {1, 1}, {0, 0, 1}},
     }
     indices := [6]u32{0, 1, 2, 2, 3, 0}
 
     state.vertices = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Vertex buffer",
-        usage = {.Vertex, .Copy_Dst},
-    }, vertices[:])
+            label = TITLE + " - Vertex buffer",
+            usage = {.Vertex, .Copy_Dst},
+        }, vertices[:])
     state.indices = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Index buffer",
-        usage = {.Index, .Copy_Dst},
-    }, indices[:])
+            label = TITLE + " - Index buffer",
+            usage = {.Index, .Copy_Dst},
+        }, indices[:])
 }
 
 init_noise_texture :: proc(ctx: ^app.Application) {
@@ -297,9 +293,9 @@ init_microui :: proc(ctx: ^app.Application) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device = ctx.device,
-        target_format = ctx.render_format,
-        depth_stencil_format = state.depth_texture.format,
+        device                     = ctx.device,
+        target_format              = ctx.render_format,
+        depth_stencil_format       = state.depth_texture.format,
         pipeline_multisample_state = gpu.DEFAULT_MULTISAMPLE_STATE,
     })
     mur.resize(&state.mu_renderer, ctx.width, ctx.height)
@@ -310,17 +306,11 @@ init_camera :: proc(ctx: ^app.Application) {
     state.camera.type = .Look_At
     app.camera_set_position(&state.camera, {0, 0, -2.5})
     app.camera_set_rotation(&state.camera, {0, 15, 0})
-    app.camera_set_perspective(
-        &state.camera,
-        60,
-        f32(ctx.width) / f32(ctx.height),
-        0.1,
-        256,
-    )
+    app.camera_set_perspective(&state.camera, 60, f32(ctx.width) / f32(ctx.height), 0.1, 256)
 }
 
 update_projection :: proc(ctx: ^app.Application, width, height: u32) {
-    if height == 0 { return }
+    if height == 0 {return}
     app.camera_update_aspect_ratio(&state.camera, f32(width) / f32(height))
     state.uniforms.projection = state.camera.matrices.perspective
     app.camera_projection_matrix_convert_clip_space_near_z(
@@ -340,10 +330,10 @@ update_uniform_buffer :: proc(ctx: ^app.Application, dt: f32) {
     }
 
     gpu.queue_write_buffer(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.uniform_buffer,
         offset = 0,
-        data   = gpu.to_bytes(state.uniforms),
+        data = gpu.to_bytes(state.uniforms),
     )
 }
 
@@ -372,26 +362,26 @@ init_depth_texture :: proc(ctx: ^app.Application) {
 
 init_bind_group_layout :: proc(ctx: ^app.Application) {
     state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        label = TITLE + " - Bind group layout",
+        label   = TITLE + " - Bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex, .Fragment},
-                type = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type               = .Uniform,
                     has_dynamic_offset = false,
                     min_binding_size   = size_of(Uniforms),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Fragment},
                 type = gpu.Sampler_Binding_Layout{type = .Filtering},
             },
             {
-                binding    = 2,
+                binding = 2,
                 visibility = {.Fragment},
-                type = gpu.Texture_Binding_Layout{
+                type = gpu.Texture_Binding_Layout {
                     sample_type    = .Float,
                     view_dimension = .D3,
                     multisampled   = false,
@@ -403,12 +393,12 @@ init_bind_group_layout :: proc(ctx: ^app.Application) {
 
 init_bind_group :: proc(ctx: ^app.Application) {
     state.bind_group = gpu.device_create_bind_group(ctx.device, {
-        label  = TITLE + " - Bind group",
-        layout = state.bind_group_layout,
+        label   = TITLE + " - Bind group",
+        layout  = state.bind_group_layout,
         entries = {
             {
                 binding = 0,
-                resource = gpu.Buffer_Binding{
+                resource = gpu.Buffer_Binding {
                     buffer = state.uniform_buffer,
                     offset = 0,
                     size   = size_of(Uniforms),
@@ -421,10 +411,8 @@ init_bind_group :: proc(ctx: ^app.Application) {
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
-    vert_shader := app.load_shader(ctx.device, #directory, "texture_3d.vert")
-    defer gpu.shader_module_release(vert_shader)
-    frag_shader := app.load_shader(ctx.device, #directory, "texture_3d.frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, "texture_3d")
+    defer gpu.shader_module_release(shader_module)
 
     layout := gpu.device_create_pipeline_layout(ctx.device, {
         label              = TITLE + " - Pipeline layout",
@@ -437,16 +425,16 @@ init_pipeline :: proc(ctx: ^app.Application) {
         depth_write_enabled = true,
     })
     state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+        label = TITLE + " - Render pipeline",
         layout = layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = size_of(Vertex),
                     step_mode    = .Vertex,
-                    attributes = {
+                    attributes   = {
                         {format = .Float32x3, offset = 0, shader_location = 0},
                         {format = .Float32x2, offset = 12, shader_location = 1},
                         {format = .Float32x3, offset = 20, shader_location = 2},
@@ -454,10 +442,10 @@ init_pipeline :: proc(ctx: ^app.Application) {
                 },
             },
         },
-        fragment = &gpu.Fragment_State{
-            module      = frag_shader,
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
                     format     = ctx.config.format,
                     blend      = &gpu.BLEND_STATE_NORMAL,
@@ -471,7 +459,7 @@ init_pipeline :: proc(ctx: ^app.Application) {
             cull_mode  = .None,
         },
         depth_stencil = &depth_stencil,
-        multisample   = {count = 1, mask = max(u32)},
+        multisample = {count = 1, mask = max(u32)},
     })
 }
 
@@ -497,9 +485,9 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         clear_value = {0, 0, 0, 1},
     }
     state.rpass.descriptor = {
-        label                     = TITLE + " - Render pass",
-        color_attachments         = state.rpass.colors[:],
-        depth_stencil_attachment  = &state.depth_texture.descriptor,
+        label                    = TITLE + " - Render pass",
+        color_attachments        = state.rpass.colors[:],
+        depth_stencil_attachment = &state.depth_texture.descriptor,
     }
 
     return true
@@ -507,8 +495,12 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 
 update :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, "Settings", {10, 10, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        "Settings",
+        {10, 10, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
@@ -530,7 +522,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt) or_return
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -559,7 +551,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 }
 
 resize :: proc(ctx: ^app.Application, width, height: u32) {
-    if height == 0 { return }
+    if height == 0 {return}
     update_projection(ctx, width, height)
     init_depth_texture(ctx)
     mur.resize(&state.mu_renderer, width, height)
@@ -591,7 +583,7 @@ quit :: proc(ctx: ^app.Application) {
 }
 
 main :: proc() {
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

@@ -26,7 +26,7 @@ pipeline only reads. So the example creates two layouts over the same buffers:
 
 ## Simulation
 
-`compute_shader.comp.slang` advances each particle by its velocity, reflects it
+`compute_shader.wgsl` advances each particle by its velocity, reflects it
 off the unit square, then applies a swirl plus damping. The field is initialized
 on a golden-angle spiral so the swirl has structure to act on.
 
@@ -35,9 +35,9 @@ both outputs of the simulation are visible at a glance.
 
 ## Shaders
 
-`compute_shader.comp.slang` uses the new `.comp.slang` naming, which
-`build_shader.bat|sh` compiles as a compute stage (`-entry cs_main`). Before this
-example the shader driver only understood `.vert.slang` and `.frag.slang`.
+The vertex, fragment and compute entry points all live in one readable file,
+`compute_shader.wgsl`. The Vulkan build compiles it to SPIR-V at startup with
+the in-tree WGSL compiler; WebGPU receives the WGSL directly.
 
 ## Running
 

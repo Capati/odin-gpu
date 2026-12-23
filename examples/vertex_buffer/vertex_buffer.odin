@@ -13,24 +13,26 @@ import "core:math"
 import "../../gpu"
 import app "../framework"
 
-TITLE :: "Vertex Buffer"
-CLIENT_WIDTH :: 1280
+TITLE         :: "Vertex Buffer"
+CLIENT_WIDTH  :: 1280
 CLIENT_HEIGHT :: 720
 
 RECURSION_LIMIT :: 7
 MAX_VERTICES    :: 156248
 
-Vec2f :: [2]f32
-Vertex :: struct { pos: Vec2f, color: f32 }
+Vec2f  :: [2]f32
+Vertex :: struct {
+    pos:   Vec2f,color: f32,
+}
 
 State :: struct {
-    buffer: gpu.Buffer,
+    buffer:   gpu.Buffer,
     pipeline: gpu.Render_Pipeline,
     vertices: struct {
         backing: [MAX_VERTICES]Vertex,
         count:   int,
     },
-    rpass:       struct {
+    rpass:    struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -55,10 +57,10 @@ write_vertices :: proc "contextless" (data: [8]Vertex) {
 }
 
 divide :: proc "contextless" (v0, v1, v2: Vec2f, recursion_limit: int) {
-    if min(v0.x, v1.x, v2.x) > 1.0 { return }
-    if min(v0.y, v1.y, v2.y) > 1.0 { return }
-    if max(v0.x, v1.x, v2.x) < -1.0 { return }
-    if max(v0.y, v1.y, v2.y) < -1.0 { return }
+    if min(v0.x, v1.x, v2.x) > 1.0 {return}
+    if min(v0.y, v1.y, v2.y) > 1.0 {return}
+    if max(v0.x, v1.x, v2.x) < -1.0 {return}
+    if max(v0.y, v1.y, v2.y) < -1.0 {return}
 
     w1 := avg(v0, v2)
     w2 := avg8(v1, v2)
@@ -76,7 +78,7 @@ divide :: proc "contextless" (v0, v1, v2: Vec2f, recursion_limit: int) {
         return color_fac * (z.y * -1.0 + 0.3 + z.x + math.sin(z.x * 5.0) * 0.3)
     }
 
-    data := [8]Vertex{
+    data := [8]Vertex {
         {v0, COLOR(color_fac, v0)},
         {w2, COLOR(color_fac, w2)},
         {w2, COLOR(color_fac, w2)},
@@ -98,14 +100,14 @@ divide :: proc "contextless" (v0, v1, v2: Vec2f, recursion_limit: int) {
 }
 
 create_geometry :: proc(ctx: ^app.Application) {
-    v := [3]Vec2f{
+    v := [3]Vec2f {
         {-4.0, -4.0},
-        {-4.0,  4.0},
+        {-4.0, 4.0},
         {12.0, -4.0},
     }
 
     viewport_x_scale := f32(ctx.height) / f32(ctx.width)
-    scaled := [3]Vec2f{
+    scaled := [3]Vec2f {
         {v[0].x * viewport_x_scale, v[0].y},
         {v[1].x * viewport_x_scale, v[1].y},
         {v[2].x * viewport_x_scale, v[2].y},
@@ -122,41 +124,43 @@ create_geometry :: proc(ctx: ^app.Application) {
     })
 
     gpu.queue_write_buffer(
-        ctx.queue, state.buffer, 0, &state.vertices.backing, uint(vertex_data_size))
+        ctx.queue,
+        state.buffer,
+        0,
+        &state.vertices.backing,
+        uint(vertex_data_size),
+    )
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "vertex_buffer"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
-
-    vertex_attributes := [2]gpu.Vertex_Attribute{
+    vertex_attributes := [2]gpu.Vertex_Attribute {
         {format = .Float32x2, offset = 0, shader_location = 0},
-        {format = .Float32,   offset = u64(offset_of(Vertex, color)), shader_location = 1},
+        {format = .Float32, offset = u64(offset_of(Vertex, color)), shader_location = 1},
     }
-    vertex_buffer_layout := gpu.Vertex_Buffer_Layout{
+    vertex_buffer_layout := gpu.Vertex_Buffer_Layout {
         array_stride = u64(size_of(Vertex)),
         step_mode    = .Vertex,
         attributes   = vertex_attributes[:],
     }
     vertex_buffer_layouts := [1]gpu.Vertex_Buffer_Layout{vertex_buffer_layout}
 
-    rp_desc := gpu.Render_Pipeline_Descriptor{
-        label  = "Vertex buffer - Render pipeline",
+    rp_desc := gpu.Render_Pipeline_Descriptor {
+        label = "Vertex buffer - Render pipeline",
         vertex = {
-            module      = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
             buffers     = vertex_buffer_layouts[:],
         },
         fragment = &{
             entry_point = "fs_main",
-            module = frag_shader_module,
-            targets = {
+            module      = shader_module,
+            targets     = {
                 {
                     format     = ctx.render_format,
                     write_mask = gpu.COLOR_WRITES_ALL,
@@ -164,7 +168,7 @@ init_pipeline :: proc(ctx: ^app.Application) {
             },
         },
         primitive = {
-            topology  = .Line_List,
+            topology   = .Line_List,
             front_face = .CCW,
             cull_mode  = .Back,
         },
@@ -209,7 +213,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt)
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -240,7 +244,7 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         width      = CLIENT_WIDTH,
         height     = CLIENT_HEIGHT,

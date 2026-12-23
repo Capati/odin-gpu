@@ -2,3 +2,6 @@
 	path = examples/build/assets
 	url = https://github.com/Capati/odin-gpu-assets
 	ignore = dirty
+[submodule "tests/testdata"]
+	path = tests/testdata
+	url = https://github.com/Capati/odin-gpu-testdata.git

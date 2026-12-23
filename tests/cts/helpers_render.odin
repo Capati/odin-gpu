@@ -3,43 +3,43 @@ package cts
 // Local
 import gpu "../../gpu"
 
-// A minimal vertex/fragment pair, compiled from the repository's triangle
-// example. The vertex shader reads attributes, which the pipeline rows never
-// bind: they only need a pipeline object, not a rendered triangle.
-TRIANGLE_VERT_BYTES :: #load("../../examples/triangle/shaders/SPIRV/triangle.vert.spv")
-TRIANGLE_FRAG_BYTES :: #load("../../examples/triangle/shaders/SPIRV/triangle.frag.spv")
+// A minimal vertex/fragment pair from the repository's triangle example. The
+// vertex shader reads attributes, which the pipeline rows never bind: they only
+// need a pipeline object, not a rendered triangle.
+TRIANGLE_WGSL :: #load("../../examples/triangle/triangle.wgsl", string)
 
-cts_spirv_words :: proc(bytes: []u8) -> []u32 {
-    words := make([]u32, len(bytes) / 4, context.temp_allocator)
-    for i in 0 ..< len(words) {
-        base := i * 4
-        words[i] = u32(bytes[base]) |
-            u32(bytes[base + 1]) << 8 |
-            u32(bytes[base + 2]) << 16 |
-            u32(bytes[base + 3]) << 24
-    }
-    return words
+// Minimal compute shader: empty `main` at local size 1.
+COMPUTE_WGSL :: `
+@compute @workgroup_size(1, 1, 1)
+fn main() {
+}
+`
+
+cts_create_compute_module :: proc(device: gpu.Device, label := "compute") -> gpu.Shader_Module {
+    return gpu.device_create_shader_module(device, {
+        label = label,
+        source = gpu.Shader_Source_WGSL{code = COMPUTE_WGSL},
+    })
 }
 
-// Minimal compute shader: `void main() {}` at local size 1.
-COMPUTE_SPIRV :: []u32{
-    0x07230203, 0x00010000, 0x00000000, 0x00000005, 0x00000000,
-    0x00020011, 1,
-    0x0003000E, 0, 1,
-    0x0005000F, 5, 3, 0x6E69616D, 0,
-    0x00060010, 3, 17, 1, 1, 1,
-    0x00020013, 1,
-    0x00030021, 2, 1,
-    0x00050036, 1, 3, 0, 2,
-    0x000200F8, 4,
-    0x000100FD,
-    0x00010038,
+@(private = "file")
+cts_create_triangle_module :: proc(device: gpu.Device, label: string) -> gpu.Shader_Module {
+    return gpu.device_create_shader_module(device, {
+        label = label,
+        source = gpu.Shader_Source_WGSL{code = TRIANGLE_WGSL},
+    })
+}
+
+cts_create_vertex_module :: proc(device: gpu.Device) -> gpu.Shader_Module {
+    return cts_create_triangle_module(device, "triangle vertex")
+}
+
+cts_create_fragment_module :: proc(device: gpu.Device) -> gpu.Shader_Module {
+    return cts_create_triangle_module(device, "triangle fragment")
 }
 
 cts_make_compute_pipeline :: proc(device: gpu.Device) -> gpu.Compute_Pipeline {
-    module := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = COMPUTE_SPIRV},
-    })
+    module := cts_create_compute_module(device)
     if module == {} {
         return {}
     }
@@ -60,12 +60,8 @@ cts_make_render_pipeline_full :: proc(
     buffers: []gpu.Vertex_Buffer_Layout = nil,
     layout: gpu.Pipeline_Layout = {},
 ) -> gpu.Render_Pipeline {
-    vertex_module := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = cts_spirv_words(TRIANGLE_VERT_BYTES)},
-    })
-    fragment_module := gpu.device_create_shader_module(device, {
-        source = gpu.Shader_Source_SPIRV{code = cts_spirv_words(TRIANGLE_FRAG_BYTES)},
-    })
+    vertex_module := cts_create_vertex_module(device)
+    fragment_module := cts_create_fragment_module(device)
     if vertex_module == {} || fragment_module == {} {
         return {}
     }
@@ -94,8 +90,8 @@ cts_make_render_pipeline_full :: proc(
             polygon_mode       = .Fill,
         },
         depth_stencil = depth_stencil,
-        multisample   = multisample,
-        fragment      = &fragment,
+        multisample = multisample,
+        fragment = &fragment,
     }
     return gpu.device_create_render_pipeline(device, descriptor)
 }
@@ -109,6 +105,5 @@ cts_make_render_pipeline :: proc(
     targets := [1]gpu.Color_Target_State {
         {format = color_format, write_mask = gpu.COLOR_WRITES_ALL},
     }
-    return cts_make_render_pipeline_full(
-        device, targets[:], nil, 1, topology, strip_index_format)
+    return cts_make_render_pipeline_full(device, targets[:], nil, 1, topology, strip_index_format)
 }

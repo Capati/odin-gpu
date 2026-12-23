@@ -16,6 +16,11 @@ VK_Pipeline_Layout_Impl :: struct {
     raw:                     vk.PipelineLayout,
     bind_group_layouts:      [MAX_BIND_GROUPS]Bind_Group_Layout,
     bind_group_layout_count: u32,
+    immediate_size:          u32,
+    // True for pipeline layouts inferred from shader reflection: the layout
+    // keeps creation-time references on its child bind group layouts so they
+    // remain usable through `pipeline_get_bind_group_layout`.
+    owns_bind_group_layouts: bool,
     // Bitset of the set indexes whose child layout declares at least one entry.
     // A slot outside this mask never requires a bind group, so the per-draw
     // flush skips resolving its child layout.
@@ -265,6 +270,7 @@ vk_create_pipeline_layout :: proc(
         device                  = device,
         raw                     = vk_layout,
         bind_group_layout_count = u32(len(descriptor.bind_group_layouts)),
+        immediate_size          = descriptor.immediate_size,
         nonempty_slots_mask     = nonempty_slots_mask,
     })
     copy(
@@ -332,6 +338,9 @@ vk_pipeline_layout_destroy_if_unused :: proc(
     for bgl in impl.bind_group_layouts[:impl.bind_group_layout_count] {
         if bgl != {} {
             vk_bind_group_layout_drop_borrow(bgl, loc)
+            if impl.owns_bind_group_layouts {
+                vk_bind_group_layout_release(bgl, loc)
+            }
         }
     }
     vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.raw)

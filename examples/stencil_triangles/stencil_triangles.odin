@@ -48,7 +48,10 @@ init_vertex_buffer :: proc(ctx: ^app.Application) {
         usage = {.Vertex},
     }
     state.outer_vertex_buffer = gpu.device_create_buffer_with_data(
-        ctx.device, vertex_buffer_desc, outer_vertices)
+        ctx.device,
+        vertex_buffer_desc,
+        outer_vertices,
+    )
 
     mask_vertices := []Vertex{vertex(-0.5, 0.0), vertex(0.0, -1.0), vertex(0.5, 0.0)}
     mask_vertex_buffer_desc := gpu.Buffer_Data_Descriptor {
@@ -56,7 +59,10 @@ init_vertex_buffer :: proc(ctx: ^app.Application) {
         usage = {.Vertex},
     }
     state.mask_vertex_buffer = gpu.device_create_buffer_with_data(
-        ctx.device, mask_vertex_buffer_desc, mask_vertices)
+        ctx.device,
+        mask_vertex_buffer_desc,
+        mask_vertices,
+    )
 }
 
 Vertex :: struct {
@@ -71,37 +77,36 @@ init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "stencil_triangles"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     // Vertex layout
-    vertex_buffers := [1]gpu.Vertex_Buffer_Layout{{
-        array_stride = size_of(Vertex),
-        step_mode    = .Vertex,
-        attributes   = {
-            {
-                format = .Float32x4,
-                offset = 0,
-                shader_location = 0,
+    vertex_buffers := [1]gpu.Vertex_Buffer_Layout {
+        {
+            array_stride = size_of(Vertex),
+            step_mode    = .Vertex,
+            attributes   = {
+                {
+                    format          = .Float32x4,
+                    offset          = 0,
+                    shader_location = 0,
+                },
             },
         },
-    }}
+    }
 
     // Common pipeline state with base depth-stencil for stencil masking (writes
     // stencil, ignores depth)
-    depth_stencil_state := gpu.Depth_Stencil_State{
+    depth_stencil_state := gpu.Depth_Stencil_State {
         format = STENCIL_FORMAT,
         depth_write_enabled = false,
         depth_compare = .Always,
         stencil = {
             front = {
-                compare = .Always,
-                fail_op = .Keep,
+                compare       = .Always,
+                fail_op       = .Keep,
                 depth_fail_op = .Keep,
-                pass_op = .Replace,  // Write stencil value on every fragment
+                pass_op       = .Replace, // Write stencil value on every fragment
             },
             back = gpu.STENCIL_FACE_STATE_IGNORE,
             read_mask = max(u32),
@@ -110,22 +115,24 @@ init_pipeline :: proc(ctx: ^app.Application) {
     }
 
     // Fragment state with no color writes (mask pass only writes stencil)
-    fragment_state := gpu.Fragment_State{
-        module = frag_shader_module,
+    fragment_state := gpu.Fragment_State {
+        module      = shader_module,
         entry_point = "fs_main",
-        targets = {{
-            format = ctx.config.format,
-            write_mask = {}, // No color output
-        }},
+        targets     = {
+            {
+                format     = ctx.config.format,
+                write_mask = {}, // No color output
+            },
+        },
     }
 
     // Base pipeline descriptor (shared between both pipelines)
-    pipeline_descriptor := gpu.Render_Pipeline_Descriptor{
+    pipeline_descriptor := gpu.Render_Pipeline_Descriptor {
         label = TITLE + " Render Pipeline",
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = vertex_buffers[:],
+            buffers     = vertex_buffers[:],
         },
         fragment = &fragment_state,
         primitive = {
@@ -149,8 +156,8 @@ init_pipeline :: proc(ctx: ^app.Application) {
     // Renders color only where stencil doesn't match (masked regions)
 
     // Modify depth-stencil: read stencil, but don't write to it
-    depth_stencil_state.stencil.front.compare = .Not_Equal  // Render where stencil != reference
-    depth_stencil_state.stencil.write_mask = 0              // Prevent overwriting stencil
+    depth_stencil_state.stencil.front.compare = .Not_Equal // Render where stencil != reference
+    depth_stencil_state.stencil.write_mask = 0 // Prevent overwriting stencil
 
     // Modify fragment: enable color writes
     fragment_state.targets[0].write_mask = gpu.COLOR_WRITES_ALL
@@ -167,15 +174,15 @@ init_stencil_buffer :: proc(ctx: ^app.Application, width, height: u32) {
     stencil_texture := gpu.device_create_texture(ctx.device, {
         label = "Stencil buffer",
         size = {
-            width = width,
-            height = height,
+            width                 = width,
+            height                = height,
             depth_or_array_layers = 1,
         },
         mip_level_count = 1,
-        sample_count    = 1,
-        dimension       = .D2,
-        format          = STENCIL_FORMAT,
-        usage           = {.Render_Attachment},
+        sample_count = 1,
+        dimension = .D2,
+        format = STENCIL_FORMAT,
+        usage = {.Render_Attachment},
     })
     defer gpu.texture_release(stencil_texture)
 
@@ -220,7 +227,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.rpass.colors[0] = {
         view        = {}, // Assigned later
         depth_slice = gpu.DEPTH_SLICE_UNDEFINED,
-        ops         = {.Clear, .Store, { 0.1, 0.2, 0.3, 1.0 }},
+        ops         = {.Clear, .Store, {0.1, 0.2, 0.3, 1.0}},
     }
 
     state.rpass.descriptor = {
@@ -236,7 +243,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 
 iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     frame := app.get_current_frame()
-    if frame.skip { return }
+    if frame.skip {return}
     defer app.release_current_frame(&frame)
 
     encoder := gpu.device_create_command_encoder(ctx.device)
@@ -284,7 +291,7 @@ quit :: proc(ctx: ^app.Application) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

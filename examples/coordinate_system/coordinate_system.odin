@@ -26,35 +26,35 @@ import _ "core:image/png"
 
 // Vendor
 import "../../gpu"
+import mur "../../utils/microui"
 import app "../framework"
-import mu "vendor:microui"
-import mur "../../utils/microui" /* microui renderer */
+import mu "vendor:microui" /* microui renderer */
 
-TITLE :: "Coordinate System"
-CLIENT_WIDTH :: 650
+TITLE         :: "Coordinate System"
+CLIENT_WIDTH  :: 650
 CLIENT_HEIGHT :: 650
 
 UI_WINDOW_WIDTH :: 230
 
-QUAD_ITEMS :: []mur.Combobox_Item(Quad_Kind){
-    { "WebGPU (Y Positive)", .WebGPU_Y_Up },
-    { "Vulkan (Y Negative)", .VK_Y_Down },
+QUAD_ITEMS :: []mur.Combobox_Item(Quad_Kind) {
+    {"WebGPU (Y Positive)", .WebGPU_Y_Up},
+    {"Vulkan (Y Negative)", .VK_Y_Down},
 }
 
-WIND_ORDER_ITEMS :: []mur.Combobox_Item(gpu.Front_Face){
-    { "Clock Wise", .CW },
-    { "Counter Clock Wise", .CCW },
+WIND_ORDER_ITEMS :: []mur.Combobox_Item(gpu.Front_Face) {
+    {"Clock Wise", .CW},
+    {"Counter Clock Wise", .CCW},
 }
 
-CULL_MODE_ITEMS :: []mur.Combobox_Item(gpu.Cull_Mode){
-    { "None", .None },
-    { "Front", .Front },
-    { "Back", .Back },
+CULL_MODE_ITEMS :: []mur.Combobox_Item(gpu.Cull_Mode) {
+    {"None", .None},
+    {"Front", .Front},
+    {"Back", .Back},
 }
 
 Vertex :: struct {
     pos: [3]f32,
-    uv: [2]f32,
+    uv:  [2]f32,
 }
 
 Texture_Kind :: enum u8 {
@@ -68,27 +68,27 @@ Quad_Kind :: enum u8 {
 }
 
 State :: struct {
-    textures: [Texture_Kind]struct {
-        file: string,
-        size: [2]u32,
+    textures:               [Texture_Kind]struct {
+        file:    string,
+        size:    [2]u32,
         texture: app.Texture,
     },
-    quad: struct {
+    quad:                   struct {
         vertices: [Quad_Kind]gpu.Buffer,
         indices:  [Texture_Kind]gpu.Buffer,
     },
-    bind_group_layout: gpu.Bind_Group_Layout,
-    pipeline_layout: gpu.Pipeline_Layout,
-    bind_groups: [Texture_Kind]gpu.Bind_Group,
-    pipeline: gpu.Render_Pipeline,
-    mu_ctx: mu.Context,
-    mu_renderer: mur.Renderer,
-    settings: struct {
+    bind_group_layout:      gpu.Bind_Group_Layout,
+    pipeline_layout:        gpu.Pipeline_Layout,
+    bind_groups:            [Texture_Kind]gpu.Bind_Group,
+    pipeline:               gpu.Render_Pipeline,
+    mu_ctx:                 mu.Context,
+    mu_renderer:            mur.Renderer,
+    settings:               struct {
         winding_order: gpu.Front_Face,
-        cull_mode: gpu.Cull_Mode,
-        quad_type: Quad_Kind,
+        cull_mode:     gpu.Cull_Mode,
+        quad_type:     Quad_Kind,
     },
-    rpass: struct {
+    rpass:                  struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -107,8 +107,8 @@ init_textures :: proc(ctx: ^app.Application) {
         it.size = {u32(img.width), u32(img.height)}
         app.texture_init(&it.texture, {
             size = {
-                width = u32(img.width),
-                height = u32(img.height),
+                width                 = u32(img.width),
+                height                = u32(img.height),
                 depth_or_array_layers = 1,
             },
             format = .RGBA8_Unorm,
@@ -121,9 +121,9 @@ init_quad_vertex_buffers :: proc(ctx: ^app.Application, width, height: u32) {
     quad_vertices :: proc(half: [2]f32, y_sign: f32) -> [4]Vertex {
         return {
             {pos = {-half.x, -half.y * y_sign, 1.0}, uv = {0.0, 1.0}},
-            {pos = {-half.x,  half.y * y_sign, 1.0}, uv = {0.0, 0.0}},
-            {pos = { half.x,  half.y * y_sign, 1.0}, uv = {1.0, 0.0}},
-            {pos = { half.x, -half.y * y_sign, 1.0}, uv = {1.0, 1.0}},
+            {pos = {-half.x, half.y * y_sign, 1.0}, uv = {0.0, 0.0}},
+            {pos = {half.x, half.y * y_sign, 1.0}, uv = {1.0, 0.0}},
+            {pos = {half.x, -half.y * y_sign, 1.0}, uv = {1.0, 1.0}},
         }
     }
 
@@ -145,73 +145,84 @@ init_quad_vertex_buffers :: proc(ctx: ^app.Application, width, height: u32) {
         }
     }
 
-    verts_y_up   := quad_vertices(half,  1)
+    verts_y_up := quad_vertices(half, 1)
     verts_y_down := quad_vertices(half, -1)
 
     state.quad.vertices[.WebGPU_Y_Up] = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Quad vertices buffer - Y up",
-        usage = {.Vertex, .Copy_Dst},
-    }, verts_y_up[:])
+            label = TITLE + " - Quad vertices buffer - Y up",
+            usage = {.Vertex, .Copy_Dst},
+        }, verts_y_up[:])
 
     state.quad.vertices[.VK_Y_Down] = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Quad vertices buffer - Y down",
-        usage = {.Vertex, .Copy_Dst},
-    }, verts_y_down[:])
+            label = TITLE + " - Quad vertices buffer - Y down",
+            usage = {.Vertex, .Copy_Dst},
+        }, verts_y_down[:])
 }
 
 init_quad_buffers :: proc(ctx: ^app.Application) {
     init_quad_vertex_buffers(ctx, ctx.width, ctx.height)
 
     // Counter clock wise indices
-    indices_ccw := [6]u32  {
-        2, 1, 0,
-        0, 3, 2,
+    indices_ccw := [6]u32 {
+        2,
+        1,
+        0,
+        0,
+        3,
+        2,
     }
     state.quad.indices[.CCW] = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Quad indices buffer - CCW",
-        usage = {.Index, .Copy_Dst},
-    }, indices_ccw[:])
+            label = TITLE + " - Quad indices buffer - CCW",
+            usage = {.Index, .Copy_Dst},
+        }, indices_ccw[:])
 
     // Clock wise indices
-    indices_cw := [6]u32  {
-        0, 1, 2,
-        2, 3, 0,
+    indices_cw := [6]u32 {
+        0,
+        1,
+        2,
+        2,
+        3,
+        0,
     }
     state.quad.indices[.CW] = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Quad indices buffer - CW",
-        usage = {.Index, .Copy_Dst},
-    }, indices_cw[:])
+            label = TITLE + " - Quad indices buffer - CW",
+            usage = {.Index, .Copy_Dst},
+        }, indices_cw[:])
 }
 
 init_bind_group_layout :: proc(ctx: ^app.Application) {
-    state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        label = TITLE + " - Bind group layout",
+    state.bind_group_layout = gpu.device_create_bind_group_layout(
+    ctx.device,
+    {
+        label   = TITLE + " - Bind group layout",
         entries = {
             {
                 // Binding 0 : Fragment shader texture view
                 binding = 0,
                 visibility = {.Fragment},
-                type = gpu.Texture_Binding_Layout{
-                    sample_type = .Float,
+                type = gpu.Texture_Binding_Layout {
+                    sample_type    = .Float,
                     view_dimension = .D2,
-                    multisampled = false,
+                    multisampled   = false,
                 },
             },
             {
                 // Binding 1: Fragment shader image sampler
                 binding = 1,
                 visibility = {.Fragment},
-                type = gpu.Sampler_Binding_Layout{
+                type = gpu.Sampler_Binding_Layout {
                     type = .Filtering,
                 },
             },
         },
-    })
+    },
+    )
 }
 
 init_pipeline_layout :: proc(ctx: ^app.Application) {
     state.pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
-        label = TITLE + " - Pipeline layout",
+        label              = TITLE + " - Pipeline layout",
         bind_group_layouts = {state.bind_group_layout},
     })
 }
@@ -223,8 +234,8 @@ init_bind_groups :: proc(ctx: ^app.Application) {
         }
         tex := &state.textures[kind].texture
         state.bind_groups[kind] = gpu.device_create_bind_group(ctx.device, {
-            label  = fmt.tprintf("%s - Bind Group - %v", TITLE, kind),
-            layout = state.bind_group_layout,
+            label   = fmt.tprintf("%s - Bind Group - %v", TITLE, kind),
+            layout  = state.bind_group_layout,
             entries = {
                 {binding = 0, resource = tex.view},
                 {binding = 1, resource = tex.sampler},
@@ -242,28 +253,25 @@ init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "coordinate_system"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
-
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     // Create pipeline
     state.pipeline = gpu.device_create_render_pipeline(ctx.device, {
         label = TITLE + " - Render Pipeline",
         layout = state.pipeline_layout,
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = size_of(Vertex),
-                    step_mode = .Vertex,
-                    attributes = {
+                    step_mode    = .Vertex,
+                    attributes   = {
                         {format = .Float32x3, offset = 0, shader_location = 0},
                         {
-                            format = .Float32x2,
-                            offset = u64(offset_of(Vertex, uv)),
+                            format          = .Float32x2,
+                            offset          = u64(offset_of(Vertex, uv)),
                             shader_location = 1,
                         },
                     },
@@ -271,24 +279,24 @@ init_pipeline :: proc(ctx: ^app.Application) {
             },
         },
         fragment = &{
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.render_format,
-                    blend = &gpu.BLEND_STATE_NORMAL,
+                    format     = ctx.render_format,
+                    blend      = &gpu.BLEND_STATE_NORMAL,
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_List,
+            topology   = .Triangle_List,
             front_face = state.settings.winding_order,
-            cull_mode = state.settings.cull_mode,
+            cull_mode  = state.settings.cull_mode,
         },
         multisample = {
             count = 1,
-            mask = max(u32),
+            mask  = max(u32),
         },
     })
 
@@ -301,8 +309,8 @@ init_microui :: proc(ctx: ^app.Application) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device = ctx.device,
-        target_format = ctx.render_format,
+        device                     = ctx.device,
+        target_format              = ctx.render_format,
         pipeline_multisample_state = gpu.DEFAULT_MULTISAMPLE_STATE,
     })
 
@@ -313,8 +321,8 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
     state.textures = {
-        .CW = { file = "assets/textures/texture_orientation_cw_rgba.png" },
-        .CCW = { file = "assets/textures/texture_orientation_ccw_rgba.png" },
+        .CW = {file = "assets/textures/texture_orientation_cw_rgba.png"},
+        .CCW = {file = "assets/textures/texture_orientation_ccw_rgba.png"},
     }
 
     state.rpass.colors[0] = gpu.DEFAULT_RENDER_PASS_COLOR_ATTACHMENT
@@ -367,34 +375,39 @@ quit :: proc(ctx: ^app.Application) {
 
 update :: proc(ctx: ^app.Application, dt: f32) {
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, TITLE, {50, 65, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        TITLE,
+        {50, 65, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
         win.rect.w = UI_WINDOW_WIDTH // Fixed width
 
         if .ACTIVE in mu.header(&state.mu_ctx, "Scene", {.EXPANDED}) {
-            mur.labeled_combobox(
-                &state.mu_ctx, "Quad Type", &state.settings.quad_type, QUAD_ITEMS)
+            mur.labeled_combobox(&state.mu_ctx, "Quad Type", &state.settings.quad_type, QUAD_ITEMS)
         }
 
         if .ACTIVE in mu.header(&state.mu_ctx, "Pipeline", {.EXPANDED}) {
-            if .CHANGE in mur.labeled_combobox(
-                &state.mu_ctx,
-                "Winding Order",
-                &state.settings.winding_order,
-                WIND_ORDER_ITEMS,
-            ) {
+            if .CHANGE in
+               mur.labeled_combobox(
+                   &state.mu_ctx,
+                   "Winding Order",
+                   &state.settings.winding_order,
+                   WIND_ORDER_ITEMS,
+               ) {
                 state.pipeline_needs_rebuild = true
             }
 
-            if .CHANGE in mur.labeled_combobox(
-                &state.mu_ctx,
-                "Cull Mode",
-                &state.settings.cull_mode,
-                CULL_MODE_ITEMS,
-            ) {
+            if .CHANGE in
+               mur.labeled_combobox(
+                   &state.mu_ctx,
+                   "Cull Mode",
+                   &state.settings.cull_mode,
+                   CULL_MODE_ITEMS,
+               ) {
                 state.pipeline_needs_rebuild = true
             }
         }
@@ -410,7 +423,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt)
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -425,14 +438,19 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     gpu.render_pass_set_pipeline(rpass, state.pipeline)
 
     // Select vertex buffer based on quad type
-    vertex_buffer := state.settings.quad_type == .VK_Y_Down \
-        ? state.quad.vertices[.VK_Y_Down] : state.quad.vertices[.WebGPU_Y_Up]
+    vertex_buffer :=
+        state.settings.quad_type == .VK_Y_Down ? state.quad.vertices[.VK_Y_Down] : state.quad.vertices[.WebGPU_Y_Up]
 
     // Render both CW and CCW quads
     for kind in Texture_Kind {
         gpu.render_pass_set_bind_group(rpass, 0, state.bind_groups[kind])
         gpu.render_pass_set_index_buffer(
-            rpass, state.quad.indices[kind], .Uint32, 0, gpu.WHOLE_SIZE)
+            rpass,
+            state.quad.indices[kind],
+            .Uint32,
+            0,
+            gpu.WHOLE_SIZE,
+        )
         gpu.render_pass_set_vertex_buffer(rpass, 0, vertex_buffer, 0, gpu.WHOLE_SIZE)
         gpu.render_pass_draw_indexed(rpass, 6, 1, 0, 0, 0)
     }
@@ -459,14 +477,14 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
 event :: proc(ctx: ^app.Application, event: app.Event) {
     app.mu_handle_events(&state.mu_ctx, event)
     #partial switch ev in event {
-        case app.Resize_Event:
-            resize(ctx, ev.width, ev.height)
+    case app.Resize_Event:
+        resize(ctx, ev.width, ev.height)
     }
 }
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         width      = CLIENT_WIDTH,
         height     = CLIENT_HEIGHT,

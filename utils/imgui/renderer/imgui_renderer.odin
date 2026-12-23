@@ -1,22 +1,22 @@
+#+build !js
 /*
 ImGui renderer
 
 Ref:
 
 - https://github.com/ocornut/imgui
-- https://github.com/ocornut/imgui/blob/master/backends/imgui_impl_wgpu.cpp
 */
 package imgui_renderer
 
 // Core
-import "base:runtime"
-import "core:slice"
 import intr "base:intrinsics"
+import "base:runtime"
 import la "core:math/linalg"
+import "core:slice"
 
 // Vendor
-import "../../../gpu"
 import im "../"
+import "../../../gpu"
 
 //-----------------------------------------------------------------------------
 // Backend data structures
@@ -46,7 +46,7 @@ Frame_Resources :: struct {
     vertex_buffer_size: i32,
 }
 
-Uniforms :: struct #align(16) {
+Uniforms :: struct #align (16) {
     mvp:   matrix[4, 4]f32,
     gamma: f32,
 }
@@ -88,13 +88,17 @@ get_backend_data :: proc "contextless" () -> ^Backend_Data {
     return cast(^Backend_Data)io.BackendRendererUserData
 }
 
-align_down :: proc "contextless" (value: $T, #any_int alignment: u64) -> T
-        where intr.type_is_integer(T) {
+align_down :: proc "contextless" (
+    value: $T,
+    #any_int alignment: u64,
+) -> T where intr.type_is_integer(T) {
     return value & ~(T(alignment) - 1)
 }
 
-align_up :: proc "contextless" (value: $T, #any_int alignment: u64) -> T
-        where intr.type_is_integer(T) {
+align_up :: proc "contextless" (
+    value: $T,
+    #any_int alignment: u64,
+) -> T where intr.type_is_integer(T) {
     return align_down(value + T(alignment) - 1, alignment)
 }
 
@@ -158,10 +162,10 @@ create_image_bind_group :: proc(
     texture_view: gpu.Texture_View,
 ) -> gpu.Bind_Group {
     return gpu.device_create_bind_group(bd.device, {
-        layout = layout,
+        layout  = layout,
         entries = {
             {
-                binding = 0,
+                binding  = 0,
                 resource = texture_view,
             },
         },
@@ -197,9 +201,17 @@ setup_render_state :: proc(
             gamma = 2.2
         }
 
-        uniforms := Uniforms{mvp = mvp, gamma = gamma}
+        uniforms := Uniforms {
+            mvp   = mvp,
+            gamma = gamma,
+        }
         gpu.queue_write_buffer(
-            bd.default_queue, bd.render_resources.uniforms, 0, &uniforms, size_of(Uniforms))
+            bd.default_queue,
+            bd.render_resources.uniforms,
+            0,
+            &uniforms,
+            size_of(Uniforms),
+        )
     }
 
     // Viewport
@@ -209,13 +221,19 @@ setup_render_state :: proc(
 
     // Bind pipeline + vertex/index buffers
     gpu.render_pass_set_vertex_buffer(
-        pass, 0, fr.vertex_buffer, 0,
+        pass,
+        0,
+        fr.vertex_buffer,
+        0,
         u64(fr.vertex_buffer_size * size_of(im.DrawVert)),
     )
 
-    index_format : gpu.Index_Format = .Uint16 if size_of(im.DrawIdx) == 2 else .Uint32
+    index_format: gpu.Index_Format = .Uint16 if size_of(im.DrawIdx) == 2 else .Uint32
     gpu.render_pass_set_index_buffer(
-        pass, fr.index_buffer, index_format, 0,
+        pass,
+        fr.index_buffer,
+        index_format,
+        0,
         u64(fr.index_buffer_size * size_of(im.DrawIdx)),
     )
 
@@ -230,22 +248,26 @@ setup_render_state :: proc(
 // Draw callbacks
 //-----------------------------------------------------------------------------
 
-draw_callback_reset_render_state :: proc (draw_list: ^im.DrawList, cmd: ^im.DrawCmd) {
+draw_callback_reset_render_state :: proc(draw_list: ^im.DrawList, cmd: ^im.DrawCmd) {
 }
 
-draw_callback_set_sampler_linear :: proc (draw_list: ^im.DrawList, cmd: ^im.DrawCmd) {
+draw_callback_set_sampler_linear :: proc(draw_list: ^im.DrawList, cmd: ^im.DrawCmd) {
     bd := get_backend_data()
     gpu.render_pass_set_bind_group(
-        bd.render_state.render_pass_encoder, 0,
-        bd.render_resources.common_bind_group_linear, nil,
+        bd.render_state.render_pass_encoder,
+        0,
+        bd.render_resources.common_bind_group_linear,
+        nil,
     )
 }
 
-draw_callback_set_sampler_nearest :: proc (draw_list: ^im.DrawList, cmd: ^im.DrawCmd) {
+draw_callback_set_sampler_nearest :: proc(draw_list: ^im.DrawList, cmd: ^im.DrawCmd) {
     bd := get_backend_data()
     gpu.render_pass_set_bind_group(
-        bd.render_state.render_pass_encoder, 0,
-        bd.render_resources.common_bind_group_nearest, nil,
+        bd.render_state.render_pass_encoder,
+        0,
+        bd.render_resources.common_bind_group_nearest,
+        nil,
     )
 }
 
@@ -264,7 +286,7 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
     // Catch up with texture updates. Most of the time this list has one
     // element in an OK state, i.e. nothing to do.
     if draw_data.Textures != nil {
-        for i in 0..<draw_data.Textures.Size {
+        for i in 0 ..< draw_data.Textures.Size {
             tex := draw_data.Textures.Data[i]
             if tex.Status != .OK {
                 update_texture(tex)
@@ -290,8 +312,7 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
         }
         fr.vertex_buffer_size = draw_data.TotalVtxCount + 5000
 
-        buffer_size_aligned :=
-            u64(align_up(fr.vertex_buffer_size * size_of(im.DrawVert), 4))
+        buffer_size_aligned := u64(align_up(fr.vertex_buffer_size * size_of(im.DrawVert), 4))
         vb_desc := gpu.Buffer_Descriptor {
             label              = "Dear ImGui Vertex buffer",
             usage              = {.Copy_Dst, .Vertex},
@@ -315,8 +336,7 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
         }
         fr.index_buffer_size = draw_data.TotalIdxCount + 10000
 
-        buffer_size_aligned :=
-            u64(align_up(fr.index_buffer_size * size_of(im.DrawIdx), 4))
+        buffer_size_aligned := u64(align_up(fr.index_buffer_size * size_of(im.DrawIdx), 4))
         ib_desc := gpu.Buffer_Descriptor {
             label              = "Dear ImGui Index buffer",
             usage              = {.Copy_Dst, .Index},
@@ -350,12 +370,18 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
     ib_write_size := align_up(idx_offset * size_of(im.DrawIdx), 4)
 
     gpu.queue_write_buffer(
-        bd.default_queue, fr.vertex_buffer, 0,
-        raw_data(fr.vertex_buffer_host), uint(vb_write_size),
+        bd.default_queue,
+        fr.vertex_buffer,
+        0,
+        raw_data(fr.vertex_buffer_host),
+        uint(vb_write_size),
     )
     gpu.queue_write_buffer(
-        bd.default_queue, fr.index_buffer, 0,
-        raw_data(fr.index_buffer_host), uint(ib_write_size),
+        bd.default_queue,
+        fr.index_buffer,
+        0,
+        raw_data(fr.index_buffer_host),
+        uint(ib_write_size),
     )
 
     // Setup desired render state
@@ -392,7 +418,8 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
                 bind_group, found := bd.render_resources.image_bind_groups[u64(tex_id)]
                 if !found && tex_id != im.TextureID_Invalid {
                     bind_group = create_image_bind_group(
-                        bd, bd.render_resources.image_bind_group_layout,
+                        bd,
+                        bd.render_resources.image_bind_group_layout,
                         gpu.new_handle_packed(gpu.Texture_View, bd.device, tex_id),
                     )
                     if bind_group != {} {
@@ -404,11 +431,11 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
                 }
 
                 // Project scissor/clipping rectangle into framebuffer space
-                clip_min := [2]f32{
+                clip_min := [2]f32 {
                     (pcmd.ClipRect.x - clip_off.x) * clip_scale.x,
                     (pcmd.ClipRect.y - clip_off.y) * clip_scale.y,
                 }
-                clip_max := [2]f32{
+                clip_max := [2]f32 {
                     (pcmd.ClipRect.z - clip_off.x) * clip_scale.x,
                     (pcmd.ClipRect.w - clip_off.y) * clip_scale.y,
                 }
@@ -424,12 +451,15 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
 
                 gpu.render_pass_set_scissor_rect(
                     pass_encoder,
-                    u32(clip_min.x), u32(clip_min.y),
-                    u32(clip_max.x - clip_min.x), u32(clip_max.y - clip_min.y),
+                    u32(clip_min.x),
+                    u32(clip_min.y),
+                    u32(clip_max.x - clip_min.x),
+                    u32(clip_max.y - clip_min.y),
                 )
                 gpu.render_pass_draw_indexed(
                     pass_encoder,
-                    u32(pcmd.ElemCount), 1,
+                    u32(pcmd.ElemCount),
+                    1,
                     u32(pcmd.IdxOffset) + u32(global_idx_offset),
                     i32(pcmd.VtxOffset) + i32(global_vtx_offset),
                     0,
@@ -514,7 +544,7 @@ update_texture :: proc(tex: ^im.TextureData) {
         // Full rect on WantCreate (also clears the texture); update rect otherwise
         upload_x := 0 if tex.Status == .WantCreate else i32(tex.UpdateRect.x)
         upload_y := 0 if tex.Status == .WantCreate else i32(tex.UpdateRect.y)
-        upload_w := tex.Width  if tex.Status == .WantCreate else i32(tex.UpdateRect.w)
+        upload_w := tex.Width if tex.Status == .WantCreate else i32(tex.UpdateRect.w)
         upload_h := tex.Height if tex.Status == .WantCreate else i32(tex.UpdateRect.h)
 
         dst_view := gpu.Texel_Copy_Texture_Info {
@@ -534,13 +564,7 @@ update_texture :: proc(tex: ^im.TextureData) {
         size := int(tex.Width * upload_h * tex.BytesPerPixel)
         data := slice.bytes_from_ptr(pixels, size)
 
-        gpu.queue_write_texture(
-            bd.default_queue,
-            dst_view,
-            data,
-            layout,
-            write_size,
-        )
+        gpu.queue_write_texture(bd.default_queue, dst_view, data, layout, write_size)
         tex.Status = .OK
     }
 
@@ -584,14 +608,14 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
     // Bind group layouts
     common_bg_layout_entries := [2]gpu.Bind_Group_Layout_Entry {
         {
-            binding    = 0,
+            binding = 0,
             visibility = {.Vertex, .Fragment},
             type = gpu.Buffer_Binding_Layout {
                 type = .Uniform,
             },
         },
         {
-            binding    = 1,
+            binding = 1,
             visibility = {.Fragment},
             type = gpu.Sampler_Binding_Layout {
                 type = .Filtering,
@@ -601,10 +625,10 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
 
     image_bg_layout_entries := [1]gpu.Bind_Group_Layout_Entry {
         {
-            binding    = 0,
+            binding = 0,
             visibility = {.Fragment},
             type = gpu.Texture_Binding_Layout {
-                sample_type = .Float,
+                sample_type    = .Float,
                 view_dimension = .D2,
             },
         },
@@ -626,29 +650,26 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
     }
     pipeline_desc.layout = gpu.device_create_pipeline_layout(bd.device, layout_desc)
 
-    // Vertex shader
-    vertex_shader_module := load_shader(bd.device, .Vertex)
-    pipeline_desc.vertex.module = vertex_shader_module
+    // Shaders
+    shader_module := load_shader(bd.device)
+    pipeline_desc.vertex.module = shader_module
     pipeline_desc.vertex.entry_point = "vs_main"
 
     attribute_desc := [3]gpu.Vertex_Attribute {
         {format = .Float32x2, offset = u64(offset_of(im.DrawVert, pos)), shader_location = 0},
-        {format = .Float32x2, offset = u64(offset_of(im.DrawVert, uv)),  shader_location = 1},
-        {format = .Unorm8x4,  offset = u64(offset_of(im.DrawVert, col)), shader_location = 2},
+        {format = .Float32x2, offset = u64(offset_of(im.DrawVert, uv)), shader_location = 1},
+        {format = .Unorm8x4, offset = u64(offset_of(im.DrawVert, col)), shader_location = 2},
     }
 
     buffer_layouts := [1]gpu.Vertex_Buffer_Layout {
         {
             array_stride = size_of(im.DrawVert),
             step_mode    = .Vertex,
-            attributes   = attribute_desc[: ],
+            attributes   = attribute_desc[:],
         },
     }
 
     pipeline_desc.vertex.buffers = buffer_layouts[:]
-
-    // Fragment shader
-    pixel_shader_module := load_shader(bd.device, .Fragment)
 
     blend_state := gpu.Blend_State {
         alpha = {operation = .Add, src_factor = .One, dst_factor = .One_Minus_Src_Alpha},
@@ -662,9 +683,9 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
     }
 
     fragment_state := gpu.Fragment_State {
-        module       = pixel_shader_module,
-        entry_point  = "fs_main",
-        targets      = {color_state},
+        module      = shader_module,
+        entry_point = "fs_main",
+        targets     = {color_state},
     }
     pipeline_desc.fragment = &fragment_state
 
@@ -674,16 +695,16 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
         depth_compare = .Always,
         stencil = {
             front = {
-                compare = .Always,
-                fail_op = .Keep,
+                compare       = .Always,
+                fail_op       = .Keep,
                 depth_fail_op = .Keep,
-                pass_op = .Keep,
+                pass_op       = .Keep,
             },
             back = {
-                compare = .Always,
-                fail_op = .Keep,
+                compare       = .Always,
+                fail_op       = .Keep,
                 depth_fail_op = .Keep,
-                pass_op = .Keep,
+                pass_op       = .Keep,
             },
             read_mask = max(u32),
             write_mask = max(u32),
@@ -717,10 +738,10 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
     common_bg_entries := [2]gpu.Bind_Group_Entry {
         {
             binding = 0,
-            resource = gpu.Buffer_Binding{
-                buffer  = bd.render_resources.uniforms,
-                offset  = 0,
-                size    = u64(align_up(size_of(Uniforms), 16)),
+            resource = gpu.Buffer_Binding {
+                buffer = bd.render_resources.uniforms,
+                offset = 0,
+                size   = u64(align_up(size_of(Uniforms), 16)),
             },
         },
         {binding = 1, resource = bd.render_resources.sampler_linear},
@@ -729,18 +750,21 @@ create_device_objects :: proc(bd: ^Backend_Data) -> bool {
         layout  = bg_layouts[0],
         entries = common_bg_entries[:],
     }
-    bd.render_resources.common_bind_group_linear =
-        gpu.device_create_bind_group(bd.device, common_bg_desc)
+    bd.render_resources.common_bind_group_linear = gpu.device_create_bind_group(
+        bd.device,
+        common_bg_desc,
+    )
 
     common_bg_entries[1].resource = bd.render_resources.sampler_nearest
-    bd.render_resources.common_bind_group_nearest =
-        gpu.device_create_bind_group(bd.device, common_bg_desc)
+    bd.render_resources.common_bind_group_nearest = gpu.device_create_bind_group(
+        bd.device,
+        common_bg_desc,
+    )
 
     bd.render_resources.image_bind_group_layout = bg_layouts[1]
 
     // Release transient objects
-    gpu.shader_module_release(vertex_shader_module)
-    gpu.shader_module_release(pixel_shader_module)
+    gpu.shader_module_release(shader_module)
     gpu.pipeline_layout_release(pipeline_desc.layout)
     gpu.bind_group_layout_release(bg_layouts[0])
 
@@ -760,7 +784,7 @@ invalidate_device_objects :: proc(bd: ^Backend_Data) {
 
     // Destroy all textures still owned solely by the platform_io texture list
     platform_io := im.GetPlatformIO()
-    for i in 0..<platform_io.Textures.Size {
+    for i in 0 ..< platform_io.Textures.Size {
         tex := platform_io.Textures.Data[i]
         if tex.RefCount == 1 {
             destroy_texture(tex, bd.allocator)
@@ -783,10 +807,10 @@ init :: proc(init_info: Init_Info, allocator := context.allocator) -> bool {
     bd := new(Backend_Data, allocator)
     bd.allocator = allocator
     io.BackendRendererUserData = bd
-    io.BackendRendererName = "imgui_impl_wgpu (Odin)"
+    io.BackendRendererName = "imgui_impl_odin_gpu (Odin)"
 
     io.BackendFlags += {.RendererHasVtxOffset} // honor Draw_Cmd.vtx_offset, allows large meshes
-    io.BackendFlags += {.RendererHasTextures}  // honor platform_io.textures[] update requests
+    io.BackendFlags += {.RendererHasTextures} // honor platform_io.textures[] update requests
 
     platform_io := im.GetPlatformIO()
     platform_io.DrawCallback_ResetRenderState = draw_callback_reset_render_state
@@ -801,8 +825,7 @@ init :: proc(init_info: Init_Info, allocator := context.allocator) -> bool {
     bd.num_frames_in_flight = init_info.num_frames_in_flight
     bd.frame_index = max(u32)
 
-    bd.render_resources.image_bind_groups =
-        make(map[im.TextureID]gpu.Bind_Group, 100, allocator)
+    bd.render_resources.image_bind_groups = make(map[im.TextureID]gpu.Bind_Group, 100, allocator)
 
     // Frame resources, grown on demand later
     bd.frame_resources = make([]Frame_Resources, bd.num_frames_in_flight, allocator)

@@ -11,16 +11,16 @@ package blend
 import "../../gpu"
 import app "../framework"
 
-TITLE :: "Blend"
-CLIENT_WIDTH :: 800
+TITLE         :: "Blend"
+CLIENT_WIDTH  :: 800
 CLIENT_HEIGHT :: 600
 
 State :: struct {
-    vertex_buffer: gpu.Buffer,
-    index_buffer: gpu.Buffer,
+    vertex_buffer:   gpu.Buffer,
+    index_buffer:    gpu.Buffer,
     render_pipeline: gpu.Render_Pipeline,
-    index_count: u32,
-    rpass:       struct {
+    index_count:     u32,
+    rpass:           struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -41,15 +41,15 @@ init_vertex_buffers :: proc(ctx: ^app.Application) {
     vertex_data: [VERTEX_COUNT]Vertex
     index_data: [INDEX_COUNT]u16
 
-    scale : f32 = 0.5
+    scale: f32 = 0.5
 
     Quad :: struct {
         color:  [4]f32,
         offset: f32,
     }
 
-    quads := [2]Quad{
-        {color = {1.0, 0.0, 0.0, 0.5}, offset =  0.5}, // red
+    quads := [2]Quad {
+        {color = {1.0, 0.0, 0.0, 0.5}, offset = 0.5}, // red
         {color = {0.0, 0.0, 1.0, 0.5}, offset = -0.5}, // blue
     }
 
@@ -61,8 +61,8 @@ init_vertex_buffers :: proc(ctx: ^app.Application) {
         base_i := qi * 6
 
         for p, pi in positions {
-            vertex_data[base_v + pi] = Vertex{
-                pos = {
+            vertex_data[base_v + pi] = Vertex {
+                pos   = {
                     (p[0] + q.offset) * scale,
                     (p[1] + q.offset) * scale,
                     0.0,
@@ -78,40 +78,39 @@ init_vertex_buffers :: proc(ctx: ^app.Application) {
     }
 
     state.vertex_buffer = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Vertex buffer",
-        usage = {.Vertex, .Copy_Dst},
-    }, vertex_data[:])
+            label = TITLE + " - Vertex buffer",
+            usage = {.Vertex, .Copy_Dst},
+        }, vertex_data[:])
 
     state.index_buffer = gpu.device_create_buffer_with_data(ctx.device, {
-        label = TITLE + " - Index buffer",
-        usage = {.Index, .Copy_Dst},
-    }, index_data[:])
+            label = TITLE + " - Index buffer",
+            usage = {.Index, .Copy_Dst},
+        }, index_data[:])
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "blend"
 
     // Load shaders
-    vert_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader_module)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
-    frag_shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader_module)
-
-    state.render_pipeline = gpu.device_create_render_pipeline(ctx.device, {
+    state.render_pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
         label = TITLE + " Render Pipeline",
         vertex = {
-            module = vert_shader_module,
+            module      = shader_module,
             entry_point = "vs_main",
-            buffers = {
+            buffers     = {
                 {
                     array_stride = size_of(Vertex),
-                    step_mode = .Vertex,
-                    attributes = {
+                    step_mode    = .Vertex,
+                    attributes   = {
                         {format = .Float32x4, offset = 0, shader_location = 0},
                         {
-                            format = .Float32x4,
-                            offset = u64(offset_of(Vertex, color)),
+                            format          = .Float32x4,
+                            offset          = u64(offset_of(Vertex, color)),
                             shader_location = 1,
                         },
                     },
@@ -119,23 +118,24 @@ init_pipeline :: proc(ctx: ^app.Application) {
             },
         },
         fragment = &gpu.Fragment_State {
-            module = frag_shader_module,
+            module      = shader_module,
             entry_point = "fs_main",
-            targets = {
+            targets     = {
                 {
-                    format = ctx.config.format,
-                    blend = &gpu.BLEND_STATE_ALPHA_BLENDING, // !
+                    format     = ctx.config.format,
+                    blend      = &gpu.BLEND_STATE_ALPHA_BLENDING, // !
                     write_mask = gpu.COLOR_WRITES_ALL,
                 },
             },
         },
         primitive = {
-            topology = .Triangle_List,
+            topology   = .Triangle_List,
             front_face = .CCW,
-            cull_mode = .None,
+            cull_mode  = .None,
         },
         multisample = gpu.DEFAULT_MULTISAMPLE_STATE,
-    })
+    },
+    )
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -170,7 +170,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update(ctx, dt)
 
     frame := app.get_current_frame()
-    if frame.skip { return true }
+    if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
     state.rpass.colors[0].view = frame.view
@@ -207,14 +207,14 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
 
 event :: proc(ctx: ^app.Application, event: app.Event) {
     #partial switch ev in event {
-        case app.Resize_Event:
-            resize(ctx, ev.width, ev.height)
+    case app.Resize_Event:
+        resize(ctx, ev.width, ev.height)
     }
 }
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         width      = CLIENT_WIDTH,
         height     = CLIENT_HEIGHT,

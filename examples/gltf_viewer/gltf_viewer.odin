@@ -16,16 +16,16 @@ TODO:
 package gltf_viewer2
 
 // Core
+import "base:runtime"
 import "core:log"
 import "core:mem"
-import "base:runtime"
 
 // Vendor
 import "../../gpu"
 
 // Local packages
-import app "../framework"
 import "../../utils/gltf"
+import app "../framework"
 import la "core:math/linalg"
 
 TITLE :: "glTF Viewer"
@@ -35,21 +35,21 @@ MODEL_PATH :: "assets/models/DamagedHelmet.glb"
 
 INSTANCE_CAPACITY :: 64
 
-TEXTURE_SLOT_BASE_COLOR :: 0
+TEXTURE_SLOT_BASE_COLOR         :: 0
 TEXTURE_SLOT_METALLIC_ROUGHNESS :: 1
-TEXTURE_SLOT_NORMAL :: 2
-TEXTURE_SLOT_OCCLUSION :: 3
-TEXTURE_SLOT_EMISSIVE :: 4
-TEXTURE_SLOT_COUNT :: 5
+TEXTURE_SLOT_NORMAL             :: 2
+TEXTURE_SLOT_OCCLUSION          :: 3
+TEXTURE_SLOT_EMISSIVE           :: 4
+TEXTURE_SLOT_COUNT              :: 5
 
-// 128 bytes, mirrors `struct Model { column_major float4x4 matrix; float4x4
-// invTr; }` in gltf_viewer2.slang.
+// 128 bytes, mirrors `struct Model { matrix: mat4x4<f32>; inv_tr:
+// mat4x4<f32>; }` in gltf_viewer.wgsl.
 Model_Instance :: struct #align (16) {
     matrix4: la.Matrix4f32,
     inv_tr:  la.Matrix4f32,
 }
 
-// 80 bytes, mirrors Material_Uniforms in gltf_viewer2.slang.
+// 80 bytes, mirrors Material_Uniforms in gltf_viewer.wgsl.
 Material_Uniforms :: struct #align (16) {
     base_color_factor: [4]f32,
     emissive_factor:   [4]f32,
@@ -106,26 +106,26 @@ Model_Scene :: struct {
 }
 
 State :: struct {
-    allocator:              mem.Allocator,
-    camera:                 app.Camera,
-    use_user_camera:        bool,
-    camera_index:           int,
-    aspect:                 f32,
+    allocator:               mem.Allocator,
+    camera:                  app.Camera,
+    use_user_camera:         bool,
+    camera_index:            int,
+    aspect:                  f32,
     camera_proj_view_buffer: gpu.Buffer,
-    camera_eye_buffer:      gpu.Buffer,
-    camera_layout:          gpu.Bind_Group_Layout,
-    camera_bind_group:      gpu.Bind_Group,
-    material_layout:        gpu.Bind_Group_Layout,
-    pipeline_layout:        gpu.Pipeline_Layout,
-    pipeline_opaque:       gpu.Render_Pipeline, // opaque, cull back
-    pipeline_opaque_none:  gpu.Render_Pipeline, // opaque, double sided
-    pipeline_blend:        gpu.Render_Pipeline, // blend, double sided
-    pipeline_blend_culled: gpu.Render_Pipeline, // blend, cull back
-    scene:                  Model_Scene,
-    model_loaded:           bool,
-    total_time:             f64,
-    depth_texture:          app.Depth_Stencil_Texture,
-    rpass: struct {
+    camera_eye_buffer:       gpu.Buffer,
+    camera_layout:           gpu.Bind_Group_Layout,
+    camera_bind_group:       gpu.Bind_Group,
+    material_layout:         gpu.Bind_Group_Layout,
+    pipeline_layout:         gpu.Pipeline_Layout,
+    pipeline_opaque:         gpu.Render_Pipeline, // opaque, cull back
+    pipeline_opaque_none:    gpu.Render_Pipeline, // opaque, double sided
+    pipeline_blend:          gpu.Render_Pipeline, // blend, double sided
+    pipeline_blend_culled:   gpu.Render_Pipeline, // blend, cull back
+    scene:                   Model_Scene,
+    model_loaded:            bool,
+    total_time:              f64,
+    depth_texture:           app.Depth_Stencil_Texture,
+    rpass:                   struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -160,9 +160,9 @@ init :: proc(ctx: ^app.Application) -> bool {
 
 create_depth_texture :: proc(ctx: ^app.Application) {
     app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
-        format = app.DEFAULT_DEPTH_FORMAT,
-        width = ctx.width,
-        height = ctx.height,
+        format       = app.DEFAULT_DEPTH_FORMAT,
+        width        = ctx.width,
+        height       = ctx.height,
         sample_count = ctx.desc.sample_count,
     })
 }
@@ -176,8 +176,8 @@ create_render_pass :: proc(ctx: ^app.Application) {
         clear_value = {0, 0, 0, 0},
     }
     state.rpass.descriptor = {
-        label = TITLE + " - render pass",
-        color_attachments = state.rpass.colors[:],
+        label                    = TITLE + " - render pass",
+        color_attachments        = state.rpass.colors[:],
         depth_stencil_attachment = &state.depth_texture.descriptor,
     }
 }
@@ -187,9 +187,9 @@ resize :: proc(ctx: ^app.Application, width: u32, height: u32) -> bool {
     state.aspect = f32(width) / f32(height) if height > 0 else 1
     app.depth_stencil_texture_uninit(&state.depth_texture)
     app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
-        format = app.DEFAULT_DEPTH_FORMAT,
-        width = width,
-        height = height,
+        format       = app.DEFAULT_DEPTH_FORMAT,
+        width        = width,
+        height       = height,
         sample_count = ctx.desc.sample_count,
     })
     state.rpass.descriptor.depth_stencil_attachment = &state.depth_texture.descriptor
@@ -305,20 +305,14 @@ draw_items :: proc(
         if material.alpha_mode == .Blend {
             // Picks cull mode from `double_sided` for blended pipelines, so single-sided
             // blended geometry still culls.
-            pipeline = state.pipeline_blend if material.double_sided else state.pipeline_blend_culled
+            pipeline =
+                state.pipeline_blend if material.double_sided else state.pipeline_blend_culled
         } else if material.double_sided {
             pipeline = state.pipeline_opaque_none
         }
         gpu.render_pass_set_pipeline(pass, pipeline)
         gpu.render_pass_set_bind_group(pass, 1, d.bind_group)
-        gpu.render_pass_draw_indexed(
-            pass,
-            p.index_count,
-            d.instance_count,
-            p.first_index,
-            0,
-            0,
-        )
+        gpu.render_pass_draw_indexed(pass, p.index_count, d.instance_count, p.first_index, 0, 0)
     }
 }
 
@@ -334,32 +328,29 @@ quit :: proc(ctx: ^app.Application) {
 
 create_layouts :: proc(ctx: ^app.Application) {
     // Group 0: camera. b0 = projected view matrix, b1 = eye position.
-    state.camera_layout = gpu.device_create_bind_group_layout(
-        ctx.device,
-        {
-            label = TITLE + " - camera bind group layout",
-            entries = {
-                {
-                    binding = 0,
-                    visibility = {.Vertex},
-                    type = gpu.Buffer_Binding_Layout {
-                        type = .Uniform,
-                        has_dynamic_offset = false,
-                        min_binding_size = size_of(la.Matrix4f32),
-                    },
+    state.camera_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - camera bind group layout",
+        entries = {
+            {
+                binding = 0,
+                visibility = {.Vertex},
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
+                    has_dynamic_offset = false,
+                    min_binding_size   = size_of(la.Matrix4f32),
                 },
-                {
-                    binding = 1,
-                    visibility = {.Fragment},
-                    type = gpu.Buffer_Binding_Layout {
-                        type = .Uniform,
-                        has_dynamic_offset = false,
-                        min_binding_size = 4 * size_of(f32),
-                    },
+            },
+            {
+                binding = 1,
+                visibility = {.Fragment},
+                type = gpu.Buffer_Binding_Layout {
+                    type               = .Uniform,
+                    has_dynamic_offset = false,
+                    min_binding_size   = 4 * size_of(f32),
                 },
             },
         },
-    )
+    })
 
     // Group 1: per-primitive. b0 = instance matrices (storage), b1/b2..b9/b10 =
     // five sampler/texture pairs, b11 = material uniforms.
@@ -369,67 +360,49 @@ create_layouts :: proc(ctx: ^app.Application) {
         1 + TEXTURE_SLOT_COUNT * 2 + 1,
         context.temp_allocator,
     )
-    append(
-        &material_entries,
-        gpu.Bind_Group_Layout_Entry {
-            binding = 0,
-            visibility = {.Vertex},
-            type = gpu.Buffer_Binding_Layout {
-                type = .Read_Only_Storage,
-                has_dynamic_offset = false,
-                min_binding_size = u64(INSTANCE_CAPACITY) * u64(size_of(Model_Instance)),
-            },
+    append(&material_entries, gpu.Bind_Group_Layout_Entry {
+        binding = 0,
+        visibility = {.Vertex},
+        type = gpu.Buffer_Binding_Layout {
+            type               = .Read_Only_Storage,
+            has_dynamic_offset = false,
+            min_binding_size   = u64(INSTANCE_CAPACITY) * u64(size_of(Model_Instance)),
         },
-    )
+    })
     for slot in 0 ..< TEXTURE_SLOT_COUNT {
-        append(
-            &material_entries,
-            gpu.Bind_Group_Layout_Entry {
-                binding = u32(1 + slot * 2),
-                visibility = {.Fragment},
-                type = gpu.Sampler_Binding_Layout {type = .Filtering},
-            },
-        )
-        append(
-            &material_entries,
-            gpu.Bind_Group_Layout_Entry {
-                binding = u32(2 + slot * 2),
-                visibility = {.Fragment},
-                type = gpu.Texture_Binding_Layout {
-                    sample_type    = .Float,
-                    view_dimension = .D2,
-                    multisampled   = false,
-                },
-            },
-        )
-    }
-    append(
-        &material_entries,
-        gpu.Bind_Group_Layout_Entry {
-            binding = u32(1 + TEXTURE_SLOT_COUNT * 2),
+        append(&material_entries, gpu.Bind_Group_Layout_Entry {
+            binding = u32(1 + slot * 2),
             visibility = {.Fragment},
-            type = gpu.Buffer_Binding_Layout {
-                type = .Uniform,
-                has_dynamic_offset = false,
-                min_binding_size = size_of(Material_Uniforms),
+            type = gpu.Sampler_Binding_Layout{type = .Filtering},
+        })
+        append(&material_entries, gpu.Bind_Group_Layout_Entry {
+            binding = u32(2 + slot * 2),
+            visibility = {.Fragment},
+            type = gpu.Texture_Binding_Layout {
+                sample_type    = .Float,
+                view_dimension = .D2,
+                multisampled   = false,
             },
+        })
+    }
+    append(&material_entries, gpu.Bind_Group_Layout_Entry {
+        binding = u32(1 + TEXTURE_SLOT_COUNT * 2),
+        visibility = {.Fragment},
+        type = gpu.Buffer_Binding_Layout {
+            type               = .Uniform,
+            has_dynamic_offset = false,
+            min_binding_size   = size_of(Material_Uniforms),
         },
-    )
-    state.material_layout = gpu.device_create_bind_group_layout(
-        ctx.device,
-        {
-            label = TITLE + " - material bind group layout",
-            entries = material_entries[:],
-        },
-    )
+    })
+    state.material_layout = gpu.device_create_bind_group_layout(ctx.device, {
+        label   = TITLE + " - material bind group layout",
+        entries = material_entries[:],
+    })
 
-    state.pipeline_layout = gpu.device_create_pipeline_layout(
-        ctx.device,
-        {
-            label = TITLE + " - pipeline layout",
-            bind_group_layouts = {state.camera_layout, state.material_layout},
-        },
-    )
+    state.pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
+        label              = TITLE + " - pipeline layout",
+        bind_group_layouts = {state.camera_layout, state.material_layout},
+    })
 }
 
 create_pipeline :: proc(
@@ -438,17 +411,14 @@ create_pipeline :: proc(
     cull_mode: gpu.Cull_Mode,
     blend: bool,
     depth_write: bool,
-    vertex_shader: gpu.Shader_Module,
-    fragment_shader: gpu.Shader_Module,
+    shader: gpu.Shader_Module,
     vertex_buffers: []gpu.Vertex_Buffer_Layout,
 ) -> gpu.Render_Pipeline {
-    depth_stencil := app.create_depth_stencil_state(
-        {
-            format = app.DEFAULT_DEPTH_FORMAT,
-            depth_write_enabled = depth_write,
-            depth_compare = .Less,
-        },
-    )
+    depth_stencil := app.create_depth_stencil_state({
+        format              = app.DEFAULT_DEPTH_FORMAT,
+        depth_write_enabled = depth_write,
+        depth_compare       = .Less,
+    })
     target := gpu.Color_Target_State {
         format     = ctx.render_format,
         write_mask = gpu.COLOR_WRITES_ALL,
@@ -457,53 +427,60 @@ create_pipeline :: proc(
         target.blend = &gpu.BLEND_STATE_NORMAL
     }
 
-    return gpu.device_create_render_pipeline(
-        ctx.device,
-        {
-            label = label,
-            layout = state.pipeline_layout,
-            vertex = {module = vertex_shader, entry_point = "vs_main", buffers = vertex_buffers},
-            fragment = &gpu.Fragment_State {
-                module = fragment_shader,
-                entry_point = "fs_main",
-                targets = {target},
-            },
-            primitive = {topology = .Triangle_List, front_face = .CCW, cull_mode = cull_mode},
-            depth_stencil = &depth_stencil,
-            multisample = {count = 1, mask = max(u32)},
+    return gpu.device_create_render_pipeline(ctx.device, {
+        label = label,
+        layout = state.pipeline_layout,
+        vertex = {module = shader, entry_point = "vs_main", buffers = vertex_buffers},
+        fragment = &gpu.Fragment_State {
+            module      = shader,
+            entry_point = "fs_main",
+            targets     = {target},
         },
-    )
+        primitive = {topology = .Triangle_List, front_face = .CCW, cull_mode = cull_mode},
+        depth_stencil = &depth_stencil,
+        multisample = {count = 1, mask = max(u32)},
+    })
 }
 
 create_pipelines :: proc(ctx: ^app.Application) {
-    vertex_shader := app.load_shader(ctx.device, #directory, "gltf_viewer2.vert")
-    defer gpu.shader_module_release(vertex_shader)
-    fragment_shader := app.load_shader(ctx.device, #directory, "gltf_viewer2.frag")
-    defer gpu.shader_module_release(fragment_shader)
+    shader_module := app.load_shader(ctx.device, #directory, "gltf_viewer")
+    defer gpu.shader_module_release(shader_module)
 
     vertex_buffers := []gpu.Vertex_Buffer_Layout {
         {
             array_stride = size_of(app.Gltf_Vertex),
-            step_mode = .Vertex,
-            attributes = {
+            step_mode    = .Vertex,
+            attributes   = {
                 {
-                    format = .Float32x3,
-                    offset = u64(offset_of(app.Gltf_Vertex, position)),
+                    format          = .Float32x3,
+                    offset          = u64(offset_of(app.Gltf_Vertex, position)),
                     shader_location = 0,
                 },
                 {
-                    format = .Float32x3,
-                    offset = u64(offset_of(app.Gltf_Vertex, normal)),
+                    format          = .Float32x3,
+                    offset          = u64(offset_of(app.Gltf_Vertex, normal)),
                     shader_location = 1,
                 },
-                {format = .Float32x2, offset = u64(offset_of(app.Gltf_Vertex, uv0)), shader_location = 2},
-                {format = .Float32x2, offset = u64(offset_of(app.Gltf_Vertex, uv1)), shader_location = 3},
                 {
-                    format = .Float32x4,
-                    offset = u64(offset_of(app.Gltf_Vertex, tangent)),
+                    format          = .Float32x2,
+                    offset          = u64(offset_of(app.Gltf_Vertex, uv0)),
+                    shader_location = 2,
+                },
+                {
+                    format          = .Float32x2,
+                    offset          = u64(offset_of(app.Gltf_Vertex, uv1)),
+                    shader_location = 3,
+                },
+                {
+                    format          = .Float32x4,
+                    offset          = u64(offset_of(app.Gltf_Vertex, tangent)),
                     shader_location = 4,
                 },
-                {format = .Float32x4, offset = u64(offset_of(app.Gltf_Vertex, color)), shader_location = 5},
+                {
+                    format          = .Float32x4,
+                    offset          = u64(offset_of(app.Gltf_Vertex, color)),
+                    shader_location = 5,
+                },
             },
         },
     }
@@ -514,8 +491,7 @@ create_pipelines :: proc(ctx: ^app.Application) {
         .Back,
         false,
         true,
-        vertex_shader,
-        fragment_shader,
+        shader_module,
         vertex_buffers,
     )
     state.pipeline_opaque_none = create_pipeline(
@@ -524,8 +500,7 @@ create_pipelines :: proc(ctx: ^app.Application) {
         .None,
         false,
         true,
-        vertex_shader,
-        fragment_shader,
+        shader_module,
         vertex_buffers,
     )
     // Transparent primitives blend; depth is still written so later opaque geometry can
@@ -536,8 +511,7 @@ create_pipelines :: proc(ctx: ^app.Application) {
         .None,
         true,
         true,
-        vertex_shader,
-        fragment_shader,
+        shader_module,
         vertex_buffers,
     )
     state.pipeline_blend_culled = create_pipeline(
@@ -546,8 +520,7 @@ create_pipelines :: proc(ctx: ^app.Application) {
         .Back,
         true,
         true,
-        vertex_shader,
-        fragment_shader,
+        shader_module,
         vertex_buffers,
     )
 }
@@ -563,16 +536,14 @@ release_pipeline_resources :: proc(state: ^State) {
 }
 
 main :: proc() {
-    app.run(
-        app.Application_Descriptor {
-            title = TITLE,
-            init_cb = init,
-            iterate_cb = iterate,
-            quit_cb = quit,
-            event_cb = event,
-            width = 1280,
-            height = 720,
-            sample_count = 1,
-        },
-    )
+    app.run(app.Application_Descriptor {
+        title        = TITLE,
+        init_cb      = init,
+        iterate_cb   = iterate,
+        quit_cb      = quit,
+        event_cb     = event,
+        width        = 1280,
+        height       = 720,
+        sample_count = 1,
+    })
 }

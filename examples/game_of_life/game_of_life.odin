@@ -25,8 +25,8 @@ import mu "vendor:microui"
 
 // Local packages
 import "../../gpu"
-import app "../framework"
 import mur "../../utils/microui"
+import app "../framework"
 
 TITLE :: "Game of Life"
 
@@ -35,11 +35,11 @@ SLIDER_WIDTH    :: 200
 UI_WINDOW_WIDTH :: SLIDER_WIDTH + LABEL_WIDTH + 24
 
 // The grid is square and sized in cells, not pixels.
-GRID_SIZE :: 128
+GRID_SIZE  :: 128
 CELL_COUNT :: GRID_SIZE * GRID_SIZE
 
-// Must match `BLOCK_SIZE` in `game_of_life.comp.slang`.
-BLOCK_SIZE :: 16
+// Must match `@workgroup_size(16, 16, 1)` in `game_of_life.wgsl`.
+BLOCK_SIZE     :: 16
 DISPATCH_COUNT :: GRID_SIZE / BLOCK_SIZE
 
 // Generations simulated per rendered frame. 1 would be accurate but slow to look
@@ -50,8 +50,8 @@ GENERATIONS_PER_FRAME :: 1
 SEED_PERCENT :: 45
 
 // Values shared with both shaders; must match `GridParams` in
-// `game_of_life.comp.slang` / `game_of_life.vert.slang`.
-Grid_Params :: struct #align(16) {
+// `game_of_life.wgsl`.
+Grid_Params :: struct #align (16) {
     size:       [2]u32,
     resolution: [2]f32,
 }
@@ -77,16 +77,16 @@ State :: struct {
     // Editable simulation options.
     settings: struct {
         // Generations to simulate per rendered frame.
-        generations: int,
+        generations:  int,
         // Seed density, as a percentage.
         seed_percent: int,
     },
 
-    mu_ctx:                  mu.Context,
-    mu_renderer:             mur.Renderer,
+    mu_ctx:      mu.Context,
+    mu_renderer: mur.Renderer,
 
     // Cache the render pass descriptor
-    rpass:                   struct {
+    rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
         descriptor: gpu.Render_Pass_Descriptor,
     },
@@ -101,10 +101,10 @@ seed_cells :: proc(ctx: ^app.Application, cells: []u32) {
         cell = rand.uint32() % 100 < u32(state.settings.seed_percent) ? 1 : 0
     }
     gpu.queue_write_buffer_bytes(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.cells[0],
         offset = 0,
-        data   = gpu.to_bytes(cells),
+        data = gpu.to_bytes(cells),
     )
     // Start reading from the freshly seeded buffer.
     state.front = 0
@@ -113,10 +113,10 @@ seed_cells :: proc(ctx: ^app.Application, cells: []u32) {
 init_cells :: proc(ctx: ^app.Application) {
     for index in 0 ..< 2 {
         state.cells[index] = gpu.device_create_buffer(ctx.device, {
-            label = TITLE + " - Cell grid storage buffer",
-            usage = {.Storage, .Copy_Dst},
-            size  = u64(CELL_COUNT * size_of(u32)),
-        })
+                label = TITLE + " - Cell grid storage buffer",
+                usage = {.Storage, .Copy_Dst},
+                size  = u64(CELL_COUNT * size_of(u32)),
+            })
     }
 
     seed: [CELL_COUNT]u32
@@ -140,24 +140,24 @@ init_bind_group :: proc(ctx: ^app.Application) {
         label   = TITLE + " - Compute bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Compute},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Grid_Params)),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Compute},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type = .Read_Only_Storage,
                 },
             },
             {
-                binding    = 2,
+                binding = 2,
                 visibility = {.Compute},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type = .Storage,
                 },
             },
@@ -168,17 +168,17 @@ init_bind_group :: proc(ctx: ^app.Application) {
         label   = TITLE + " - Render bind group layout",
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = u64(size_of(Grid_Params)),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout{
+                type = gpu.Buffer_Binding_Layout {
                     type = .Read_Only_Storage,
                 },
             },
@@ -192,24 +192,24 @@ init_bind_group :: proc(ctx: ^app.Application) {
             layout  = state.compute_layout,
             entries = {
                 {
-                    binding  = 0,
-                    resource = gpu.Buffer_Binding{
+                    binding = 0,
+                    resource = gpu.Buffer_Binding {
                         buffer = state.params_buffer,
                         offset = 0,
                         size   = gpu.WHOLE_SIZE,
                     },
                 },
                 {
-                    binding  = 1,
-                    resource = gpu.Buffer_Binding{
+                    binding = 1,
+                    resource = gpu.Buffer_Binding {
                         buffer = state.cells[index],
                         offset = 0,
                         size   = gpu.WHOLE_SIZE,
                     },
                 },
                 {
-                    binding  = 2,
-                    resource = gpu.Buffer_Binding{
+                    binding = 2,
+                    resource = gpu.Buffer_Binding {
                         buffer = state.cells[1 - index],
                         offset = 0,
                         size   = gpu.WHOLE_SIZE,
@@ -223,16 +223,16 @@ init_bind_group :: proc(ctx: ^app.Application) {
             layout  = state.render_layout,
             entries = {
                 {
-                    binding  = 0,
-                    resource = gpu.Buffer_Binding{
+                    binding = 0,
+                    resource = gpu.Buffer_Binding {
                         buffer = state.params_buffer,
                         offset = 0,
                         size   = gpu.WHOLE_SIZE,
                     },
                 },
                 {
-                    binding  = 1,
-                    resource = gpu.Buffer_Binding{
+                    binding = 1,
+                    resource = gpu.Buffer_Binding {
                         buffer = state.cells[index],
                         offset = 0,
                         size   = gpu.WHOLE_SIZE,
@@ -246,15 +246,8 @@ init_bind_group :: proc(ctx: ^app.Application) {
 init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "game_of_life"
 
-    comp_shader := app.load_shader_entry(
-        ctx.device, #directory, SHADER_NAME + ".comp", "cs_main", .Compute)
-    defer gpu.shader_module_release(comp_shader)
-
-    vert_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".vert")
-    defer gpu.shader_module_release(vert_shader)
-
-    frag_shader := app.load_shader(ctx.device, #directory, SHADER_NAME + ".frag")
-    defer gpu.shader_module_release(frag_shader)
+    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    defer gpu.shader_module_release(shader_module)
 
     state.compute_pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
         label              = TITLE + " - Compute pipeline layout",
@@ -269,19 +262,21 @@ init_pipelines :: proc(ctx: ^app.Application) {
     state.compute_pipeline = gpu.device_create_compute_pipeline(ctx.device, {
         label       = TITLE + " - Compute pipeline",
         layout      = state.compute_pipeline_layout,
-        module      = comp_shader,
+        module      = shader_module,
         entry_point = "cs_main",
     })
 
-    state.render_pipeline = gpu.device_create_render_pipeline(ctx.device, {
-        label  = TITLE + " - Render pipeline",
+    state.render_pipeline = gpu.device_create_render_pipeline(
+    ctx.device,
+    {
+        label = TITLE + " - Render pipeline",
         layout = state.render_pipeline_layout,
         vertex = {
-            module      = vert_shader,
+            module      = shader_module,
             entry_point = "vs_main",
         },
-        fragment = &gpu.Fragment_State{
-            module      = frag_shader,
+        fragment = &gpu.Fragment_State {
+            module      = shader_module,
             entry_point = "fs_main",
             targets     = {
                 {
@@ -300,7 +295,8 @@ init_pipelines :: proc(ctx: ^app.Application) {
             count = 1, // 1 means no sampling
             mask  = max(u32),
         },
-    })
+    },
+    )
 }
 
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
@@ -329,9 +325,9 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.mu_ctx.text_height = mu.default_atlas_text_height
 
     mur.init(&state.mu_renderer, {
-        device                     = ctx.device,
-        target_format              = ctx.render_format,
-        depth_stencil_format       = {},
+        device = ctx.device,
+        target_format = ctx.render_format,
+        depth_stencil_format = {},
         pipeline_multisample_state = {count = 1, mask = max(u32)},
     })
     mur.resize(&state.mu_renderer, ctx.width, ctx.height)
@@ -343,17 +339,21 @@ update_params :: proc(ctx: ^app.Application) {
     state.params.resolution = {f32(ctx.width), f32(ctx.height)}
 
     gpu.queue_write_buffer_bytes(
-        queue  = ctx.queue,
+        queue = ctx.queue,
         buffer = state.params_buffer,
         offset = 0,
-        data   = gpu.to_bytes(state.params),
+        data = gpu.to_bytes(state.params),
     )
 }
 
 update_ui :: proc(ctx: ^app.Application) {
     mu.begin(&state.mu_ctx)
-    if mu.begin_window(&state.mu_ctx, "Settings", {10, 10, UI_WINDOW_WIDTH, 0},
-            {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE}) {
+    if mu.begin_window(
+        &state.mu_ctx,
+        "Settings",
+        {10, 10, UI_WINDOW_WIDTH, 0},
+        {.NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .AUTO_SIZE},
+    ) {
         defer mu.end_window(&state.mu_ctx)
 
         win := mu.get_current_container(&state.mu_ctx)
@@ -457,7 +457,7 @@ quit :: proc(ctx: ^app.Application) {
 
 main :: proc() {
     // Initialize framework and run application
-    app.run(app.Application_Descriptor{
+    app.run(app.Application_Descriptor {
         title      = TITLE,
         init_cb    = init,
         iterate_cb = iterate,

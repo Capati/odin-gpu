@@ -16,6 +16,7 @@
 *.wasm
 node_modules
 /temp
+__pycache__
 
 # Next.js showcase site (generated; source is site/app + tools/prep_examples.mjs)
 /site/out/

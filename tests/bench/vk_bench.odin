@@ -14,6 +14,7 @@ import "core:time"
 
 // Local
 import gpu "../../gpu"
+import at "../alloc_tracker"
 
 VERT_WGSL :: #load("../../examples/render_bundles/render_bundles.wgsl", string)
 
@@ -39,30 +40,30 @@ Vertex :: struct {
     uv:     [2]f32,
 }
 
-Frame_Uniforms :: struct #align(16) {
+Frame_Uniforms :: struct #align (16) {
     view_projection: linalg.Matrix4x4f32,
 }
 
-Object_Uniforms :: struct #align(16) {
+Object_Uniforms :: struct #align (16) {
     model: linalg.Matrix4x4f32,
 }
 
 Bench_Config :: struct {
-    bench:   string,
-    count:   int,
-    frames:  int,
-    bundle:  bool,
-    shared:  bool,
-    passes:  int,
-    threads: int,
+    bench:          string,
+    count:          int,
+    frames:         int,
+    bundle:         bool,
+    shared:         bool,
+    passes:         int,
+    threads:        int,
     // Per-draw sub-operation for `--bench state`: which recording call to
     // repeat in isolation, so a change can be attributed to one setter.
-    op:      string,
+    op:             string,
     // Allocation instrumentation: count Odin heap allocations per measured
     // frame and report the call sites that produce them.
-    track_allocs: bool,
-    alloc_top:    int,
-    // Positive control for the allocation instrument; see `alloc_tracker.odin`.
+    track_allocs:   bool,
+    alloc_top:      int,
+    // Positive control for the allocation instrument; see `tests/alloc_tracker`.
     alloc_selftest: bool,
 }
 
@@ -74,16 +75,17 @@ Bench_Context :: struct {
     adapter_info: gpu.Adapter_Info,
 }
 
+
 parse_args :: proc() -> Bench_Config {
     cfg := Bench_Config {
-        bench   = "draw_overhead",
-        count   = 5000,
-        frames  = 400,
-        bundle  = true,
-        shared  = false,
-        passes  = 8,
-        threads = 4,
-        op      = "bind_group",
+        bench     = "draw_overhead",
+        count     = 5000,
+        frames    = 400,
+        bundle    = true,
+        shared    = false,
+        passes    = 8,
+        threads   = 4,
+        op        = "bind_group",
         alloc_top = 12,
     }
     args := os.args[1:]
@@ -208,14 +210,7 @@ report_samples :: proc(ctx: ^Bench_Context, tag_mode: string, count: int, sample
     median := sorted[len(sorted) / 2]
     p95 := sorted[min(len(sorted) - 1, int(f64(len(sorted)) * 0.95))]
 
-    fmt.printfln(
-        "MEASURE-GPU %s %d %.1f %.1f %d",
-        tag_mode,
-        count,
-        median,
-        p95,
-        len(sorted),
-    )
+    fmt.printfln("MEASURE-GPU %s %d %.1f %.1f %d", tag_mode, count, median, p95, len(sorted))
 
     quarter := len(samples) / 4
     if quarter == 0 {
@@ -240,7 +235,7 @@ report_samples :: proc(ctx: ^Bench_Context, tag_mode: string, count: int, sample
 
     q_medians: [4]f64
     for q in 0 ..< 4 {
-        copy(block, samples[q * quarter : q * quarter + quarter])
+        copy(block, samples[q * quarter:q * quarter + quarter])
         slice.sort(block)
         q_medians[q] = block[quarter / 2]
     }
@@ -267,9 +262,9 @@ Scene_Resources :: struct {
     depth_tex:     gpu.Texture,
     depth_view:    gpu.Texture_View,
 
-    sampled_tex:   gpu.Texture,
-    sampled_view:  gpu.Texture_View,
-    sampler:       gpu.Sampler,
+    sampled_tex:  gpu.Texture,
+    sampled_view: gpu.Texture_View,
+    sampler:      gpu.Sampler,
 
     vertex_buffers: [MESH_VARIANTS]gpu.Buffer,
     index_buffers:  [MESH_VARIANTS]gpu.Buffer,
@@ -299,26 +294,26 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
 
     for i in 0 ..< 2 {
         res.color_targets[i] = gpu.device_create_texture(ctx.device, {
-            label           = "bench color target",
-            size            = {TARGET_SIZE, TARGET_SIZE, 1},
-            mip_level_count = 1,
-            sample_count    = 1,
-            dimension       = .D2,
-            format          = COLOR_FORMAT,
-            usage           = {.Render_Attachment, .Texture_Binding, .Copy_Src},
-        })
+                label           = "bench color target",
+                size            = {TARGET_SIZE, TARGET_SIZE, 1},
+                mip_level_count = 1,
+                sample_count    = 1,
+                dimension       = .D2,
+                format          = COLOR_FORMAT,
+                usage           = {.Render_Attachment, .Texture_Binding, .Copy_Src},
+            })
         res.color_views[i] = gpu.texture_create_view(res.color_targets[i])
     }
 
     res.depth_tex = gpu.device_create_texture(ctx.device, {
-        label           = "bench depth target",
-        size            = {TARGET_SIZE, TARGET_SIZE, 1},
-        mip_level_count = 1,
-        sample_count    = 1,
-        dimension       = .D2,
-        format          = DEPTH_FORMAT,
-        usage           = {.Render_Attachment},
-    })
+            label           = "bench depth target",
+            size            = {TARGET_SIZE, TARGET_SIZE, 1},
+            mip_level_count = 1,
+            sample_count    = 1,
+            dimension       = .D2,
+            format          = DEPTH_FORMAT,
+            usage           = {.Render_Attachment},
+        })
     res.depth_view = gpu.texture_create_view(res.depth_tex)
 
     tex_pixels: [16 * 16 * 4]u8
@@ -326,14 +321,14 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
         b = u8(idx & 0xFF)
     }
     res.sampled_tex = gpu.device_create_texture(ctx.device, {
-        label           = "bench sampled tex",
-        size            = {16, 16, 1},
-        mip_level_count = 1,
-        sample_count    = 1,
-        dimension       = .D2,
-        format          = COLOR_FORMAT,
-        usage           = {.Texture_Binding, .Copy_Dst},
-    })
+            label           = "bench sampled tex",
+            size            = {16, 16, 1},
+            mip_level_count = 1,
+            sample_count    = 1,
+            dimension       = .D2,
+            format          = COLOR_FORMAT,
+            usage           = {.Texture_Binding, .Copy_Dst},
+        })
     gpu.queue_write_texture(
         ctx.queue,
         {texture = res.sampled_tex, aspect = .All},
@@ -343,67 +338,67 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
     )
     res.sampled_view = gpu.texture_create_view(res.sampled_tex)
     res.sampler = gpu.device_create_sampler(ctx.device, {
-        mag_filter       = .Linear,
-        min_filter       = .Linear,
-        mipmap_filter    = .Linear,
-        address_mode_u   = .Repeat,
-        address_mode_v   = .Repeat,
-        anisotropy_clamp = 1,
-    })
+            mag_filter       = .Linear,
+            min_filter       = .Linear,
+            mipmap_filter    = .Linear,
+            address_mode_u   = .Repeat,
+            address_mode_v   = .Repeat,
+            anisotropy_clamp = 1,
+        })
 
     verts := [3]Vertex {
         {pos = {-0.02, -0.02, 0.5}, normal = {0, 0, 1}, uv = {0, 0}},
-        {pos = { 0.02, -0.02, 0.5}, normal = {0, 0, 1}, uv = {1, 0}},
-        {pos = { 0.00,  0.02, 0.5}, normal = {0, 0, 1}, uv = {0.5, 1}},
+        {pos = {0.02, -0.02, 0.5}, normal = {0, 0, 1}, uv = {1, 0}},
+        {pos = {0.00, 0.02, 0.5}, normal = {0, 0, 1}, uv = {0.5, 1}},
     }
     indices := [4]u16{0, 1, 2, 0}
 
     for v in 0 ..< MESH_VARIANTS {
         res.vertex_buffers[v] = gpu.device_create_buffer_with_data(ctx.device, {
-            label = "bench vb",
-            usage = {.Vertex, .Copy_Dst},
-        }, verts[:])
+                label = "bench vb",
+                usage = {.Vertex, .Copy_Dst},
+            }, verts[:])
         res.index_buffers[v] = gpu.device_create_buffer_with_data(ctx.device, {
-            label = "bench ib",
-            usage = {.Index, .Copy_Dst},
-        }, indices[:])
+                label = "bench ib",
+                usage = {.Index, .Copy_Dst},
+            }, indices[:])
     }
 
     res.group0_layout = gpu.device_create_bind_group_layout(ctx.device, {
-        entries = {
-            {
-                binding    = 0,
-                visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout {
-                    type             = .Uniform,
-                    min_binding_size = size_of(Frame_Uniforms),
+            entries = {
+                {
+                    binding = 0,
+                    visibility = {.Vertex},
+                    type = gpu.Buffer_Binding_Layout {
+                        type             = .Uniform,
+                        min_binding_size = size_of(Frame_Uniforms),
+                    },
                 },
             },
-        },
-    })
+        })
 
     res.group1_layout = gpu.device_create_bind_group_layout(ctx.device, {
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout {
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Uniform,
                     min_binding_size = size_of(Object_Uniforms),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Fragment},
-                type       = gpu.Texture_Binding_Layout {
+                type = gpu.Texture_Binding_Layout {
                     sample_type    = .Float,
                     view_dimension = .D2,
                 },
             },
             {
-                binding    = 2,
+                binding = 2,
                 visibility = {.Fragment},
-                type       = gpu.Sampler_Binding_Layout{type = .Filtering},
+                type = gpu.Sampler_Binding_Layout{type = .Filtering},
             },
         },
     })
@@ -411,26 +406,26 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
     res.dynamic_layout = gpu.device_create_bind_group_layout(ctx.device, {
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Vertex},
-                type       = gpu.Buffer_Binding_Layout {
+                type = gpu.Buffer_Binding_Layout {
                     type               = .Uniform,
                     has_dynamic_offset = true,
                     min_binding_size   = size_of(Object_Uniforms),
                 },
             },
             {
-                binding    = 1,
+                binding = 1,
                 visibility = {.Fragment},
-                type       = gpu.Texture_Binding_Layout {
+                type = gpu.Texture_Binding_Layout {
                     sample_type    = .Float,
                     view_dimension = .D2,
                 },
             },
             {
-                binding    = 2,
+                binding = 2,
                 visibility = {.Fragment},
-                type       = gpu.Sampler_Binding_Layout{type = .Filtering},
+                type = gpu.Sampler_Binding_Layout{type = .Filtering},
             },
         },
     })
@@ -442,18 +437,19 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
         bind_group_layouts = {res.group0_layout, res.dynamic_layout},
     })
 
+    // The single WGSL module carries both entry points.
     shader_mod := gpu.device_create_shader_module(ctx.device, {
         source = gpu.Shader_Source_WGSL{code = VERT_WGSL},
     })
     defer gpu.shader_module_release(shader_mod)
 
     ds_state := gpu.Depth_Stencil_State {
-        format              = DEPTH_FORMAT,
+        format = DEPTH_FORMAT,
         depth_write_enabled = true,
-        depth_compare       = .Less,
-        stencil             = {
+        depth_compare = .Less,
+        stencil = {
             front = {compare = .Always, fail_op = .Keep, depth_fail_op = .Keep, pass_op = .Keep},
-            back  = {compare = .Always, fail_op = .Keep, depth_fail_op = .Keep, pass_op = .Keep},
+            back = {compare = .Always, fail_op = .Keep, depth_fail_op = .Keep, pass_op = .Keep},
         },
     }
     vb_attrs := [3]gpu.Vertex_Attribute {
@@ -491,7 +487,7 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
             cull_mode  = .None,
         },
         depth_stencil = &ds_state,
-        multisample   = {count = 1, mask = max(u32)},
+        multisample = {count = 1, mask = max(u32)},
     }
     res.pipeline = gpu.device_create_render_pipeline(ctx.device, pipe_desc)
 
@@ -506,7 +502,7 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
         layout  = res.group0_layout,
         entries = {
             {
-                binding  = 0,
+                binding = 0,
                 resource = gpu.Buffer_Binding {
                     buffer = res.frame_ubo,
                     offset = 0,
@@ -518,16 +514,18 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
 
     res.object_ubos = make([]gpu.Buffer, obj_count)
     res.object_groups = make([]gpu.Bind_Group, obj_count)
-    ident := Object_Uniforms{model = linalg.MATRIX4F32_IDENTITY}
+    ident := Object_Uniforms {
+        model = linalg.MATRIX4F32_IDENTITY,
+    }
     for i in 0 ..< obj_count {
         res.object_ubos[i] = gpu.device_create_buffer_with_data(ctx.device, {
-            usage = {.Uniform, .Copy_Dst},
-        }, ident)
+                usage = {.Uniform, .Copy_Dst},
+            }, ident)
         res.object_groups[i] = gpu.device_create_bind_group(ctx.device, {
             layout  = res.group1_layout,
             entries = {
                 {
-                    binding  = 0,
+                    binding = 0,
                     resource = gpu.Buffer_Binding {
                         buffer = res.object_ubos[i],
                         offset = 0,
@@ -551,7 +549,7 @@ init_scene_resources :: proc(ctx: ^Bench_Context, count: int) -> Scene_Resources
         layout  = res.dynamic_layout,
         entries = {
             {
-                binding  = 0,
+                binding = 0,
                 resource = gpu.Buffer_Binding {
                     buffer = res.dynamic_ubo,
                     offset = 0,
@@ -608,7 +606,12 @@ destroy_scene_resources :: proc(ctx: ^Bench_Context, res: ^Scene_Resources) {
     }
 }
 
-record_draws_pass :: proc(rpass: gpu.Render_Pass, res: ^Scene_Resources, count: int, shared: bool) {
+record_draws_pass :: proc(
+    rpass: gpu.Render_Pass,
+    res: ^Scene_Resources,
+    count: int,
+    shared: bool,
+) {
     gpu.render_pass_set_pipeline(rpass, res.pipeline)
     gpu.render_pass_set_bind_group(rpass, 0, res.frame_bind_group)
 
@@ -621,36 +624,83 @@ record_draws_pass :: proc(rpass: gpu.Render_Pass, res: ^Scene_Resources, count: 
         if shared {
             gpu.render_pass_set_bind_group(rpass, 1, res.object_groups[0])
             gpu.render_pass_set_vertex_buffer(rpass, 0, res.vertex_buffers[0])
-            gpu.render_pass_set_index_buffer(rpass, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+            gpu.render_pass_set_index_buffer(
+                rpass,
+                res.index_buffers[0],
+                .Uint16,
+                0,
+                gpu.WHOLE_SIZE,
+            )
         } else {
             variant := i % MESH_VARIANTS
             gpu.render_pass_set_bind_group(rpass, 1, res.object_groups[i + 1])
             gpu.render_pass_set_vertex_buffer(rpass, 0, res.vertex_buffers[variant])
-            gpu.render_pass_set_index_buffer(rpass, res.index_buffers[variant], .Uint16, 0, gpu.WHOLE_SIZE)
+            gpu.render_pass_set_index_buffer(
+                rpass,
+                res.index_buffers[variant],
+                .Uint16,
+                0,
+                gpu.WHOLE_SIZE,
+            )
         }
         gpu.render_pass_draw_indexed(rpass, 3, 1, 0, 0, 0)
     }
 }
 
-record_draws_bundle :: proc(enc: gpu.Render_Bundle_Encoder, res: ^Scene_Resources, count: int, shared: bool) {
+record_draws_bundle :: proc(
+    enc: gpu.Render_Bundle_Encoder,
+    res: ^Scene_Resources,
+    count: int,
+    shared: bool,
+) {
     gpu.render_bundle_encoder_set_pipeline(enc, res.pipeline)
     gpu.render_bundle_encoder_set_bind_group(enc, 0, res.frame_bind_group)
 
     gpu.render_bundle_encoder_set_vertex_buffer(enc, 0, res.vertex_buffers[0], 0, gpu.WHOLE_SIZE)
-    gpu.render_bundle_encoder_set_index_buffer(enc, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+    gpu.render_bundle_encoder_set_index_buffer(
+        enc,
+        res.index_buffers[0],
+        .Uint16,
+        0,
+        gpu.WHOLE_SIZE,
+    )
     gpu.render_bundle_encoder_set_bind_group(enc, 1, res.object_groups[0])
     gpu.render_bundle_encoder_draw_indexed(enc, 3, 1, 0, 0, 0)
 
     for i in 0 ..< count {
         if shared {
             gpu.render_bundle_encoder_set_bind_group(enc, 1, res.object_groups[0])
-            gpu.render_bundle_encoder_set_vertex_buffer(enc, 0, res.vertex_buffers[0], 0, gpu.WHOLE_SIZE)
-            gpu.render_bundle_encoder_set_index_buffer(enc, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+            gpu.render_bundle_encoder_set_vertex_buffer(
+                enc,
+                0,
+                res.vertex_buffers[0],
+                0,
+                gpu.WHOLE_SIZE,
+            )
+            gpu.render_bundle_encoder_set_index_buffer(
+                enc,
+                res.index_buffers[0],
+                .Uint16,
+                0,
+                gpu.WHOLE_SIZE,
+            )
         } else {
             variant := i % MESH_VARIANTS
             gpu.render_bundle_encoder_set_bind_group(enc, 1, res.object_groups[i + 1])
-            gpu.render_bundle_encoder_set_vertex_buffer(enc, 0, res.vertex_buffers[variant], 0, gpu.WHOLE_SIZE)
-            gpu.render_bundle_encoder_set_index_buffer(enc, res.index_buffers[variant], .Uint16, 0, gpu.WHOLE_SIZE)
+            gpu.render_bundle_encoder_set_vertex_buffer(
+                enc,
+                0,
+                res.vertex_buffers[variant],
+                0,
+                gpu.WHOLE_SIZE,
+            )
+            gpu.render_bundle_encoder_set_index_buffer(
+                enc,
+                res.index_buffers[variant],
+                .Uint16,
+                0,
+                gpu.WHOLE_SIZE,
+            )
         }
         gpu.render_bundle_encoder_draw_indexed(enc, 3, 1, 0, 0, 0)
     }
@@ -667,7 +717,9 @@ run_draw_overhead :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     bundle: gpu.Render_Bundle
     if cfg.bundle {
         color_formats := [1]gpu.Texture_Format{COLOR_FORMAT}
-        ds := gpu.Render_Bundle_Depth_Stencil{depth_stencil_format = DEPTH_FORMAT}
+        ds := gpu.Render_Bundle_Depth_Stencil {
+            depth_stencil_format = DEPTH_FORMAT,
+        }
         b_enc := gpu.device_create_render_bundle_encoder(ctx.device, {
             color_formats = color_formats[:],
             depth_stencil = &ds,
@@ -686,7 +738,9 @@ run_draw_overhead :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     defer delete(samples)
 
     in_flight: [IN_FLIGHT_MAX]gpu.Submission_Index
-    frame_uni := Frame_Uniforms{view_projection = linalg.MATRIX4F32_IDENTITY}
+    frame_uni := Frame_Uniforms {
+        view_projection = linalg.MATRIX4F32_IDENTITY,
+    }
 
     colors := [1]gpu.Render_Pass_Color_Attachment {
         {
@@ -710,7 +764,13 @@ run_draw_overhead :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
             _ = gpu.device_poll(ctx.device, true, &in_flight[slot])
         }
 
-        gpu.queue_write_buffer_raw(ctx.queue, res.frame_ubo, 0, &frame_uni, size_of(Frame_Uniforms))
+        gpu.queue_write_buffer_raw(
+            ctx.queue,
+            res.frame_ubo,
+            0,
+            &frame_uni,
+            size_of(Frame_Uniforms),
+        )
 
         encoder := gpu.device_create_command_encoder(ctx.device)
         rpass := gpu.command_encoder_begin_render_pass(encoder, pass_desc)
@@ -731,9 +791,10 @@ run_draw_overhead :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         gpu.command_encoder_release(encoder)
 
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     mode_name := "bundle" if cfg.bundle else "manual"
@@ -757,7 +818,9 @@ run_dynamic_uniforms :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     defer delete(samples)
 
     in_flight: [IN_FLIGHT_MAX]gpu.Submission_Index
-    ident := Object_Uniforms{model = linalg.MATRIX4F32_IDENTITY}
+    ident := Object_Uniforms {
+        model = linalg.MATRIX4F32_IDENTITY,
+    }
 
     colors := [1]gpu.Render_Pass_Color_Attachment {
         {
@@ -782,6 +845,7 @@ run_dynamic_uniforms :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         }
 
         t0 := time.tick_now()
+
 
         if cfg.shared {
             // Single bulk queue_write_buffer + dynamic offsets per draw
@@ -812,7 +876,13 @@ run_dynamic_uniforms :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
             gpu.render_pass_set_pipeline(rpass, res.dyn_pipeline)
             gpu.render_pass_set_bind_group(rpass, 0, res.frame_bind_group)
             gpu.render_pass_set_vertex_buffer(rpass, 0, res.vertex_buffers[0])
-            gpu.render_pass_set_index_buffer(rpass, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+            gpu.render_pass_set_index_buffer(
+                rpass,
+                res.index_buffers[0],
+                .Uint16,
+                0,
+                gpu.WHOLE_SIZE,
+            )
             for i in 0 ..< cfg.count {
                 dyn_off := [1]u32{u32(i) * res.dyn_stride}
                 gpu.render_pass_set_bind_group(rpass, 1, res.dynamic_group, dyn_off[:])
@@ -832,9 +902,10 @@ run_dynamic_uniforms :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         gpu.command_encoder_release(encoder)
 
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     mode_name := "dyn_offset" if cfg.shared else "write_buffer"
@@ -857,7 +928,7 @@ run_multipass :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
             layout  = res.group1_layout,
             entries = {
                 {
-                    binding  = 0,
+                    binding = 0,
                     resource = gpu.Buffer_Binding {
                         buffer = res.object_ubos[0],
                         offset = 0,
@@ -911,7 +982,13 @@ run_multipass :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
             gpu.render_pass_set_pipeline(rpass, res.pipeline)
             gpu.render_pass_set_bind_group(rpass, 0, res.frame_bind_group)
             gpu.render_pass_set_vertex_buffer(rpass, 0, res.vertex_buffers[0])
-            gpu.render_pass_set_index_buffer(rpass, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+            gpu.render_pass_set_index_buffer(
+                rpass,
+                res.index_buffers[0],
+                .Uint16,
+                0,
+                gpu.WHOLE_SIZE,
+            )
             gpu.render_pass_set_bind_group(rpass, 1, pass_sample_groups[src_idx])
             gpu.render_pass_draw_indexed(rpass, 3, 1, 0, 0, 0)
 
@@ -919,7 +996,13 @@ run_multipass :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
                 variant := d % MESH_VARIANTS
                 gpu.render_pass_set_bind_group(rpass, 1, res.object_groups[d + 1])
                 gpu.render_pass_set_vertex_buffer(rpass, 0, res.vertex_buffers[variant])
-                gpu.render_pass_set_index_buffer(rpass, res.index_buffers[variant], .Uint16, 0, gpu.WHOLE_SIZE)
+                gpu.render_pass_set_index_buffer(
+                    rpass,
+                    res.index_buffers[variant],
+                    .Uint16,
+                    0,
+                    gpu.WHOLE_SIZE,
+                )
                 gpu.render_pass_draw_indexed(rpass, 3, 1, 0, 0, 0)
             }
 
@@ -935,9 +1018,10 @@ run_multipass :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         gpu.command_encoder_release(encoder)
 
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     report_samples(ctx, "multipass", cfg.passes * cfg.count, samples[:])
@@ -951,9 +1035,9 @@ run_compute :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     bgl := gpu.device_create_bind_group_layout(ctx.device, {
         entries = {
             {
-                binding    = 0,
+                binding = 0,
                 visibility = {.Compute},
-                type       = gpu.Buffer_Binding_Layout {
+                type = gpu.Buffer_Binding_Layout {
                     type             = .Storage,
                     min_binding_size = 64,
                 },
@@ -985,13 +1069,13 @@ run_compute :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     init_data: [16]u32
     for i in 0 ..< PING_PONG {
         storage_bufs[i] = gpu.device_create_buffer_with_data(ctx.device, {
-            usage = {.Storage, .Copy_Dst},
-        }, init_data[:])
+                usage = {.Storage, .Copy_Dst},
+            }, init_data[:])
         storage_groups[i] = gpu.device_create_bind_group(ctx.device, {
             layout  = bgl,
             entries = {
                 {
-                    binding  = 0,
+                    binding = 0,
                     resource = gpu.Buffer_Binding {
                         buffer = storage_bufs[i],
                         offset = 0,
@@ -1038,9 +1122,10 @@ run_compute :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         gpu.command_encoder_release(encoder)
 
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     report_samples(ctx, "compute", cfg.count, samples[:])
@@ -1070,7 +1155,8 @@ parallel_worker_proc :: proc(w: ^Parallel_Worker) {
     context = runtime.default_context()
     // Function scope: a `context` assignment inside a block is reverted at the
     // block's end.
-    context.allocator = alloc_tracker_enabled() ? alloc_tracker_allocator() : context.allocator
+    context.allocator =
+        at.alloc_tracker_enabled() ? at.alloc_tracker_allocator() : context.allocator
 
     colors := [1]gpu.Render_Pass_Color_Attachment {
         {
@@ -1104,13 +1190,25 @@ parallel_worker_proc :: proc(w: ^Parallel_Worker) {
             if w.shared {
                 gpu.render_pass_set_bind_group(rpass, 1, w.res.object_groups[0])
                 gpu.render_pass_set_vertex_buffer(rpass, 0, w.res.vertex_buffers[0])
-                gpu.render_pass_set_index_buffer(rpass, w.res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+                gpu.render_pass_set_index_buffer(
+                    rpass,
+                    w.res.index_buffers[0],
+                    .Uint16,
+                    0,
+                    gpu.WHOLE_SIZE,
+                )
             } else {
                 idx := w.start_index + i
                 variant := idx % MESH_VARIANTS
                 gpu.render_pass_set_bind_group(rpass, 1, w.res.object_groups[idx + 1])
                 gpu.render_pass_set_vertex_buffer(rpass, 0, w.res.vertex_buffers[variant])
-                gpu.render_pass_set_index_buffer(rpass, w.res.index_buffers[variant], .Uint16, 0, gpu.WHOLE_SIZE)
+                gpu.render_pass_set_index_buffer(
+                    rpass,
+                    w.res.index_buffers[variant],
+                    .Uint16,
+                    0,
+                    gpu.WHOLE_SIZE,
+                )
             }
             gpu.render_pass_draw_indexed(rpass, 3, 1, 0, 0, 0)
         }
@@ -1205,9 +1303,10 @@ run_parallel_encode :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         }
 
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     for i in 0 ..< t_count {
@@ -1288,7 +1387,12 @@ run_state :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         case "index":
             for _ in 0 ..< cfg.count {
                 gpu.render_pass_set_index_buffer(
-                    rpass, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+                    rpass,
+                    res.index_buffers[0],
+                    .Uint16,
+                    0,
+                    gpu.WHOLE_SIZE,
+                )
             }
         case "draw":
             for _ in 0 ..< cfg.count {
@@ -1304,7 +1408,12 @@ run_state :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
                 gpu.render_pass_set_bind_group(rpass, 1, res.object_groups[0])
                 gpu.render_pass_set_vertex_buffer(rpass, 0, res.vertex_buffers[0])
                 gpu.render_pass_set_index_buffer(
-                    rpass, res.index_buffers[0], .Uint16, 0, gpu.WHOLE_SIZE)
+                    rpass,
+                    res.index_buffers[0],
+                    .Uint16,
+                    0,
+                    gpu.WHOLE_SIZE,
+                )
                 gpu.render_pass_draw_indexed(rpass, 3, 1, 0, 0, 0)
             }
         case:
@@ -1320,9 +1429,10 @@ run_state :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         gpu.command_encoder_release(encoder)
 
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     report_samples(ctx, cfg.op, cfg.count, samples[:])
@@ -1365,7 +1475,7 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
                     layout  = res.group1_layout,
                     entries = {
                         {
-                            binding  = 0,
+                            binding = 0,
                             resource = gpu.Buffer_Binding {
                                 buffer = res.object_ubos[0],
                                 offset = 0,
@@ -1388,7 +1498,9 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
         case "bundle":
             for _ in 0 ..< cfg.count {
                 color_formats := [1]gpu.Texture_Format{COLOR_FORMAT}
-                ds := gpu.Render_Bundle_Depth_Stencil{depth_stencil_format = DEPTH_FORMAT}
+                ds := gpu.Render_Bundle_Depth_Stencil {
+                    depth_stencil_format = DEPTH_FORMAT,
+                }
                 enc := gpu.device_create_render_bundle_encoder(ctx.device, {
                     color_formats = color_formats[:],
                     depth_stencil = &ds,
@@ -1421,7 +1533,9 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
                 if future.id == 0 {
                     continue
                 }
-                info := gpu.Future_Wait_Info{future = future}
+                info := gpu.Future_Wait_Info {
+                    future = future,
+                }
                 _ = gpu.instance_wait_any(ctx.instance, []^gpu.Future_Wait_Info{&info})
                 _ = gpu.buffer_get_const_mapped_range(readback, 0, 256)
                 gpu.buffer_unmap(readback)
@@ -1434,9 +1548,10 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
 
         elapsed_us := f64(time.duration_nanoseconds(time.tick_since(t0))) / 1000.0
         if frame >= warmup {
-            alloc_tracker_begin_measure()
+            at.alloc_tracker_begin_measure()
             append(&samples, elapsed_us)
         }
+        at.alloc_tracker_frame_end()
     }
 
     report_samples(ctx, fmt.tprintf("churn/%s", op_name), cfg.count, samples[:])
@@ -1445,12 +1560,12 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
 main :: proc() {
     cfg := parse_args()
     if cfg.track_allocs {
-        alloc_tracker_install(context.allocator, cfg.alloc_selftest)
+        at.alloc_tracker_install(context.allocator, cfg.alloc_selftest)
     }
     // Odin restores `context` at the end of the block it was assigned in, so an
     // assignment inside the `if` above would be undone before any callee runs.
     // Select at function scope.
-    context.allocator = cfg.track_allocs ? alloc_tracker_allocator() : context.allocator
+    context.allocator = cfg.track_allocs ? at.alloc_tracker_allocator() : context.allocator
     ctx := init_bench_context()
     defer destroy_bench_context(&ctx)
 
@@ -1475,6 +1590,11 @@ main :: proc() {
     }
 
     if cfg.track_allocs {
-        alloc_tracker_report(cfg.bench, cfg.frames - cfg.frames / 4, cfg.alloc_top)
+        at.alloc_tracker_report(
+            "MEASURE-GPU-ALLOC",
+            cfg.bench,
+            cfg.frames - cfg.frames / 4,
+            cfg.alloc_top,
+        )
     }
 }

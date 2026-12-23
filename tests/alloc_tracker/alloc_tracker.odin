@@ -1,5 +1,5 @@
 #+build !js
-package vk_bench
+package alloc_tracker
 
 // Allocation-count instrumentation for the benchmark executable.
 //
@@ -31,6 +31,12 @@ import "core:sync"
 
 ALLOC_SITE_MAX :: 512
 
+// Frames the per-frame window keeps. The gate judges the distribution, not the
+// total: a one-time pool or table growth spreads over a minority of frames and
+// never repeats, while steady-state churn allocates on most frames. The median
+// tells those two apart.
+ALLOC_TAIL_FRAMES :: 1024
+
 Alloc_Site :: struct {
     file:    string,
     line:    i32,
@@ -40,23 +46,29 @@ Alloc_Site :: struct {
 }
 
 Alloc_Tracker :: struct {
-    backing:     runtime.Allocator,
-    mtx:         sync.Mutex,
-    installed:   bool,
-    measuring:   bool,
-    allocs:      u64,
-    alloc_bytes: u64,
-    frees:       u64,
-    resizes:     u64,
-    grow_bytes:  u64,
-    free_all:    u64,
-    sites:       [ALLOC_SITE_MAX]Alloc_Site,
-    site_count:  int,
-    overflow:    u64,
+    backing:      runtime.Allocator,
+    mtx:          sync.Mutex,
+    installed:    bool,
+    measuring:    bool,
+    allocs:       u64,
+    alloc_bytes:  u64,
+    frees:        u64,
+    resizes:      u64,
+    grow_bytes:   u64,
+    free_all:     u64,
+    sites:        [ALLOC_SITE_MAX]Alloc_Site,
+    site_count:   int,
+    overflow:     u64,
+    // Allocations since the last frame boundary, and the trailing window built
+    // from them. Allocation-free: a fixed ring of counters.
+    frame_allocs: u64,
+    tail:         [ALLOC_TAIL_FRAMES]u64,
+    tail_next:    int,
+    tail_count:   int,
     // Calibration: when set, `begin_measure` performs one allocation so the
     // report must show exactly one event at this file. A zero report with the
     // marker absent means the instrument, not the code under test.
-    selftest:    bool,
+    selftest:     bool,
 }
 
 @(private = "file")
@@ -108,6 +120,12 @@ alloc_tracker_begin_measure :: proc() {
     t.free_all = 0
     t.site_count = 0
     t.overflow = 0
+    t.frame_allocs = 0
+    t.tail_next = 0
+    t.tail_count = 0
+    for i in 0 ..< ALLOC_TAIL_FRAMES {
+        t.tail[i] = 0
+    }
     for i in 0 ..< ALLOC_SITE_MAX {
         t.sites[i] = {}
     }
@@ -129,7 +147,31 @@ alloc_tracker_begin_measure :: proc() {
     }
 }
 
-alloc_tracker_report :: proc(suite: string, frames, top: int) {
+// Closes the current measured frame and folds its allocation count into the
+// trailing window. Call once per frame, after the frame's work.
+alloc_tracker_frame_end :: proc() {
+    t := &g_alloc_tracker
+    if !t.installed {
+        return
+    }
+
+    sync.lock(&t.mtx)
+    defer sync.unlock(&t.mtx)
+    if !t.measuring {
+        return
+    }
+
+    t.tail[t.tail_next] = t.frame_allocs
+    t.tail_next = (t.tail_next + 1) % ALLOC_TAIL_FRAMES
+    if t.tail_count < ALLOC_TAIL_FRAMES {
+        t.tail_count += 1
+    }
+    t.frame_allocs = 0
+}
+
+// Prints the steady-state report. `prefix` names the metric family so the
+// backend and example benches stay distinguishable in a shared log.
+alloc_tracker_report :: proc(prefix, suite: string, frames, top: int) {
     t := &g_alloc_tracker
     if !t.installed {
         return
@@ -147,11 +189,36 @@ alloc_tracker_report :: proc(suite: string, frames, top: int) {
     overflow := t.overflow
     site_count := t.site_count
     sites := t.sites
+    tail_count := t.tail_count
+    tail := t.tail
     sync.unlock(&t.mtx)
+
+    tail_allocs: u64
+    tail_max: u64
+    for i in 0 ..< tail_count {
+        tail_allocs += tail[i]
+        tail_max = max(tail_max, tail[i])
+    }
+
+    // Median and p90 of the per-frame counts, without allocating: copy the
+    // window and insertion-sort it. Runs once per suite, so the O(n^2) is fine.
+    sorted := tail
+    for i in 1 ..< tail_count {
+        value := sorted[i]
+        j := i - 1
+        for j >= 0 && sorted[j] > value {
+            sorted[j + 1] = sorted[j]
+            j -= 1
+        }
+        sorted[j + 1] = value
+    }
+    median := tail_count > 0 ? sorted[tail_count / 2] : 0
+    p90 := tail_count > 0 ? sorted[min(tail_count - 1, (tail_count * 9) / 10)] : 0
 
     measured := max(frames, 1)
     fmt.printfln(
-        "MEASURE-GPU-ALLOC suite=%s frames=%d allocs=%d allocs_per_frame=%.2f alloc_bytes=%d frees=%d resizes=%d grow_bytes=%d free_all=%d sites=%d overflow=%d",
+        "%s suite=%s frames=%d allocs=%d allocs_per_frame=%.2f alloc_bytes=%d frees=%d resizes=%d grow_bytes=%d free_all=%d sites=%d overflow=%d",
+        prefix,
         suite,
         measured,
         allocs,
@@ -165,6 +232,19 @@ alloc_tracker_report :: proc(suite: string, frames, top: int) {
         overflow,
     )
 
+    // The trailing window: the state the run settled into, without the one-time
+    // growth that landed in the middle of it.
+    fmt.printfln(
+        "%s-TAIL frames=%d allocs=%d allocs_per_frame=%.2f median=%d p90=%d max_frame=%d",
+        prefix,
+        tail_count,
+        tail_allocs,
+        f64(tail_allocs) / f64(max(tail_count, 1)),
+        median,
+        p90,
+        tail_max,
+    )
+
     // Selection sort, no allocation: sites are few and the report runs once.
     shown := min(top, site_count)
     used: [ALLOC_SITE_MAX]bool
@@ -174,7 +254,8 @@ alloc_tracker_report :: proc(suite: string, frames, top: int) {
             if used[i] {
                 continue
             }
-            if best < 0 || sites[i].allocs + sites[i].resizes > sites[best].allocs + sites[best].resizes {
+            if best < 0 ||
+               sites[i].allocs + sites[i].resizes > sites[best].allocs + sites[best].resizes {
                 best = i
             }
         }
@@ -183,7 +264,8 @@ alloc_tracker_report :: proc(suite: string, frames, top: int) {
         }
         used[best] = true
         fmt.printfln(
-            "MEASURE-GPU-ALLOC-SITE allocs=%d resizes=%d bytes=%d %s:%d",
+            "%s-SITE allocs=%d resizes=%d bytes=%d %s:%d",
+            prefix,
             sites[best].allocs,
             sites[best].resizes,
             sites[best].bytes,
@@ -231,7 +313,10 @@ _alloc_tracker_proc :: proc(
     old_memory: rawptr,
     old_size: int,
     loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
+) -> (
+    []byte,
+    runtime.Allocator_Error,
+) {
     t := (^Alloc_Tracker)(allocator_data)
     data, err := t.backing.procedure(
         t.backing.data,
@@ -257,6 +342,7 @@ _alloc_tracker_proc :: proc(
     case .Alloc, .Alloc_Non_Zeroed:
         n := max(size, 0)
         t.allocs += 1
+        t.frame_allocs += 1
         _alloc_tracker_record_locked(t, 1, 0, u64(n), loc)
     case .Resize, .Resize_Non_Zeroed:
         // Only growth is an allocation-class event; a shrink is still a resize.

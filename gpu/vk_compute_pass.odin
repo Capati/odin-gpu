@@ -69,6 +69,9 @@ vk_compute_pass_merge_usage :: proc(
     impl: ^VK_Compute_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
     pipeline_layout: Pipeline_Layout,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    indirect_bytes: u64,
     loc := #caller_location,
 ) -> bool {
     scope := &encoder_impl.cmdbuf.pass_scope
@@ -77,11 +80,14 @@ vk_compute_pass_merge_usage :: proc(
     if pipeline_layout != {} {
         declared = vk_pipeline_layout_get_impl(pipeline_layout, loc).bind_group_layout_count
     }
-    for slot, index in impl.bind_group_slots {
+    for &slot, index in impl.bind_group_slots {
         if !slot.assigned || u32(index) >= declared {
             continue
         }
-        group_impl := vk_bind_group_get_impl(slot.group, loc)
+        group_impl := slot.group_impl
+        if group_impl == nil {
+            group_impl = vk_bind_group_get_impl(slot.group, loc)
+        }
         conflict: Usage_Conflict
         if !usage_scope_merge_bind_group(scope, &group_impl.used, &conflict) {
             gpu_report_validation_error(
@@ -92,8 +98,56 @@ vk_compute_pass_merge_usage :: proc(
             usage_scope_clear(scope)
             return false
         }
+        if !slot.init_actions_recorded {
+            for action in group_impl.buffer_init_actions {
+                tracker_record_buffer_init(
+                    &encoder_impl.cmdbuf.tracker,
+                    action.buffer,
+                    action.range,
+                    action.kind,
+                )
+            }
+            for action in group_impl.texture_init_actions {
+                vk_command_buffer_record_texture_init(
+                    encoder_impl.cmdbuf,
+                    action.texture,
+                    action.range,
+                    action.kind,
+                    action.aspect,
+                    loc,
+                )
+            }
+            slot.init_actions_recorded = true
+        }
+    }
+    if indirect_buffer != {} {
+        buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
+        conflict: Usage_Conflict
+        if !usage_scope_add_buffer(
+            scope,
+            buffer_impl.tracker_index,
+            indirect_buffer,
+            {.Indirect},
+            &conflict,
+        ) {
+            gpu_report_validation_error(
+                impl.device,
+                "conflicting buffer or texture usages in one dispatch",
+                loc,
+            )
+            usage_scope_clear(scope)
+            return false
+        }
     }
     vk_command_buffer_fold_usage_scope(encoder_impl.cmdbuf, scope, loc)
+    if indirect_buffer != {} && indirect_bytes > 0 {
+        vk_tracker_record_buffer_needs(
+            &encoder_impl.cmdbuf.tracker,
+            indirect_buffer,
+            indirect_offset,
+            indirect_offset + indirect_bytes,
+        )
+    }
     return true
 }
 
@@ -129,9 +183,6 @@ vk_compute_pass_dispatch_workgroups :: proc(
         }
         impl.bind_groups_dirty = false
     }
-    if !vk_compute_pass_merge_usage(impl, encoder_impl, pipeline_impl.layout, loc) {
-        return
-    }
     limits := _device_get_internal_impl(impl.device, loc).limits
     max_workgroups := limits.max_compute_workgroups_per_dimension
     if workgroup_count_x > max_workgroups ||
@@ -144,6 +195,13 @@ vk_compute_pass_dispatch_workgroups :: proc(
         )
         return
     }
+    if !vk_compute_pass_merge_usage(impl, encoder_impl, pipeline_impl.layout, {}, 0, 0, loc) {
+        return
+    }
+    // Compute usage scopes are per dispatch, unlike render passes. Flush the
+    // transitions this dispatch's bindings introduced before recording it so a
+    // conflicting use by an earlier dispatch is ordered in between.
+    vk_flush_pending_transitions(device_impl, encoder_impl.cmdbuf, loc)
     vk_flush_bind_groups(
         device_impl,
         encoder_impl.cmdbuf,
@@ -154,6 +212,11 @@ vk_compute_pass_dispatch_workgroups :: proc(
         loc,
     )
 
+    // A zero-sized dispatch is a valid no-op, but some drivers stall or lose
+    // the device when the command reaches them.
+    if workgroup_count_x == 0 || workgroup_count_y == 0 || workgroup_count_z == 0 {
+        return
+    }
     device_impl.fp.CmdDispatch(
         encoder_impl.cmdbuf.current_cmdbuf,
         workgroup_count_x,
@@ -193,9 +256,6 @@ vk_compute_pass_dispatch_workgroups_indirect :: proc(
         }
         impl.bind_groups_dirty = false
     }
-    if !vk_compute_pass_merge_usage(impl, encoder_impl, pipeline_impl.layout, loc) {
-        return
-    }
     if !vk_indirect_binding_validate(
         impl.device,
         device_impl,
@@ -206,6 +266,18 @@ vk_compute_pass_dispatch_workgroups_indirect :: proc(
     ) {
         return
     }
+    if !vk_compute_pass_merge_usage(
+        impl,
+        encoder_impl,
+        pipeline_impl.layout,
+        indirect_buffer,
+        indirect_offset,
+        size_of(vk.DispatchIndirectCommand),
+        loc,
+    ) {
+        return
+    }
+    vk_flush_pending_transitions(device_impl, encoder_impl.cmdbuf, loc)
     vk_flush_bind_groups(
         device_impl,
         encoder_impl.cmdbuf,
@@ -410,24 +482,6 @@ vk_compute_pass_set_bind_group :: proc(
         vk_bind_group_add_ref(group, loc)
     }
 
-    for action in bind_group_impl.buffer_init_actions {
-        tracker_record_buffer_init(
-            &encoder_impl.cmdbuf.tracker,
-            action.buffer,
-            action.range,
-            action.kind,
-        )
-    }
-    for action in bind_group_impl.texture_init_actions {
-        tracker_record_init(
-            &encoder_impl.cmdbuf.tracker,
-            action.texture,
-            action.range,
-            action.kind,
-            action.aspect,
-        )
-    }
-
     slot := &impl.bind_group_slots[group_index]
     slot.group = group
     slot.dynamic_offsets = dynamic_offsets
@@ -436,6 +490,9 @@ vk_compute_pass_set_bind_group :: proc(
     // See `VK_Bind_Group_Slot.descriptor_set`: the flush reads this instead of
     // probing the handle map per dispatch.
     slot.descriptor_set = bind_group_impl.descriptor_set.raw
+    slot.group_impl = bind_group_impl
+    slot.validated_layout = {}
+    slot.init_actions_recorded = false
     impl.bind_groups_dirty = true
 }
 
@@ -542,6 +599,17 @@ vk_compute_pass_write_timestamp :: proc(
 
     if !impl.is_computing {
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if !device_has_feature(impl.device, .Timestamp_Query_Inside_Passes) {
+        gpu_report_validation_error(
+            impl.device,
+            "timestamp writes inside passes require the [Timestamp_Query_Inside_Passes] feature",
+            loc,
+        )
+        return
+    }
+    if !vk_timestamp_write_validate(impl.device, device_impl, query_set, query_index, loc) {
         return
     }
 

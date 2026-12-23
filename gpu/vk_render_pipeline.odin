@@ -18,6 +18,181 @@ VK_Render_Pipeline_Impl :: struct {
     vk_pipeline:    vk.Pipeline,
     owns_layout:    bool,
     handle:         VK_Render_Pipeline_Handle,
+    // Multiview mask the pipeline was created for; must match the open pass.
+    multiview_mask: u32,
+}
+
+@(private = "file")
+vk_render_pipeline_workgroup_limits_ok :: proc(
+    device: Device,
+    entry: ^shader_reflect.Entry_Point_Info,
+    limits: Limits,
+    is_task: bool,
+    loc := #caller_location,
+) -> bool {
+    if entry == nil {
+        return true
+    }
+    size := entry.workgroup_size
+    if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+        gpu_report_validation_error(device, "mesh shader workgroup size must be non-zero", loc)
+        return false
+    }
+    max_invocations: u32
+    max_dimension: u32
+    if is_task {
+        max_invocations = limits.max_task_invocations_per_workgroup
+        max_dimension = limits.max_task_invocations_per_dimension
+    } else {
+        max_invocations = limits.max_mesh_invocations_per_workgroup
+        max_dimension = limits.max_mesh_invocations_per_dimension
+    }
+    valid := true
+    valid &= gpu_validate(
+        device,
+        size[0] <= max_dimension && size[1] <= max_dimension && size[2] <= max_dimension,
+        "mesh shader workgroup size exceeds the per-dimension limit",
+        loc,
+    )
+    total := u64(size[0]) * u64(size[1]) * u64(size[2])
+    valid &= gpu_validate(
+        device,
+        total <= u64(max_invocations),
+        "mesh shader workgroup invocations exceed the device limit",
+        loc,
+    )
+    return valid
+}
+
+@(private = "file")
+vk_render_pipeline_mesh_output_ok :: proc(
+    device: Device,
+    reflection: ^shader_reflect.Reflection,
+    entry: ^shader_reflect.Entry_Point_Info,
+    limits: Limits,
+    loc := #caller_location,
+) -> bool {
+    if reflection == nil || entry == nil || reflection.module == nil {
+        return true
+    }
+    module := reflection.module
+    mesh_handle, has_mesh := entry.mesh_output.?
+    if !has_mesh || int(mesh_handle) >= len(module.globals) {
+        gpu_report_validation_error(device, "mesh shader entry point has no mesh output", loc)
+        return false
+    }
+    global := module.globals[int(mesh_handle)]
+    output, is_struct := ir.type_get(module, global.ty).inner.(ir.Struct_Type)
+    if !is_struct {
+        gpu_report_validation_error(device, "mesh shader output variable is not a struct", loc)
+        return false
+    }
+
+    max_vertices: u32
+    max_primitives: u32
+    has_vertices: bool
+    has_primitives: bool
+    has_point_output: bool
+
+    for member in output.members {
+        binding, has_binding := member.binding.?
+        if !has_binding {
+            continue
+        }
+        builtin, is_builtin := binding.(ir.Io_Builtin)
+        if !is_builtin {
+            continue
+        }
+        #partial switch builtin.builtin {
+        case .Vertices:
+            arr, is_arr := ir.type_get(module, member.ty).inner.(ir.Array_Type)
+            if !is_arr {
+                gpu_report_validation_error(
+                    device,
+                    "mesh shader vertices output must be an array",
+                    loc,
+                )
+                return false
+            }
+            size, is_const := arr.size.(ir.Array_Const)
+            if !is_const {
+                gpu_report_validation_error(
+                    device,
+                    "mesh shader vertices output must have a fixed size",
+                    loc,
+                )
+                return false
+            }
+            max_vertices = size.count
+            has_vertices = true
+        case .Primitives:
+            arr, is_arr := ir.type_get(module, member.ty).inner.(ir.Array_Type)
+            if !is_arr {
+                gpu_report_validation_error(
+                    device,
+                    "mesh shader primitives output must be an array",
+                    loc,
+                )
+                return false
+            }
+            size, is_const := arr.size.(ir.Array_Const)
+            if !is_const {
+                gpu_report_validation_error(
+                    device,
+                    "mesh shader primitives output must have a fixed size",
+                    loc,
+                )
+                return false
+            }
+            max_primitives = size.count
+            has_primitives = true
+            if primitive_st, primitive_ok := ir.type_get(module, arr.base).inner.(ir.Struct_Type);
+               primitive_ok {
+                for primitive_member in primitive_st.members {
+                    p_binding, p_has := primitive_member.binding.?
+                    if !p_has {
+                        continue
+                    }
+                    p_builtin, p_is := p_binding.(ir.Io_Builtin)
+                    if p_is && p_builtin.builtin == .Point_Index {
+                        has_point_output = true
+                    }
+                }
+            }
+        case:
+        }
+    }
+    if !has_vertices || !has_primitives {
+        gpu_report_validation_error(
+            device,
+            "mesh shader output is missing vertices or primitives",
+            loc,
+        )
+        return false
+    }
+
+    valid := true
+    valid &= gpu_validate(
+        device,
+        max_vertices <= limits.max_mesh_output_vertices,
+        "mesh shader vertex output count exceeds max_mesh_output_vertices",
+        loc,
+    )
+    valid &= gpu_validate(
+        device,
+        max_primitives <= limits.max_mesh_output_primitives,
+        "mesh shader primitive output count exceeds max_mesh_output_primitives",
+        loc,
+    )
+    if has_point_output {
+        valid &= gpu_validate(
+            device,
+            device_has_feature(device, .Mesh_Shader_Points),
+            "point mesh shaders require the [Mesh_Shader_Points] feature",
+            loc,
+        )
+    }
+    return valid
 }
 
 // Vulkan-specific: directly compiled WGSL modules retain the reflected
@@ -69,60 +244,196 @@ vk_create_render_pipeline :: proc(
     vk_shader_stages: [dynamic; 5]vk.PipelineShaderStageCreateInfo
     subgroup_infos: [5]vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo
     subgroup_info_count := 0
+    limits := _device_get_internal_impl(device, loc).limits
+    mesh_state, has_mesh := descriptor.mesh.?
+    task_state, has_task := descriptor.task.?
 
     reflected_stages: [3]VK_Reflected_Stage
     reflected_count := 0
 
-    vertex_module_impl := vk_shader_module_get_impl(descriptor.vertex.module, loc)
-    vertex_reflected, vertex_reflected_ok := vk_reflected_stage_find(
-        descriptor.vertex.module,
-        descriptor.vertex.entry_point,
-        .Vertex,
-        .Vertex,
-        loc,
-    )
-    if !vertex_reflected_ok {
-        return {}
-    }
-    vertex_specialization, vertex_specialization_ok := vk_build_specialization_info(
-        device,
-        vertex_module_impl.compiled.reflection,
-        descriptor.vertex.compilation_options,
-    )
-    if !vertex_specialization_ok {
-        return {}
-    }
-    vertex_subgroup, vertex_subgroup_ok := vk_subgroup_stage_options(
-        device,
-        descriptor.vertex.module,
-        descriptor.vertex.entry_point,
-        .Vertex,
-        vertex_reflected,
-        loc,
-    )
-    if !vertex_subgroup_ok {
-        return {}
-    }
-    reflected_stages[reflected_count] = vertex_reflected
-    reflected_count += 1
-    vertex_stage := vk.PipelineShaderStageCreateInfo {
-        sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
-        flags               = vertex_subgroup.flags,
-        stage               = {.VERTEX},
-        module              = vertex_module_impl.vk_shader_module,
-        pName               = strings.clone_to_cstring(descriptor.vertex.entry_point, ta),
-        pSpecializationInfo = vertex_specialization,
-    }
-    if vertex_subgroup.required_size != 0 {
-        subgroup_infos[subgroup_info_count] =
-            vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
-                sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
-                requiredSubgroupSize = vertex_subgroup.required_size,
+    if has_mesh {
+        if has_task {
+            task_module_impl := vk_shader_module_get_impl(task_state.module, loc)
+            task_reflected, task_reflected_ok := vk_reflected_stage_find(
+                task_state.module,
+                task_state.entry_point,
+                .Task,
+                .Task,
+                loc,
+            )
+            if !task_reflected_ok {
+                return {}
             }
-        vertex_stage.pNext = &subgroup_infos[subgroup_info_count]
-        subgroup_info_count += 1
+            if !vk_render_pipeline_workgroup_limits_ok(
+                device,
+                task_reflected.entry,
+                limits,
+                true,
+                loc,
+            ) {
+                return {}
+            }
+            task_specialization, task_specialization_ok := vk_build_specialization_info(
+                device,
+                task_module_impl.compiled.reflection,
+                task_state.compilation_options,
+            )
+            if !task_specialization_ok {
+                return {}
+            }
+            task_subgroup, task_subgroup_ok := vk_subgroup_stage_options(
+                device,
+                task_state.module,
+                task_state.entry_point,
+                .Task,
+                task_reflected,
+                loc,
+            )
+            if !task_subgroup_ok {
+                return {}
+            }
+            reflected_stages[reflected_count] = task_reflected
+            reflected_count += 1
+            task_stage := vk.PipelineShaderStageCreateInfo {
+                sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+                flags               = task_subgroup.flags,
+                stage               = {.TASK_EXT},
+                module              = task_module_impl.vk_shader_module,
+                pName               = strings.clone_to_cstring(task_state.entry_point, ta),
+                pSpecializationInfo = task_specialization,
+            }
+            if task_subgroup.required_size != 0 {
+                subgroup_infos[subgroup_info_count] =
+                    vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
+                        sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                        requiredSubgroupSize = task_subgroup.required_size,
+                    }
+                task_stage.pNext = &subgroup_infos[subgroup_info_count]
+                subgroup_info_count += 1
+            }
+            append(&vk_shader_stages, task_stage)
+        }
+
+        mesh_module_impl := vk_shader_module_get_impl(mesh_state.module, loc)
+        mesh_reflected, mesh_reflected_ok := vk_reflected_stage_find(
+            mesh_state.module,
+            mesh_state.entry_point,
+            .Mesh,
+            .Mesh,
+            loc,
+        )
+        if !mesh_reflected_ok {
+            return {}
+        }
+        if !vk_render_pipeline_workgroup_limits_ok(
+            device,
+            mesh_reflected.entry,
+            limits,
+            false,
+            loc,
+        ) {
+            return {}
+        }
+        if !vk_render_pipeline_mesh_output_ok(
+            device,
+            mesh_module_impl.compiled.reflection,
+            mesh_reflected.entry,
+            limits,
+            loc,
+        ) {
+            return {}
+        }
+        mesh_specialization, mesh_specialization_ok := vk_build_specialization_info(
+            device,
+            mesh_module_impl.compiled.reflection,
+            mesh_state.compilation_options,
+        )
+        if !mesh_specialization_ok {
+            return {}
+        }
+        mesh_subgroup, mesh_subgroup_ok := vk_subgroup_stage_options(
+            device,
+            mesh_state.module,
+            mesh_state.entry_point,
+            .Mesh,
+            mesh_reflected,
+            loc,
+        )
+        if !mesh_subgroup_ok {
+            return {}
+        }
+        reflected_stages[reflected_count] = mesh_reflected
+        reflected_count += 1
+        mesh_stage := vk.PipelineShaderStageCreateInfo {
+            sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+            flags               = mesh_subgroup.flags,
+            stage               = {.MESH_EXT},
+            module              = mesh_module_impl.vk_shader_module,
+            pName               = strings.clone_to_cstring(mesh_state.entry_point, ta),
+            pSpecializationInfo = mesh_specialization,
+        }
+        if mesh_subgroup.required_size != 0 {
+            subgroup_infos[subgroup_info_count] =
+                vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
+                    sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                    requiredSubgroupSize = mesh_subgroup.required_size,
+                }
+            mesh_stage.pNext = &subgroup_infos[subgroup_info_count]
+            subgroup_info_count += 1
+        }
+        append(&vk_shader_stages, mesh_stage)
+    } else {
+        vertex_module_impl := vk_shader_module_get_impl(descriptor.vertex.module, loc)
+        vertex_reflected, vertex_reflected_ok := vk_reflected_stage_find(
+            descriptor.vertex.module,
+            descriptor.vertex.entry_point,
+            .Vertex,
+            .Vertex,
+            loc,
+        )
+        if !vertex_reflected_ok {
+            return {}
+        }
+        vertex_specialization, vertex_specialization_ok := vk_build_specialization_info(
+            device,
+            vertex_module_impl.compiled.reflection,
+            descriptor.vertex.compilation_options,
+        )
+        if !vertex_specialization_ok {
+            return {}
+        }
+        vertex_subgroup, vertex_subgroup_ok := vk_subgroup_stage_options(
+            device,
+            descriptor.vertex.module,
+            descriptor.vertex.entry_point,
+            .Vertex,
+            vertex_reflected,
+            loc,
+        )
+        if !vertex_subgroup_ok {
+            return {}
+        }
+        reflected_stages[reflected_count] = vertex_reflected
+        reflected_count += 1
+        vertex_stage := vk.PipelineShaderStageCreateInfo {
+            sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+            flags               = vertex_subgroup.flags,
+            stage               = {.VERTEX},
+            module              = vertex_module_impl.vk_shader_module,
+            pName               = strings.clone_to_cstring(descriptor.vertex.entry_point, ta),
+            pSpecializationInfo = vertex_specialization,
+        }
+        if vertex_subgroup.required_size != 0 {
+            subgroup_infos[subgroup_info_count] =
+                vk.PipelineShaderStageRequiredSubgroupSizeCreateInfo {
+                    sType                = .PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                    requiredSubgroupSize = vertex_subgroup.required_size,
+                }
+            vertex_stage.pNext = &subgroup_infos[subgroup_info_count]
+            subgroup_info_count += 1
+        }
+        append(&vk_shader_stages, vertex_stage)
     }
-    append(&vk_shader_stages, vertex_stage)
 
     fragment_specialization: ^vk.SpecializationInfo
     fragment_subgroup_options: VK_Subgroup_Stage_Options
@@ -173,40 +484,42 @@ vk_create_render_pipeline :: proc(
         }
     }
 
-    // Vertex input state.
+    // Vertex input state (empty for mesh pipelines).
     vk_vertex_input_state := vk.PipelineVertexInputStateCreateInfo {
         sType = .PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
     }
-    vertex_bindings := make(
-        [dynamic]vk.VertexInputBindingDescription,
-        0,
-        len(descriptor.vertex.buffers),
-        ta,
-    )
-    vertex_attributes := make([dynamic]vk.VertexInputAttributeDescription, ta)
+    if !has_mesh {
+        vertex_bindings := make(
+            [dynamic]vk.VertexInputBindingDescription,
+            0,
+            len(descriptor.vertex.buffers),
+            ta,
+        )
+        vertex_attributes := make([dynamic]vk.VertexInputAttributeDescription, ta)
 
-    for &buffer, binding in descriptor.vertex.buffers {
-        append(&vertex_bindings, vk.VertexInputBindingDescription {
-            binding   = u32(binding),
-            stride    = u32(buffer.array_stride),
-            inputRate = vk_conv_to_vertex_step_mode(buffer.step_mode, loc),
-        })
-
-        reserve(&vertex_attributes, len(vertex_attributes) + len(buffer.attributes))
-        for &attr in buffer.attributes {
-            append(&vertex_attributes, vk.VertexInputAttributeDescription {
-                location = attr.shader_location,
-                binding  = u32(binding),
-                format   = vk_conv_to_vertex_format(attr.format),
-                offset   = u32(attr.offset),
+        for &buffer, binding in descriptor.vertex.buffers {
+            append(&vertex_bindings, vk.VertexInputBindingDescription {
+                binding   = u32(binding),
+                stride    = u32(buffer.array_stride),
+                inputRate = vk_conv_to_vertex_step_mode(buffer.step_mode, loc),
             })
-        }
-    }
 
-    vk_vertex_input_state.vertexBindingDescriptionCount = u32(len(vertex_bindings))
-    vk_vertex_input_state.pVertexBindingDescriptions = raw_data(vertex_bindings)
-    vk_vertex_input_state.vertexAttributeDescriptionCount = u32(len(vertex_attributes))
-    vk_vertex_input_state.pVertexAttributeDescriptions = raw_data(vertex_attributes)
+            reserve(&vertex_attributes, len(vertex_attributes) + len(buffer.attributes))
+            for &attr in buffer.attributes {
+                append(&vertex_attributes, vk.VertexInputAttributeDescription {
+                    location = attr.shader_location,
+                    binding  = u32(binding),
+                    format   = vk_conv_to_vertex_format(attr.format),
+                    offset   = u32(attr.offset),
+                })
+            }
+        }
+
+        vk_vertex_input_state.vertexBindingDescriptionCount = u32(len(vertex_bindings))
+        vk_vertex_input_state.pVertexBindingDescriptions = raw_data(vertex_bindings)
+        vk_vertex_input_state.vertexAttributeDescriptionCount = u32(len(vertex_attributes))
+        vk_vertex_input_state.pVertexAttributeDescriptions = raw_data(vertex_attributes)
+    }
 
     primitive := descriptor.primitive
     vk_input_assembly := vk.PipelineInputAssemblyStateCreateInfo {
@@ -255,6 +568,7 @@ vk_create_render_pipeline :: proc(
     // For the render-pass-key: format/layout of the depth attachment, if any
     rp_key: VK_Render_Pass_Key
     rp_key.sample_count = multisample.count
+    rp_key.multiview_mask = descriptor.multiview_mask
 
     if descriptor.depth_stencil != nil {
         ds := descriptor.depth_stencil
@@ -439,13 +753,12 @@ vk_create_render_pipeline :: proc(
     // Get-or-create the render pass this pipeline is compatible with.
     vk_render_pass := vk_render_pass_cache_get_or_create(impl, rp_key, loc)
 
-    // Tag all state as dynamic but stencil masks and depth bias.
+    // Only state that actually changes is dynamic. Line width and depth bounds
+    // stay at the pipeline defaults, so pass begin does not emit them.
     vk_dynamic_states := []vk.DynamicState {
         .VIEWPORT,
         .SCISSOR,
-        .LINE_WIDTH,
         .BLEND_CONSTANTS,
-        .DEPTH_BOUNDS,
         .STENCIL_REFERENCE,
     }
 
@@ -511,6 +824,7 @@ vk_create_render_pipeline :: proc(
         vk_pipeline     = vk_pipeline,
         is_empty_layout = use_fallback,
         owns_layout     = owns_layout,
+        multiview_mask  = descriptor.multiview_mask,
     }
     if descriptor.fragment != nil {
         pipeline_impl.color_count = min(
@@ -522,12 +836,20 @@ vk_create_render_pipeline :: proc(
         }
     }
     if descriptor.depth_stencil != nil {
+        ds := descriptor.depth_stencil
         pipeline_impl.has_depth_stencil = true
-        pipeline_impl.depth_format = descriptor.depth_stencil.format
+        pipeline_impl.depth_format = ds.format
+        pipeline_impl.depth_read_only = !ds.depth_write_enabled
+        pipeline_impl.stencil_read_only = stencil_state_is_read_only(
+            ds.stencil,
+            descriptor.primitive.cull_mode,
+        )
     }
     pipeline_impl.sample_count = max(u32(1), descriptor.multisample.count)
     pipeline_impl.topology = descriptor.primitive.topology
     pipeline_impl.strip_index_format = descriptor.primitive.strip_index_format
+    pipeline_impl.is_mesh = has_mesh
+    pipeline_impl.has_task = has_mesh && has_task
     for buffer, slot in descriptor.vertex.buffers {
         if slot >= MAX_VERTEX_BUFFERS || len(buffer.attributes) == 0 {
             continue

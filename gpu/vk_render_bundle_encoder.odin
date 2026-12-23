@@ -11,8 +11,10 @@ import hm "core:container/handle_map"
 VK_Render_Bundle_Encoder_Handle :: distinct hm.Handle64
 
 VK_Render_Bundle_Encoder_Impl :: struct {
-    using base: _Render_Bundle_Encoder_Impl,
-    handle:     VK_Render_Bundle_Encoder_Handle,
+    using base:     _Render_Bundle_Encoder_Impl,
+    handle:         VK_Render_Bundle_Encoder_Handle,
+    // Multiview mask declared by the encoder descriptor.
+    multiview_mask: u32,
 
     // The compact replay stream (see `vk_bundle_commands.odin`); transferred to
     // the bundle by `vk_render_bundle_encoder_finish`.
@@ -53,6 +55,35 @@ vk_create_render_bundle_encoder :: proc(
         "bundle sample count must be 1 or 4",
         loc,
     )
+    multiview_mask := descriptor.multiview
+    if multiview_mask != 0 {
+        valid &= gpu_validate(
+            device,
+            device_has_feature(device, .Multiview),
+            "multiview render bundles require the [Multiview] feature",
+            loc,
+        )
+        if (multiview_mask & (multiview_mask + 1)) != 0 {
+            valid &= gpu_validate(
+                device,
+                device_has_feature(device, .Selective_Multiview),
+                "sparse multiview bundle masks require the [Selective_Multiview] feature",
+                loc,
+            )
+        }
+        highest_bit: u32
+        for i in 0 ..< 32 {
+            if (multiview_mask & (u32(1) << u32(i))) != 0 {
+                highest_bit = u32(i)
+            }
+        }
+        valid &= gpu_validate(
+            device,
+            highest_bit < limits.max_multiview_view_count,
+            "multiview bundle mask exceeds max_multiview_view_count",
+            loc,
+        )
+    }
 
     attachment_bytes: u32
     for format in descriptor.color_formats {
@@ -106,6 +137,7 @@ vk_create_render_bundle_encoder :: proc(
         },
     )
     encoder_impl.color_count = min(u32(len(descriptor.color_formats)), u32(MAX_COLOR_ATTACHMENTS))
+    encoder_impl.multiview_mask = multiview_mask
     if valid {
         for format, i in descriptor.color_formats[:encoder_impl.color_count] {
             encoder_impl.color_formats[i] = format
@@ -379,6 +411,7 @@ vk_render_bundle_encoder_finish :: proc(
             depth_stencil     = impl.depth_stencil,
             has_depth_stencil = impl.has_depth_stencil,
             sample_count      = impl.sample_count,
+            multiview_mask    = impl.multiview_mask,
             pipelines         = impl.pipelines,
             bind_groups       = impl.bind_groups,
             buffers           = impl.buffers,
@@ -649,6 +682,65 @@ vk_render_bundle_encoder_set_pipeline :: proc(
     if pipeline_impl.device != impl.device {
         gpu_report_validation_error(impl.device, "set pipeline belongs to another device", loc)
         return
+    }
+    if pipeline_impl.multiview_mask != impl.multiview_mask {
+        gpu_report_validation_error(
+            impl.device,
+            "pipeline multiview mask does not match the render bundle",
+            loc,
+        )
+        return
+    }
+    if pipeline_impl.sample_count != impl.sample_count ||
+       pipeline_impl.color_count != impl.color_count {
+        gpu_report_validation_error(
+            impl.device,
+            "render pipeline targets are not compatible with the render bundle",
+            loc,
+        )
+        return
+    }
+    for i in 0 ..< impl.color_count {
+        if pipeline_impl.color_formats[i] != impl.color_formats[i] {
+            gpu_report_validation_error(
+                impl.device,
+                "render pipeline targets are not compatible with the render bundle",
+                loc,
+            )
+            return
+        }
+    }
+    if pipeline_impl.has_depth_stencil != impl.has_depth_stencil {
+        gpu_report_validation_error(
+            impl.device,
+            "render pipeline targets are not compatible with the render bundle",
+            loc,
+        )
+        return
+    }
+    if impl.has_depth_stencil {
+        if pipeline_impl.depth_format != impl.depth_stencil.depth_stencil_format {
+            gpu_report_validation_error(
+                impl.device,
+                "render pipeline targets are not compatible with the render bundle",
+                loc,
+            )
+            return
+        }
+        aspects := texture_format_aspects_from(impl.depth_stencil.depth_stencil_format)
+        if (.Depth in aspects &&
+               impl.depth_stencil.depth_read_only &&
+               !pipeline_impl.depth_read_only) ||
+           (.Stencil in aspects &&
+                   impl.depth_stencil.stencil_read_only &&
+                   !pipeline_impl.stencil_read_only) {
+            gpu_report_validation_error(
+                impl.device,
+                "render pipeline targets are not compatible with the render bundle",
+                loc,
+            )
+            return
+        }
     }
     impl.active_pipeline = pipeline
 

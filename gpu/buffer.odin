@@ -335,8 +335,10 @@ buffer_map_async: proc(
 
 // Maps a range of the buffer synchronously and returns a pointer to it.
 //
-// This is a convenience wrapper over `buffer_map_async()` that waits for the
-// mapping to complete. `size == 0` means "until the end of the buffer".
+// Blocks until the mapping is usable. For a read mapping that means work already
+// submitted against the buffer has completed, so the pointer sees its results. A
+// write mapping only needs host access and does not drain the queue.
+// `size == 0` means "until the end of the buffer".
 buffer_map_sync: proc(
     buffer: Buffer,
     mode: Map_Mode,
@@ -466,7 +468,10 @@ _Buffer_Impl :: struct {
 }
 
 // Returns the concrete implementation behind a `Buffer` handle.
-_buffer_get_internal_impl: proc "contextless" (buffer: Buffer, loc := #caller_location) -> ^_Buffer_Impl
+_buffer_get_internal_impl: proc "contextless" (
+    buffer: Buffer,
+    loc := #caller_location,
+) -> ^_Buffer_Impl
 
 _buffer_tracker_index :: proc "contextless" (
     buffer: Buffer,

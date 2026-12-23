@@ -284,6 +284,10 @@ Dx12_Backend_Options :: struct {
     dxc_max_shader_model: Dxc_Max_Shader_Model,
 }
 
+// Default number of command encoder resets over which spare split command
+// buffers are observed before trimming the command pool.
+DEFAULT_VULKAN_COMMAND_POOL_TRIM_WINDOW :: 64
+
 // Configuration for the Vulkan backend.
 //
 // Part of `Backend_Options`.
@@ -292,7 +296,15 @@ Vulkan_Backend_Options :: struct {
     // to `vkGetInstanceProcAddr`).
     //
     // If `nil`, the implementation uses its default Vulkan loader.
-    get_instance_proc_addr: rawptr,
+    get_instance_proc_addr:   rawptr,
+    // Number of resets of a command encoder over which spare split command
+    // buffers are observed before those unused at every reset are freed and
+    // the command pool is trimmed.
+    //
+    // Zero selects `DEFAULT_VULKAN_COMMAND_POOL_TRIM_WINDOW` (or the
+    // `GPU_VULKAN_COMMAND_POOL_TRIM_WINDOW` environment variable when it
+    // parses as a positive integer). One trims to what the last recording used.
+    command_pool_trim_window: u32,
 }
 
 // Options that are passed to a given backend.

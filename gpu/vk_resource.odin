@@ -59,6 +59,16 @@ VK_Deferred_Shader_Module :: struct {
     module: vk.ShaderModule,
 }
 
+VK_Deferred_Acceleration_Structure :: struct {
+    acceleration_structure: vk.AccelerationStructureKHR,
+    buffers:                [3]VK_Accel_Buffer,
+    buffer_count:           u32,
+}
+
+VK_Deferred_Internal_Buffer :: struct {
+    buffer: VK_Accel_Buffer,
+}
+
 VK_Deferred_Resource :: union {
     VK_Deferred_Buffer,
     VK_Deferred_Image,
@@ -67,6 +77,8 @@ VK_Deferred_Resource :: union {
     VK_Deferred_Query_Set,
     VK_Deferred_Bind_Group_Layout,
     VK_Deferred_Shader_Module,
+    VK_Deferred_Acceleration_Structure,
+    VK_Deferred_Internal_Buffer,
     vk.ImageView,
     vk.Pipeline,
     vk.Sampler,
@@ -92,6 +104,7 @@ VK_Release_Kind :: enum u8 {
     Sampler,
     Query_Set,
     Texture,
+    Acceleration_Structure,
     Kind_Count,
 }
 
@@ -124,6 +137,10 @@ vk_release_kind_for :: proc(resource: VK_Deferred_Resource) -> VK_Release_Kind {
         return .Bind_Group_Layout
     case VK_Deferred_Shader_Module:
         return .Shader_Module
+    case VK_Deferred_Acceleration_Structure:
+        return .Acceleration_Structure
+    case VK_Deferred_Internal_Buffer:
+        return .Buffer
     case vk.ImageView:
         return .View
     case vk.Pipeline:
@@ -241,6 +258,15 @@ vk_deferred_add_resource_locked :: proc(
     sync.unlock(&self.mtx)
 }
 
+@(private = "file")
+vk_deferred_log_free_error :: proc(
+    resource: string,
+    err: gpua.Allocator_Error,
+    loc := #caller_location,
+) {
+    log.errorf("VULKAN: failed to free %s allocation: %v", resource, err, location = loc)
+}
+
 @(private)
 vk_deferred_destroy_buffer :: proc(
     self: ^VK_Deferred_Deletor,
@@ -263,7 +289,7 @@ vk_deferred_destroy_buffer :: proc(
         device_impl.fp.DestroyBuffer(device_impl.vk_device, res.buffer, nil)
         free_err := gpua.vk_allocator_free(self.gpu_allocator, &res.gpu_allocation)
         if free_err != .None {
-            log.errorf("VULKAN: failed to free buffer allocation: %v", free_err, location = loc)
+            vk_deferred_log_free_error("buffer", free_err, loc)
         }
     }
 }
@@ -297,7 +323,7 @@ vk_deferred_destroy_image :: proc(
         case gpua.VK_Allocation:
             free_err := gpua.vk_allocator_free(self.gpu_allocator, &allocation)
             if free_err != .None {
-                log.errorf("VULKAN: failed to free image allocation: %v", free_err, location = loc)
+                vk_deferred_log_free_error("image", free_err, loc)
             }
         case:
             unreachable()
@@ -356,6 +382,25 @@ vk_deferred_destroy_resource :: proc(
 
     case VK_Deferred_Shader_Module:
         device_impl.fp.DestroyShaderModule(device_impl.vk_device, res.module, nil)
+
+    case VK_Deferred_Acceleration_Structure:
+        if res.acceleration_structure != {} &&
+           device_impl.fp.DestroyAccelerationStructureKHR != nil {
+            device_impl.fp.DestroyAccelerationStructureKHR(
+                device_impl.vk_device,
+                res.acceleration_structure,
+                nil,
+            )
+        }
+        count := min(res.buffer_count, u32(len(res.buffers)))
+        for i in 0 ..< count {
+            buffer := res.buffers[i]
+            vk_accel_buffer_destroy(device_impl, &buffer, loc)
+        }
+
+    case VK_Deferred_Internal_Buffer:
+        buffer := res.buffer
+        vk_accel_buffer_destroy(device_impl, &buffer, loc)
     }
 }
 

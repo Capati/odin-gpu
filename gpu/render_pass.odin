@@ -246,6 +246,25 @@ render_pass_draw_indirect: proc(
     loc := #caller_location,
 )
 
+// Dispatches `group_count_x * group_count_y * group_count_z` mesh shader
+// workgroups using the currently bound mesh pipeline.
+render_pass_draw_mesh_tasks: proc(
+    render_pass: Render_Pass,
+    group_count_x: u32,
+    group_count_y: u32,
+    group_count_z: u32,
+    loc := #caller_location,
+)
+
+// Dispatches mesh shader workgroups using arguments read from
+// `indirect_buffer`.
+render_pass_draw_mesh_tasks_indirect: proc(
+    render_pass: Render_Pass,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    loc := #caller_location,
+)
+
 // Ends the render pass and resumes recording on the command encoder.
 render_pass_end: proc(render_pass: Render_Pass, loc := #caller_location)
 
@@ -564,6 +583,9 @@ _resolve_render_pass_descriptor :: proc(
 
     if descriptor.timestamp_writes != nil {
         rpass_data.timestamp_writes = descriptor.timestamp_writes^
+    }
+    if descriptor.multiview_mask != 0 {
+        rpass_data.multiview_mask = descriptor.multiview_mask
     }
 
     return rpass_data

@@ -2,7 +2,6 @@
 package gpu
 
 // Core
-import "core:sync"
 
 // Vendor
 import vk "vendor:vulkan"
@@ -98,8 +97,28 @@ vk_render_pass_write_timestamp :: proc(
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
+    if !device_has_feature(impl.device, .Timestamp_Query_Inside_Passes) {
+        gpu_report_validation_error(
+            impl.device,
+            "timestamp writes inside passes require the [Timestamp_Query_Inside_Passes] feature",
+            loc,
+        )
+        return
+    }
+    if !vk_timestamp_write_validate(impl.device, device_impl, query_set, query_index, loc) {
+        return
+    }
 
-    vk_record_write_timestamp(device_impl, encoder_impl.cmdbuf, query_set, query_index, loc = loc)
+    // `vkCmdResetQueryPool` is illegal inside a render pass, so the pass's
+    // transit buffer resets this slot before the pass begins. Only record the
+    // timestamp here.
+    vk_record_write_timestamp_only(
+        device_impl,
+        encoder_impl.cmdbuf,
+        query_set,
+        query_index,
+        loc = loc,
+    )
     vk_render_pass_track_query_use(impl, query_set, query_index, loc)
 }
 
@@ -444,6 +463,10 @@ vk_render_pass_draw_impl :: proc(
         return
     }
     pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
+        gpu_report_validation_error(impl.device, "draw requires a non-mesh render pipeline", loc)
+        return
+    }
     // These checks are not skipped during bundle replay: the bundle's recorded
     // commands are static, but the pass can disturb its slots between bundles,
     // so the state a replayed draw actually runs under is only known here. The
@@ -541,6 +564,14 @@ vk_render_pass_draw_indexed_impl :: proc(
         return
     }
     pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_indexed requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     // Not skipped during a bundle replay; see `vk_render_pass_draw`.
     if impl.bind_groups_dirty {
         if !vk_pipeline_bind_groups_validate(
@@ -639,6 +670,14 @@ vk_render_pass_draw_indirect_impl :: proc(
         return
     }
     pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_indirect requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     if impl.bind_groups_dirty {
         if !vk_pipeline_bind_groups_validate(
             impl.device,
@@ -662,9 +701,21 @@ vk_render_pass_draw_indirect_impl :: proc(
     ) {
         return
     }
+    buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        indirect_buffer,
+        buffer_impl,
+        indirect_offset,
+        size_of(vk.DrawIndirectCommand),
+        !impl.replaying_bundle,
+        loc,
+    ) {
+        return
+    }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
     device_impl.fp.CmdDrawIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -708,6 +759,14 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
         return
     }
     pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_indexed_indirect requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     if impl.bind_groups_dirty {
         if !vk_pipeline_bind_groups_validate(
             impl.device,
@@ -731,6 +790,19 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
     ) {
         return
     }
+    buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        indirect_buffer,
+        buffer_impl,
+        indirect_offset,
+        size_of(vk.DrawIndexedIndirectCommand),
+        !impl.replaying_bundle,
+        loc,
+    ) {
+        return
+    }
     is_strip := pipeline_impl.topology == .Triangle_Strip || pipeline_impl.topology == .Line_Strip
     if is_strip &&
        (pipeline_impl.strip_index_format == .Undefined ||
@@ -744,13 +816,176 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
     device_impl.fp.CmdDrawIndexedIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
         vk.DeviceSize(indirect_offset),
         1,
         u32(size_of(vk.DrawIndexedIndirectCommand)),
+    )
+}
+
+vk_render_pass_draw_mesh_tasks :: proc(
+    render_pass: Render_Pass,
+    group_count_x: u32,
+    group_count_y: u32,
+    group_count_z: u32,
+    loc := #caller_location,
+) {
+    impl := vk_render_pass_get_impl(render_pass, loc)
+    encoder_impl := impl.cached_encoder
+    device_impl := vk_device_get_impl(impl.device, loc)
+
+    if !impl.is_rendering {
+        gpu_report_validation_error(impl.device, "render pass has ended", loc)
+        return
+    }
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
+        return
+    }
+    pipeline_impl := impl.active_pipeline_impl
+    if !pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_mesh_tasks requires a mesh render pipeline",
+            loc,
+        )
+        return
+    }
+    if impl.bind_groups_dirty {
+        if !vk_pipeline_bind_groups_validate(
+            impl.device,
+            pipeline_impl.layout,
+            impl.active_layout_impl,
+            impl.bind_group_slots[:],
+            loc,
+        ) {
+            return
+        }
+        impl.bind_groups_dirty = false
+    }
+    limits := _device_get_internal_impl(impl.device, loc).limits
+    per_dimension: u32
+    total_limit: u32
+    if pipeline_impl.has_task {
+        per_dimension = limits.max_task_workgroups_per_dimension
+        total_limit = limits.max_task_workgroup_total_count
+    } else {
+        per_dimension = limits.max_mesh_workgroups_per_dimension
+        total_limit = limits.max_mesh_workgroup_total_count
+    }
+    if group_count_x > per_dimension ||
+       group_count_y > per_dimension ||
+       group_count_z > per_dimension {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_mesh_tasks group count exceeds the per-dimension limit",
+            loc,
+        )
+        return
+    }
+    total := u64(group_count_x) * u64(group_count_y) * u64(group_count_z)
+    if total > u64(total_limit) {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_mesh_tasks total group count exceeds the device limit",
+            loc,
+        )
+        return
+    }
+    if device_impl.fp.CmdDrawMeshTasksEXT == nil {
+        gpu_report_validation_error(impl.device, "Vulkan draw mesh tasks is unavailable", loc)
+        return
+    }
+
+    vk_render_pass_flush_state(impl, encoder_impl, loc)
+    device_impl.fp.CmdDrawMeshTasksEXT(
+        encoder_impl.cmdbuf.current_cmdbuf,
+        group_count_x,
+        group_count_y,
+        group_count_z,
+    )
+}
+
+vk_render_pass_draw_mesh_tasks_indirect :: proc(
+    render_pass: Render_Pass,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    loc := #caller_location,
+) {
+    impl := vk_render_pass_get_impl(render_pass, loc)
+    encoder_impl := impl.cached_encoder
+    device_impl := vk_device_get_impl(impl.device, loc)
+
+    if !impl.is_rendering {
+        gpu_report_validation_error(impl.device, "render pass has ended", loc)
+        return
+    }
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
+        return
+    }
+    pipeline_impl := impl.active_pipeline_impl
+    if !pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "draw_mesh_tasks_indirect requires a mesh render pipeline",
+            loc,
+        )
+        return
+    }
+    if impl.bind_groups_dirty {
+        if !vk_pipeline_bind_groups_validate(
+            impl.device,
+            pipeline_impl.layout,
+            impl.active_layout_impl,
+            impl.bind_group_slots[:],
+            loc,
+        ) {
+            return
+        }
+        impl.bind_groups_dirty = false
+    }
+    if device_impl.fp.CmdDrawMeshTasksIndirectEXT == nil {
+        gpu_report_validation_error(
+            impl.device,
+            "Vulkan indirect draw mesh tasks is unavailable",
+            loc,
+        )
+        return
+    }
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        indirect_buffer,
+        indirect_offset,
+        size_of(vk.DrawMeshTasksIndirectCommandEXT),
+        loc,
+    ) {
+        return
+    }
+    buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        indirect_buffer,
+        buffer_impl,
+        indirect_offset,
+        size_of(vk.DrawMeshTasksIndirectCommandEXT),
+        !impl.replaying_bundle,
+        loc,
+    ) {
+        return
+    }
+
+    vk_render_pass_flush_state(impl, encoder_impl, loc)
+    device_impl.fp.CmdDrawMeshTasksIndirectEXT(
+        encoder_impl.cmdbuf.current_cmdbuf,
+        buffer_impl.vk_buffer,
+        vk.DeviceSize(indirect_offset),
+        1,
+        u32(size_of(vk.DrawMeshTasksIndirectCommandEXT)),
     )
 }
 
@@ -770,12 +1005,42 @@ vk_render_pass_multi_draw_indirect :: proc(
         return
     }
     assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
+    if impl.active_pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     if count == 0 {
+        return
+    }
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        buffer,
+        offset,
+        u64(count) * size_of(vk.DrawIndirectCommand),
+        loc,
+    ) {
+        return
+    }
+    buffer_impl := vk_buffer_get_impl(buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        buffer,
+        buffer_impl,
+        offset,
+        u64(count) * size_of(vk.DrawIndirectCommand),
+        !impl.replaying_bundle,
+        loc,
+    ) {
         return
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    buffer_impl := vk_buffer_get_impl(buffer, loc)
     device_impl.fp.CmdDrawIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -801,12 +1066,42 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
         return
     }
     assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
+    if impl.active_pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     if count == 0 {
+        return
+    }
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        buffer,
+        offset,
+        u64(count) * size_of(vk.DrawIndexedIndirectCommand),
+        loc,
+    ) {
+        return
+    }
+    buffer_impl := vk_buffer_get_impl(buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        buffer,
+        buffer_impl,
+        offset,
+        u64(count) * size_of(vk.DrawIndexedIndirectCommand),
+        !impl.replaying_bundle,
+        loc,
+    ) {
         return
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    buffer_impl := vk_buffer_get_impl(buffer, loc)
     device_impl.fp.CmdDrawIndexedIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -834,13 +1129,66 @@ vk_render_pass_multi_draw_indirect_count :: proc(
         return
     }
     assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
+    if impl.active_pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     if max_count == 0 {
+        return
+    }
+    argument_bytes := u64(max_count) * size_of(vk.DrawIndirectCommand)
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        buffer,
+        offset,
+        argument_bytes,
+        loc,
+    ) {
+        return
+    }
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        count_buffer,
+        count_buffer_offset,
+        4,
+        loc,
+    ) {
+        return
+    }
+    buffer_impl := vk_buffer_get_impl(buffer, loc)
+    count_impl := vk_buffer_get_impl(count_buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        buffer,
+        buffer_impl,
+        offset,
+        argument_bytes,
+        !impl.replaying_bundle,
+        loc,
+    ) {
+        return
+    }
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        count_buffer,
+        count_impl,
+        count_buffer_offset,
+        4,
+        !impl.replaying_bundle,
+        loc,
+    ) {
         return
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    buffer_impl := vk_buffer_get_impl(buffer, loc)
-    count_impl := vk_buffer_get_impl(count_buffer, loc)
     device_impl.fp.CmdDrawIndirectCount(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -870,13 +1218,66 @@ vk_render_pass_multi_draw_indexed_indirect_count :: proc(
         return
     }
     assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
+    if impl.active_pipeline_impl.is_mesh {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw requires a non-mesh render pipeline",
+            loc,
+        )
+        return
+    }
     if max_count == 0 {
+        return
+    }
+    argument_bytes := u64(max_count) * size_of(vk.DrawIndexedIndirectCommand)
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        buffer,
+        offset,
+        argument_bytes,
+        loc,
+    ) {
+        return
+    }
+    if !vk_indirect_binding_validate(
+        impl.device,
+        device_impl,
+        count_buffer,
+        count_buffer_offset,
+        4,
+        loc,
+    ) {
+        return
+    }
+    buffer_impl := vk_buffer_get_impl(buffer, loc)
+    count_impl := vk_buffer_get_impl(count_buffer, loc)
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        buffer,
+        buffer_impl,
+        offset,
+        argument_bytes,
+        !impl.replaying_bundle,
+        loc,
+    ) {
+        return
+    }
+    if !vk_render_pass_record_indirect_use(
+        impl,
+        encoder_impl,
+        count_buffer,
+        count_impl,
+        count_buffer_offset,
+        4,
+        !impl.replaying_bundle,
+        loc,
+    ) {
         return
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    buffer_impl := vk_buffer_get_impl(buffer, loc)
-    count_impl := vk_buffer_get_impl(count_buffer, loc)
     device_impl.fp.CmdDrawIndexedIndirectCount(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -1031,12 +1432,14 @@ vk_render_pass_set_bind_group :: proc(
         )
     }
     for action in bind_group_impl.texture_init_actions {
-        tracker_record_init(
-            &encoder_impl.cmdbuf.tracker,
+        vk_render_pass_record_texture_init(
+            impl,
+            encoder_impl.cmdbuf,
             action.texture,
             action.range,
             action.kind,
             action.aspect,
+            loc,
         )
     }
 
@@ -1152,6 +1555,42 @@ vk_indirect_binding_validate :: proc(
     if offset > visible || arguments_size > visible - offset {
         gpu_report_validation_error(device, "indirect arguments do not fit in the buffer", loc)
         return false
+    }
+    return true
+}
+
+// Record the `Indirect` usage and the memory initialization read of an indirect
+// draw argument buffer (and, for indirect-count draws, the count buffer).
+@(require_results)
+vk_render_pass_record_indirect_use :: proc(
+    impl: ^VK_Render_Pass_Impl,
+    encoder_impl: ^VK_Command_Encoder_Impl,
+    buffer: Buffer,
+    buffer_impl: ^VK_Buffer_Impl,
+    offset: u64,
+    argument_bytes: u64,
+    merge_usage: bool,
+    loc := #caller_location,
+) -> bool {
+    if merge_usage {
+        if !vk_render_pass_merge_buffer_usage(
+            impl,
+            encoder_impl,
+            buffer,
+            buffer_impl,
+            {.Indirect},
+            loc,
+        ) {
+            return false
+        }
+    }
+    if argument_bytes > 0 {
+        vk_tracker_record_buffer_needs(
+            &encoder_impl.cmdbuf.tracker,
+            buffer,
+            offset,
+            offset + argument_bytes,
+        )
     }
     return true
 }
@@ -1342,6 +1781,14 @@ vk_render_pass_apply_index_buffer :: proc(
 ) {
     device_impl := vk_device_get_impl(impl.device)
     vk_offset := vk.DeviceSize(offset)
+    if effective_size > 0 {
+        vk_tracker_record_buffer_needs(
+            &encoder_impl.cmdbuf.tracker,
+            buffer,
+            offset,
+            offset + effective_size,
+        )
+    }
 
     // Vulkan's index binding is sticky, so re-issuing identical values only costs
     // the driver a validation walk.
@@ -1418,6 +1865,14 @@ vk_render_pass_set_pipeline_impl :: proc(
     // bundle was encoded and again for the bundle as a whole against this pass, so
     // the per-pipeline comparison cannot change the verdict.
     if check_attachments {
+        if pipeline_impl.multiview_mask != impl.multiview_mask {
+            gpu_report_validation_error(
+                impl.device,
+                "pipeline multiview mask does not match the render pass",
+                loc,
+            )
+            return
+        }
         pass_color_count := u32(len(impl.color_formats))
         compatible :=
             pipeline_impl.sample_count == impl.sample_count &&
@@ -1433,9 +1888,22 @@ vk_render_pass_set_pipeline_impl :: proc(
         if compatible {
             if pipeline_impl.has_depth_stencil != impl.has_depth_stencil {
                 compatible = false
-            } else if impl.has_depth_stencil &&
-               pipeline_impl.depth_format != impl.depth_stencil.depth_stencil_format {
-                compatible = false
+            } else if impl.has_depth_stencil {
+                if pipeline_impl.depth_format != impl.depth_stencil.depth_stencil_format {
+                    compatible = false
+                } else {
+                    aspects := texture_format_aspects_from(impl.depth_stencil.depth_stencil_format)
+                    if .Depth in aspects &&
+                       impl.depth_stencil.depth_read_only &&
+                       !pipeline_impl.depth_read_only {
+                        compatible = false
+                    }
+                    if .Stencil in aspects &&
+                       impl.depth_stencil.stencil_read_only &&
+                       !pipeline_impl.stencil_read_only {
+                        compatible = false
+                    }
+                }
             }
         }
         if !compatible {
@@ -1616,19 +2084,36 @@ vk_render_pass_set_vertex_buffer_impl :: proc(
         }
     }
 
-    vk_render_pass_apply_vertex_buffer(impl, slot, buffer, offset, effective_size, buffer_impl)
+    vk_render_pass_apply_vertex_buffer(
+        impl,
+        encoder_impl,
+        slot,
+        buffer,
+        offset,
+        effective_size,
+        buffer_impl,
+    )
 }
 
 // The state update of a vertex-buffer bind, shared with replay. The driver call
 // is deferred to the draw's flush through the dirty mask.
 vk_render_pass_apply_vertex_buffer :: proc(
     impl: ^VK_Render_Pass_Impl,
+    encoder_impl: ^VK_Command_Encoder_Impl,
     slot: u32,
     buffer: Buffer,
     offset: u64,
     effective_size: u64,
     buffer_impl: ^VK_Buffer_Impl,
 ) {
+    if effective_size > 0 {
+        vk_tracker_record_buffer_needs(
+            &encoder_impl.cmdbuf.tracker,
+            buffer,
+            offset,
+            offset + effective_size,
+        )
+    }
     if slot < u32(MAX_VERTEX_BUFFERS) {
         // Skip the rebind when nothing changed. Vulkan keeps vertex bindings sticky
         // for the lifetime of the command buffer, so re-binding identical values is
@@ -1757,6 +2242,28 @@ vk_render_bundle_bind_groups_validate :: proc(
     return valid
 }
 
+// WebGPU clears pipeline, bind group, vertex-buffer and index-buffer state
+// after executing bundles, including an empty bundle list.
+@(private = "file")
+vk_render_pass_reset_bundle_state :: proc(impl: ^VK_Render_Pass_Impl) {
+    impl.active_pipeline = {}
+    impl.active_pipeline_impl = nil
+    impl.active_layout = {}
+    impl.active_layout_impl = nil
+    impl.bind_groups_dirty = true
+    impl.bind_group_slots = {}
+    impl.has_index_buffer = false
+    impl.index_buffer = {}
+    impl.index_format = .Undefined
+    impl.index_buffer_offset = 0
+    impl.index_buffer_size = 0
+    impl.vertex_slots = {}
+    impl.vertex_offsets = {}
+    impl.vertex_sizes = {}
+    impl.vertex_buffers = {}
+    impl.vertex_dirty_mask = 0
+}
+
 vk_render_pass_execute_bundles :: proc(
     render_pass: Render_Pass,
     bundles: []Render_Bundle,
@@ -1769,6 +2276,11 @@ vk_render_pass_execute_bundles :: proc(
     }
 
     encoder_impl := impl.cached_encoder
+
+    if len(bundles) == 0 {
+        vk_render_pass_reset_bundle_state(impl)
+        return
+    }
 
     for bundle in bundles {
         bundle_impl: ^VK_Render_Bundle_Impl
@@ -1807,6 +2319,7 @@ vk_render_pass_execute_bundles :: proc(
 
         pass_color_count := u32(len(impl.color_formats))
         compatible :=
+            bundle_impl.multiview_mask == impl.multiview_mask &&
             bundle_impl.sample_count == impl.sample_count &&
             bundle_impl.color_count == pass_color_count
         if compatible {
@@ -1896,12 +2409,14 @@ vk_render_pass_execute_bundles :: proc(
                 tracker_record_buffer_init(tracker, action.buffer, action.range, action.kind)
             }
             for action in group_impl.texture_init_actions {
-                tracker_record_init(
-                    tracker,
+                vk_render_pass_record_texture_init(
+                    impl,
+                    encoder_impl.cmdbuf,
                     action.texture,
                     action.range,
                     action.kind,
                     action.aspect,
+                    loc,
                 )
             }
         }
@@ -1940,6 +2455,7 @@ vk_render_pass_execute_bundles :: proc(
             case Bundle_Set_Vertex_Buffer_Cmd:
                 vk_render_pass_apply_vertex_buffer(
                     impl,
+                    encoder_impl,
                     src.slot,
                     src.buffer,
                     src.offset,
@@ -2000,32 +2516,52 @@ vk_render_pass_execute_bundles :: proc(
                 }
             }
         }
+        vk_render_pass_reset_bundle_state(impl)
     }
 }
 
-// The init action one attachment's store op implies: a store leaves the range
-// holding defined bytes, a discard leaves it undefined, and a clear on load is a
-// write in its own right so the pass still ends with defined contents.
+// Record the memory-initialisation actions one attachment implies:
+// - load = Load reads existing contents, so an undefined range must be
+//   initialized (even if the store discards afterwards);
+// - load = Clear + store = Store writes the range outright;
+// - store = Discard leaves the range undefined afterwards, regardless of how
+//   the pass started.
 @(private = "file")
-vk_attachment_init_kind :: #force_inline proc "contextless" (
+vk_record_attachment_init :: proc(
+    impl: ^VK_Render_Pass_Impl,
+    tracker: ^Tracker,
+    cmdbuf: ^VK_Command_Buffer_Impl,
+    texture: Texture,
+    range: Texture_Init_Range,
+    aspect: Texture_Aspect,
     load: Load_Op,
     store: Store_Op,
-) -> (
-    kind: Memory_Init_Kind,
-    record: bool,
+    loc := #caller_location,
 ) {
-    #partial switch store {
-    case .Store:
-        return .Implicitly_Initialized, true
-    case .Discard:
-        // A clear already defined the range before the pass ran, so discarding
-        // the shading result still leaves defined (zeroed) bytes behind.
-        if load == .Clear {
-            return .Implicitly_Initialized, true
-        }
-        return .Discarded, true
+    if load == .Load {
+        vk_render_pass_record_texture_init(
+            impl,
+            cmdbuf,
+            texture,
+            range,
+            .Needs_Initialized_Memory,
+            aspect,
+            loc,
+        )
+    } else if store == .Store {
+        vk_render_pass_record_texture_init(
+            impl,
+            cmdbuf,
+            texture,
+            range,
+            .Implicitly_Initialized,
+            aspect,
+            loc,
+        )
     }
-    return {}, false
+    if store == .Discard {
+        tracker_record_init(tracker, texture, range, .Discarded, aspect)
+    }
 }
 
 // Record the memory-initialisation actions a render pass implies for its
@@ -2033,6 +2569,55 @@ vk_attachment_init_kind :: #force_inline proc "contextless" (
 //
 // Swapchain images are skipped: the presentation engine owns their contents, and
 // every other init path special-cases `is_swapchain` the same way.
+@(private = "file")
+vk_attachment_init_ranges :: proc(
+    selector: Texture_Selector,
+    multiview_mask: u32,
+) -> (
+    ranges: [16]Texture_Init_Range,
+    count: int,
+) {
+    full_range := texture_init_range_from_selector(selector)
+    if multiview_mask == 0 {
+        ranges[0] = full_range
+        return ranges, 1
+    }
+
+    // A multiview pass only touches the layers selected by its view mask, so
+    // each contiguous run of selected layers is a separate init range.
+    limit := min(selector.layer_count, 32)
+    run_start: u32
+    in_run := false
+    for i in 0 ..< limit {
+        selected := (multiview_mask & (u32(1) << i)) != 0
+        if selected && !in_run {
+            run_start = i
+            in_run = true
+        } else if !selected && in_run {
+            assert(count < len(ranges))
+            ranges[count] = {
+                mip_start   = full_range.mip_start,
+                mip_end     = full_range.mip_end,
+                layer_start = selector.layer_start + run_start,
+                layer_end   = selector.layer_start + i,
+            }
+            count += 1
+            in_run = false
+        }
+    }
+    if in_run {
+        assert(count < len(ranges))
+        ranges[count] = {
+            mip_start   = full_range.mip_start,
+            mip_end     = full_range.mip_end,
+            layer_start = selector.layer_start + run_start,
+            layer_end   = selector.layer_start + limit,
+        }
+        count += 1
+    }
+    return
+}
+
 @(private)
 vk_render_pass_record_init_actions :: proc(
     impl: ^VK_Render_Pass_Impl,
@@ -2052,13 +2637,21 @@ vk_render_pass_record_init_actions :: proc(
             continue
         }
 
-        if kind, record := vk_attachment_init_kind(color.ops.load, color.ops.store); record {
-            tracker_record_init(
+        color_ranges, color_range_count := vk_attachment_init_ranges(
+            color_view_impl.selector,
+            impl.multiview_mask,
+        )
+        for range in color_ranges[:color_range_count] {
+            vk_record_attachment_init(
+                impl,
                 tracker,
+                cmdbuf,
                 color_view_impl.texture,
-                texture_init_range_from_selector(color_view_impl.selector),
-                kind,
+                range,
                 color_view_impl.aspect,
+                color.ops.load,
+                color.ops.store,
+                loc,
             )
         }
 
@@ -2067,13 +2660,21 @@ vk_render_pass_record_init_actions :: proc(
             resolve_view_impl := vk_texture_view_get_impl(color.resolve_target, loc)
             resolve_texture_impl := vk_texture_get_impl(resolve_view_impl.texture, loc)
             if !resolve_texture_impl.is_swapchain {
-                tracker_record_init(
-                    tracker,
-                    resolve_view_impl.texture,
-                    texture_init_range_from_selector(resolve_view_impl.selector),
-                    .Implicitly_Initialized,
-                    resolve_view_impl.aspect,
+                resolve_ranges, resolve_range_count := vk_attachment_init_ranges(
+                    resolve_view_impl.selector,
+                    impl.multiview_mask,
                 )
+                for range in resolve_ranges[:resolve_range_count] {
+                    vk_render_pass_record_texture_init(
+                        impl,
+                        cmdbuf,
+                        resolve_view_impl.texture,
+                        range,
+                        .Implicitly_Initialized,
+                        resolve_view_impl.aspect,
+                        loc,
+                    )
+                }
             }
         }
     }
@@ -2081,11 +2682,43 @@ vk_render_pass_record_init_actions :: proc(
     if impl.depth_texture == {} {
         return
     }
-    if kind, record := vk_attachment_init_kind(.Load, impl.depth_store_op); record {
-        tracker_record_init(tracker, impl.depth_texture, texture_init_range_from_selector(impl.depth_selector), kind, .Depth_Only)
+    depth_texture_impl := vk_texture_get_impl(impl.depth_texture, loc)
+    if depth_texture_impl.is_swapchain {
+        return
     }
-    if kind, record := vk_attachment_init_kind(.Load, impl.stencil_store_op); record {
-        tracker_record_init(tracker, impl.depth_texture, texture_init_range_from_selector(impl.depth_selector), kind, .Stencil_Only)
+    depth_ranges, depth_range_count := vk_attachment_init_ranges(
+        impl.depth_selector,
+        impl.multiview_mask,
+    )
+    if texture_format_has_depth_aspect(depth_texture_impl.format) {
+        for range in depth_ranges[:depth_range_count] {
+            vk_record_attachment_init(
+                impl,
+                tracker,
+                cmdbuf,
+                impl.depth_texture,
+                range,
+                .Depth_Only,
+                impl.depth_load_op,
+                impl.depth_store_op,
+                loc,
+            )
+        }
+    }
+    if texture_format_has_stencil_aspect(depth_texture_impl.format) {
+        for range in depth_ranges[:depth_range_count] {
+            vk_record_attachment_init(
+                impl,
+                tracker,
+                cmdbuf,
+                impl.depth_texture,
+                range,
+                .Stencil_Only,
+                impl.stencil_load_op,
+                impl.stencil_store_op,
+                loc,
+            )
+        }
     }
 }
 
@@ -2173,6 +2806,20 @@ vk_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
         )
     }
 
+    // Close the pass buffer; the transit buffer runs immediately before it.
+    ensure(cmdbuf.isolated_cmdbuf != {}, "render pass buffer not isolated", loc)
+    vk_check(device_impl.fp.EndCommandBuffer(cmdbuf.isolated_cmdbuf), loc = loc)
+    cmdbuf.current_cmdbuf = {}
+
+    transit := vk_command_buffer_allocate_recording(device_impl, cmdbuf, loc)
+    cmdbuf.current_cmdbuf = transit
+
+    // Surfaces discarded earlier in this recording and read by this pass need a
+    // repair clear before the pass starts. Emitting it into the transit buffer
+    // updates the transcript state, so the folded pass transitions start from
+    // COPY_DST and follow the clear.
+    vk_render_pass_flush_discard_fixups(impl, device_impl, cmdbuf, loc)
+
     vk_command_buffer_fold_usage_scope(cmdbuf, &cmdbuf.pass_scope, loc)
 
     clear(&cmdbuf.pass_buffer_transitions)
@@ -2184,7 +2831,8 @@ vk_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
     texture_tracker_clear_pending(&cmdbuf.tracker.textures)
 
     // The pass itself moves swapchain images to PRESENT, so record that
-    // silently for later commands in this buffer.
+    // silently for later commands in this buffer. The device tracker is advanced
+    // at submit, in submission order, from the buffer's end state.
     for i in 0 ..< impl.present_count {
         texture := impl.present_textures[i]
         texture_impl := vk_texture_get_impl(texture, loc)
@@ -2197,30 +2845,7 @@ vk_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
             vk_tracked_texture(texture, texture_impl),
             texture_state_provider_single(TEXTURE_USES_PRESENT),
         )
-
-        if !texture_tracker_contains(&cmdbuf.tracker.textures, index) {
-            continue
-        }
-        end_is_present :=
-            !texture_state_set_is_complex(&cmdbuf.tracker.textures.end, index) &&
-            cmdbuf.tracker.textures.end.simple[u32(index)] == TEXTURE_USES_PRESENT
-        if end_is_present {
-            sync.guard(&device_impl.trackers_mtx)
-            device_texture_tracker_insert_single(
-                &device_impl.trackers.textures,
-                vk_tracked_texture(texture, texture_impl),
-                TEXTURE_USES_PRESENT,
-            )
-        }
     }
-
-    // Close the pass buffer; transit runs immediately before it.
-    ensure(cmdbuf.isolated_cmdbuf != {}, "render pass buffer not isolated", loc)
-    vk_check(device_impl.fp.EndCommandBuffer(cmdbuf.isolated_cmdbuf), loc = loc)
-    cmdbuf.current_cmdbuf = {}
-
-    transit := vk_command_buffer_allocate_recording(device_impl, cmdbuf, loc)
-    cmdbuf.current_cmdbuf = transit
 
     vk_encode_query_resets(device_impl, transit, impl.used_queries[:impl.used_query_count], loc)
     vk_encode_barriers(

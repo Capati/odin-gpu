@@ -25,6 +25,8 @@ VK_Label_Kind :: enum u8 {
     Shader_Module,
     Render_Pipeline,
     Compute_Pipeline,
+    Ray_Tracing_Pipeline,
+    Ray_Tracing_Pass,
     Pipeline_Layout,
     Query_Set,
     Render_Pass,

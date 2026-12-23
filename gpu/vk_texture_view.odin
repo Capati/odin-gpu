@@ -278,22 +278,28 @@ vk_framebuffer_cache_remove_view :: proc(
     owns_temp_guard := true,
     loc := #caller_location,
 ) {
-    sync.guard(&device_impl.framebuffer_cache_mtx)
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = !owns_temp_guard)
     stale_keys: [dynamic]VK_Framebuffer_Key
     stale_keys.allocator = ta
-    for key, cache in device_impl.framebuffer_cache {
-        for i in 0 ..< cache.attachment_count {
-            if cache.texture_views[i].texture_view == view {
-                append(matched, cache.vk_framebuffer)
-                append(&stale_keys, key)
-                break
+    sync.guard(&device_impl.framebuffer_cache_mtx)
+    for &buf in device_impl.submitter.buffers {
+        if len(buf.framebuffer_cache) == 0 {
+            continue
+        }
+        clear(&stale_keys)
+        for key, cache in buf.framebuffer_cache {
+            for i in 0 ..< int(cache.attachment_count) {
+                if cache.texture_views[i].texture_view == view {
+                    append(matched, cache.vk_framebuffer)
+                    append(&stale_keys, key)
+                    break
+                }
             }
         }
-    }
-    for key in stale_keys {
-        delete_key(&device_impl.framebuffer_cache, key)
+        for key in stale_keys {
+            delete_key(&buf.framebuffer_cache, key)
+        }
     }
 }
 

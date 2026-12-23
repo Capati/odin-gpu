@@ -28,12 +28,23 @@ vk_result_to_error :: proc(result: vk.Result) -> Error_Type {
     #partial switch result {
     case .SUCCESS:
         return .No_Error
-    case .ERROR_OUT_OF_HOST_MEMORY, .ERROR_OUT_OF_DEVICE_MEMORY:
+    case .ERROR_OUT_OF_HOST_MEMORY,
+         .ERROR_OUT_OF_DEVICE_MEMORY,
+         .ERROR_OUT_OF_POOL_MEMORY,
+         .ERROR_FRAGMENTED_POOL:
         return .Out_Of_Memory
     case .ERROR_VALIDATION_FAILED:
         return .Validation
     }
     return .Internal
+}
+
+// Builds the diagnostic for a failed Vulkan call: drivers reject pipelines
+// with e.g. `ERROR_INITIALIZATION_FAILED` or `ERROR_UNKNOWN`, and the command
+// name plus result distinguishes that from a host/device OOM or loss.
+@(require_results)
+vk_result_failure_message :: proc(command: string, result: vk.Result) -> string {
+    return fmt.tprintf("%s failed: %v", command, result)
 }
 
 // Runs a Vulkan call, reports any failure through the device's error path (error
@@ -59,7 +70,7 @@ vk_try :: proc(
         ensure(false, "Vulkan device lost", loc = loc)
     }
     err = vk_result_to_error(result)
-    gpu_report_error(device, err, message, loc)
+    gpu_report_error(device, err, vk_result_failure_message(message, result), loc)
     return
 }
 

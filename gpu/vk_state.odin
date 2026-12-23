@@ -19,12 +19,36 @@ VK_Stage_Access :: struct {
     access: vk.AccessFlags,
 }
 
+@(private = "file")
+vk_state_has_ray_tracing_pipelines :: #force_inline proc "contextless" (
+    device: ^VK_Device_Impl,
+) -> bool {
+    for feature in device.features {
+        if feature == .Ray_Tracing_Pipelines {
+            return true
+        }
+    }
+    return false
+}
+
+@(private = "file")
+vk_state_has_mesh_shader :: #force_inline proc "contextless" (device: ^VK_Device_Impl) -> bool {
+    for feature in device.features {
+        if feature == .Mesh_Shader {
+            return true
+        }
+    }
+    return false
+}
+
 vk_image_layout_get_stage_access :: #force_inline proc "contextless" (
     layout: vk.ImageLayout,
     queue_flags: vk.QueueFlags,
+    ray_tracing: bool = false,
+    mesh_shader: bool = false,
     loc := #caller_location,
 ) -> VK_Stage_Access {
-    shader_stages := vk_shader_stages(queue_flags)
+    shader_stages := vk_shader_stages(queue_flags, ray_tracing, mesh_shader)
 
     #partial switch layout {
     case .UNDEFINED:
@@ -83,7 +107,7 @@ vk_image_layout_get_stage_access :: #force_inline proc "contextless" (
         return {stage = {.TRANSFER}, access = {.TRANSFER_WRITE}}
     case .GENERAL:
         return {
-            stage  = {.COMPUTE_SHADER, .TRANSFER},
+            stage  = shader_stages | {.TRANSFER},
             access = {.SHADER_READ, .SHADER_WRITE, .TRANSFER_READ, .TRANSFER_WRITE},
         }
     case .PRESENT_SRC_KHR:
@@ -127,6 +151,8 @@ vk_access_for_texture_uses :: proc "contextless" (uses: Texture_Uses) -> vk.Acce
 vk_stage_for_texture_uses :: proc "contextless" (
     uses: Texture_Uses,
     queue_flags: vk.QueueFlags,
+    ray_tracing: bool = false,
+    mesh_shader: bool = false,
 ) -> vk.PipelineStageFlags {
     stage: vk.PipelineStageFlags
     if uses & (Texture_Uses{.Copy_Src, .Copy_Dst}) != {} {
@@ -142,7 +168,7 @@ vk_stage_for_texture_uses :: proc "contextless" (
         .Storage_Atomic,
     }
     if uses & shader_stages != {} {
-        stage |= vk_shader_stages(queue_flags)
+        stage |= vk_shader_stages(queue_flags, ray_tracing, mesh_shader)
     }
     if .Color_Target in uses {
         stage |= {.COLOR_ATTACHMENT_OUTPUT}
@@ -183,8 +209,15 @@ vk_texture_transition_layout :: proc(
 
     is_depth_attachment := vk_image_usage_flags_is_depth_attachment(texture.vk_usage_flags)
 
-    src_stage := vk_stage_for_texture_uses(state_from, device.queue_flags)
-    dst_stage := vk_stage_for_texture_uses(state_to, device.queue_flags)
+    ray_tracing := vk_state_has_ray_tracing_pipelines(device)
+    mesh_shader := vk_state_has_mesh_shader(device)
+    src_stage := vk_stage_for_texture_uses(
+        state_from,
+        device.queue_flags,
+        ray_tracing,
+        mesh_shader,
+    )
+    dst_stage := vk_stage_for_texture_uses(state_to, device.queue_flags, ray_tracing, mesh_shader)
     src_access := vk_access_for_texture_uses(state_from)
     dst_access := vk_access_for_texture_uses(state_to)
 
@@ -240,7 +273,12 @@ vk_texture_barrier :: proc "contextless" (
             is_depth_attachment ? .DEPTH_STENCIL_ATTACHMENT_OPTIMAL : .COLOR_ATTACHMENT_OPTIMAL
     }
 
-    stage_access := vk_image_layout_get_stage_access(resolved_layout, device.queue_flags)
+    stage_access := vk_image_layout_get_stage_access(
+        resolved_layout,
+        device.queue_flags,
+        vk_state_has_ray_tracing_pipelines(device),
+        vk_state_has_mesh_shader(device),
+    )
 
     if is_depth_attachment && texture.is_resolve_attachment {
         stage_access.stage |= {.COLOR_ATTACHMENT_OUTPUT}
@@ -295,125 +333,177 @@ vk_encode_barriers :: proc(
     // Scratch lives on the command buffer: no per-frame allocation.
     image_barriers := &cmdbuf.image_barriers
     buffer_barriers := &cmdbuf.buffer_barriers
-    clear(image_barriers)
-    clear(buffer_barriers)
+    accel_access := vk.AccessFlags {
+        .ACCELERATION_STRUCTURE_READ_KHR,
+        .ACCELERATION_STRUCTURE_WRITE_KHR,
+    }
 
-    src_stage: vk.PipelineStageFlags
-    dst_stage: vk.PipelineStageFlags
+    // Barriers that carry acceleration-structure access must not share a
+    // `vkCmdPipelineBarrier` call with shader-stage barriers unless rayQuery
+    // is enabled: the call's single dstStageMask is the union of every barrier
+    // in it (VUID 06257). Emit them in a second call with their own stages.
+    for pass in 0 ..< 2 {
+        accel_pass := pass == 1
+        clear(image_barriers)
+        clear(buffer_barriers)
 
-    for &tr in buffer_transitions {
-        if tr.from == {} {
+        src_stage: vk.PipelineStageFlags
+        dst_stage: vk.PipelineStageFlags
+
+        for &tr in buffer_transitions {
+            if tr.from == {} {
+                continue
+            }
+
+            buffer_impl := vk_buffer_get_impl(tr.buffer, loc)
+            ray_tracing := vk_state_has_ray_tracing_pipelines(device_impl)
+            mesh_shader := vk_state_has_mesh_shader(device_impl)
+            src_part, src_access := vk_conv_buffer_uses_to_barrier(
+                tr.from,
+                device_impl.queue_flags,
+                ray_tracing,
+                mesh_shader,
+            )
+            dst_part, dst_access := vk_conv_buffer_uses_to_barrier(
+                tr.to,
+                device_impl.queue_flags,
+                ray_tracing,
+                mesh_shader,
+            )
+            is_accel := (src_access | dst_access) & accel_access != {}
+            if is_accel != accel_pass {
+                continue
+            }
+            // Drop unchanged ordered read-only states; everything else, including
+            // same-state writes and clear/copy pairs, needs a real barrier.
+            if buffer_uses_skip_transition(tr.from, tr.to, VK_BUFFER_ORDERED_USES_MASK) {
+                continue
+            }
+            if src_part == {} {
+                src_part = {.TOP_OF_PIPE}
+            }
+            if dst_part == {} {
+                dst_part = {.BOTTOM_OF_PIPE}
+            }
+            src_stage |= src_part
+            dst_stage |= dst_part
+
+            append(buffer_barriers, vk.BufferMemoryBarrier {
+                sType               = .BUFFER_MEMORY_BARRIER,
+                srcAccessMask       = src_access,
+                dstAccessMask       = dst_access,
+                srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
+                dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
+                buffer              = buffer_impl.vk_buffer,
+                offset              = 0,
+                size                = vk.DeviceSize(vk.WHOLE_SIZE),
+            })
+        }
+
+        if !accel_pass {
+            for &tr in texture_transitions {
+                if tr.from == {} || tr.from == TEXTURE_USES_UNKNOWN {
+                    continue
+                }
+                // Ordered read-only uses with the same state need no barrier. Same-state
+                // writes (storage, color target, copy destination) and layout-changing
+                // transitions still do.
+                if texture_uses_skip_transition_ignoring_aspect(
+                    tr.from,
+                    VK_TEXTURE_ORDERED_USES_MASK,
+                    tr.to,
+                ) {
+                    continue
+                }
+
+                texture_impl := vk_texture_get_impl(tr.texture, loc)
+
+                // An acquired swapchain image may still be UNDEFINED (first use after
+                // creation) or PRESENT. Vulkan allows oldLayout = UNDEFINED in both
+                // cases, while claiming PRESENT against an undefined image is invalid.
+                from_state := tr.from
+                if texture_impl.is_swapchain && from_state == TEXTURE_USES_PRESENT {
+                    from_state = TEXTURE_USES_UNINITIALIZED
+                }
+
+                old_layout := vk_conv_texture_uses_to_image_layout(from_state)
+                new_layout := vk_conv_texture_uses_to_image_layout(tr.to)
+
+                // Stage and access masks come from the semantic uses, not from the
+                // layouts: two uses can share a layout and still need a memory barrier
+                // (storage writes in GENERAL, consecutive color-target passes, clear
+                // then copy in TRANSFER_DST, ...). The tracker already filtered ordered
+                // read-only transitions, so every transition here is a real dependency.
+                ray_tracing := vk_state_has_ray_tracing_pipelines(device_impl)
+                mesh_shader := vk_state_has_mesh_shader(device_impl)
+                tr_src_stage := vk_stage_for_texture_uses(
+                    from_state,
+                    device_impl.queue_flags,
+                    ray_tracing,
+                    mesh_shader,
+                )
+                tr_dst_stage := vk_stage_for_texture_uses(
+                    tr.to,
+                    device_impl.queue_flags,
+                    ray_tracing,
+                    mesh_shader,
+                )
+                src_access := vk_access_for_texture_uses(from_state)
+                dst_access := vk_access_for_texture_uses(tr.to)
+                if vk_image_usage_flags_is_depth_attachment(texture_impl.vk_usage_flags) &&
+                   texture_impl.is_resolve_attachment {
+                    tr_src_stage |= {.COLOR_ATTACHMENT_OUTPUT}
+                    tr_dst_stage |= {.COLOR_ATTACHMENT_OUTPUT}
+                    src_access |= {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE}
+                    dst_access |= {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE}
+                }
+                src_stage |= tr_src_stage
+                dst_stage |= tr_dst_stage
+
+                append(image_barriers, vk.ImageMemoryBarrier {
+                    sType = .IMAGE_MEMORY_BARRIER,
+                    srcAccessMask = src_access,
+                    dstAccessMask = dst_access,
+                    oldLayout = old_layout,
+                    newLayout = new_layout,
+                    srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
+                    dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
+                    image = texture_impl.vk_image,
+                    subresourceRange = {
+                        aspectMask     = vk_conv_to_image_aspect_flags(.All, texture_impl.format),
+                        baseMipLevel   = tr.selector.mip_start,
+                        levelCount     = tr.selector.mip_count,
+                        baseArrayLayer = tr.selector.layer_start,
+                        layerCount     = tr.selector.layer_count,
+                    },
+                })
+            }
+        }
+
+        if len(image_barriers^) == 0 && len(buffer_barriers^) == 0 {
             continue
         }
+        if src_stage == {} {
+            src_stage = {.TOP_OF_PIPE}
+        }
+        if dst_stage == {} {
+            dst_stage = {.BOTTOM_OF_PIPE}
+        }
 
-        buffer_impl := vk_buffer_get_impl(tr.buffer, loc)
-        src_part, src_access := vk_conv_buffer_uses_to_barrier(tr.from, device_impl.queue_flags)
-        dst_part, dst_access := vk_conv_buffer_uses_to_barrier(tr.to, device_impl.queue_flags)
-        skip_dst_access := vk.AccessFlags {
-            .TRANSFER_WRITE,
-            .SHADER_WRITE,
-            .HOST_WRITE,
-            .ACCELERATION_STRUCTURE_WRITE_KHR,
-        }
-        if tr.from == tr.to && dst_access & skip_dst_access == {} {
-            continue
-        }
-        if src_part == {} {
-            src_part = {.TOP_OF_PIPE}
-        }
-        if dst_part == {} {
-            dst_part = {.BOTTOM_OF_PIPE}
-        }
-        src_stage |= src_part
-        dst_stage |= dst_part
-
-        append(buffer_barriers, vk.BufferMemoryBarrier {
-            sType               = .BUFFER_MEMORY_BARRIER,
-            srcAccessMask       = src_access,
-            dstAccessMask       = dst_access,
-            srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
-            dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
-            buffer              = buffer_impl.vk_buffer,
-            offset              = 0,
-            size                = vk.DeviceSize(vk.WHOLE_SIZE),
-        })
+        intr.atomic_add(&device_impl.barrier_calls, 1)
+        device_impl.fp.CmdPipelineBarrier(
+            commandBuffer = cmdbuf.current_cmdbuf,
+            srcStageMask = src_stage,
+            dstStageMask = dst_stage,
+            dependencyFlags = {},
+            memoryBarrierCount = 0,
+            pMemoryBarriers = nil,
+            bufferMemoryBarrierCount = u32(len(buffer_barriers^)),
+            pBufferMemoryBarriers = raw_data(buffer_barriers^[:]) if len(buffer_barriers^) > 0 else nil,
+            imageMemoryBarrierCount = u32(len(image_barriers^)),
+            pImageMemoryBarriers = raw_data(image_barriers^[:]) if len(image_barriers^) > 0 else nil,
+        )
     }
-
-    for &tr in texture_transitions {
-        if tr.from == tr.to || tr.from == {} || tr.from == TEXTURE_USES_UNKNOWN {
-            continue
-        }
-
-        texture_impl := vk_texture_get_impl(tr.texture, loc)
-
-        // An acquired swapchain image may still be UNDEFINED (first use after
-        // creation) or PRESENT. Vulkan allows oldLayout = UNDEFINED in both
-        // cases, while claiming PRESENT against an undefined image is invalid.
-        from_state := tr.from
-        if texture_impl.is_swapchain && from_state == TEXTURE_USES_PRESENT {
-            from_state = TEXTURE_USES_UNINITIALIZED
-        }
-
-        old_layout := vk_conv_texture_uses_to_image_layout(from_state)
-        new_layout := vk_conv_texture_uses_to_image_layout(tr.to)
-        if old_layout == new_layout {
-            continue
-        }
-
-        src := vk_image_layout_get_stage_access(old_layout, device_impl.queue_flags)
-        dst := vk_image_layout_get_stage_access(new_layout, device_impl.queue_flags)
-        if vk_image_usage_flags_is_depth_attachment(texture_impl.vk_usage_flags) &&
-           texture_impl.is_resolve_attachment {
-            src.stage |= {.COLOR_ATTACHMENT_OUTPUT}
-            dst.stage |= {.COLOR_ATTACHMENT_OUTPUT}
-            src.access |= {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE}
-            dst.access |= {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE}
-        }
-        src_stage |= src.stage
-        dst_stage |= dst.stage
-
-        append(image_barriers, vk.ImageMemoryBarrier {
-            sType = .IMAGE_MEMORY_BARRIER,
-            srcAccessMask = src.access,
-            dstAccessMask = dst.access,
-            oldLayout = old_layout,
-            newLayout = new_layout,
-            srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
-            dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
-            image = texture_impl.vk_image,
-            subresourceRange = {
-                aspectMask     = vk_conv_to_image_aspect_flags(.All, texture_impl.format),
-                baseMipLevel   = tr.selector.mip_start,
-                levelCount     = tr.selector.mip_count,
-                baseArrayLayer = tr.selector.layer_start,
-                layerCount     = tr.selector.layer_count,
-            },
-        })
-    }
-
-    if len(image_barriers^) == 0 && len(buffer_barriers^) == 0 {
-        return
-    }
-    if src_stage == {} {
-        src_stage = {.TOP_OF_PIPE}
-    }
-    if dst_stage == {} {
-        dst_stage = {.BOTTOM_OF_PIPE}
-    }
-
-    intr.atomic_add(&device_impl.barrier_calls, 1)
-    device_impl.fp.CmdPipelineBarrier(
-        commandBuffer = cmdbuf.current_cmdbuf,
-        srcStageMask = src_stage,
-        dstStageMask = dst_stage,
-        dependencyFlags = {},
-        memoryBarrierCount = 0,
-        pMemoryBarriers = nil,
-        bufferMemoryBarrierCount = u32(len(buffer_barriers^)),
-        pBufferMemoryBarriers = raw_data(buffer_barriers^[:]) if len(buffer_barriers^) > 0 else nil,
-        imageMemoryBarrierCount = u32(len(image_barriers^)),
-        pImageMemoryBarriers = raw_data(image_barriers^[:]) if len(image_barriers^) > 0 else nil,
-    )
 }
 
 @(private)
@@ -427,8 +517,20 @@ vk_command_buffer_barrier :: proc "contextless" (
     size: vk.DeviceSize = vk.DeviceSize(WHOLE_SIZE),
     loc := #caller_location,
 ) {
-    src_stage, src_access := vk_conv_buffer_uses_to_barrier(state_from, device.queue_flags)
-    dst_stage, dst_access := vk_conv_buffer_uses_to_barrier(state_to, device.queue_flags)
+    ray_tracing := vk_state_has_ray_tracing_pipelines(device)
+    mesh_shader := vk_state_has_mesh_shader(device)
+    src_stage, src_access := vk_conv_buffer_uses_to_barrier(
+        state_from,
+        device.queue_flags,
+        ray_tracing,
+        mesh_shader,
+    )
+    dst_stage, dst_access := vk_conv_buffer_uses_to_barrier(
+        state_to,
+        device.queue_flags,
+        ray_tracing,
+        mesh_shader,
+    )
 
     // Note: this is done so that we never end up with empty stage flags
     if src_stage == {} {

@@ -179,9 +179,12 @@ vk_create_bind_group_layout :: proc(
             case .Write_Only:
                 supported = supported && .Storage_Write_Only in features.flags
             case .Read_Write:
-                // Read-write storage needs the tier-2 format set, which this
-                // backend does not expose.
-                supported = false
+                supported = supported && .Storage_Read_Write in features.flags
+            case .Atomic:
+                supported =
+                    supported &&
+                    .Storage_Atomic in features.flags &&
+                    device_has_feature(device, .Texture_Atomic)
             case:
                 supported = false
             }

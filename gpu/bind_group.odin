@@ -62,6 +62,17 @@ Texture_View_Binding_Resource :: Texture_View
 // `Texture_Binding_Array` must be enabled.
 Texture_View_Binding_Array_Resource :: []Texture_View
 
+// A single external texture. The layout entry must be an
+// `External_Texture_Binding_Layout`.
+External_Texture_Binding_Resource :: External_Texture
+
+// A single acceleration structure. The layout entry must not be an array.
+Acceleration_Structure_Binding_Resource :: Tlas
+
+// An array of acceleration structures. The layout entry must be an array and
+// `Acceleration_Structure_Binding_Array` must be enabled.
+Acceleration_Structure_Binding_Array_Resource :: []Tlas
+
 // Resource to be bound by a `Bind_Group` for use with a pipeline.
 //
 // The pipeline’s `Bind_Group_Layout` must contain a matching `Binding_Type`.
@@ -75,6 +86,9 @@ Binding_Resource :: union {
     Sampler_Binding_Array_Resource,
     Texture_View_Binding_Resource,
     Texture_View_Binding_Array_Resource,
+    External_Texture_Binding_Resource,
+    Acceleration_Structure_Binding_Resource,
+    Acceleration_Structure_Binding_Array_Resource,
 }
 
 // An element of a `Bind_Group_Descriptor`, consisting of a bindable resource

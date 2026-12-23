@@ -4,6 +4,7 @@ package gpu
 // Core
 import "base:runtime"
 import "core:log"
+import "core:os"
 import "core:sync"
 import "core:time"
 
@@ -47,6 +48,24 @@ vk_set_procedures :: proc "contextless" () {
     bind_group_release = vk_bind_group_release
 
     _bind_group_get_internal_impl = vk_bind_group_get_internal_impl
+
+    // -----------------------------------------------------------------------------
+    // Procedures of Blas / Tlas
+    // -----------------------------------------------------------------------------
+
+    device_create_blas_copy = vk_create_blas_copy
+    blas_get_storage_size = vk_blas_get_storage_size
+    blas_get_label = vk_blas_get_label
+    blas_set_label = vk_blas_set_label
+    blas_add_ref = vk_blas_add_ref
+    blas_release = vk_blas_release
+
+    device_create_tlas_copy = vk_create_tlas_copy
+    tlas_get_storage_size = vk_tlas_get_storage_size
+    tlas_get_label = vk_tlas_get_label
+    tlas_set_label = vk_tlas_set_label
+    tlas_add_ref = vk_tlas_add_ref
+    tlas_release = vk_tlas_release
 
     // -----------------------------------------------------------------------------
     // Procedures of Bind_Group_Layout
@@ -99,9 +118,15 @@ vk_set_procedures :: proc "contextless" () {
     // -----------------------------------------------------------------------------
 
     command_encoder_begin_compute_pass = vk_command_encoder_begin_compute_pass
+    command_encoder_begin_ray_tracing_pass = vk_command_encoder_begin_ray_tracing_pass
     command_encoder_begin_render_pass = vk_command_encoder_begin_render_pass
+    command_encoder_build_acceleration_structures =
+        vk_command_encoder_build_acceleration_structures
     command_encoder_clear_buffer = vk_command_encoder_clear_buffer
     command_encoder_clear_texture = vk_command_encoder_clear_texture
+    command_encoder_copy_acceleration_structure = vk_command_encoder_copy_acceleration_structure
+    command_encoder_update_acceleration_structures =
+        vk_command_encoder_update_acceleration_structures
     command_encoder_copy_buffer_to_buffer = vk_command_encoder_copy_buffer_to_buffer
     command_encoder_copy_buffer_to_texture = vk_command_encoder_copy_buffer_to_texture
     command_encoder_copy_texture_to_buffer = vk_command_encoder_copy_texture_to_buffer
@@ -114,6 +139,8 @@ vk_set_procedures :: proc "contextless" () {
     command_encoder_resolve_query_set = vk_command_encoder_resolve_query_set
     command_encoder_set_label = vk_command_encoder_set_label
     command_encoder_write_timestamp = vk_command_encoder_write_timestamp
+    command_encoder_write_acceleration_structure_properties =
+        vk_command_encoder_write_acceleration_structure_properties
     command_encoder_add_ref = vk_command_encoder_add_ref
     command_encoder_release = vk_command_encoder_release
 
@@ -155,6 +182,38 @@ vk_set_procedures :: proc "contextless" () {
     _compute_pipeline_get_internal_impl = vk_compute_pipeline_get_internal_impl
 
     // -----------------------------------------------------------------------------
+    // Procedures of Ray_Tracing_Pipeline
+    // -----------------------------------------------------------------------------
+
+    ray_tracing_pipeline_get_bind_group_layout = vk_ray_tracing_pipeline_get_bind_group_layout
+    ray_tracing_pipeline_get_label = vk_ray_tracing_pipeline_get_label
+    ray_tracing_pipeline_set_label = vk_ray_tracing_pipeline_set_label
+    ray_tracing_pipeline_add_ref = vk_ray_tracing_pipeline_add_ref
+    ray_tracing_pipeline_release = vk_ray_tracing_pipeline_release
+
+    _ray_tracing_pipeline_get_internal_impl = vk_ray_tracing_pipeline_get_internal_impl
+
+    // -----------------------------------------------------------------------------
+    // Procedures of Ray_Tracing_Pass_Encoder
+    // -----------------------------------------------------------------------------
+
+    ray_tracing_pass_add_ref = vk_ray_tracing_pass_add_ref
+    ray_tracing_pass_end = vk_ray_tracing_pass_end
+    ray_tracing_pass_get_label = vk_ray_tracing_pass_get_label
+    ray_tracing_pass_insert_debug_marker = vk_ray_tracing_pass_insert_debug_marker
+    ray_tracing_pass_pop_debug_group = vk_ray_tracing_pass_pop_debug_group
+    ray_tracing_pass_push_debug_group = vk_ray_tracing_pass_push_debug_group
+    ray_tracing_pass_release = vk_ray_tracing_pass_release
+    ray_tracing_pass_set_bind_group = vk_ray_tracing_pass_set_bind_group
+    ray_tracing_pass_set_immediates = vk_ray_tracing_pass_set_immediates
+    ray_tracing_pass_set_label = vk_ray_tracing_pass_set_label
+    ray_tracing_pass_set_pipeline = vk_ray_tracing_pass_set_pipeline
+    ray_tracing_pass_trace_rays = vk_ray_tracing_pass_trace_rays
+    ray_tracing_pass_trace_rays_indirect = vk_ray_tracing_pass_trace_rays_indirect
+
+    _ray_tracing_pass_get_internal_impl = vk_ray_tracing_pass_get_internal_impl
+
+    // -----------------------------------------------------------------------------
     // Procedures of Device
     // -----------------------------------------------------------------------------
 
@@ -165,16 +224,20 @@ vk_set_procedures :: proc "contextless" () {
     device_has_feature = vk_device_has_feature
     device_create_bind_group = vk_device_create_bind_group
     device_create_bind_group_layout = vk_device_create_bind_group_layout
+    device_create_blas = vk_create_blas
     device_create_buffer = vk_device_create_buffer
     device_create_command_encoder = vk_device_create_command_encoder
     device_create_compute_pipeline = vk_device_create_compute_pipeline
     device_create_compute_pipeline_async = vk_device_create_compute_pipeline_async
+    device_create_external_texture = vk_device_create_external_texture
     device_create_pipeline_layout = vk_device_create_pipeline_layout
     device_create_query_set = vk_device_create_query_set
+    device_create_ray_tracing_pipeline = vk_create_ray_tracing_pipeline
     device_create_render_bundle_encoder = vk_device_create_render_bundle_encoder
     device_create_render_pipeline = vk_device_create_render_pipeline
     device_create_render_pipeline_async = vk_device_create_render_pipeline_async
     device_create_sampler = vk_device_create_sampler
+    device_create_tlas = vk_create_tlas
     device_create_shader_module = vk_device_create_shader_module
     device_create_shader_module_spirv = vk_device_create_shader_module_spirv
     device_create_texture = vk_device_create_texture
@@ -317,6 +380,8 @@ vk_set_procedures :: proc "contextless" () {
     render_pass_draw_indexed = vk_render_pass_draw_indexed
     render_pass_draw_indexed_indirect = vk_render_pass_draw_indexed_indirect
     render_pass_draw_indirect = vk_render_pass_draw_indirect
+    render_pass_draw_mesh_tasks = vk_render_pass_draw_mesh_tasks
+    render_pass_draw_mesh_tasks_indirect = vk_render_pass_draw_mesh_tasks_indirect
     render_pass_multi_draw_indirect = vk_render_pass_multi_draw_indirect
     render_pass_multi_draw_indexed_indirect = vk_render_pass_multi_draw_indexed_indirect
     render_pass_multi_draw_indirect_count = vk_render_pass_multi_draw_indirect_count
@@ -465,6 +530,10 @@ vk_create_instance :: proc(
 
     // Vulkan backend options
     options := descriptor.backend_options.vulkan
+    command_pool_trim_window := vk_resolve_command_pool_trim_window(
+        options.command_pool_trim_window,
+        os.get_env("GPU_VULKAN_COMMAND_POOL_TRIM_WINDOW", ta),
+    )
 
     // Get the vkGetInstanceProcAddr or null
     get_instance_proc_addr: vk.ProcGetInstanceProcAddr
@@ -481,12 +550,13 @@ vk_create_instance :: proc(
     }
 
     impl := new_clone(VK_Instance_Impl {
-            ctx               = context,
-            allocator         = allocator,
-            flags             = descriptor.flags,
-            current_future_id = 1,
-            backend           = .Vulkan,
-            is_embedded       = false,
+            ctx                      = context,
+            allocator                = allocator,
+            flags                    = descriptor.flags,
+            current_future_id        = 1,
+            backend                  = .Vulkan,
+            is_embedded              = false,
+            command_pool_trim_window = command_pool_trim_window,
         }, allocator)
     init_ref(impl)
     defer if out == nil {free(impl, allocator)}
@@ -604,11 +674,15 @@ vk_create_instance :: proc(
         if vk_has_extension(instance_extensions, vk.EXT_METAL_SURFACE_EXTENSION_NAME) {
             append(&extensions, vk.EXT_METAL_SURFACE_EXTENSION_NAME)
         }
-        // VK_KHR_portability_enumeration
-        if vk_has_extension(instance_extensions, vk.KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) {
-            has_portability_enumeration = true
-            append(&extensions, vk.KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)
-        }
+    }
+
+    // VK_KHR_portability_enumeration. Non-conformant drivers exist on every
+    // platform (MoltenVK, WIP Mesa bring-up), and the loader hides them unless
+    // the instance asks for incomplete implementations. Keep it conditional on
+    // the extension being exposed by the loader.
+    if vk_has_extension(instance_extensions, vk.KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) {
+        has_portability_enumeration = true
+        append(&extensions, vk.KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)
     }
 
     debug_utils_enabled :=
@@ -670,6 +744,13 @@ vk_create_instance :: proc(
         engineVersion      = vk.MAKE_VERSION(1, 0, 0),
         apiVersion         = impl.instance_version,
     }
+
+    impl.has_properties2 =
+        impl.instance_version >= vk.API_VERSION_1_1 ||
+        vk_has_extension(
+            instance_extensions,
+            vk.KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+        )
 
     create_info := vk.InstanceCreateInfo {
         sType                   = .INSTANCE_CREATE_INFO,
@@ -804,6 +885,11 @@ VK_Instance_Impl :: struct {
     validation_layers_available:  bool,
     debug_utils_available:        bool,
     has_ext_swapchain_colorspace: bool,
+    // True when vkGetPhysicalDeviceProperties2/Features2 may be used, either
+    // because the instance is Vulkan 1.1+ or because the KHR extension was
+    // enabled on a Vulkan 1.0 instance.
+    has_properties2:              bool,
+    command_pool_trim_window:     u32,
 }
 
 @(require_results)

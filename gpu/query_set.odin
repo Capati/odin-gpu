@@ -40,7 +40,7 @@ Query_Set_Descriptor :: struct {
     label:               string,
     // Kind of query that this query set should contain.
     type:                Query_Type,
-    // Total number of query result slots the set contains. Must not be zero.
+    // Total number of query result slots the set contains. May be zero.
     // Must not be greater than `QUERY_SET_MAX_QUERIES`.
     count:               u32,
     // A pipeline statistics query records information about the execution of pipelines.
@@ -49,8 +49,9 @@ Query_Set_Descriptor :: struct {
 
 // Creates a query set.
 //
-// `count` must be between 1 and `QUERY_SET_MAX_QUERIES`. Timestamp and
-// pipeline-statistics sets require their corresponding device features.
+// `count` must be at most `QUERY_SET_MAX_QUERIES`; zero is allowed and creates
+// a set no query can name. Timestamp and pipeline-statistics sets require their
+// corresponding device features.
 //
 // Returns `{}` when the descriptor is invalid.
 device_create_query_set: proc(
@@ -122,14 +123,6 @@ _resolve_query_set_descriptor :: proc(
 ) {
     if !gpu_validate(
         device,
-        descriptor.count > 0,
-        "query set count must be greater than zero",
-        loc,
-    ) {
-        return {}, false
-    }
-    if !gpu_validate(
-        device,
         descriptor.count <= QUERY_SET_MAX_QUERIES,
         "query set count exceeds maxQueryCount",
         loc,
@@ -165,6 +158,16 @@ _resolve_query_set_descriptor :: proc(
             return {}, false
         }
         results_per_query = u32(len(descriptor.pipeline_statistics))
+    }
+    if descriptor.type == .Acceleration_Structure_Compacted_Size {
+        if !gpu_validate(
+            device,
+            device_supports_acceleration_structures(device),
+            "compacted-size queries require the [Ray_Query] or [Ray_Tracing_Pipelines] feature",
+            loc,
+        ) {
+            return {}, false
+        }
     }
 
     return {

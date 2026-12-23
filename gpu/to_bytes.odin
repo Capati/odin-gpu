@@ -110,7 +110,7 @@ _can_be_bytes :: proc(T: typeid) -> bool {
         return true
 
     case .Union:
-        if info, ok := type_info_of(id).variant.(reflect.Type_Info_Union); ok {
+        if info, ok := type_info_of(id).variant.(^reflect.Type_Info_Union); ok {
             for variant in info.variants {
                 if !_can_be_bytes(variant.id) {
                     return false

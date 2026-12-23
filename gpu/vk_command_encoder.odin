@@ -5,7 +5,6 @@ package gpu
 import "base:runtime"
 import hm "core:container/handle_map"
 import "core:mem/virtual"
-import "core:sync"
 
 // Vendor
 import vk "vendor:vulkan"
@@ -191,6 +190,25 @@ vk_command_encoder_fail_compute_pass :: proc(
 }
 
 @(require_results)
+vk_command_encoder_fail_ray_tracing_pass :: proc(
+    impl: ^VK_Command_Encoder_Impl,
+    command_encoder: Command_Encoder,
+    loc := #caller_location,
+) -> Ray_Tracing_Pass {
+    impl.invalid = true
+    device_impl := vk_device_get_impl(impl.device, loc)
+    _, handle := add_impl(&device_impl.ray_tracing_passes, VK_Ray_Tracing_Pass_Impl {
+        base = _Ray_Tracing_Pass_Impl{device = impl.device, encoder = command_encoder},
+        cached_encoder = impl,
+        cached_cmdbuf = impl.cmdbuf,
+        is_invalid = true,
+    })
+    ray_tracing_pass := new_handle(Ray_Tracing_Pass, impl.device, handle)
+    vk_command_encoder_add_ref(command_encoder, loc)
+    return ray_tracing_pass
+}
+
+@(require_results)
 vk_command_encoder_fail_render_pass :: proc(
     impl: ^VK_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
@@ -233,6 +251,10 @@ vk_command_encoder_begin_compute_pass :: proc(
         gpu_report_validation_error(impl.device, "command encoder is computing", loc)
         return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
+    if impl.is_ray_tracing {
+        gpu_report_validation_error(impl.device, "command encoder is ray tracing", loc)
+        return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
+    }
 
     if descriptor.timestamp_writes != nil &&
        !vk_timestamp_writes_validate(impl.device, device_impl, descriptor.timestamp_writes^, loc) {
@@ -243,9 +265,9 @@ vk_command_encoder_begin_compute_pass :: proc(
     buffer_usage_scope_clear(&cmdbuf_impl.pass_scope.buffers)
     texture_usage_scope_clear(&cmdbuf_impl.pass_scope.textures)
 
-    // Initial device-to-start barriers go into the main buffer, before the pass
-    // buffer is isolated.
-    vk_command_encoder_prepare(cmdbuf_impl, loc)
+    // Initial device-to-start barriers are prepended at submit, ahead of every
+    // buffer this recording produces. Splitting the pass buffer isolates the
+    // pass from those barriers.
     vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
 
     _, compute_pass_handle := add_impl(&device_impl.computer_passes, VK_Compute_Pass_Impl {
@@ -276,6 +298,85 @@ vk_command_encoder_begin_compute_pass :: proc(
     return compute_pass
 }
 
+@(require_results)
+vk_command_encoder_begin_ray_tracing_pass :: proc(
+    command_encoder: Command_Encoder,
+    descriptor: Ray_Tracing_Pass_Descriptor = {},
+    loc := #caller_location,
+) -> Ray_Tracing_Pass {
+    impl := vk_command_encoder_get_impl(command_encoder, loc)
+    cmdbuf_impl := vk_command_buffer_get_impl(impl.command_buffer, loc)
+    device_impl := vk_device_get_impl(impl.device, loc)
+
+    if !impl.is_encoding {
+        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+        return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
+    }
+    if impl.is_rendering {
+        gpu_report_validation_error(impl.device, "command encoder is rendering", loc)
+        return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
+    }
+    if impl.is_computing {
+        gpu_report_validation_error(impl.device, "command encoder is computing", loc)
+        return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
+    }
+    if impl.is_ray_tracing {
+        gpu_report_validation_error(impl.device, "command encoder is ray tracing", loc)
+        return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
+    }
+    if !device_has_feature(impl.device, .Ray_Tracing_Pipelines) {
+        gpu_report_validation_error(
+            impl.device,
+            "ray tracing pass requires the [Ray_Tracing_Pipelines] feature",
+            loc,
+        )
+        return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
+    }
+
+    buffer_usage_scope_clear(&cmdbuf_impl.pass_scope.buffers)
+    texture_usage_scope_clear(&cmdbuf_impl.pass_scope.textures)
+
+    vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
+
+    _, pass_handle := add_impl(&device_impl.ray_tracing_passes, VK_Ray_Tracing_Pass_Impl {
+        base = _Ray_Tracing_Pass_Impl {
+            device  = impl.device,
+            encoder = command_encoder,
+        },
+        is_ray_tracing = true,
+        bind_groups_dirty = true,
+        cached_encoder = impl,
+        cached_cmdbuf = cmdbuf_impl,
+    })
+
+    impl.is_ray_tracing = true
+    ray_tracing_pass := new_handle(Ray_Tracing_Pass, impl.device, pass_handle)
+    vk_command_encoder_add_ref(command_encoder, loc)
+    vk_label_set(
+        &device_impl.labels,
+        .Ray_Tracing_Pass,
+        pack_handle(pass_handle),
+        descriptor.label,
+    )
+    return ray_tracing_pass
+}
+
+// Reports an error tied to one color attachment index, or a plain error when
+// the attachment is not a color one (depth/stencil).
+@(private = "file")
+vk_report_attachment_error :: proc(
+    device: Device,
+    color_index: int,
+    message: string,
+    loc := #caller_location,
+) {
+    if color_index >= 0 {
+        gpu_report_color_attachment_error(device, color_index, message, loc)
+    } else {
+        gpu_report_validation_error(device, message, loc)
+    }
+}
+
 // Every handle a render-pass descriptor names must belong to this device. The
 // pass refused here leaves the command encoder untouched, so ending the returned
 // (empty) pass is a no-op and `finish` still succeeds.
@@ -292,6 +393,7 @@ vk_render_pass_descriptor_validate :: proc(
         device: Device,
         device_impl: ^VK_Device_Impl,
         view: Texture_View,
+        color_index: int,
         loc := #caller_location,
     ) -> bool {
         view_impl: ^VK_Texture_View_Impl
@@ -303,20 +405,36 @@ vk_render_pass_descriptor_validate :: proc(
             )
         }
         if view_impl == nil {
-            gpu_report_validation_error(device, "attachment view is not a live view", loc)
+            vk_report_attachment_error(
+                device,
+                color_index,
+                "attachment view is not a live view",
+                loc,
+            )
             return false
         }
         if view_impl.device != device {
-            gpu_report_validation_error(device, "attachment view belongs to another device", loc)
+            vk_report_attachment_error(
+                device,
+                color_index,
+                "attachment view belongs to another device",
+                loc,
+            )
             return false
         }
         if vk_texture_get_impl(view_impl.texture, loc).destroyed {
-            gpu_report_validation_error(device, "attachment texture has been destroyed", loc)
+            vk_report_attachment_error(
+                device,
+                color_index,
+                "attachment texture has been destroyed",
+                loc,
+            )
             return false
         }
         if .Render_Attachment not_in view_impl.public_usage {
-            gpu_report_validation_error(
+            vk_report_attachment_error(
                 device,
+                color_index,
                 "attachment view is missing the [Render_Attachment] usage",
                 loc,
             )
@@ -324,8 +442,9 @@ vk_render_pass_descriptor_validate :: proc(
         }
         features, ok := device_describe_format_features(device, view_impl.format, loc)
         if !ok || .Render_Attachment not_in features.allowed_usages {
-            gpu_report_validation_error(
+            vk_report_attachment_error(
                 device,
+                color_index,
                 "attachment format cannot be used as a render attachment",
                 loc,
             )
@@ -334,14 +453,101 @@ vk_render_pass_descriptor_validate :: proc(
         return true
     }
 
-    for color in descriptor.color_attachments {
-        valid &= view_valid(device, device_impl, color.view, loc)
+    for color, color_index in descriptor.color_attachments {
+        color_view_ok := view_valid(device, device_impl, color.view, color_index, loc)
+        valid &= color_view_ok
+        if color_view_ok {
+            view_impl := vk_texture_view_get_impl(color.view, loc)
+            #partial switch view_impl.dimension {
+            case .D3:
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "3D render attachments are not supported on the Vulkan backend",
+                    loc,
+                )
+                valid = false
+            case .Cube, .Cube_Array:
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "cube views cannot be used as render attachments",
+                    loc,
+                )
+                valid = false
+            }
+            if view_impl.dimension != .D3 &&
+               color.depth_slice != DEPTH_SLICE_UNDEFINED &&
+               color.depth_slice != 0 {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "a depth slice can only be provided for a 3D attachment",
+                    loc,
+                )
+                valid = false
+            }
+        }
         if color.resolve_target != {} {
-            valid &= view_valid(device, device_impl, color.resolve_target, loc)
+            resolve_view_ok := view_valid(
+                device,
+                device_impl,
+                color.resolve_target,
+                color_index,
+                loc,
+            )
+            valid &= resolve_view_ok
+            if resolve_view_ok {
+                resolve_impl := vk_texture_view_get_impl(color.resolve_target, loc)
+                #partial switch resolve_impl.dimension {
+                case .D3:
+                    gpu_report_color_attachment_error(
+                        device,
+                        color_index,
+                        "3D resolve targets are not supported on the Vulkan backend",
+                        loc,
+                    )
+                    valid = false
+                case .Cube, .Cube_Array:
+                    gpu_report_color_attachment_error(
+                        device,
+                        color_index,
+                        "cube views cannot be used as resolve targets",
+                        loc,
+                    )
+                    valid = false
+                }
+            }
         }
     }
     if descriptor.depth_stencil_attachment != nil {
-        valid &= view_valid(device, device_impl, descriptor.depth_stencil_attachment.view, loc)
+        depth_view_ok := view_valid(
+            device,
+            device_impl,
+            descriptor.depth_stencil_attachment.view,
+            -1,
+            loc,
+        )
+        valid &= depth_view_ok
+        if depth_view_ok {
+            ds_impl := vk_texture_view_get_impl(descriptor.depth_stencil_attachment.view, loc)
+            #partial switch ds_impl.dimension {
+            case .D3:
+                gpu_report_validation_error(
+                    device,
+                    "3D depth/stencil attachments are not supported on the Vulkan backend",
+                    loc,
+                )
+                valid = false
+            case .Cube, .Cube_Array:
+                gpu_report_validation_error(
+                    device,
+                    "cube views cannot be used as depth/stencil attachments",
+                    loc,
+                )
+                valid = false
+            }
+        }
     }
 
     query_valid :: proc(
@@ -399,19 +605,27 @@ vk_render_pass_descriptor_validate :: proc(
     have_size := false
     color_samples: u32
     color_attachment_bytes: u32
+    have_layers := false
+    first_layers: u32
     limits := _device_get_internal_impl(device, loc).limits
 
-    for color in descriptor.color_attachments {
+    for color, color_index in descriptor.color_attachments {
         view_impl := vk_texture_view_get_impl(color.view, loc)
         texture_impl := vk_texture_get_impl(view_impl.texture, loc)
         if texture_impl.destroyed {
-            gpu_report_validation_error(device, "color attachment texture has been destroyed", loc)
+            gpu_report_color_attachment_error(
+                device,
+                color_index,
+                "color attachment texture has been destroyed",
+                loc,
+            )
             valid = false
         }
         if .Transient_Attachment in texture_impl.public_usage &&
            (color.ops.load != .Clear || color.ops.store != .Discard) {
-            gpu_report_validation_error(
+            gpu_report_color_attachment_error(
                 device,
+                color_index,
                 "a transient color attachment must clear on load and discard on store",
                 loc,
             )
@@ -424,28 +638,66 @@ vk_render_pass_descriptor_validate :: proc(
                 (color_attachment_bytes + alignment - 1) / alignment * alignment + cost
         }
         if texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_validation_error(
+            gpu_report_color_attachment_error(
                 device,
+                color_index,
                 "depth/stencil format cannot be a color attachment",
                 loc,
             )
             valid = false
         }
         if view_impl.selector.mip_count != 1 {
-            gpu_report_validation_error(
+            gpu_report_color_attachment_error(
                 device,
+                color_index,
                 "color attachment view must cover one mip level",
                 loc,
             )
             valid = false
         }
-        if view_impl.selector.layer_count != 1 {
-            gpu_report_validation_error(
-                device,
-                "color attachment view must cover one array layer",
-                loc,
-            )
-            valid = false
+        view_layers := view_impl.selector.layer_count
+        if have_layers {
+            if view_layers != first_layers {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "render pass attachments must have the same layer count",
+                    loc,
+                )
+                valid = false
+            }
+        } else {
+            have_layers = true
+            first_layers = view_layers
+        }
+        if view_layers > 1 {
+            if !device_has_feature(device, .Multiview) {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "multiview attachments require the [Multiview] feature",
+                    loc,
+                )
+                valid = false
+            }
+            if view_impl.dimension != .D2_Array {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "multiview attachments must use a 2D array view",
+                    loc,
+                )
+                valid = false
+            }
+            if view_layers > limits.max_multiview_view_count || view_layers > 32 {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "multiview attachment layer count exceeds the multiview view limit",
+                    loc,
+                )
+                valid = false
+            }
         }
         attachment_width := max(
             u32(1),
@@ -458,8 +710,9 @@ vk_render_pass_descriptor_validate :: proc(
         if !have_size {
             width, height, have_size = attachment_width, attachment_height, true
         } else if attachment_width != width || attachment_height != height {
-            gpu_report_validation_error(
+            gpu_report_color_attachment_error(
                 device,
+                color_index,
                 "render pass attachments must have the same size",
                 loc,
             )
@@ -469,8 +722,9 @@ vk_render_pass_descriptor_validate :: proc(
         if color_samples == 0 {
             color_samples = texture_impl.sample_count
         } else if texture_impl.sample_count != color_samples {
-            gpu_report_validation_error(
+            gpu_report_color_attachment_error(
                 device,
+                color_index,
                 "render pass color attachments must have the same sample count",
                 loc,
             )
@@ -481,29 +735,55 @@ vk_render_pass_descriptor_validate :: proc(
             resolve_impl := vk_texture_view_get_impl(color.resolve_target, loc)
             resolve_texture := vk_texture_get_impl(resolve_impl.texture, loc)
             if resolve_texture.destroyed {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     device,
+                    color_index,
                     "resolve target texture has been destroyed",
                     loc,
                 )
                 valid = false
             }
             if texture_impl.sample_count == 1 {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     device,
+                    color_index,
                     "a single-sampled attachment cannot have a resolve target",
                     loc,
                 )
                 valid = false
             }
             if resolve_texture.sample_count != 1 {
-                gpu_report_validation_error(device, "resolve target must be single-sampled", loc)
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "resolve target must be single-sampled",
+                    loc,
+                )
                 valid = false
             }
-            if resolve_impl.selector.mip_count != 1 || resolve_impl.selector.layer_count != 1 {
-                gpu_report_validation_error(
+            if resolve_impl.selector.mip_count != 1 {
+                gpu_report_color_attachment_error(
                     device,
-                    "resolve target must cover one mip level and one layer",
+                    color_index,
+                    "resolve target must cover one mip level",
+                    loc,
+                )
+                valid = false
+            }
+            if resolve_impl.selector.layer_count != view_layers {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "resolve target must cover the same layers as the attachment",
+                    loc,
+                )
+                valid = false
+            }
+            if resolve_impl.selector.layer_count > 1 && resolve_impl.dimension != .D2_Array {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "multiview resolve targets must use a 2D array view",
                     loc,
                 )
                 valid = false
@@ -517,32 +797,36 @@ vk_render_pass_descriptor_validate :: proc(
                 u32(resolve_texture.vk_extent.height) >> resolve_impl.selector.mip_start,
             )
             if resolve_width != attachment_width || resolve_height != attachment_height {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     device,
+                    color_index,
                     "resolve target must match the attachment size",
                     loc,
                 )
                 valid = false
             }
             if resolve_impl.format != view_impl.format {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     device,
+                    color_index,
                     "resolve target format must match the attachment format",
                     loc,
                 )
                 valid = false
             }
             if .Render_Attachment not_in resolve_texture.public_usage {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     device,
+                    color_index,
                     "resolve target requires the [Render_Attachment] usage",
                     loc,
                 )
                 valid = false
             }
             if .Transient_Attachment in resolve_texture.public_usage {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     device,
+                    color_index,
                     "resolve target cannot have the [Transient_Attachment] usage",
                     loc,
                 )
@@ -615,13 +899,45 @@ vk_render_pass_descriptor_validate :: proc(
             )
             valid = false
         }
-        if view_impl.selector.layer_count != 1 {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment view must cover one array layer",
-                loc,
-            )
-            valid = false
+        ds_layers := view_impl.selector.layer_count
+        if have_layers {
+            if ds_layers != first_layers {
+                gpu_report_validation_error(
+                    device,
+                    "render pass attachments must have the same layer count",
+                    loc,
+                )
+                valid = false
+            }
+        } else {
+            have_layers = true
+            first_layers = ds_layers
+        }
+        if ds_layers > 1 {
+            if !device_has_feature(device, .Multiview) {
+                gpu_report_validation_error(
+                    device,
+                    "multiview attachments require the [Multiview] feature",
+                    loc,
+                )
+                valid = false
+            }
+            if view_impl.dimension != .D2_Array {
+                gpu_report_validation_error(
+                    device,
+                    "multiview attachments must use a 2D array view",
+                    loc,
+                )
+                valid = false
+            }
+            if ds_layers > limits.max_multiview_view_count || ds_layers > 32 {
+                gpu_report_validation_error(
+                    device,
+                    "multiview attachment layer count exceeds the multiview view limit",
+                    loc,
+                )
+                valid = false
+            }
         }
         depth_width := max(
             u32(1),
@@ -713,6 +1029,45 @@ vk_render_pass_descriptor_validate :: proc(
         }
     }
 
+    multiview_views := have_layers ? first_layers : 1
+    if descriptor.multiview_mask != 0 {
+        if !device_has_feature(device, .Multiview) {
+            gpu_report_validation_error(
+                device,
+                "multiview render passes require the [Multiview] feature",
+                loc,
+            )
+            valid = false
+        }
+        highest_bit: u32
+        for i in 0 ..< 32 {
+            if (descriptor.multiview_mask & (u32(1) << u32(i))) != 0 {
+                highest_bit = u32(i)
+            }
+        }
+        if highest_bit >= multiview_views {
+            gpu_report_validation_error(
+                device,
+                "multiview mask references layers outside the attachments",
+                loc,
+            )
+            valid = false
+        }
+        full_mask := u32(0xFFFF_FFFF)
+        if multiview_views < 32 {
+            full_mask = (u32(1) << multiview_views) - 1
+        }
+        if descriptor.multiview_mask != full_mask &&
+           !device_has_feature(device, .Selective_Multiview) {
+            gpu_report_validation_error(
+                device,
+                "sparse multiview masks require the [Selective_Multiview] feature",
+                loc,
+            )
+            valid = false
+        }
+    }
+
     return valid
 }
 
@@ -739,12 +1094,20 @@ vk_command_encoder_begin_render_pass :: proc(
         gpu_report_validation_error(impl.device, "command encoder is rendering", loc)
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
+    if impl.is_ray_tracing {
+        gpu_report_validation_error(impl.device, "command encoder is ray tracing", loc)
+        return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
+    }
 
     if !vk_render_pass_descriptor_validate(impl.device, device_impl, descriptor, loc) {
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
     desc := _resolve_render_pass_descriptor(impl.device, descriptor, loc)
+    if effective_multiview := vk_render_pass_effective_multiview_mask(&desc, loc);
+       effective_multiview != 0 {
+        desc.multiview_mask = effective_multiview
+    }
     clear(&cmdbuf_impl.pass_occlusion_used)
 
     scope_merge :: proc(
@@ -791,8 +1154,9 @@ vk_command_encoder_begin_render_pass :: proc(
             prior_impl := vk_texture_view_get_impl(prior.view, loc)
             if prior_impl.texture == color_view_impl.texture &&
                texture_selector_overlaps(prior_impl.selector, color_view_impl.selector) {
-                gpu_report_validation_error(
+                gpu_report_color_attachment_error(
                     impl.device,
+                    color_index,
                     "one texture subresource is attached more than once",
                     loc,
                 )
@@ -828,9 +1192,9 @@ vk_command_encoder_begin_render_pass :: proc(
         height                   = desc.height,
     }
 
-    // Initial device-to-start barriers go into the main buffer, before the pass
-    // buffer is isolated.
-    vk_command_encoder_prepare(cmdbuf_impl, loc)
+    // Initial device-to-start barriers are prepended at submit, ahead of every
+    // buffer this recording produces. Discard repair clears cannot be recorded
+    // inside a render pass, so they are queued on the pass.
     vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
 
     // Acquired swapchain images have undefined contents; re-enter the attachment
@@ -857,6 +1221,10 @@ vk_command_encoder_begin_render_pass :: proc(
 
     begin_state := vk_render_pass_begin_record(impl.device, cmdbuf_impl, &cmd, loc)
 
+    multiview_mask: u32
+    if mask, has_mask := desc.multiview_mask.?; has_mask {
+        multiview_mask = mask
+    }
     rpass_impl, rpass_handle := add_impl(&device_impl.render_passes, VK_Render_Pass_Impl {
             base = _Render_Pass_Impl {
                 device            = impl.device,
@@ -871,12 +1239,14 @@ vk_command_encoder_begin_render_pass :: proc(
             cached_cmdbuf = cmdbuf_impl,
             bind_groups_dirty = true,
             occlusion_query_set = cmd.occlusion_query_set,
+            multiview_mask = multiview_mask,
         })
     if timestamp_writes, has_timestamps := cmd.timestamp_writes.?; has_timestamps {
         rpass_impl.timestamp_writes = timestamp_writes
     }
     rpass_impl.present_textures = begin_state.present_textures
     rpass_impl.present_count = begin_state.present_count
+    rpass_impl.pending_discard_fixups.allocator = device_impl.allocator
 
     // Keep the color attachments so `render_pass_end` can record what the pass
     // defined or discarded.
@@ -897,11 +1267,21 @@ vk_command_encoder_begin_render_pass :: proc(
         // begin-time render pass key does: a read-only aspect is never written, so
         // it records nothing; a writable one records whatever the caller chose.
         ds_texture_impl := vk_texture_get_impl(ds_view_impl.texture, loc)
-        if texture_format_has_depth_aspect(ds_texture_impl.format) && !ds.depth_read_only {
-            rpass_impl.depth_store_op = ds.depth_ops.store
+        if texture_format_has_depth_aspect(ds_texture_impl.format) {
+            if ds.depth_read_only {
+                rpass_impl.depth_load_op = .Load
+            } else {
+                rpass_impl.depth_load_op = ds.depth_ops.load
+                rpass_impl.depth_store_op = ds.depth_ops.store
+            }
         }
-        if texture_format_has_stencil_aspect(ds_texture_impl.format) && !ds.stencil_read_only {
-            rpass_impl.stencil_store_op = ds.stencil_ops.store
+        if texture_format_has_stencil_aspect(ds_texture_impl.format) {
+            if ds.stencil_read_only {
+                rpass_impl.stencil_load_op = .Load
+            } else {
+                rpass_impl.stencil_load_op = ds.stencil_ops.load
+                rpass_impl.stencil_store_op = ds.stencil_ops.store
+            }
         }
     }
     rpass_impl.width = desc.width
@@ -980,6 +1360,9 @@ vk_command_encoder_clear_buffer :: proc(
     if !valid {
         return
     }
+    if resolved_size == 0 {
+        return
+    }
 
     // A clear writes the destination, exactly as a copy into it would.
     vk_command_encoder_track_buffer(
@@ -1001,7 +1384,14 @@ vk_command_encoder_clear_buffer :: proc(
     )
 
     clear_end := offset + resolved_size
-    buffer_init_tracker_mark_initialized(&buffer_impl.init, offset, clear_end)
+    if resolved_size > 0 {
+        tracker_record_buffer_init(
+            &impl.cmdbuf.tracker,
+            buffer,
+            {start = offset, end = clear_end},
+            .Implicitly_Initialized,
+        )
+    }
 }
 
 vk_command_encoder_clear_buffer_internal :: proc(
@@ -1022,16 +1412,10 @@ vk_command_encoder_clear_buffer_internal :: proc(
 }
 
 // Copy recorded by the internal queue-write path, where the caller has already
-// validated the ranges and the buffers are known live:
-//
-// - the destination's `-> Copy_Dst` transition goes through the *device* tracker
-//   (one barrier the first time a buffer is written in this batch, none after),
-//   instead of the command buffer's usage scope, which the public copy path folds
-//   on every call. Folding a scope that grows by one entry per copy made the
-//   batch O(n^2) in the number of uploads: 2000 uploads re-walked up to 2000
-//   entries each time.
-// - init holes are still filled per range, because a repeated write to a
-//   different offset still has to define the bytes it covers.
+// validated the ranges and the buffers are known live. Destination usage stays
+// in the command buffer transcript so submit still emits the device-to-copy
+// transition in submission order; the regular public path's usage scope is not
+// used because folding a growing scope per copy is O(n^2) for large batches.
 vk_command_encoder_copy_buffer_internal :: proc(
     command_encoder: Command_Encoder,
     source: Buffer,
@@ -1046,35 +1430,22 @@ vk_command_encoder_copy_buffer_internal :: proc(
     dst_impl := vk_buffer_get_impl(destination, loc)
     src_impl := vk_buffer_get_impl(source, loc)
 
-    barriers: [1]Buffer_State_Transition
-    transitioned: [dynamic]Buffer_State_Transition
-    transitioned.allocator = context.temp_allocator
-    defer delete(transitioned)
+    buffer_tracker_set_single(
+        &impl.cmdbuf.tracker.buffers,
+        dst_impl.tracker_index,
+        destination,
+        {.Copy_Dst},
+    )
+    vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
 
-    {
-        sync.guard(&device_impl.trackers_mtx)
-        device_buffer_tracker_set_single(
-            &device_impl.trackers.buffers,
-            dst_impl.tracker_index,
+    if size > 0 {
+        tracker_record_buffer_init(
+            &impl.cmdbuf.tracker,
             destination,
-            {.Copy_Dst},
-            &transitioned,
+            {start = destination_offset, end = destination_offset + size},
+            .Implicitly_Initialized,
         )
     }
-    if len(transitioned) > 0 {
-        vk_encode_barriers(device_impl, impl.cmdbuf, nil, transitioned[:], loc)
-    }
-    _ = barriers
-
-    vk_init_fill_buffer_holes(
-        device_impl,
-        impl.cmdbuf,
-        destination,
-        dst_impl,
-        destination_offset,
-        destination_offset + size,
-        loc,
-    )
 
     region := vk.BufferCopy {
         srcOffset = vk.DeviceSize(source_offset),
@@ -1102,14 +1473,80 @@ vk_command_encoder_clear_texture :: proc(
         return
     }
 
-    texture_impl := vk_texture_get_impl(texture, loc)
+    device_impl := vk_device_get_impl(impl.device, loc)
+    texture_impl := dhm_get_if_valid(
+        &device_impl.textures,
+        unpack_handle(VK_Texture_Handle, texture.handle),
+    )
+    if texture_impl == nil {
+        gpu_report_validation_error(impl.device, "texture is not a live handle", loc)
+        return
+    }
+    if texture_impl.destroyed {
+        gpu_report_validation_error(impl.device, "texture has been destroyed", loc)
+        return
+    }
+    if texture.device != impl.device {
+        gpu_report_validation_error(impl.device, "texture belongs to another device", loc)
+        return
+    }
+
+    valid := gpu_validate(
+        impl.device,
+        range.base_mip_level < texture_impl.num_levels,
+        "clear texture base mip level is out of bounds",
+        loc,
+    )
+    valid &= gpu_validate(
+        impl.device,
+        range.base_array_layer < texture_impl.num_layers,
+        "clear texture base array layer is out of bounds",
+        loc,
+    )
+
     mip_count := range.mip_level_count
     if mip_count == 0 {
         mip_count = texture_impl.num_levels - range.base_mip_level
+    } else {
+        valid &= gpu_validate(
+            impl.device,
+            mip_count <= texture_impl.num_levels - range.base_mip_level,
+            "clear texture mip range is out of bounds",
+            loc,
+        )
     }
+
     layer_count := range.array_layer_count
     if layer_count == 0 {
         layer_count = texture_impl.num_layers - range.base_array_layer
+    } else {
+        valid &= gpu_validate(
+            impl.device,
+            layer_count <= texture_impl.num_layers - range.base_array_layer,
+            "clear texture layer range is out of bounds",
+            loc,
+        )
+    }
+
+    aspect_ok := true
+    format_aspects := texture_format_aspects_from(texture_impl.format)
+    switch range.aspect {
+    case .All:
+    case .Depth_Only:
+        aspect_ok = .Depth in format_aspects
+    case .Stencil_Only:
+        aspect_ok = .Stencil in format_aspects
+    case .Plane0, .Plane1, .Plane2:
+        aspect_ok = false
+    }
+    valid &= gpu_validate(
+        impl.device,
+        aspect_ok,
+        "clear texture aspect is not valid for the texture format",
+        loc,
+    )
+    if !valid {
+        return
     }
 
     selector := Texture_Selector {
@@ -1145,10 +1582,14 @@ vk_command_encoder_clear_texture :: proc(
         layer_start = range.base_array_layer,
         layer_end   = range.base_array_layer + layer_count,
     }
-    aspects := init_tracked_aspects(texture_impl.format, range.aspect)
-    for i in 0 ..< aspects.count {
-        texture_init_tracker_mark_initialized(&texture_impl.init, init_range, aspects.slots[i])
-    }
+    vk_command_buffer_record_texture_init(
+        impl.cmdbuf,
+        texture,
+        init_range,
+        .Implicitly_Initialized,
+        range.aspect,
+        loc,
+    )
 }
 
 vk_command_encoder_copy_buffer_to_buffer :: proc(
@@ -1257,6 +1698,9 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
     if !valid {
         return
     }
+    if size == 0 {
+        return
+    }
 
     // Recorded outside any pass, so this lands in the command buffer's global
     // scope. Source and destination are ordered, not concurrent.
@@ -1278,15 +1722,16 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
 
-    vk_init_fill_buffer_holes(
-        device_impl,
-        impl.cmdbuf,
-        destination,
-        dst_impl,
-        destination_offset,
-        destination_offset + size,
-        loc,
-    )
+    tracker := &impl.cmdbuf.tracker
+    if size > 0 {
+        vk_tracker_record_buffer_needs(tracker, source, source_offset, source_offset + size)
+        tracker_record_buffer_init(
+            tracker,
+            destination,
+            {start = destination_offset, end = destination_offset + size},
+            .Implicitly_Initialized,
+        )
+    }
 
     region := vk.BufferCopy {
         srcOffset = vk.DeviceSize(source_offset),
@@ -1350,6 +1795,61 @@ vk_command_encoder_record_texture_transition :: proc(
         )
     }
     texture_tracker_clear_pending(&encoder_impl.cmdbuf.tracker.textures)
+}
+
+// Number of buffer bytes a linear texture copy layout touches, mirroring the
+// arithmetic `vk_texture_buffer_copy_check` validates. Used to tell the memory
+// initialization tracker exactly which source bytes a transfer reads or which
+// destination bytes it writes.
+@(private)
+vk_copy_required_buffer_bytes :: proc(
+    format: Texture_Format,
+    aspect: Texture_Aspect,
+    layout: Texel_Copy_Buffer_Layout,
+    size: Extent_3D,
+) -> u64 {
+    block_width, block_height := texture_format_block_dimensions(format)
+    block_size := texture_format_block_copy_size(format, aspect)
+    width_blocks := u64((size.width + block_width - 1) / block_width)
+    height_blocks := u64((size.height + block_height - 1) / block_height)
+    layers := u64(size.depth_or_array_layers)
+    bytes_in_last_row := width_blocks * u64(block_size)
+
+    bytes_per_row := u64(layout.bytes_per_row)
+    if layout.bytes_per_row == COPY_STRIDE_UNDEFINED {
+        bytes_per_row = (bytes_in_last_row + 255) & ~u64(255)
+    }
+    rows_per_image := u64(layout.rows_per_image)
+    if layout.rows_per_image == COPY_STRIDE_UNDEFINED {
+        rows_per_image = height_blocks
+    }
+
+    required: u128
+    if layers > 1 {
+        required += u128(bytes_per_row) * u128(rows_per_image) * u128(layers - 1)
+    }
+    if height_blocks > 1 {
+        required += u128(bytes_per_row) * u128(height_blocks - 1)
+    }
+    required += u128(bytes_in_last_row)
+    return u64(required)
+}
+
+// Record that the given byte range is read. Vulkan buffer fills work in
+// 4-byte units, so the range is widened to alignment before draining holes.
+@(private)
+vk_tracker_record_buffer_needs :: proc(tracker: ^Tracker, buffer: Buffer, start, end: u64) {
+    if start >= end {
+        return
+    }
+    aligned_start := start & ~u64(3)
+    aligned_end := (end + 3) & ~u64(3)
+    tracker_record_buffer_init(
+        tracker,
+        buffer,
+        {start = aligned_start, end = aligned_end},
+        .Needs_Initialized_Memory,
+    )
 }
 
 // Shared validation for buffer<->texture copies: handles, device, usage,
@@ -1624,6 +2124,18 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
     ) {
         return
     }
+    if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
+        return
+    }
+
+    tracker := &impl.cmdbuf.tracker
+    required := vk_copy_required_buffer_bytes(dst_impl.format, dst.aspect, src.layout, size)
+    vk_tracker_record_buffer_needs(
+        tracker,
+        src.buffer,
+        src.layout.offset,
+        src.layout.offset + required,
+    )
 
     vk_command_encoder_track_buffer(
         command_encoder,
@@ -1636,17 +2148,6 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
     vk_flush_pending_transitions(impl_device, impl.cmdbuf, loc)
 
     is_3d := dst_impl.dimension == .D3
-    vk_command_encoder_record_texture_transition(
-        impl,
-        dst.texture,
-        dst.mip_level,
-        is_3d ? 0 : dst.origin.z,
-        is_3d ? 1 : size.depth_or_array_layers,
-        dst.aspect,
-        {.Copy_Dst},
-        loc,
-    )
-
     dst_layers := u32(1) if is_3d else size.depth_or_array_layers
     dst_base_layer := u32(0) if is_3d else dst.origin.z
     dst_init_range := Texture_Init_Range {
@@ -1661,33 +2162,49 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
     // tracker believes is defined.
     switch copy_destination_init_kind(&dst_impl.desc, &dst, size) {
     case .Implicitly_Initialized:
-        aspects := init_tracked_aspects(dst_impl.format, dst.aspect)
-        for i in 0 ..< aspects.count {
-            texture_init_tracker_mark_initialized(&dst_impl.init, dst_init_range, aspects.slots[i])
-        }
-    case .Needs_Initialized_Memory:
-        // The drain marks what it hands back as defined once it is cleared, so the
-        // whole range ends up defined either way.
-        vk_init_clear_texture_undefined_per_slot(
-            impl_device,
+        vk_command_buffer_record_texture_init(
             impl.cmdbuf,
-            dst_impl,
+            dst.texture,
             dst_init_range,
+            .Implicitly_Initialized,
+            dst.aspect,
+            loc,
+        )
+    case .Needs_Initialized_Memory:
+        // The clear runs at submit, before this recording, covering the holes
+        // the partial copy leaves behind.
+        vk_command_buffer_record_texture_init(
+            impl.cmdbuf,
+            dst.texture,
+            dst_init_range,
+            .Needs_Initialized_Memory,
             dst.aspect,
             loc,
         )
     case .Discarded:
         unreachable()
     }
-    vk_init_transfer_write_barrier(impl_device, impl.cmdbuf.current_cmdbuf)
+
+    vk_command_encoder_record_texture_transition(
+        impl,
+        dst.texture,
+        dst.mip_level,
+        dst_base_layer,
+        dst_layers,
+        dst.aspect,
+        {.Copy_Dst},
+        loc,
+    )
 
     block_width, block_height := texture_format_block_dimensions(dst_impl.format)
     block_size := texture_format_block_copy_size(dst_impl.format, dst.aspect)
+    defined_pitch := src.layout.bytes_per_row != COPY_STRIDE_UNDEFINED
+    defined_rows := src.layout.rows_per_image != COPY_STRIDE_UNDEFINED
 
     copy_region := vk.BufferImageCopy {
         bufferOffset = vk.DeviceSize(src.layout.offset),
-        bufferRowLength = u32((src.layout.bytes_per_row / block_size) * block_width),
-        bufferImageHeight = u32(src.layout.rows_per_image * block_height),
+        bufferRowLength = u32((src.layout.bytes_per_row / block_size) * block_width) if defined_pitch else 0,
+        bufferImageHeight = u32(src.layout.rows_per_image * block_height) if defined_rows else 0,
         imageSubresource = vk.ImageSubresourceLayers {
             aspectMask     = vk_conv_to_image_aspect_flags(dst.aspect, dst_impl.format),
             mipLevel       = dst.mip_level,
@@ -1766,13 +2283,33 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
     ) {
         return
     }
+    if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
+        return
+    }
+
     is_3d := src_impl.dimension == .D3
+    src_layers := u32(1) if is_3d else size.depth_or_array_layers
+    src_base_layer := u32(0) if is_3d else src.origin.z
+    vk_command_buffer_record_texture_init(impl.cmdbuf, src.texture, {
+            mip_start   = src.mip_level,
+            mip_end     = src.mip_level + 1,
+            layer_start = src_base_layer,
+            layer_end   = src_base_layer + src_layers,
+        }, .Needs_Initialized_Memory, src.aspect, loc)
+    required := vk_copy_required_buffer_bytes(src_impl.format, src.aspect, dst.layout, size)
+    vk_tracker_record_buffer_needs(
+        &impl.cmdbuf.tracker,
+        dst.buffer,
+        dst.layout.offset,
+        dst.layout.offset + required,
+    )
+
     vk_command_encoder_record_texture_transition(
         impl,
         src.texture,
         src.mip_level,
-        is_3d ? 0 : src.origin.z,
-        is_3d ? 1 : size.depth_or_array_layers,
+        src_base_layer,
+        src_layers,
         src.aspect,
         {.Copy_Src},
         loc,
@@ -1790,11 +2327,13 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
 
     block_width, block_height := texture_format_block_dimensions(src_impl.format)
     block_size := texture_format_block_copy_size(src_impl.format, src.aspect)
+    defined_pitch := dst.layout.bytes_per_row != COPY_STRIDE_UNDEFINED
+    defined_rows := dst.layout.rows_per_image != COPY_STRIDE_UNDEFINED
 
     copy_region := vk.BufferImageCopy {
         bufferOffset = vk.DeviceSize(dst.layout.offset),
-        bufferRowLength = u32((dst.layout.bytes_per_row / block_size) * block_width),
-        bufferImageHeight = u32(dst.layout.rows_per_image * block_height),
+        bufferRowLength = u32((dst.layout.bytes_per_row / block_size) * block_width) if defined_pitch else 0,
+        bufferImageHeight = u32(dst.layout.rows_per_image * block_height) if defined_rows else 0,
         imageSubresource = vk.ImageSubresourceLayers {
             aspectMask     = vk_conv_to_image_aspect_flags(src.aspect, src_impl.format),
             mipLevel       = src.mip_level,
@@ -1953,26 +2492,15 @@ vk_command_encoder_copy_texture_to_texture :: proc(
             )
         }
 
-        if source.texture == destination.texture && source.mip_level == destination.mip_level {
-            src_z_end := source.origin.z + copy_size.depth_or_array_layers
-            dst_z_end := destination.origin.z + copy_size.depth_or_array_layers
-            src_x_end := source.origin.x + copy_size.width
-            dst_x_end := destination.origin.x + copy_size.width
-            src_y_end := source.origin.y + copy_size.height
-            dst_y_end := destination.origin.y + copy_size.height
-            if source.origin.z < dst_z_end &&
-               destination.origin.z < src_z_end &&
-               source.origin.x < dst_x_end &&
-               destination.origin.x < src_x_end &&
-               source.origin.y < dst_y_end &&
-               destination.origin.y < src_y_end {
-                gpu_report_validation_error(
-                    impl.device,
-                    "copy source and destination regions overlap",
-                    loc,
-                )
-                valid = false
-            }
+        if !_validate_copy_texture_to_texture_overlap(
+            impl.device,
+            source,
+            destination,
+            copy_size,
+            src_impl.dimension,
+            loc,
+        ) {
+            valid = false
         }
 
         if texture_format_is_depth_stencil_format(src_impl.format) {
@@ -2062,34 +2590,26 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     if !valid {
         return
     }
+    if copy_size.width == 0 || copy_size.height == 0 || copy_size.depth_or_array_layers == 0 {
+        return
+    }
 
     // Layer coverage: 3D packs depth slices into one layer, 2D arrays copy
     // base_layer..base_layer+count.
-    is_3d := dst_impl.dimension == .D3
-    src_layers := u32(1) if is_3d else copy_size.depth_or_array_layers
-    dst_layers := u32(1) if is_3d else copy_size.depth_or_array_layers
-    vk_command_encoder_record_texture_transition(
-        impl,
-        source.texture,
-        source.mip_level,
-        is_3d ? u32(0) : source.origin.z,
-        src_layers,
-        source.aspect,
-        {.Copy_Src},
-        loc,
-    )
-    vk_command_encoder_record_texture_transition(
-        impl,
-        destination.texture,
-        destination.mip_level,
-        is_3d ? u32(0) : destination.origin.z,
-        dst_layers,
-        destination.aspect,
-        {.Copy_Dst},
-        loc,
-    )
+    src_is_3d := src_impl.dimension == .D3
+    dst_is_3d := dst_impl.dimension == .D3
+    src_layers := u32(1) if src_is_3d else copy_size.depth_or_array_layers
+    dst_layers := u32(1) if dst_is_3d else copy_size.depth_or_array_layers
+    src_base_layer := u32(0) if src_is_3d else source.origin.z
+    dst_base_layer := u32(0) if dst_is_3d else destination.origin.z
 
-    dst_base_layer := u32(0) if is_3d else destination.origin.z
+    vk_command_buffer_record_texture_init(impl.cmdbuf, source.texture, {
+            mip_start   = source.mip_level,
+            mip_end     = source.mip_level + 1,
+            layer_start = src_base_layer,
+            layer_end   = src_base_layer + src_layers,
+        }, .Needs_Initialized_Memory, source.aspect, loc)
+
     dst_init_range := Texture_Init_Range {
         mip_start   = destination.mip_level,
         mip_end     = destination.mip_level + 1,
@@ -2101,51 +2621,75 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     dst_copy_info := destination
     switch copy_destination_init_kind(&dst_impl.desc, &dst_copy_info, copy_size) {
     case .Implicitly_Initialized:
-        aspects := init_tracked_aspects(dst_impl.format, destination.aspect)
-        for i in 0 ..< aspects.count {
-            texture_init_tracker_mark_initialized(&dst_impl.init, dst_init_range, aspects.slots[i])
-        }
-    case .Needs_Initialized_Memory:
-        vk_init_clear_texture_undefined_per_slot(
-            impl_device,
+        vk_command_buffer_record_texture_init(
             impl.cmdbuf,
-            dst_impl,
+            destination.texture,
             dst_init_range,
+            .Implicitly_Initialized,
+            destination.aspect,
+            loc,
+        )
+    case .Needs_Initialized_Memory:
+        vk_command_buffer_record_texture_init(
+            impl.cmdbuf,
+            destination.texture,
+            dst_init_range,
+            .Needs_Initialized_Memory,
             destination.aspect,
             loc,
         )
     case .Discarded:
         unreachable()
     }
-    vk_init_transfer_write_barrier(impl_device, impl.cmdbuf.current_cmdbuf)
+
+    vk_command_encoder_record_texture_transition(
+        impl,
+        source.texture,
+        source.mip_level,
+        src_base_layer,
+        src_layers,
+        source.aspect,
+        {.Copy_Src},
+        loc,
+    )
+    vk_command_encoder_record_texture_transition(
+        impl,
+        destination.texture,
+        destination.mip_level,
+        dst_base_layer,
+        dst_layers,
+        destination.aspect,
+        {.Copy_Dst},
+        loc,
+    )
 
     copy_region := vk.ImageCopy {
         srcSubresource = vk.ImageSubresourceLayers {
             aspectMask     = vk_conv_to_image_aspect_flags(source.aspect, src_impl.format),
             mipLevel       = source.mip_level,
-            baseArrayLayer = is_3d ? 0 : source.origin.z,
+            baseArrayLayer = src_base_layer,
             layerCount     = src_layers,
         },
         srcOffset = vk.Offset3D {
             x = i32(source.origin.x),
             y = i32(source.origin.y),
-            z = is_3d ? i32(source.origin.z) : 0,
+            z = src_is_3d ? i32(source.origin.z) : 0,
         },
         dstSubresource = vk.ImageSubresourceLayers {
             aspectMask     = vk_conv_to_image_aspect_flags(destination.aspect, dst_impl.format),
             mipLevel       = destination.mip_level,
-            baseArrayLayer = is_3d ? 0 : destination.origin.z,
+            baseArrayLayer = dst_base_layer,
             layerCount     = dst_layers,
         },
         dstOffset = vk.Offset3D {
             x = i32(destination.origin.x),
             y = i32(destination.origin.y),
-            z = is_3d ? i32(destination.origin.z) : 0,
+            z = dst_is_3d ? i32(destination.origin.z) : 0,
         },
         extent = vk.Extent3D {
             width  = copy_size.width,
             height = copy_size.height,
-            depth  = is_3d ? copy_size.depth_or_array_layers : 1,
+            depth  = copy_size.depth_or_array_layers if (src_is_3d || dst_is_3d) else 1,
         },
     }
 
@@ -2177,6 +2721,10 @@ vk_command_encoder_finish :: proc(
     }
     if impl.is_rendering {
         gpu_report_validation_error(impl.device, "finishing an encoder in a render pass", loc)
+        return {}
+    }
+    if impl.is_ray_tracing {
+        gpu_report_validation_error(impl.device, "finishing an encoder in a ray tracing pass", loc)
         return {}
     }
     if impl.invalid {
@@ -2314,11 +2862,11 @@ vk_command_encoder_resolve_query_set :: proc(
         loc,
     )
 
-    required := u64(query_count) * 8
+    total := u64(query_count) * u64(set_impl.results_per_query) * VK_QUERY_RESULT_SIZE
     valid &= gpu_validate(
         impl.device,
         destination_offset <= dest_impl.visible_size &&
-        required <= dest_impl.visible_size - destination_offset,
+        total <= dest_impl.visible_size - destination_offset,
         "resolve destination range is out of bounds",
         loc,
     )
@@ -2349,11 +2897,14 @@ vk_command_encoder_resolve_query_set :: proc(
             destination        = destination,
             destination_offset = destination_offset,
         }, loc)
-    buffer_init_tracker_mark_initialized(
-        &dest_impl.init,
-        destination_offset,
-        destination_offset + u64(query_count) * 8,
-    )
+    if total > 0 {
+        tracker_record_buffer_init(
+            &impl.cmdbuf.tracker,
+            destination,
+            {start = destination_offset, end = destination_offset + total},
+            .Implicitly_Initialized,
+        )
+    }
 }
 
 vk_command_encoder_get_label :: proc(
@@ -2389,8 +2940,18 @@ vk_command_encoder_write_timestamp :: proc(
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
     }
-
     device_impl := vk_device_get_impl(impl.device, loc)
+    if !device_has_feature(impl.device, .Timestamp_Query_Inside_Encoders) {
+        gpu_report_validation_error(
+            impl.device,
+            "command encoder timestamp writes require the [Timestamp_Query_Inside_Encoders] feature",
+            loc,
+        )
+        return
+    }
+    if !vk_timestamp_write_validate(impl.device, device_impl, query_set, query_index, loc) {
+        return
+    }
     vk_record_write_timestamp(device_impl, impl.cmdbuf, query_set, query_index, loc = loc)
 }
 
@@ -2405,6 +2966,7 @@ vk_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #cal
     if release_ref(impl) {
         ensure(!impl.is_computing, "Releasing encoder while in compute state", loc)
         ensure(!impl.is_rendering, "Releasing encoder while in render state", loc)
+        ensure(!impl.is_ray_tracing, "Releasing encoder while in ray tracing state", loc)
 
         // Dropping an unfinished encoder abandons its unsubmitted command
         // buffer. Its final command-buffer release cancels and recycles the slot.

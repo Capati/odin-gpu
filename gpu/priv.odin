@@ -15,7 +15,11 @@ init_ref :: #force_inline proc "contextless" (
     obj: ^$T,
     loc := #caller_location,
 ) where intr.type_has_field(T, "ref") {
-    assert_contextless(intr.atomic_load_explicit(&obj.ref, .Relaxed) == 0, "[init_ref]: already initialized", loc)
+    assert_contextless(
+        intr.atomic_load_explicit(&obj.ref, .Relaxed) == 0,
+        "[init_ref]: already initialized",
+        loc,
+    )
     intr.atomic_add(&obj.ref, 1)
 }
 
@@ -23,7 +27,11 @@ add_ref :: #force_inline proc "contextless" (
     obj: ^$T,
     loc := #caller_location,
 ) where intr.type_has_field(T, "ref") {
-    assert_contextless(intr.atomic_load_explicit(&obj.ref, .Relaxed) > 0, "[add_ref]: underflow", loc)
+    assert_contextless(
+        intr.atomic_load_explicit(&obj.ref, .Relaxed) > 0,
+        "[add_ref]: underflow",
+        loc,
+    )
     intr.atomic_add(&obj.ref, 1)
 }
 
@@ -32,15 +40,15 @@ release_ref :: #force_inline proc "contextless" (
     obj: ^$T,
     loc := #caller_location,
 ) -> bool where intr.type_has_field(T, "ref") {
-    assert_contextless(intr.atomic_load_explicit(&obj.ref, .Relaxed) > 0, "[release_ref]: underflow", loc)
+    assert_contextless(
+        intr.atomic_load_explicit(&obj.ref, .Relaxed) > 0,
+        "[release_ref]: underflow",
+        loc,
+    )
     return intr.atomic_sub(&obj.ref, 1) == 1 // Was this the last reference?
 }
 
-map_buffer_usage :: #force_inline proc "contextless" (
-    usage: Buffer_Usages,
-) -> (
-    u: Buffer_Uses,
-) {
+map_buffer_usage :: #force_inline proc "contextless" (usage: Buffer_Usages) -> (u: Buffer_Uses) {
     if .Map_Read in usage {
         u |= {.Map_Read}
     }
@@ -70,6 +78,12 @@ map_buffer_usage :: #force_inline proc "contextless" (
     }
     if .Query_Resolve in usage {
         u |= {.Query_Resolve}
+    }
+    if .Blas_Input in usage {
+        u |= {.Bottom_Level_Acceleration_Structure_Input}
+    }
+    if .Tlas_Input in usage {
+        u |= {.Top_Level_Acceleration_Structure_Input}
     }
     return u
 }
@@ -105,11 +119,17 @@ unmap_buffer_usage :: proc(usage: Buffer_Uses) -> (u: Buffer_Usages) {
     if .Query_Resolve in usage {
         u += {.Query_Resolve}
     }
+    if .Bottom_Level_Acceleration_Structure_Input in usage {
+        u += {.Blas_Input}
+    }
+    if .Top_Level_Acceleration_Structure_Input in usage {
+        u += {.Tlas_Input}
+    }
     return
 }
 
 Memory_Flags :: bit_set[Memory_Flag;u32]
-Memory_Flag :: enum {
+Memory_Flag  :: enum {
     Transient,
     Prefer_Coherent,
 }
@@ -161,7 +181,7 @@ Buffer_Map_State_Impl :: union #no_nil {
 }
 
 // Texture format capability flags.
-Texture_Format_Capabilities :: bit_set[Texture_Format_Capabilities_Flags; u32]
+Texture_Format_Capabilities       :: bit_set[Texture_Format_Capabilities_Flags;u32]
 Texture_Format_Capabilities_Flags :: enum u32 {
     // Format can be sampled.
     Sampled,
@@ -205,7 +225,7 @@ Texture_Format_Capabilities_Flags :: enum u32 {
 }
 
 // Texture format capability flags.
-Format_Aspects :: bit_set[Texture_Format_Aspect;u8]
+Format_Aspects        :: bit_set[Texture_Format_Aspect;u8]
 Texture_Format_Aspect :: enum {
     Color,
     Depth,
@@ -220,24 +240,26 @@ map_texture_usage :: proc(
     aspect: Format_Aspects,
     flags: Texture_Format_Feature_Flags,
     loc := #caller_location,
-) -> (u: Texture_Uses) {
-    if .Copy_Src in usage { u |= {.Copy_Src} }
-    if .Copy_Dst in usage { u |= {.Copy_Dst} }
-    if .Texture_Binding in usage { u |= {.Resource} }
+) -> (
+    u: Texture_Uses,
+) {
+    if .Copy_Src in usage {u |= {.Copy_Src}}
+    if .Copy_Dst in usage {u |= {.Copy_Dst}}
+    if .Texture_Binding in usage {u |= {.Resource}}
     if .Storage_Binding in usage {
-        if .Storage_Read_Only in flags { u |= {.Storage_Read_Only} }
-        if .Storage_Write_Only in flags { u |= {.Storage_Write_Only} }
-        if .Storage_Read_Write in flags { u |= {.Storage_Read_Write} }
+        if .Storage_Read_Only in flags {u |= {.Storage_Read_Only}}
+        if .Storage_Write_Only in flags {u |= {.Storage_Write_Only}}
+        if .Storage_Read_Write in flags {u |= {.Storage_Read_Write}}
     }
-    is_color := aspect & {.Color, .Plane0,  .Plane1,  .Plane2} != {}
+    is_color := aspect & {.Color, .Plane0, .Plane1, .Plane2} != {}
     if .Render_Attachment in usage && is_color {
-        { u |= {.Color_Target} }
+        {u |= {.Color_Target}}
     }
     if .Render_Attachment in usage && !is_color {
-        { u |= {.Depth_Write, .Depth_Read, .Stencil_Write, .Stencil_Read} }
+        {u |= {.Depth_Write, .Depth_Read, .Stencil_Write, .Stencil_Read}}
     }
-    if .Storage_Atomic in usage { u |= {.Storage_Atomic} }
-    if .Transient_Attachment in usage { u |= {.Transient} }
+    if .Storage_Atomic in usage {u |= {.Storage_Atomic}}
+    if .Transient_Attachment in usage {u |= {.Transient}}
     return
 }
 
@@ -260,7 +282,9 @@ map_texture_usage_for_texture :: proc(
     desc: Texture_Descriptor,
     format_features: Texture_Format_Features,
     loc := #caller_location,
-) -> (uses: Texture_Uses) {
+) -> (
+    uses: Texture_Uses,
+) {
     // The image's use set is derived by the tracker, which owns the two guarantees
     // an image needs to exist at all: it always carries `Copy_Dst` so the range can
     // be defined, and it always carries a view-capable use so `createView` is legal.
@@ -287,41 +311,42 @@ adaper_texture_format_features :: proc(
     caps := _adapter_texture_format_capabilities(adapter, format, loc)
     allowed_usages: Texture_Usages
 
-    if .Copy_Src in caps { allowed_usages |= {.Copy_Src} }
-    if .Copy_Dst in caps { allowed_usages |= {.Copy_Dst} }
+    if .Copy_Src in caps {allowed_usages |= {.Copy_Src}}
+    if .Copy_Dst in caps {allowed_usages |= {.Copy_Dst}}
 
-    if .Sampled in caps { allowed_usages |= {.Texture_Binding} }
+    if .Sampled in caps {allowed_usages |= {.Texture_Binding}}
     if caps & {
-        .Storage_Write_Only,
-        .Storage_Read_Only,
-        .Storage_Read_Write,
-        .Storage_Atomic} != {} {
+                   .Storage_Write_Only,
+                   .Storage_Read_Only,
+                   .Storage_Read_Write,
+                   .Storage_Atomic,
+               } != {} {
         allowed_usages |= {.Storage_Binding}
     }
 
     if caps & {.Color_Attachment, .Depth_Stencil_Attachment} != {} {
         allowed_usages |= {.Render_Attachment, .Transient_Attachment}
     }
-    if .Storage_Atomic in caps { allowed_usages |= {.Storage_Atomic} }
+    if .Storage_Atomic in caps {allowed_usages |= {.Storage_Atomic}}
 
     flags: Texture_Format_Feature_Flags
 
-    if .Storage_Read_Only      in caps { flags |= {.Storage_Read_Only} }
-    if .Storage_Write_Only     in caps { flags |= {.Storage_Write_Only} }
-    if .Storage_Read_Write     in caps { flags |= {.Storage_Read_Write} }
+    if .Storage_Read_Only in caps {flags |= {.Storage_Read_Only}}
+    if .Storage_Write_Only in caps {flags |= {.Storage_Write_Only}}
+    if .Storage_Read_Write in caps {flags |= {.Storage_Read_Write}}
 
-    if .Storage_Atomic         in caps { flags |= {.Storage_Atomic} }
+    if .Storage_Atomic in caps {flags |= {.Storage_Atomic}}
 
-    if .Sampled_Linear         in caps { flags |= {.Filterable} }
+    if .Sampled_Linear in caps {flags |= {.Filterable}}
 
-    if .Color_Attachment_Blend in caps { flags |= {.Blendable} }
+    if .Color_Attachment_Blend in caps {flags |= {.Blendable}}
 
-    if .Multisample_X2         in caps { flags |= {.Multisample_X2} }
-    if .Multisample_X4         in caps { flags |= {.Multisample_X4} }
-    if .Multisample_X8         in caps { flags |= {.Multisample_X8} }
-    if .Multisample_X16        in caps { flags |= {.Multisample_X16} }
+    if .Multisample_X2 in caps {flags |= {.Multisample_X2}}
+    if .Multisample_X4 in caps {flags |= {.Multisample_X4}}
+    if .Multisample_X8 in caps {flags |= {.Multisample_X8}}
+    if .Multisample_X16 in caps {flags |= {.Multisample_X16}}
 
-    if .Multisample_Resolve    in caps { flags |= {.Multisample_Resolve} }
+    if .Multisample_Resolve in caps {flags |= {.Multisample_Resolve}}
 
     return {
         allowed_usages,
@@ -339,8 +364,12 @@ device_texture_format_features :: proc(
     adapter := device_get_adapter(device, loc)
     format_features := adaper_texture_format_features(adapter, format, loc)
     if (format == .R32_Float || format == .RG32_Float || format == .RGBA32_Float) &&
-            !device_has_feature(device, .Float32_Filterable) {
+       !device_has_feature(device, .Float32_Filterable) {
         format_features.flags -= {.Filterable}
+    }
+    if (format == .R32_Float || format == .RG32_Float || format == .RGBA32_Float) &&
+       !device_has_feature(device, .Float32_Blendable) {
+        format_features.flags -= {.Blendable}
     }
     return format_features
 }
@@ -363,8 +392,7 @@ device_describe_format_features :: proc(
     if device_has_feature(device, .Texture_Adapter_Specific_Format_Features) {
         features = device_texture_format_features(device, format, loc)
     } else {
-        features = texture_format_guaranteed_format_features(
-            format, device_features[:], loc)
+        features = texture_format_guaranteed_format_features(format, device_features[:], loc)
     }
 
     return
@@ -375,7 +403,10 @@ device_describe_format_features :: proc(
 bind_group_buffer_internal_use :: proc(
     entry: Bind_Group_Layout_Entry,
     loc := #caller_location,
-) -> (uses: Buffer_Uses, is_storage: bool) {
+) -> (
+    uses: Buffer_Uses,
+    is_storage: bool,
+) {
     layout: Buffer_Binding_Layout
     #partial switch t in entry.type {
     case Buffer_Binding_Layout:
@@ -387,9 +418,12 @@ bind_group_buffer_internal_use :: proc(
     is_storage = layout.type == .Storage || layout.type == .Read_Only_Storage
 
     #partial switch layout.type {
-    case .Uniform:           uses = {.Uniform}
-    case .Storage:           uses = {.Storage_Read_Write}
-    case .Read_Only_Storage: uses = {.Storage_Read_Only}
+    case .Uniform:
+        uses = {.Uniform}
+    case .Storage:
+        uses = {.Storage_Read_Write}
+    case .Read_Only_Storage:
+        uses = {.Storage_Read_Only}
     case:
         panic("Expected uniform buffer, storage buffer or readonly storage buffer", loc)
     }
@@ -402,7 +436,10 @@ bind_group_buffer_internal_use :: proc(
 bind_group_view_internal_use :: proc(
     entry: Bind_Group_Layout_Entry,
     loc := #caller_location,
-) -> (uses: Texture_Uses, is_storage: bool) {
+) -> (
+    uses: Texture_Uses,
+    is_storage: bool,
+) {
     switch t in entry.type {
     case Texture_Binding_Layout:
         uses = {.Resource}
@@ -410,14 +447,21 @@ bind_group_view_internal_use :: proc(
     case Storage_Texture_Binding_Layout:
         is_storage = true
         #partial switch t.access {
-        case .Write_Only: uses = {.Storage_Write_Only}
-        case .Read_Only:  uses = {.Storage_Read_Only}
-        case .Read_Write: uses = {.Storage_Read_Write}
-        case:             uses = {.Storage_Read_Write}
+        case .Write_Only:
+            uses = {.Storage_Write_Only}
+        case .Read_Only:
+            uses = {.Storage_Read_Only}
+        case .Read_Write:
+            uses = {.Storage_Read_Write}
+        case:
+            uses = {.Storage_Read_Write}
         }
     case:
         panic("Expected texture or storage texture binding", loc)
-    case Buffer_Binding_Layout, Sampler_Binding_Layout, External_Texture_Binding_Layout, Acceleration_Structure_Binding_Layout:
+    case Buffer_Binding_Layout,
+         Sampler_Binding_Layout,
+         External_Texture_Binding_Layout,
+         Acceleration_Structure_Binding_Layout:
         panic("Expected texture or storage texture binding", loc)
     }
 
@@ -458,20 +502,24 @@ Buffer_Texture_Copy :: struct {
 }
 
 map_extent_to_copy_size :: proc(
-    extent: Extent_3D, dim: Texture_Dimension, loc := #caller_location,
+    extent: Extent_3D,
+    dim: Texture_Dimension,
+    loc := #caller_location,
 ) -> Copy_Extent {
     assert(dim != .Undefined, "Invalid texture dimension", loc)
     depth: u32
     #partial switch dim {
-    case .D1, .D2: depth = 1
-    case .D3: depth = extent.depth_or_array_layers
+    case .D1, .D2:
+        depth = 1
+    case .D3:
+        depth = extent.depth_or_array_layers
     case:
         unreachable()
     }
     return {
-        width = extent.width,
+        width  = extent.width,
         height = extent.height,
-        depth = depth,
+        depth  = depth,
     }
 }
 
@@ -484,9 +532,11 @@ texture_descriptor_copy_extent :: proc(self: Texture_Descriptor) -> Copy_Extent 
 texture_descriptor_is_cube_compatible :: #force_inline proc "contextless" (
     self: _Texture_Descriptor_Impl,
 ) -> bool {
-    return self.dimension == .D2 &&
-           self.size.width == self.size.height &&
-           is_multiple_of(self.size.depth_or_array_layers, 6)
+    return(
+        self.dimension == .D2 &&
+        self.size.width == self.size.height &&
+        is_multiple_of(self.size.depth_or_array_layers, 6) \
+    )
 }
 
 @(private, require_results)
@@ -504,8 +554,11 @@ resolve_mapped_range_size :: proc(
         range_size = intr.saturating_sub(allocated_size, u64(offset))
     } else {
         range_size = u64(requested_size)
-        assert(u64(offset) + range_size <= allocated_size,
-            "requested range extends past end of mapped range", loc)
+        assert(
+            u64(offset) + range_size <= allocated_size,
+            "requested range extends past end of mapped range",
+            loc,
+        )
     }
 
     assert(is_multiple_of(range_size, COPY_BUFFER_ALIGNMENT), "unaligned range size", loc)

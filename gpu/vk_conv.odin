@@ -831,6 +831,38 @@ vk_conv_to_front_face :: proc "contextless" (
     unreachable()
 }
 
+vk_conv_to_swapchain_create_flags :: proc(
+    flags: Vulkan_Swapchain_Create_Flags,
+) -> (
+    out: vk.SwapchainCreateFlagsKHR,
+) {
+    if .Split_Instance_Bind_Regions in flags {
+        out |= {.SPLIT_INSTANCE_BIND_REGIONS}
+    }
+    if .Protected in flags {
+        out |= {.PROTECTED}
+    }
+    if .Mutable_Format in flags {
+        out |= {.MUTABLE_FORMAT}
+    }
+    if .Deferred_Memory_Allocation in flags {
+        out |= {.DEFERRED_MEMORY_ALLOCATION}
+    }
+    if .Present_Id_2 in flags {
+        out |= {.PRESENT_ID_2}
+    }
+    if .Present_Wait_2 in flags {
+        out |= {.PRESENT_WAIT_2}
+    }
+    if .Multisampled_Render_To_Single_Sampled in flags {
+        out |= {.MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXT}
+    }
+    if .Present_Timing in flags {
+        out |= {.PRESENT_TIMING_EXT}
+    }
+    return
+}
+
 vk_conv_to_cull_mode_flags :: proc "contextless" (
     mode: Cull_Mode,
     loc := #caller_location,
@@ -1038,6 +1070,9 @@ vk_conv_to_buffer_usage_flags :: #force_inline proc "contextless" (
     if .Acceleration_Structure_Query in usage {
         flags += {.TRANSFER_DST}
     }
+    if .Ray_Tracing_Pipeline_Shader_Data in usage {
+        flags += {.SHADER_BINDING_TABLE_KHR, .SHADER_DEVICE_ADDRESS}
+    }
     return
 }
 
@@ -1052,14 +1087,22 @@ vk_infer_memory_flags :: #force_inline proc "contextless" (
 
 vk_shader_stages :: proc "contextless" (
     queue_flags: vk.QueueFlags,
+    ray_tracing: bool = false,
+    mesh_shader: bool = false,
 ) -> (
     stages: vk.PipelineStageFlags,
 ) {
     if .GRAPHICS in queue_flags {
         stages |= {.VERTEX_SHADER, .FRAGMENT_SHADER}
+        if mesh_shader {
+            stages |= {.TASK_SHADER_EXT, .MESH_SHADER_EXT}
+        }
     }
     if .COMPUTE in queue_flags {
         stages |= {.COMPUTE_SHADER}
+        if ray_tracing {
+            stages |= {.RAY_TRACING_SHADER_KHR}
+        }
     }
     return
 }
@@ -1067,11 +1110,13 @@ vk_shader_stages :: proc "contextless" (
 vk_conv_buffer_uses_to_barrier :: proc "contextless" (
     uses: Buffer_Uses,
     queue_flags: vk.QueueFlags,
+    ray_tracing: bool = false,
+    mesh_shader: bool = false,
 ) -> (
     stages: vk.PipelineStageFlags,
     access: vk.AccessFlags,
 ) {
-    shader_stages := vk_shader_stages(queue_flags)
+    shader_stages := vk_shader_stages(queue_flags, ray_tracing, mesh_shader)
 
     if .Map_Read in uses {
         stages += {.HOST}
@@ -1136,6 +1181,10 @@ vk_conv_buffer_uses_to_barrier :: proc "contextless" (
     if .Acceleration_Structure_Query in uses {
         stages += {.TRANSFER}
         access += {.TRANSFER_WRITE}
+    }
+    if .Ray_Tracing_Pipeline_Shader_Data in uses {
+        stages += {.RAY_TRACING_SHADER_KHR}
+        access += {.SHADER_READ}
     }
 
     return
@@ -1406,15 +1455,80 @@ vk_conv_to_sampler_address_mode :: proc "contextless" (
 vk_buffer_usage_to_location :: proc "contextless" (usage: Buffer_Uses) -> gpua.Memory_Location {
     is_cpu_read := .Map_Read in usage
     is_cpu_write := .Map_Write in usage
-    switch {
-    case is_cpu_read && is_cpu_write:
-        return .Cpu_To_Gpu
-    case is_cpu_read:
+    // Any CPU-readable buffer (including Map_Read|Map_Write) prefers cached
+    // host memory to avoid uncached reads over PCIe.
+    if is_cpu_read {
         return .Gpu_To_Cpu
-    case is_cpu_write:
+    }
+    if is_cpu_write {
         return .Cpu_To_Gpu
-    case:
-        return .Gpu_Only
+    }
+    return .Gpu_Only
+}
+
+// Subset of the device's memory types that are host-visible, host-coherent
+// and not device-local. Staging buffers prefer these over BAR/ReBAR VRAM.
+@(require_results)
+vk_compute_host_only_memory_types :: proc(
+    memory_properties: ^vk.PhysicalDeviceMemoryProperties,
+    known_memory_flags: vk.MemoryPropertyFlags,
+) -> u32 {
+    out: u32
+    if memory_properties == nil {
+        return out
+    }
+    for i in 0 ..< int(memory_properties.memoryTypeCount) {
+        flags := memory_properties.memoryTypes[i].propertyFlags
+        if (flags &~ known_memory_flags) == {} &&
+           .HOST_VISIBLE in flags &&
+           .HOST_COHERENT in flags &&
+           .DEVICE_LOCAL not_in flags {
+            out |= u32(1) << u32(i)
+        }
+    }
+    return out
+}
+
+VK_Buffer_Memory_Selection :: struct {
+    location:      gpua.Memory_Location,
+    primary_bits:  u32,
+    fallback_bits: u32,
+    has_fallback:  bool,
+}
+
+// Chooses the allocator location and memory-type masks for a buffer. Staging
+// buffers (`Map_Write` with no GPU use other than `Copy_Src`) prefer host-only
+// memory and fall back to all valid requirement types; other mappable buffers
+// keep the unmasked allocator preference.
+@(require_results)
+vk_buffer_memory_selection :: proc(
+    usage: Buffer_Uses,
+    raw_memory_type_bits: u32,
+    valid_memory_types: u32,
+    host_only_memory_types: u32,
+) -> VK_Buffer_Memory_Selection {
+    location := vk_buffer_usage_to_location(usage)
+    valid_bits := raw_memory_type_bits & valid_memory_types
+
+    is_cpu_read := .Map_Read in usage
+    is_cpu_write := .Map_Write in usage
+    is_staging :=
+        is_cpu_write && !is_cpu_read && (usage &~ Buffer_Uses{.Map_Write, .Copy_Src}) == {}
+    if is_staging {
+        host_only_bits := valid_bits & host_only_memory_types
+        if host_only_bits != 0 {
+            return {
+                location      = location,
+                primary_bits  = host_only_bits,
+                fallback_bits = valid_bits,
+                has_fallback  = host_only_bits != valid_bits,
+            }
+        }
+    }
+
+    return {
+        location     = location,
+        primary_bits = valid_bits,
     }
 }
 

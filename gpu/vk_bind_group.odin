@@ -63,20 +63,21 @@ VK_Bind_Group_Impl :: struct {
     // Base
     using base: _Bind_Group_Impl,
 
-    descriptor_set:       VK_Descriptor_Set,
-    buffers:              []VK_Buffer_Access,
-    samplers:             []Sampler,
-    texture_views:        []VK_Texture_View_Access,
+    descriptor_set:          VK_Descriptor_Set,
+    buffers:                 []VK_Buffer_Access,
+    samplers:                []Sampler,
+    texture_views:           []VK_Texture_View_Access,
+    acceleration_structures: []Tlas,
     // What this bind group requires to be initialized, resolved once at creation.
-    buffer_init_actions:  []Buffer_Init_Action,
-    texture_init_actions: []Texture_Init_Action,
-    dynamic_bindings:     []VK_Dynamic_Binding,
+    buffer_init_actions:     []Buffer_Init_Action,
+    texture_init_actions:    []Texture_Init_Action,
+    dynamic_bindings:        []VK_Dynamic_Binding,
     // Resolved impl of `base.layout`, cached at creation. The group borrows its
     // layout for its own lifetime and both are immutable afterwards, so the
     // draw-time equivalence check against the pipeline layout's children does
     // not need to re-probe the handle map per draw.
-    layout_impl:          ^VK_Bind_Group_Layout_Impl,
-    handle:               VK_Bind_Group_Handle,
+    layout_impl:             ^VK_Bind_Group_Layout_Impl,
+    handle:                  VK_Bind_Group_Handle,
 }
 
 // Resolves the ranges a bind group reads that may still be undefined. The actions
@@ -189,6 +190,11 @@ vk_bind_group_layout_equivalent_impls :: proc(a_impl, b_impl: ^VK_Bind_Group_Lay
             }
         case Storage_Texture_Binding_Layout:
             b_type, ok := b_entry.type.(Storage_Texture_Binding_Layout)
+            if !ok || a_type != b_type {
+                return false
+            }
+        case Acceleration_Structure_Binding_Layout:
+            b_type, ok := b_entry.type.(Acceleration_Structure_Binding_Layout)
             if !ok || a_type != b_type {
                 return false
             }
@@ -397,6 +403,11 @@ vk_bind_group_validate_array_length :: proc(
         return true
     }
     if provided == 0 {
+        // With PARTIALLY_BOUND_BINDING_ARRAY every element of an array binding
+        // may be left unbound, including binding no elements at all.
+        if device_has_feature(device, .Partially_Bound_Binding_Array) {
+            return true
+        }
         gpu_report_validation_error(
             device,
             "a binding array must provide at least one resource",
@@ -936,6 +947,70 @@ vk_bind_group_validate :: proc(
                 }
             }
 
+        case Tlas, []Tlas:
+            _, is_acceleration := layout_entry.type.(Acceleration_Structure_Binding_Layout)
+            if !is_acceleration {
+                gpu_report_validation_error(
+                    device,
+                    "bind group entry kind does not match the layout",
+                    loc,
+                )
+                valid = false
+                break
+            }
+            tlases: []Tlas
+            is_array_resource: bool
+            #partial switch v in resource {
+            case Tlas:
+                tlases = []Tlas{v}
+            case []Tlas:
+                tlases = v
+                is_array_resource = true
+            case:
+            }
+            if !vk_bind_group_validate_array_length(
+                device,
+                layout_entry.count,
+                len(tlases),
+                is_array_resource,
+                loc,
+            ) {
+                valid = false
+            }
+            for tlas in tlases {
+                tlas_impl: ^VK_Tlas_Impl
+                if tlas != {} {
+                    tlas_device := vk_device_get_impl(tlas.device, loc)
+                    tlas_impl = dhm_get_if_valid(
+                        &tlas_device.tlas_s,
+                        unpack_handle(VK_Tlas_Handle, tlas.handle),
+                    )
+                }
+                if tlas_impl == nil {
+                    gpu_report_validation_error(
+                        device,
+                        "bind group TLAS is not a live acceleration structure",
+                        loc,
+                    )
+                    valid = false
+                    continue
+                }
+                if tlas_impl.destroyed {
+                    gpu_report_validation_error(device, "bind group TLAS has been destroyed", loc)
+                    valid = false
+                    continue
+                }
+                if tlas_impl.device != device {
+                    gpu_report_validation_error(
+                        device,
+                        "bind group TLAS belongs to another device",
+                        loc,
+                    )
+                    valid = false
+                    continue
+                }
+            }
+
         case:
             gpu_report_validation_error(device, "bind group entry has no resource", loc)
             valid = false
@@ -970,6 +1045,7 @@ vk_resolve_bind_group :: proc(
     buffers: []Bind_Group_Impl_Buffer,
     samplers: []Sampler,
     texture_views: []Bind_Group_Impl_Texture_View,
+    acceleration_structures: []Tlas,
     used: Bind_Group_States,
 ) {
     assert(device != {}, "Invalid device", loc)
@@ -992,6 +1068,7 @@ vk_resolve_bind_group :: proc(
     buffer_list := make([dynamic]Bind_Group_Impl_Buffer, 0, entry_capacity, ta)
     sampler_list := make([dynamic]Sampler, 0, entry_capacity, ta)
     texture_view_list := make([dynamic]Bind_Group_Impl_Texture_View, 0, entry_capacity, ta)
+    acceleration_structure_list := make([dynamic]Tlas, 0, entry_capacity, ta)
 
     bind_group_states_init(&used, device_impl.allocator)
 
@@ -1026,7 +1103,11 @@ vk_resolve_bind_group :: proc(
             )
 
         case []Buffer_Binding:
-            assert(len(r) > 0, "buffer binding array must not be empty", loc)
+            assert(
+                len(r) > 0 || (partially_bound && expected_count > 0),
+                "buffer binding array must not be empty",
+                loc,
+            )
             assert(len(r) <= expected_count, "buffer binding array is too long", loc)
             assert(
                 partially_bound || len(r) == expected_count,
@@ -1059,7 +1140,11 @@ vk_resolve_bind_group :: proc(
             append(&sampler_list, r)
 
         case []Sampler:
-            assert(len(r) > 0, "sampler binding array must not be empty", loc)
+            assert(
+                len(r) > 0 || (partially_bound && expected_count > 0),
+                "sampler binding array must not be empty",
+                loc,
+            )
             assert(len(r) <= expected_count, "sampler binding array is too long", loc)
             assert(
                 partially_bound || len(r) == expected_count,
@@ -1097,7 +1182,11 @@ vk_resolve_bind_group :: proc(
             )
 
         case []Texture_View:
-            assert(len(r) > 0, "texture view binding array must not be empty", loc)
+            assert(
+                len(r) > 0 || (partially_bound && expected_count > 0),
+                "texture view binding array must not be empty",
+                loc,
+            )
             assert(len(r) <= expected_count, "texture view binding array is too long", loc)
             assert(
                 partially_bound || len(r) == expected_count,
@@ -1125,7 +1214,40 @@ vk_resolve_bind_group :: proc(
                     uses,
                 )
             }
-
+        case Tlas:
+            assert(r != {}, "invalid TLAS", loc)
+            assert(
+                expected_count == 1 || partially_bound,
+                "acceleration structure binding expects a single resource",
+                loc,
+            )
+            resolved.binding_array_size = 1
+            resolved.resource_index = len(acceleration_structure_list)
+            append(&acceleration_structure_list, r)
+        case []Tlas:
+            assert(
+                len(r) > 0 || (partially_bound && expected_count > 0),
+                "acceleration structure binding array must not be empty",
+                loc,
+            )
+            assert(
+                len(r) <= expected_count,
+                "acceleration structure binding array is too long",
+                loc,
+            )
+            assert(
+                partially_bound || len(r) == expected_count,
+                "acceleration structure binding array size does not match layout",
+                loc,
+            )
+            resolved.binding_array_size = u32(len(r))
+            resolved.resource_index = len(acceleration_structure_list)
+            for tlas in r {
+                assert(tlas != {}, "invalid TLAS", loc)
+                append(&acceleration_structure_list, tlas)
+            }
+        case External_Texture:
+            panic("external textures are not supported by the Vulkan backend", loc)
         case:
             panic("Unsupported bind group entry resource", loc)
         }
@@ -1137,6 +1259,7 @@ vk_resolve_bind_group :: proc(
     buffers = buffer_list[:]
     samplers = sampler_list[:]
     texture_views = texture_view_list[:]
+    acceleration_structures = acceleration_structure_list[:]
 
     bind_group_states_optimize(&used)
 
@@ -1194,7 +1317,7 @@ vk_create_bind_group :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
-    resolved_entries, resolved_buffers, resolved_samplers, resolved_texture_views, used :=
+    resolved_entries, resolved_buffers, resolved_samplers, resolved_texture_views, resolved_acceleration_structures, used :=
         vk_resolve_bind_group(device, descriptor, loc)
 
     vk_bind_group_layout_borrow(descriptor.layout)
@@ -1210,10 +1333,21 @@ vk_create_bind_group :: proc(
 
     buffer_desc_count := len(resolved_buffers)
     image_desc_count := len(resolved_samplers) + len(resolved_texture_views)
+    acceleration_structure_count := len(resolved_acceleration_structures)
 
     writes := make([]vk.WriteDescriptorSet, len(resolved_entries), ta)
     buffer_infos := make([]vk.DescriptorBufferInfo, buffer_desc_count, ta)
     image_infos := make([]vk.DescriptorImageInfo, image_desc_count, ta)
+    acceleration_structure_writes := make(
+        []vk.WriteDescriptorSetAccelerationStructureKHR,
+        acceleration_structure_count,
+        ta,
+    )
+    acceleration_structure_handles := make(
+        []vk.AccelerationStructureKHR,
+        acceleration_structure_count,
+        ta,
+    )
 
     buffers := make([dynamic]VK_Buffer_Access, 0, buffer_desc_count, impl.allocator)
     texture_views := make(
@@ -1223,8 +1357,9 @@ vk_create_bind_group :: proc(
         impl.allocator,
     )
     samplers := make([dynamic]Sampler, 0, len(resolved_samplers), impl.allocator)
+    acceleration_structures := make([dynamic]Tlas, 0, acceleration_structure_count, impl.allocator)
 
-    write_idx, buffer_idx, image_idx: int
+    write_idx, buffer_idx, image_idx, acceleration_idx: int
 
     for entry in resolved_entries {
         // Application binding numbers are mapped to Vulkan binding numbers when the
@@ -1241,7 +1376,10 @@ vk_create_bind_group :: proc(
 
         layout_entry := layout_impl.entries[layout_binding.key]
 
-        assert(entry.binding_array_size > 0, "Empty binding array", loc)
+        if entry.binding_array_size == 0 {
+            // An empty partially-bound array has no descriptors to write.
+            continue
+        }
         if device_has_feature(device, .Partially_Bound_Binding_Array) {
             assert(
                 entry.binding_array_size <= layout_binding.binding_array_size,
@@ -1317,6 +1455,27 @@ vk_create_bind_group :: proc(
                 image_idx += 1
             }
 
+        case Acceleration_Structure_Binding_Layout:
+            assert(
+                acceleration_structure_count > 0,
+                "Missing acceleration structure resources",
+                loc,
+            )
+            acceleration_structure_writes[acceleration_idx] =
+                vk.WriteDescriptorSetAccelerationStructureKHR {
+                    sType                      = .WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+                    accelerationStructureCount = entry.binding_array_size,
+                    pAccelerationStructures    = &acceleration_structure_handles[acceleration_idx],
+                }
+            writes[write_idx].pNext = &acceleration_structure_writes[acceleration_idx]
+            for tlas in resolved_acceleration_structures[entry.resource_index:end] {
+                tlas_impl := vk_tlas_get_impl(tlas, loc)
+                acceleration_structure_handles[acceleration_idx] = tlas_impl.vk_acceleration
+                append(&acceleration_structures, tlas)
+                add_ref(tlas_impl, loc)
+                acceleration_idx += 1
+            }
+
         case:
             panic("Unsupported bind group entry resource", loc)
         }
@@ -1324,7 +1483,9 @@ vk_create_bind_group :: proc(
         write_idx += 1
     }
 
-    vk.UpdateDescriptorSets(impl.vk_device, u32(write_idx), raw_data(writes), 0, nil)
+    if write_idx > 0 {
+        vk.UpdateDescriptorSets(impl.vk_device, u32(write_idx), raw_data(writes), 0, nil)
+    }
 
     buffer_init_actions, texture_init_actions := vk_collect_bind_group_init_actions(
         resolved_buffers,
@@ -1343,6 +1504,7 @@ vk_create_bind_group :: proc(
             buffers = buffers[:],
             texture_views = texture_views[:],
             samplers = samplers[:],
+            acceleration_structures = acceleration_structures[:],
             buffer_init_actions = buffer_init_actions,
             texture_init_actions = texture_init_actions,
             dynamic_bindings = dynamic_bindings[:],
@@ -1418,11 +1580,15 @@ vk_bind_group_release :: proc(bind_group: Bind_Group, loc := #caller_location) {
         for sampler in impl.samplers {
             vk_sampler_release(sampler, loc)
         }
+        for tlas in impl.acceleration_structures {
+            vk_tlas_release(tlas, loc)
+        }
         vk_bind_group_layout_drop_borrow(impl.layout, loc)
 
         delete(impl.buffers, device_impl.allocator)
         delete(impl.texture_views, device_impl.allocator)
         delete(impl.samplers, device_impl.allocator)
+        delete(impl.acceleration_structures, device_impl.allocator)
         delete(impl.buffer_init_actions, device_impl.allocator)
         delete(impl.texture_init_actions, device_impl.allocator)
         delete(impl.dynamic_bindings, device_impl.allocator)

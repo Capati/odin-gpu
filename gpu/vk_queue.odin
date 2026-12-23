@@ -365,6 +365,7 @@ vk_pending_writes_flush :: proc(
                 append(&device_impl.staging_reclaims, VK_Staging_Reclaim {
                     value   = submit_value,
                     ring    = t.ring,
+                    start   = t.start,
                     abs_end = t.abs_end,
                 })
             case Flushed_Staging_Buffer:
@@ -581,6 +582,7 @@ vk_queue_submit_impl :: proc(
                 continue
             }
             cmdbuf_impl := vk_command_buffer_get_impl(cmdbuf, loc)
+            vk_command_buffer_invalidate_acceleration_builds(cmdbuf_impl, loc)
             groups := vk_command_buffer_take_bind_group_refs(cmdbuf_impl)
             for group in groups {
                 vk_bind_group_release(group, loc)
@@ -612,6 +614,7 @@ vk_queue_submit_impl :: proc(
         cmdbuf_impl := vk_command_buffer_get_impl(cmdbuf, loc)
         last = vk_submit_context_submit(&device_impl.submitter, cmdbuf_impl, loc)
         cmdbuf_impl.submitted = true
+        clear(&cmdbuf_impl.accel_builds)
     }
 
     vk_deferred_process(&device_impl.deferred, &device_impl.submitter, loc)
@@ -863,29 +866,35 @@ vk_queue_write_texture :: proc(
     stage_size := u64(stage_bytes_per_row) * u64(rows_per_image) * u64(staging_slice_count)
 
     reservation, reserved := vk_staging_reserve(device_impl, stage_size, u64(block_size), loc)
-    ensure(reserved, "failed to reserve staging for texture write", loc)
+    if !reserved {
+        gpu_report_error(
+            Device(device_impl),
+            .Out_Of_Memory,
+            "failed to reserve staging memory for texture write",
+            loc,
+        )
+        return
+    }
 
-    if stage_bytes_per_row == bytes_per_row {
-        // Rows already pitched: bulk copy, padding untouched. Fail loud on
-        // short input instead of copying a prefix over a stale tail.
-        ensure(int(data_layout.offset) + int(stage_size) <= len(data), loc = loc)
-        vk_staging_write(reservation, raw_data(data), data_layout.offset, 0, stage_size, loc)
-    } else {
-        // Repack rows with padding.
-        for slice in 0 ..< u64(staging_slice_count) {
-            rows_offset := slice * u64(rows_per_image)
-            for row in rows_offset ..< (rows_offset + u64(height_in_blocks)) {
-                src_offset := data_layout.offset + row * u64(bytes_per_row)
-                dst_offset := row * u64(stage_bytes_per_row)
-                vk_staging_write(
-                    reservation,
-                    raw_data(data),
-                    src_offset,
-                    dst_offset,
-                    u64(bytes_in_last_row),
-                    loc,
-                )
-            }
+    // Copy only the bytes each row actually occupies. Padding inside a row and
+    // the trailing rows after the last written row are not part of the source
+    // layout - WebGPU's required data length stops at the last byte of the last
+    // written row, and a bulk copy of the whole aligned staging size would read
+    // past the caller's buffer.
+    for slice in 0 ..< u64(staging_slice_count) {
+        rows_offset := slice * u64(rows_per_image)
+        for row in 0 ..< u64(height_in_blocks) {
+            source_row := rows_offset + row
+            src_offset := u64(data_layout.offset) + source_row * u64(bytes_per_row)
+            dst_offset := source_row * u64(stage_bytes_per_row)
+            vk_staging_write(
+                reservation,
+                raw_data(data),
+                src_offset,
+                dst_offset,
+                u64(bytes_in_last_row),
+                loc,
+            )
         }
     }
     vk_staging_flush(reservation, loc)
@@ -901,7 +910,9 @@ vk_queue_write_texture :: proc(
 
     vk_deferred_writes_ring_ready_locked(deferred_writes, reservation.ring)
 
-    // Move destination to `Copy_Dst`, one barrier per part.
+    // Move destination to `Copy_Dst` in this batch's transcript. The device
+    // tracker advances in submission order at submit, where the initial barrier
+    // is prepended ahead of the copy.
     base_layer := is_3d ? 0 : destination.origin.z
     selector := Texture_Selector {
         mip_start   = destination.mip_level,
@@ -910,20 +921,13 @@ vk_queue_write_texture :: proc(
         layer_count = array_layer_count,
     }
 
-    transitions: [dynamic]Texture_State_Transition
-    transitions.allocator = _command_encoder_arena_allocator(encoder, loc)
-    {
-        sync.guard(&device_impl.trackers_mtx)
-        device_texture_tracker_set_single(
-            &device_impl.trackers.textures,
-            vk_tracked_texture(destination.texture, vk_texture_get_impl(destination.texture, loc)),
-            selector,
-            {.Copy_Dst},
-            &transitions,
-        )
-    }
-
-    for &transition in transitions {
+    texture_tracker_set_single(
+        &encoder_impl.cmdbuf.tracker.textures,
+        vk_tracked_texture(destination.texture, texture_impl),
+        selector,
+        {.Copy_Dst},
+    )
+    for &transition in encoder_impl.cmdbuf.tracker.textures.temp {
         cmd := command_allocator_allocate(
             &encoder_impl.cmdbuf.commands,
             Transition_Texture_Cmd,
@@ -937,11 +941,11 @@ vk_queue_write_texture :: proc(
             base_array_layer  = transition.selector.layer_start,
             array_layer_count = transition.selector.layer_count,
         }
-        // `from` is the tracker state when `set_single` ran; don't re-read at record time.
         cmd.state_from = transition.from
         cmd.state_to = transition.to
         cmd.force_barrier = transition.from != TEXTURE_USES_UNKNOWN
     }
+    texture_tracker_clear_pending(&encoder_impl.cmdbuf.tracker.textures)
 
     // One region covers all layers: contiguous from base_layer with identical
     // extents, and the explicit row pitch/height stride matches Vulkan's
@@ -1082,7 +1086,15 @@ vk_queue_write_buffer_raw :: proc(
     }
 
     reservation, reserved := vk_staging_reserve(device_impl, u64(size), 4, loc)
-    ensure(reserved, "failed to reserve staging for buffer write", loc)
+    if !reserved {
+        gpu_report_error(
+            Device(device_impl),
+            .Out_Of_Memory,
+            "failed to reserve staging memory for buffer write",
+            loc,
+        )
+        return
+    }
     vk_staging_write(reservation, data, 0, 0, u64(size), loc)
     vk_staging_flush(reservation, loc)
 
@@ -1924,6 +1936,10 @@ vk_submit_context_wait_timeout :: proc(
         return true
     }
     if vk_submit_context_is_ready(self, handle, loc = loc) {
+        // The fence was already signalled. Reclaim completed submissions so
+        // staging rings and tracked resource refs are released instead of
+        // lingering until every command-buffer slot fills.
+        vk_submit_context_purge(self, loc)
         return true
     }
 
@@ -2163,6 +2179,16 @@ vk_submit_context_submit_extra :: proc(
     // present collects signals only after queuing (VUID-03268).
     sync.guard(&self.mtx)
 
+    // Init clears run at submit, after pending writes have marked what they
+    // uploaded, so they never wipe fresh contents. They advance the device
+    // tracker to COPY_DST, so compute the device-to-recording barriers after
+    // them and run the clear buffer first.
+    init_clear := vk_apply_pending_init_actions_at_submit(device_impl, buf, loc)
+
+    // Query writes become visible to later submissions only once this one is
+    // actually queued, in submission order.
+    vk_commit_query_writes(buf, loc)
+
     // Device-to-recording-start barriers. Direct recording no longer folds
     // these at submit, so compute them here and prepend one transit buffer.
     clear(&buf.initial_buffers)
@@ -2194,15 +2220,8 @@ vk_submit_context_submit_extra :: proc(
         buf.current_cmdbuf = {}
     }
 
-    // Init clears run at submit, after pending writes have marked what they
-    // uploaded, so they never wipe fresh contents.
-    init_clear := vk_apply_pending_init_actions_at_submit(device_impl, buf, loc)
     if init_clear != {} {
-        insert_at := 0
-        if len(buf.command_buffers) > 0 {
-            insert_at = 1
-        }
-        injected, _ := inject_at(&buf.command_buffers, insert_at, init_clear)
+        injected, _ := inject_at(&buf.command_buffers, 0, init_clear)
         ensure(injected, "failed to insert the init-clear buffer", loc)
     }
 
@@ -2213,13 +2232,15 @@ vk_submit_context_submit_extra :: proc(
         append(&touches, touch)
     }
 
-    // Over-capacity appends drop silently; assert instead of losing a wait/signal.
-    ensure(len(touches) + 1 <= VK_MAX_SUBMIT_WAITS, "too many waits for one submit", loc)
-    ensure(
-        1 + len(touches) <= VK_MAX_SUBMIT_SIGNALS,
-        "too many signal semaphores for one submit",
-        loc,
-    )
+    if len(touches) + 1 > VK_MAX_SUBMIT_WAITS || 1 + len(touches) > VK_MAX_SUBMIT_SIGNALS {
+        gpu_report_error(
+            Device(device_impl),
+            .Validation,
+            "too many swapchain semaphores for one submit",
+            loc,
+        )
+        return {}
+    }
     wait_semaphores: VK_Semaphore_List
     wait_semaphores.mode = .Wait
     signal_semaphores: VK_Semaphore_List

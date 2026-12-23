@@ -311,6 +311,16 @@ _resolve_texture_descriptor :: proc(
         loc,
     )
 
+    if texture_format_is_multi_planar(desc.format) {
+        // Formats that require a sampler YCbCr conversion are single-mip.
+        valid &= gpu_validate(
+            device,
+            mip_level_count == 1,
+            "Multi-planar textures must have exactly 1 mip level",
+            loc,
+        )
+    }
+
     // Format-specific feature validation
     format_features, format_features_ok := device_describe_format_features(
         device,

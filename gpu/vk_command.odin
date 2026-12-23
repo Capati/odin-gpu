@@ -120,7 +120,6 @@ vk_command_buffer_begin_recording :: proc(
 ) {
     ensure(cmdbuf.vk_cmdbuf != {}, "command buffer was not acquired", loc)
     clear(&cmdbuf.command_buffers)
-    cmdbuf.did_prepare = false
     cmdbuf.current_cmdbuf = cmdbuf.vk_cmdbuf
 }
 
@@ -191,21 +190,25 @@ vk_command_buffer_begin_isolated :: proc(
 // it may be set before a pipeline. The descriptor set is bound lazily once the
 // pipeline layout is known.
 VK_Bind_Group_Slot :: struct {
-    group:            Bind_Group,
-    dynamic_offsets:  []u32,
+    group:                 Bind_Group,
+    dynamic_offsets:       []u32,
     // Pipeline layout this group was last bound against. Comparison is by
     // handle, so structurally equal layouts re-bind (the safe direction).
-    bound_layout:     Pipeline_Layout,
-    assigned:         bool,
+    bound_layout:          Pipeline_Layout,
+    assigned:              bool,
     // Raw descriptor set, cached at assignment so the per-draw flush skips the
     // handle probe. Valid while the pass holds the binding's reference.
-    descriptor_set:   vk.DescriptorSet,
+    descriptor_set:        vk.DescriptorSet,
     // Resolved impl, cached at assignment; draw-time validation reads it
     // instead of probing the handle map.
-    group_impl:       ^VK_Bind_Group_Impl,
+    group_impl:            ^VK_Bind_Group_Impl,
     // Layout this group was last validated against. Groups and layouts are
     // immutable, so a repeat verdict is skipped; reset when the group changes.
-    validated_layout: Pipeline_Layout,
+    validated_layout:      Pipeline_Layout,
+    // Whether this group's init actions were recorded for this binding. Compute
+    // and ray tracing passes defer that until a dispatch/trace actually uses the
+    // group; reset whenever the slot is assigned a new group.
+    init_actions_recorded: bool,
 }
 
 // Binds every slot not yet bound against `layout` and rebinds slots bound under

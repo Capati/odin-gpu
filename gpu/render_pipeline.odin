@@ -383,6 +383,30 @@ Fragment_State :: struct {
     targets:             []Color_Target_State,
 }
 
+// Describes the task processing in a mesh render pipeline.
+//
+// For use in `Render_Pipeline_Descriptor`.
+Task_State :: struct {
+    // The compiled shader module for this stage.
+    module:              Shader_Module,
+    // The name of the entry point in the compiled shader to use.
+    entry_point:         string,
+    // Advanced options for when this pipeline is compiled.
+    compilation_options: Pipeline_Compilation_Options,
+}
+
+// Describes the mesh processing in a mesh render pipeline.
+//
+// For use in `Render_Pipeline_Descriptor`.
+Mesh_State :: struct {
+    // The compiled shader module for this stage.
+    module:              Shader_Module,
+    // The name of the entry point in the compiled shader to use.
+    entry_point:         string,
+    // Advanced options for when this pipeline is compiled.
+    compilation_options: Pipeline_Compilation_Options,
+}
+
 // Describes a render (graphics) pipeline.
 //
 // For use with `device_create_render_pipeline`.
@@ -397,6 +421,8 @@ Render_Pipeline_Descriptor :: struct {
     // An empty handle requests a default layout inferred from the shader.
     layout:         Pipeline_Layout,
     // The compiled vertex stage, its entry point, and the input buffers layout.
+    //
+    // Must be empty when `mesh` is set.
     vertex:         Vertex_State,
     // The properties of the pipeline at the primitive assembly and rasterization level.
     primitive:      Primitive_State,
@@ -417,6 +443,11 @@ Render_Pipeline_Descriptor :: struct {
     multiview_mask: u32,
     // The pipeline cache to use when creating this pipeline.
     cache:          Pipeline_Cache,
+    // Optional task shader stage for a mesh pipeline.
+    task:           Maybe(Task_State),
+    // Optional mesh shader stage. When set, the pipeline uses mesh shading
+    // instead of the conventional vertex stage and `vertex` must be empty.
+    mesh:           Maybe(Mesh_State),
 }
 
 DEFAULT_RENDER_PIPELINE_DESCRIPTOR :: Render_Pipeline_Descriptor {
@@ -542,11 +573,18 @@ _Render_Pipeline_Impl :: struct {
     color_count:       u32,
     depth_format:      Texture_Format,
     has_depth_stencil: bool,
+    depth_read_only:   bool,
+    stencil_read_only: bool,
     sample_count:      u32,
 
     // Primitive state used by index-buffer validation at draw time.
     topology:           Primitive_Topology,
     strip_index_format: Index_Format,
+
+    // Vertex processor selection: a mesh pipeline draws with mesh/task shaders
+    // instead of the conventional vertex stage.
+    is_mesh:  bool,
+    has_task: bool,
 
     // Vertex layouts, indexed by the binding slot. `vertex_mask` marks the
     // slots that have attributes.
@@ -574,27 +612,110 @@ _validate_render_pipeline_descriptor :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
-    vertex_module := _shader_module_get_internal_impl(descriptor.vertex.module, loc)
-    valid &= gpu_validate(
-        device,
-        vertex_module != nil,
-        "render pipeline vertex shader module is not live",
-        loc,
-    )
-    if vertex_module != nil && vertex_module.device != device {
+    mesh_state, has_mesh := descriptor.mesh.?
+    task_state, has_task := descriptor.task.?
+
+    if has_task && !has_mesh {
+        gpu_report_validation_error(
+            device,
+            "render pipeline task stage requires a mesh stage",
+            loc,
+        )
+        valid = false
+    }
+
+    if has_mesh {
         valid &= gpu_validate(
             device,
-            false,
-            "render pipeline vertex shader module belongs to another device",
+            device_has_feature(device, .Mesh_Shader),
+            "mesh shader pipelines require the [Mesh_Shader] feature",
+            loc,
+        )
+        if descriptor.vertex.module != {} ||
+           descriptor.vertex.entry_point != "" ||
+           len(descriptor.vertex.buffers) > 0 {
+            gpu_report_validation_error(
+                device,
+                "a mesh render pipeline must not declare a vertex stage or vertex buffers",
+                loc,
+            )
+            valid = false
+        }
+        mesh_module := _shader_module_get_internal_impl(mesh_state.module, loc)
+        valid &= gpu_validate(
+            device,
+            mesh_module != nil,
+            "render pipeline mesh shader module is not live",
+            loc,
+        )
+        if mesh_module != nil && mesh_module.device != device {
+            valid &= gpu_validate(
+                device,
+                false,
+                "render pipeline mesh shader module belongs to another device",
+                loc,
+            )
+        }
+        valid &= gpu_validate(
+            device,
+            mesh_state.entry_point != "",
+            "render pipeline mesh shader entry point is empty",
+            loc,
+        )
+        if has_task {
+            task_module := _shader_module_get_internal_impl(task_state.module, loc)
+            valid &= gpu_validate(
+                device,
+                task_module != nil,
+                "render pipeline task shader module is not live",
+                loc,
+            )
+            if task_module != nil && task_module.device != device {
+                valid &= gpu_validate(
+                    device,
+                    false,
+                    "render pipeline task shader module belongs to another device",
+                    loc,
+                )
+            }
+            valid &= gpu_validate(
+                device,
+                task_state.entry_point != "",
+                "render pipeline task shader entry point is empty",
+                loc,
+            )
+        }
+        if descriptor.multiview_mask != 0 {
+            valid &= gpu_validate(
+                device,
+                device_has_feature(device, .Mesh_Shader_Multiview),
+                "mesh multiview pipelines require the [Mesh_Shader_Multiview] feature",
+                loc,
+            )
+        }
+    } else {
+        vertex_module := _shader_module_get_internal_impl(descriptor.vertex.module, loc)
+        valid &= gpu_validate(
+            device,
+            vertex_module != nil,
+            "render pipeline vertex shader module is not live",
+            loc,
+        )
+        if vertex_module != nil && vertex_module.device != device {
+            valid &= gpu_validate(
+                device,
+                false,
+                "render pipeline vertex shader module belongs to another device",
+                loc,
+            )
+        }
+        valid &= gpu_validate(
+            device,
+            descriptor.vertex.entry_point != "",
+            "render pipeline vertex shader entry point is empty",
             loc,
         )
     }
-    valid &= gpu_validate(
-        device,
-        descriptor.vertex.entry_point != "",
-        "render pipeline vertex shader entry point is empty",
-        loc,
-    )
 
     if descriptor.fragment != nil {
         frag := descriptor.fragment
@@ -740,6 +861,42 @@ _validate_render_pipeline_descriptor :: proc(
     valid = true
 
     limits := _device_get_internal_impl(device, loc).limits
+    if descriptor.multiview_mask != 0 {
+        valid &= gpu_validate(
+            device,
+            device_has_feature(device, .Multiview),
+            "multiview pipelines require the [Multiview] feature",
+            loc,
+        )
+        if (descriptor.multiview_mask & (descriptor.multiview_mask + 1)) != 0 {
+            valid &= gpu_validate(
+                device,
+                device_has_feature(device, .Selective_Multiview),
+                "sparse multiview pipeline masks require the [Selective_Multiview] feature",
+                loc,
+            )
+        }
+        highest_bit: u32
+        for i in 0 ..< 32 {
+            if (descriptor.multiview_mask & (u32(1) << u32(i))) != 0 {
+                highest_bit = u32(i)
+            }
+        }
+        valid &= gpu_validate(
+            device,
+            highest_bit < limits.max_multiview_view_count,
+            "multiview pipeline mask exceeds max_multiview_view_count",
+            loc,
+        )
+        if has_mesh {
+            valid &= gpu_validate(
+                device,
+                highest_bit < limits.max_mesh_multiview_view_count,
+                "mesh pipeline multiview mask exceeds max_mesh_multiview_view_count",
+                loc,
+            )
+        }
+    }
     if descriptor.fragment != nil {
         target_count := len(descriptor.fragment.targets)
         valid &= gpu_validate(
@@ -801,9 +958,12 @@ _validate_render_pipeline_descriptor :: proc(
                     loc,
                 )
                 if buffer.array_stride != 0 {
+                    offset_ok :=
+                        attribute.offset <= max(u64) - u64(size) &&
+                        attribute.offset + u64(size) <= buffer.array_stride
                     valid &= gpu_validate(
                         device,
-                        attribute.offset + u64(size) <= buffer.array_stride,
+                        offset_ok,
                         "vertex attribute extends past the array stride",
                         loc,
                     )
@@ -823,6 +983,14 @@ _validate_render_pipeline_descriptor :: proc(
             device,
             device_has_feature(device, .Depth_Clip_Control),
             "unclipped depth requires the [Depth_Clip_Control] feature",
+            loc,
+        )
+    }
+    if descriptor.primitive.conservative {
+        valid &= gpu_validate(
+            device,
+            device_has_feature(device, .Conservative_Rasterization),
+            "conservative rasterization requires the [Conservative_Rasterization] feature",
             loc,
         )
     }

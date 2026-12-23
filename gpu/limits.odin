@@ -181,64 +181,131 @@ Limits :: struct {
     // This limit only affects the d3d12 backend. Using a large number will
     // allow the device to create many bind groups at the cost of a large
     // up-front allocation at device creation.
-    max_non_sampler_bindings:                            u32,
+    max_non_sampler_bindings:                                 u32,
     // Amount of individual resources within binding arrays that can be accessed
     // in a single shader stage. Applies to all types of bindings except
     // samplers.
     //
     // This "defaults" to `0`. However if binding arrays are supported, all
     // devices can support `500,000`. Higher is "better".
-    max_binding_array_elements_per_shader_stage:         u32,
+    max_binding_array_elements_per_shader_stage:              u32,
     // Amount of individual samplers within binding arrays that can be accessed
     // in a single shader stage.
     //
     // This "defaults" to `0`. However if binding arrays are supported, all
     // devices can support `1,000`. Higher is "better".
-    max_binding_array_sampler_elements_per_shader_stage: u32,
+    max_binding_array_sampler_elements_per_shader_stage:      u32,
     // The maximum number of views that can be used in multiview rendering
-    max_multiview_view_count:                            u32,
+    max_multiview_view_count:                                 u32,
+    // Maximum total value for `render_pass_draw_mesh_tasks` on a mesh pipeline
+    // with a task shader.
+    max_task_workgroup_total_count:                           u32,
+    // Maximum value for each dimension of `render_pass_draw_mesh_tasks` on a
+    // mesh pipeline with a task shader.
+    max_task_workgroups_per_dimension:                        u32,
+    // Maximum product of the arguments of `render_pass_draw_mesh_tasks` on a
+    // mesh pipeline without a task shader, and for task shader outputs.
+    max_mesh_workgroup_total_count:                           u32,
+    // Maximum value for each dimension of `render_pass_draw_mesh_tasks` on a
+    // mesh pipeline without a task shader, and for task shader outputs.
+    max_mesh_workgroups_per_dimension:                        u32,
+    // Maximum invocations per task shader workgroup.
+    max_task_invocations_per_workgroup:                       u32,
+    // Maximum value for each dimension of a task shader workgroup.
+    max_task_invocations_per_dimension:                       u32,
+    // Maximum invocations per mesh shader workgroup.
+    max_mesh_invocations_per_workgroup:                       u32,
+    // Maximum value for each dimension of a mesh shader workgroup.
+    max_mesh_invocations_per_dimension:                       u32,
+    // Maximum payload size passed from a task shader to a mesh shader.
+    max_task_payload_size:                                    u32,
+    // Maximum vertices a mesh shader may output.
+    max_mesh_output_vertices:                                 u32,
+    // Maximum primitives a mesh shader may output.
+    max_mesh_output_primitives:                               u32,
+    // Maximum layers a mesh shader may output.
+    max_mesh_output_layers:                                   u32,
+    // Maximum views a mesh shader may use in multiview rendering.
+    max_mesh_multiview_view_count:                            u32,
+    // Maximum primitives a BLAS may contain.
+    max_blas_primitive_count:                                 u32,
+    // Maximum geometry descriptors a BLAS may contain.
+    max_blas_geometry_count:                                  u32,
+    // Maximum instances a TLAS may contain.
+    max_tlas_instance_count:                                  u32,
+    // Maximum acceleration structures bindable in one shader stage.
+    max_acceleration_structures_per_shader_stage:             u32,
+    // Combined buffer and acceleration structure bindings per shader stage.
+    max_buffers_and_acceleration_structures_per_shader_stage: u32,
+    // Maximum total number (`x*y*z`) of rays dispatched by a trace rays call.
+    max_ray_dispatch_count:                                   u32,
+    // Maximum `max_recursion_depth` accepted by a ray tracing pipeline.
+    max_ray_recursion_depth:                                  u32,
 }
 
 DEFAULT_LIMITS :: Limits {
     // WebGPU
-    max_texture_dimension_1d                            = 8192,
-    max_texture_dimension_2d                            = 8192,
-    max_texture_dimension_3d                            = 2048,
-    max_texture_array_layers                            = 256,
-    max_bind_groups                                     = 4,
-    max_bind_groups_plus_vertex_buffers                 = 24,
-    max_bindings_per_bind_group                         = 1000,
-    max_dynamic_uniform_buffers_per_pipeline_layout     = 8,
-    max_dynamic_storage_buffers_per_pipeline_layout     = 4,
-    max_sampled_textures_per_shader_stage               = 16,
-    max_samplers_per_shader_stage                       = 16,
-    max_storage_buffers_per_shader_stage                = 8,
-    max_storage_textures_per_shader_stage               = 4,
-    max_uniform_buffers_per_shader_stage                = 12,
-    max_uniform_buffer_binding_size                     = 64 << 10, // (64 KiB)
-    max_storage_buffer_binding_size                     = 128 << 20, // (128 MiB)
-    min_uniform_buffer_offset_alignment                 = 256,
-    min_storage_buffer_offset_alignment                 = 256,
-    max_vertex_buffers                                  = 8,
-    max_buffer_size                                     = 256 << 20, // (256 MiB)
-    max_vertex_attributes                               = 16,
-    max_vertex_buffer_array_stride                      = 2048,
-    max_inter_stage_shader_variables                    = 16,
-    max_color_attachments                               = 8,
-    max_color_attachment_bytes_per_sample               = 32,
-    max_compute_workgroup_storage_size                  = 16384,
-    max_compute_invocations_per_workgroup               = 256,
-    max_compute_workgroup_size_x                        = 256,
-    max_compute_workgroup_size_y                        = 256,
-    max_compute_workgroup_size_z                        = 64,
-    max_compute_workgroups_per_dimension                = 65535,
-    max_immediate_size                                  = 0,
+    max_texture_dimension_1d                                 = 8192,
+    max_texture_dimension_2d                                 = 8192,
+    max_texture_dimension_3d                                 = 2048,
+    max_texture_array_layers                                 = 256,
+    max_bind_groups                                          = 4,
+    max_bind_groups_plus_vertex_buffers                      = 24,
+    max_bindings_per_bind_group                              = 1000,
+    max_dynamic_uniform_buffers_per_pipeline_layout          = 8,
+    max_dynamic_storage_buffers_per_pipeline_layout          = 4,
+    max_sampled_textures_per_shader_stage                    = 16,
+    max_samplers_per_shader_stage                            = 16,
+    max_storage_buffers_per_shader_stage                     = 8,
+    max_storage_textures_per_shader_stage                    = 4,
+    max_uniform_buffers_per_shader_stage                     = 12,
+    max_uniform_buffer_binding_size                          = 64 << 10, // (64 KiB)
+    max_storage_buffer_binding_size                          = 128 << 20, // (128 MiB)
+    min_uniform_buffer_offset_alignment                      = 256,
+    min_storage_buffer_offset_alignment                      = 256,
+    max_vertex_buffers                                       = 8,
+    max_buffer_size                                          = 256 << 20, // (256 MiB)
+    max_vertex_attributes                                    = 16,
+    max_vertex_buffer_array_stride                           = 2048,
+    max_inter_stage_shader_variables                         = 16,
+    max_color_attachments                                    = 8,
+    max_color_attachment_bytes_per_sample                    = 32,
+    max_compute_workgroup_storage_size                       = 16384,
+    max_compute_invocations_per_workgroup                    = 256,
+    max_compute_workgroup_size_x                             = 256,
+    max_compute_workgroup_size_y                             = 256,
+    max_compute_workgroup_size_z                             = 64,
+    max_compute_workgroups_per_dimension                     = 65535,
+    max_immediate_size                                       = 0,
 
     // Native
-    max_non_sampler_bindings                            = 1_000_000,
-    max_binding_array_elements_per_shader_stage         = 0,
-    max_binding_array_sampler_elements_per_shader_stage = 0,
-    max_multiview_view_count                            = 0,
+    max_non_sampler_bindings                                 = 1_000_000,
+    max_binding_array_elements_per_shader_stage              = 0,
+    max_binding_array_sampler_elements_per_shader_stage      = 0,
+    max_multiview_view_count                                 = 0,
+
+    // Extension limits; adapters expose larger values when the matching
+    // features are available.
+    max_task_workgroup_total_count                           = 0,
+    max_task_workgroups_per_dimension                        = 0,
+    max_mesh_workgroup_total_count                           = 0,
+    max_mesh_workgroups_per_dimension                        = 0,
+    max_task_invocations_per_workgroup                       = 0,
+    max_task_invocations_per_dimension                       = 0,
+    max_mesh_invocations_per_workgroup                       = 0,
+    max_mesh_invocations_per_dimension                       = 0,
+    max_task_payload_size                                    = 0,
+    max_mesh_output_vertices                                 = 0,
+    max_mesh_output_primitives                               = 0,
+    max_mesh_output_layers                                   = 0,
+    max_mesh_multiview_view_count                            = 0,
+    max_blas_primitive_count                                 = 0,
+    max_blas_geometry_count                                  = 0,
+    max_tlas_instance_count                                  = 0,
+    max_acceleration_structures_per_shader_stage             = 0,
+    max_buffers_and_acceleration_structures_per_shader_stage = 0,
+    max_ray_dispatch_count                                   = 0,
+    max_ray_recursion_depth                                  = 0,
 }
 
 // These default limits are guaranteed to be compatible with GLES-3.1.
@@ -246,44 +313,67 @@ DEFAULT_LIMITS :: Limits {
 // Those limits are as follows (different from `DEFAULT_LIMITS` are marked with *):
 DEFAULT_DOWNLEVEL_LIMITS :: Limits {
     // WebGPU
-    max_texture_dimension_1d                            = 2048, // *
-    max_texture_dimension_2d                            = 2048, // *
-    max_texture_dimension_3d                            = 256, // *
-    max_texture_array_layers                            = 256,
-    max_bind_groups                                     = 4,
-    max_bind_groups_plus_vertex_buffers                 = 15,
-    max_bindings_per_bind_group                         = 1000,
-    max_dynamic_uniform_buffers_per_pipeline_layout     = 8,
-    max_dynamic_storage_buffers_per_pipeline_layout     = 4,
-    max_sampled_textures_per_shader_stage               = 16,
-    max_samplers_per_shader_stage                       = 16,
-    max_storage_buffers_per_shader_stage                = 4, // *
-    max_storage_textures_per_shader_stage               = 4,
-    max_uniform_buffers_per_shader_stage                = 12,
-    max_uniform_buffer_binding_size                     = 16 << 10, // * (16 KiB)
-    max_storage_buffer_binding_size                     = 128 << 20, // (128 MiB)
-    min_uniform_buffer_offset_alignment                 = 256,
-    min_storage_buffer_offset_alignment                 = 256,
-    max_vertex_buffers                                  = 8,
-    max_buffer_size                                     = 256 << 20, // (256 MiB)
-    max_vertex_attributes                               = 16,
-    max_vertex_buffer_array_stride                      = 2048,
-    max_inter_stage_shader_variables                    = 16,
-    max_color_attachments                               = 4,
-    max_color_attachment_bytes_per_sample               = 32,
-    max_compute_workgroup_storage_size                  = 16352, // *
-    max_compute_invocations_per_workgroup               = 256,
-    max_compute_workgroup_size_x                        = 256,
-    max_compute_workgroup_size_y                        = 256,
-    max_compute_workgroup_size_z                        = 64,
-    max_compute_workgroups_per_dimension                = 65535,
-    max_immediate_size                                  = 0,
+    max_texture_dimension_1d                                 = 2048, // *
+    max_texture_dimension_2d                                 = 2048, // *
+    max_texture_dimension_3d                                 = 256, // *
+    max_texture_array_layers                                 = 256,
+    max_bind_groups                                          = 4,
+    max_bind_groups_plus_vertex_buffers                      = 15,
+    max_bindings_per_bind_group                              = 1000,
+    max_dynamic_uniform_buffers_per_pipeline_layout          = 8,
+    max_dynamic_storage_buffers_per_pipeline_layout          = 4,
+    max_sampled_textures_per_shader_stage                    = 16,
+    max_samplers_per_shader_stage                            = 16,
+    max_storage_buffers_per_shader_stage                     = 4, // *
+    max_storage_textures_per_shader_stage                    = 4,
+    max_uniform_buffers_per_shader_stage                     = 12,
+    max_uniform_buffer_binding_size                          = 16 << 10, // * (16 KiB)
+    max_storage_buffer_binding_size                          = 128 << 20, // (128 MiB)
+    min_uniform_buffer_offset_alignment                      = 256,
+    min_storage_buffer_offset_alignment                      = 256,
+    max_vertex_buffers                                       = 8,
+    max_buffer_size                                          = 256 << 20, // (256 MiB)
+    max_vertex_attributes                                    = 16,
+    max_vertex_buffer_array_stride                           = 2048,
+    max_inter_stage_shader_variables                         = 16,
+    max_color_attachments                                    = 4,
+    max_color_attachment_bytes_per_sample                    = 32,
+    max_compute_workgroup_storage_size                       = 16352, // *
+    max_compute_invocations_per_workgroup                    = 256,
+    max_compute_workgroup_size_x                             = 256,
+    max_compute_workgroup_size_y                             = 256,
+    max_compute_workgroup_size_z                             = 64,
+    max_compute_workgroups_per_dimension                     = 65535,
+    max_immediate_size                                       = 0,
 
     // Native
-    max_non_sampler_bindings                            = 1_000_000,
-    max_binding_array_elements_per_shader_stage         = 0,
-    max_binding_array_sampler_elements_per_shader_stage = 0,
-    max_multiview_view_count                            = 0,
+    max_non_sampler_bindings                                 = 1_000_000,
+    max_binding_array_elements_per_shader_stage              = 0,
+    max_binding_array_sampler_elements_per_shader_stage      = 0,
+    max_multiview_view_count                                 = 0,
+
+    // Extension limits; adapters expose larger values when the matching
+    // features are available.
+    max_task_workgroup_total_count                           = 0,
+    max_task_workgroups_per_dimension                        = 0,
+    max_mesh_workgroup_total_count                           = 0,
+    max_mesh_workgroups_per_dimension                        = 0,
+    max_task_invocations_per_workgroup                       = 0,
+    max_task_invocations_per_dimension                       = 0,
+    max_mesh_invocations_per_workgroup                       = 0,
+    max_mesh_invocations_per_dimension                       = 0,
+    max_task_payload_size                                    = 0,
+    max_mesh_output_vertices                                 = 0,
+    max_mesh_output_primitives                               = 0,
+    max_mesh_output_layers                                   = 0,
+    max_mesh_multiview_view_count                            = 0,
+    max_blas_primitive_count                                 = 0,
+    max_blas_geometry_count                                  = 0,
+    max_tlas_instance_count                                  = 0,
+    max_acceleration_structures_per_shader_stage             = 0,
+    max_buffers_and_acceleration_structures_per_shader_stage = 0,
+    max_ray_dispatch_count                                   = 0,
+    max_ray_recursion_depth                                  = 0,
 }
 
 // These default limits are guaranteed to be compatible with GLES-3.0 and WebGL2
@@ -292,44 +382,67 @@ DEFAULT_DOWNLEVEL_LIMITS :: Limits {
 // marked with +,
 DEFAULT_DOWNLEVEL_WEBGL2_LIMITS :: Limits {
     // WebGPU
-    max_texture_dimension_1d                            = 2048, // *
-    max_texture_dimension_2d                            = 2048, // *
-    max_texture_dimension_3d                            = 256, // *
-    max_texture_array_layers                            = 256,
-    max_bind_groups                                     = 4,
-    max_bind_groups_plus_vertex_buffers                 = 15,
-    max_bindings_per_bind_group                         = 1000,
-    max_dynamic_uniform_buffers_per_pipeline_layout     = 8,
-    max_dynamic_storage_buffers_per_pipeline_layout     = 0, // +
-    max_sampled_textures_per_shader_stage               = 16,
-    max_samplers_per_shader_stage                       = 16,
-    max_storage_buffers_per_shader_stage                = 0, // * +
-    max_storage_textures_per_shader_stage               = 0, // +
-    max_uniform_buffers_per_shader_stage                = 11, // +
-    max_uniform_buffer_binding_size                     = 16 << 10, // * (16 KiB)
-    max_storage_buffer_binding_size                     = 0, // * +
-    min_uniform_buffer_offset_alignment                 = 256,
-    min_storage_buffer_offset_alignment                 = 256,
-    max_vertex_buffers                                  = 8,
-    max_buffer_size                                     = 256 << 20, // (256 MiB)
-    max_vertex_attributes                               = 16,
-    max_vertex_buffer_array_stride                      = 255, // +
-    max_inter_stage_shader_variables                    = 15,
-    max_color_attachments                               = 4,
-    max_color_attachment_bytes_per_sample               = 32,
-    max_compute_workgroup_storage_size                  = 0, // +
-    max_compute_invocations_per_workgroup               = 0, // +
-    max_compute_workgroup_size_x                        = 0, // +
-    max_compute_workgroup_size_y                        = 0, // +
-    max_compute_workgroup_size_z                        = 0, // +
-    max_compute_workgroups_per_dimension                = 0, // +
-    max_immediate_size                                  = 0,
+    max_texture_dimension_1d                                 = 2048, // *
+    max_texture_dimension_2d                                 = 2048, // *
+    max_texture_dimension_3d                                 = 256, // *
+    max_texture_array_layers                                 = 256,
+    max_bind_groups                                          = 4,
+    max_bind_groups_plus_vertex_buffers                      = 15,
+    max_bindings_per_bind_group                              = 1000,
+    max_dynamic_uniform_buffers_per_pipeline_layout          = 8,
+    max_dynamic_storage_buffers_per_pipeline_layout          = 0, // +
+    max_sampled_textures_per_shader_stage                    = 16,
+    max_samplers_per_shader_stage                            = 16,
+    max_storage_buffers_per_shader_stage                     = 0, // * +
+    max_storage_textures_per_shader_stage                    = 0, // +
+    max_uniform_buffers_per_shader_stage                     = 11, // +
+    max_uniform_buffer_binding_size                          = 16 << 10, // * (16 KiB)
+    max_storage_buffer_binding_size                          = 0, // * +
+    min_uniform_buffer_offset_alignment                      = 256,
+    min_storage_buffer_offset_alignment                      = 256,
+    max_vertex_buffers                                       = 8,
+    max_buffer_size                                          = 256 << 20, // (256 MiB)
+    max_vertex_attributes                                    = 16,
+    max_vertex_buffer_array_stride                           = 255, // +
+    max_inter_stage_shader_variables                         = 15,
+    max_color_attachments                                    = 4,
+    max_color_attachment_bytes_per_sample                    = 32,
+    max_compute_workgroup_storage_size                       = 0, // +
+    max_compute_invocations_per_workgroup                    = 0, // +
+    max_compute_workgroup_size_x                             = 0, // +
+    max_compute_workgroup_size_y                             = 0, // +
+    max_compute_workgroup_size_z                             = 0, // +
+    max_compute_workgroups_per_dimension                     = 0, // +
+    max_immediate_size                                       = 0,
 
     // Native
-    max_non_sampler_bindings                            = 1_000_000,
-    max_binding_array_elements_per_shader_stage         = 0,
-    max_binding_array_sampler_elements_per_shader_stage = 0,
-    max_multiview_view_count                            = 0,
+    max_non_sampler_bindings                                 = 1_000_000,
+    max_binding_array_elements_per_shader_stage              = 0,
+    max_binding_array_sampler_elements_per_shader_stage      = 0,
+    max_multiview_view_count                                 = 0,
+
+    // Extension limits; adapters expose larger values when the matching
+    // features are available.
+    max_task_workgroup_total_count                           = 0,
+    max_task_workgroups_per_dimension                        = 0,
+    max_mesh_workgroup_total_count                           = 0,
+    max_mesh_workgroups_per_dimension                        = 0,
+    max_task_invocations_per_workgroup                       = 0,
+    max_task_invocations_per_dimension                       = 0,
+    max_mesh_invocations_per_workgroup                       = 0,
+    max_mesh_invocations_per_dimension                       = 0,
+    max_task_payload_size                                    = 0,
+    max_mesh_output_vertices                                 = 0,
+    max_mesh_output_primitives                               = 0,
+    max_mesh_output_layers                                   = 0,
+    max_mesh_multiview_view_count                            = 0,
+    max_blas_primitive_count                                 = 0,
+    max_blas_geometry_count                                  = 0,
+    max_tlas_instance_count                                  = 0,
+    max_acceleration_structures_per_shader_stage             = 0,
+    max_buffers_and_acceleration_structures_per_shader_stage = 0,
+    max_ray_dispatch_count                                   = 0,
+    max_ray_recursion_depth                                  = 0,
 }
 
 // Sets each limit to `max(i32)` (or 1, in the case of lower-is-better limits).
@@ -339,44 +452,64 @@ DEFAULT_DOWNLEVEL_WEBGL2_LIMITS :: Limits {
 // exhaustive.
 UNLIMITED_LIMITS :: Limits {
     // WebGPU
-    max_texture_dimension_1d                            = LIMIT_U32_MAX,
-    max_texture_dimension_2d                            = LIMIT_U32_MAX,
-    max_texture_dimension_3d                            = LIMIT_U32_MAX,
-    max_texture_array_layers                            = LIMIT_U32_MAX,
-    max_bind_groups                                     = LIMIT_U32_MAX,
-    max_bind_groups_plus_vertex_buffers                 = LIMIT_U32_MAX,
-    max_bindings_per_bind_group                         = LIMIT_U32_MAX,
-    max_dynamic_uniform_buffers_per_pipeline_layout     = LIMIT_U32_MAX,
-    max_dynamic_storage_buffers_per_pipeline_layout     = LIMIT_U32_MAX,
-    max_sampled_textures_per_shader_stage               = LIMIT_U32_MAX,
-    max_samplers_per_shader_stage                       = LIMIT_U32_MAX,
-    max_storage_buffers_per_shader_stage                = LIMIT_U32_MAX,
-    max_storage_textures_per_shader_stage               = LIMIT_U32_MAX,
-    max_uniform_buffers_per_shader_stage                = LIMIT_U32_MAX,
-    max_uniform_buffer_binding_size                     = LIMIT_U64_MAX,
-    max_storage_buffer_binding_size                     = LIMIT_U64_MAX,
-    min_uniform_buffer_offset_alignment                 = 1,
-    min_storage_buffer_offset_alignment                 = 1,
-    max_vertex_buffers                                  = LIMIT_U32_MAX,
-    max_buffer_size                                     = LIMIT_U64_MAX,
-    max_vertex_attributes                               = LIMIT_U32_MAX,
-    max_vertex_buffer_array_stride                      = LIMIT_U32_MAX,
-    max_inter_stage_shader_variables                    = LIMIT_U32_MAX,
-    max_color_attachments                               = LIMIT_U32_MAX,
-    max_color_attachment_bytes_per_sample               = LIMIT_U32_MAX,
-    max_compute_workgroup_storage_size                  = LIMIT_U32_MAX,
-    max_compute_invocations_per_workgroup               = LIMIT_U32_MAX,
-    max_compute_workgroup_size_x                        = LIMIT_U32_MAX,
-    max_compute_workgroup_size_y                        = LIMIT_U32_MAX,
-    max_compute_workgroup_size_z                        = LIMIT_U32_MAX,
-    max_compute_workgroups_per_dimension                = LIMIT_U32_MAX,
-    max_immediate_size                                  = LIMIT_U32_MAX,
+    max_texture_dimension_1d                                 = LIMIT_U32_MAX,
+    max_texture_dimension_2d                                 = LIMIT_U32_MAX,
+    max_texture_dimension_3d                                 = LIMIT_U32_MAX,
+    max_texture_array_layers                                 = LIMIT_U32_MAX,
+    max_bind_groups                                          = LIMIT_U32_MAX,
+    max_bind_groups_plus_vertex_buffers                      = LIMIT_U32_MAX,
+    max_bindings_per_bind_group                              = LIMIT_U32_MAX,
+    max_dynamic_uniform_buffers_per_pipeline_layout          = LIMIT_U32_MAX,
+    max_dynamic_storage_buffers_per_pipeline_layout          = LIMIT_U32_MAX,
+    max_sampled_textures_per_shader_stage                    = LIMIT_U32_MAX,
+    max_samplers_per_shader_stage                            = LIMIT_U32_MAX,
+    max_storage_buffers_per_shader_stage                     = LIMIT_U32_MAX,
+    max_storage_textures_per_shader_stage                    = LIMIT_U32_MAX,
+    max_uniform_buffers_per_shader_stage                     = LIMIT_U32_MAX,
+    max_uniform_buffer_binding_size                          = LIMIT_U64_MAX,
+    max_storage_buffer_binding_size                          = LIMIT_U64_MAX,
+    min_uniform_buffer_offset_alignment                      = 1,
+    min_storage_buffer_offset_alignment                      = 1,
+    max_vertex_buffers                                       = LIMIT_U32_MAX,
+    max_buffer_size                                          = LIMIT_U64_MAX,
+    max_vertex_attributes                                    = LIMIT_U32_MAX,
+    max_vertex_buffer_array_stride                           = LIMIT_U32_MAX,
+    max_inter_stage_shader_variables                         = LIMIT_U32_MAX,
+    max_color_attachments                                    = LIMIT_U32_MAX,
+    max_color_attachment_bytes_per_sample                    = LIMIT_U32_MAX,
+    max_compute_workgroup_storage_size                       = LIMIT_U32_MAX,
+    max_compute_invocations_per_workgroup                    = LIMIT_U32_MAX,
+    max_compute_workgroup_size_x                             = LIMIT_U32_MAX,
+    max_compute_workgroup_size_y                             = LIMIT_U32_MAX,
+    max_compute_workgroup_size_z                             = LIMIT_U32_MAX,
+    max_compute_workgroups_per_dimension                     = LIMIT_U32_MAX,
+    max_immediate_size                                       = LIMIT_U32_MAX,
 
     // Native
-    max_non_sampler_bindings                            = LIMIT_U32_MAX,
-    max_binding_array_elements_per_shader_stage         = LIMIT_U32_MAX,
-    max_binding_array_sampler_elements_per_shader_stage = LIMIT_U32_MAX,
-    max_multiview_view_count                            = LIMIT_U32_MAX,
+    max_non_sampler_bindings                                 = LIMIT_U32_MAX,
+    max_binding_array_elements_per_shader_stage              = LIMIT_U32_MAX,
+    max_binding_array_sampler_elements_per_shader_stage      = LIMIT_U32_MAX,
+    max_multiview_view_count                                 = LIMIT_U32_MAX,
+    max_task_workgroup_total_count                           = LIMIT_U32_MAX,
+    max_task_workgroups_per_dimension                        = LIMIT_U32_MAX,
+    max_mesh_workgroup_total_count                           = LIMIT_U32_MAX,
+    max_mesh_workgroups_per_dimension                        = LIMIT_U32_MAX,
+    max_task_invocations_per_workgroup                       = LIMIT_U32_MAX,
+    max_task_invocations_per_dimension                       = LIMIT_U32_MAX,
+    max_mesh_invocations_per_workgroup                       = LIMIT_U32_MAX,
+    max_mesh_invocations_per_dimension                       = LIMIT_U32_MAX,
+    max_task_payload_size                                    = LIMIT_U32_MAX,
+    max_mesh_output_vertices                                 = LIMIT_U32_MAX,
+    max_mesh_output_primitives                               = LIMIT_U32_MAX,
+    max_mesh_output_layers                                   = LIMIT_U32_MAX,
+    max_mesh_multiview_view_count                            = LIMIT_U32_MAX,
+    max_blas_primitive_count                                 = LIMIT_U32_MAX,
+    max_blas_geometry_count                                  = LIMIT_U32_MAX,
+    max_tlas_instance_count                                  = LIMIT_U32_MAX,
+    max_acceleration_structures_per_shader_stage             = LIMIT_U32_MAX,
+    max_buffers_and_acceleration_structures_per_shader_stage = LIMIT_U32_MAX,
+    max_ray_dispatch_count                                   = LIMIT_U32_MAX,
+    max_ray_recursion_depth                                  = LIMIT_U32_MAX,
 }
 
 // Compares every limit in `requested` against the limits in `allowed`.

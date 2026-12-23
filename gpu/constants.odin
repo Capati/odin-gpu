@@ -3,52 +3,52 @@ package gpu
 // Indicates no copy stride is specified.
 ARRAY_LAYER_COUNT_UNDEFINED :: max(u32)
 // Indicates no depth clear value is specified.
-COPY_STRIDE_UNDEFINED       :: max(u32)
+COPY_STRIDE_UNDEFINED :: max(u32)
 // Indicates no depth slice is specified.
-DEPTH_SLICE_UNDEFINED       :: max(u32)
+DEPTH_SLICE_UNDEFINED :: max(u32)
 // For `u32` limits, indicates no limit value is specified.
-LIMIT_U32_UNDEFINED         :: max(u32)
+LIMIT_U32_UNDEFINED :: max(u32)
 // For `u64` limits, indicates no limit value is specified.
-LIMIT_U64_UNDEFINED         :: max(u64)
+LIMIT_U64_UNDEFINED :: max(u64)
 // Indicates no mip level count is specified.
-MIP_LEVEL_COUNT_UNDEFINED   :: max(u32)
+MIP_LEVEL_COUNT_UNDEFINED :: max(u32)
 // Indicates no query set index is specified.
-QUERY_SET_INDEX_UNDEFINED   :: max(u32)
+QUERY_SET_INDEX_UNDEFINED :: max(u32)
 // Indicates a size extending to the end of the buffer.
-WHOLE_MAP_SIZE              :: max(uint)
+WHOLE_MAP_SIZE :: max(uint)
 // Indicates a size extending to the end of the buffer.
-WHOLE_SIZE                  :: max(u64)
+WHOLE_SIZE :: max(u64)
 
 // Buffer-texture copies must have `bytes_per_row` aligned to this number.
 //
 // This doesn't apply to `queue_write_texture`, only to
 // `queue_copy_buffer_to_texture` and `queue_copy_texture_to_buffer`.
-COPY_BYTES_PER_ROW_ALIGNMENT   :: 256
+COPY_BYTES_PER_ROW_ALIGNMENT :: 256
 
 // An offset into the query resolve buffer has to be aligned to this.
 QUERY_RESOLVE_BUFFER_ALIGNMENT :: 256
 
 // Buffer to buffer copy as well as buffer clear offsets and sizes must be
 // aligned to this number.
-COPY_BUFFER_ALIGNMENT          :: 4
+COPY_BUFFER_ALIGNMENT :: 4
 
 // Buffer alignment mask to calculate proper size.
-COPY_BUFFER_ALIGNMENT_MASK     :: COPY_BUFFER_ALIGNMENT - 1
+COPY_BUFFER_ALIGNMENT_MASK :: COPY_BUFFER_ALIGNMENT - 1
 
 // Minimum alignment of buffer mappings.
 //
 // The range passed to `buffer_map_async` or `buffer_get_mapped_range` must be
 // at least this aligned.
-MAP_ALIGNMENT                  :: 8
+MAP_ALIGNMENT :: 8
 
 // Vertex buffer offsets and strides have to be a multiple of this number.
-VERTEX_ALIGNMENT               :: 4
+VERTEX_ALIGNMENT :: 4
 
 // Vertex buffer strides have to be a multiple of this number.
-VERTEX_STRIDE_ALIGNMENT        :: 4
+VERTEX_STRIDE_ALIGNMENT :: 4
 
 // Ranges of writes to immediate data must be at least this aligned.
-IMMEDIATE_DATA_ALIGNMENT       :: 4
+IMMEDIATE_DATA_ALIGNMENT :: 4
 
 // Storage buffer binding sizes must be multiples of this value.
 STORAGE_BINDING_SIZE_ALIGNMENT :: 4
@@ -58,7 +58,7 @@ Flags :: u64
 MAX_BIND_GROUPS                     :: 4
 MAX_BINDINGS_PER_BIND_GROUP         :: 1000
 MAX_VERTEX_ATTRIBUTES               :: 30
-MAX_VERTEX_BUFFERS                  :: 8
+MAX_VERTEX_BUFFERS                  :: 20
 MAX_VERTEX_BUFFER_ARRAY_STRIDE      :: 2048
 MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS :: 24
 NUM_STAGES                          :: 3
@@ -92,9 +92,9 @@ MAX_STORAGE_TEXTURES_PER_SHADER_STAGE :: 8
 MAX_UNIFORM_BUFFERS_PER_SHADER_STAGE  :: 12
 
 // Indirect command sizes.
-DISPATCH_INDIRECT_SIZE     : u64 : 3 * size_of(u32)
-DRAW_INDIRECT_SIZE         : u64 : 4 * size_of(u32)
-DRAW_INDEXED_INDIRECT_SIZE : u64 : 5 * size_of(u32)
+DISPATCH_INDIRECT_SIZE    : u64 : 3 * size_of(u32)
+DRAW_INDIRECT_SIZE        : u64 : 4 * size_of(u32)
+DRAW_INDEXED_INDIRECT_SIZE: u64 : 5 * size_of(u32)
 
 // Non-spec-defined constants.
 LOD_MIN :: f32(0.0)
@@ -102,11 +102,11 @@ LOD_MAX :: f32(1000.0)
 
 // Offset alignment for buffer-to-buffer copies. Strictly required only on
 // macOS, but applied on all platforms for consistency.
-COPY_BUFFER_TO_BUFFER_OFFSET_ALIGNMENT : u64 : 4
+COPY_BUFFER_TO_BUFFER_OFFSET_ALIGNMENT: u64 : 4
 
 // Required offset alignment for texel buffer view offsets, per the WebGPU
 // texel-buffers proposal.
-TEXEL_BUFFER_OFFSET_ALIGNMENT : u64 : 256
+TEXEL_BUFFER_OFFSET_ALIGNMENT: u64 : 256
 
 // Metal has a 32KB maximum size for a counter set buffer, 8 bytes per query.
 MAX_QUERY_COUNT :: 4096
@@ -117,22 +117,22 @@ SAMPLED_TEXTURES_PER_EXTERNAL_TEXTURE :: 4
 SAMPLERS_PER_EXTERNAL_TEXTURE         :: 1
 UNIFORMS_PER_EXTERNAL_TEXTURE         :: 1
 
-MAX_PLS_SLOTS       :: 4
-PLS_SLOT_BYTE_SIZE  :: 4
-MAX_PLS_SIZE        :: MAX_PLS_SLOTS * PLS_SLOT_BYTE_SIZE
+MAX_PLS_SLOTS      :: 4
+PLS_SLOT_BYTE_SIZE :: 4
+MAX_PLS_SIZE       :: MAX_PLS_SLOTS * PLS_SLOT_BYTE_SIZE
 
 // Wire buffer alignment.
 WIRE_BUFFER_ALIGNMENT :: 8
 
 // Timestamp query quantization mask, ~0.1ms granularity.
-TIMESTAMP_QUANTIZATION_MASK : u32 : 0xFFFF0000
+TIMESTAMP_QUANTIZATION_MASK: u32 : 0xFFFF0000
 
 // Max dynamic offset counts used to optimize internals.
 MAX_DYNAMIC_UNIFORM_BUFFERS_PER_PIPELINE_LAYOUT :: 16
 MAX_DYNAMIC_STORAGE_BUFFERS_PER_PIPELINE_LAYOUT :: 16
 
 // Maximum resource table size.
-MAX_RESOURCE_TABLE_SIZE :: 64 * 1024
+MAX_RESOURCE_TABLE_SIZE       :: 64 * 1024
 RESERVED_RESOURCE_TABLE_SLOTS :: 1000
 
 // Required D3D12 shared buffer memory file mapping handle size alignment.
@@ -154,15 +154,24 @@ INTEL_DEVICE_SKY_LAKE_MASK  :: 0x1900
 
 vendor_name :: proc "contextless" (vendor_id: u32) -> string {
     switch vendor_id {
-    case VENDOR_AMD:      return "AMD"
-    case VENDOR_APPLE:    return "Apple"
-    case VENDOR_ARM:      return "ARM"
-    case VENDOR_BROADCOM: return "Broadcom"
-    case VENDOR_IMGTEC:   return "ImgTec"
-    case VENDOR_INTEL:    return "Intel"
-    case VENDOR_MESA:     return "Mesa"
-    case VENDOR_NVIDIA:   return "NVIDIA"
-    case VENDOR_QUALCOMM: return "Qualcomm"
+    case VENDOR_AMD:
+        return "AMD"
+    case VENDOR_APPLE:
+        return "Apple"
+    case VENDOR_ARM:
+        return "ARM"
+    case VENDOR_BROADCOM:
+        return "Broadcom"
+    case VENDOR_IMGTEC:
+        return "ImgTec"
+    case VENDOR_INTEL:
+        return "Intel"
+    case VENDOR_MESA:
+        return "Mesa"
+    case VENDOR_NVIDIA:
+        return "NVIDIA"
+    case VENDOR_QUALCOMM:
+        return "Qualcomm"
     case:
         return "Unknown"
     }

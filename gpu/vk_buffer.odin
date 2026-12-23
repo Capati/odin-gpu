@@ -16,22 +16,24 @@ VK_Buffer_Handle :: distinct hm.Handle64
 
 VK_Buffer_Impl :: struct {
     // Base
-    using base:          _Buffer_Impl,
-    vk_buffer:           vk.Buffer,
-    vk_size:             vk.DeviceSize,
-    handle:              VK_Buffer_Handle,
-    public_usage:        Buffer_Usages,
-    vk_buffer_flags:     vk.BufferUsageFlags,
-    vk_mem_flags:        vk.MemoryPropertyFlags,
-    destroyed:           bool,
+    using base:              _Buffer_Impl,
+    vk_buffer:               vk.Buffer,
+    vk_size:                 vk.DeviceSize,
+    handle:                  VK_Buffer_Handle,
+    public_usage:            Buffer_Usages,
+    vk_buffer_flags:         vk.BufferUsageFlags,
+    vk_mem_flags:            vk.MemoryPropertyFlags,
+    // Memory properties of the actual allocation, for diagnostics and tests.
+    alloc_memory_properties: vk.MemoryPropertyFlags,
+    destroyed:               bool,
     // A public release may leave only deferred-write holds. The handle must
     // stay alive until the flush resolves it, but the object is logically
     // destroyed for validation.
-    deferred_holds:      Ref_Count_Type,
-    destroy_enqueued:    bool,
-    vma_allocation_info: vma.AllocationInfo,
-    vma_allocation:      vma.Allocation,
-    gpu_allocation:      gpua.VK_Allocation,
+    deferred_holds:          Ref_Count_Type,
+    destroy_enqueued:        bool,
+    vma_allocation_info:     vma.AllocationInfo,
+    vma_allocation:          vma.Allocation,
+    gpu_allocation:          gpua.VK_Allocation,
 }
 
 @(require_results)
@@ -48,6 +50,18 @@ vk_create_buffer :: proc(
     }
 
     vk_buffer_flags := vk_conv_to_buffer_usage_flags(desc.usage)
+    if vk_buffer_flags == {} {
+        // Map_* usages select host-visible memory rather than a Vulkan buffer
+        // usage. A mapped-at-creation buffer with only Map_Write has no other
+        // flag, but Vulkan requires usage to be non-zero.
+        vk_buffer_flags = {.TRANSFER_DST}
+    }
+    if .Indirect in desc.usage && device_has_feature(device, .Ray_Tracing_Pipelines) {
+        // `vkCmdTraceRaysIndirectKHR` reads the indirect arguments through a
+        // device address.
+        vk_buffer_flags |= {.SHADER_DEVICE_ADDRESS}
+    }
+    requested_usage := map_buffer_usage(descriptor.usage)
     mem_flags := vk_infer_memory_flags(desc.usage)
 
     vk_info := vk.BufferCreateInfo {
@@ -62,94 +76,141 @@ vk_create_buffer :: proc(
     }
 
     is_coherent_memory: bool
+    alloc_memory_properties: vk.MemoryPropertyFlags
     mapped_ptr: rawptr
     vk_buffer: vk.Buffer
 
     should_map := .Map_Write in desc.usage || .Map_Read in desc.usage
 
+    if res := impl.fp.CreateBuffer(impl.vk_device, &vk_info, nil, &vk_buffer); res != .SUCCESS {
+        vk_try(device, res, "vkCreateBuffer", loc)
+        return {}
+    }
+
+    requirements: vk.MemoryRequirements
+    impl.fp.GetBufferMemoryRequirements(impl.vk_device, vk_buffer, &requirements)
+    selection := vk_buffer_memory_selection(
+        requested_usage,
+        requirements.memoryTypeBits,
+        impl.valid_memory_type_bits,
+        impl.host_only_memory_types,
+    )
+    if selection.primary_bits == 0 {
+        impl.fp.DestroyBuffer(impl.vk_device, vk_buffer, nil)
+        gpu_report_error(device, .Out_Of_Memory, "Vulkan buffer has no valid memory type", loc)
+        return {}
+    }
+
     when USE_VMA {
         vma_alloc_info: vma.AllocationCreateInfo
 
-        // Initialize vma.AllocationCreateInfo for host-visible memory
+        // `AllocateMemoryForBuffer` does not know the buffer's usage, so
+        // VMA_MEMORY_USAGE_AUTO* cannot be used (it requires a known
+        // VmaBufferImageUsage). Spell out the preferences instead;
+        // `memoryTypeBits` enforces the host-only staging selection.
+        vma_alloc_info = {
+            usage          = .UNKNOWN,
+            minAlignment   = 16,
+            memoryTypeBits = selection.primary_bits,
+        }
         if .HOST_VISIBLE in mem_flags {
-            vma_alloc_info = {
-                flags          = {.HOST_ACCESS_RANDOM},
-                requiredFlags  = mem_flags,
-                preferredFlags = {.HOST_COHERENT, .HOST_CACHED},
-            }
+            vma_alloc_info.flags = {.HOST_ACCESS_RANDOM}
+            vma_alloc_info.requiredFlags = mem_flags
+            vma_alloc_info.preferredFlags = {.HOST_COHERENT, .HOST_CACHED}
 
             // Persistent mapping, only when requested at creation
             if should_map {
                 vma_alloc_info.flags += {.MAPPED}
             }
+        } else {
+            vma_alloc_info.preferredFlags = {.DEVICE_LOCAL}
         }
-
-        vma_alloc_info.usage = .AUTO
-        vma_alloc_info.minAlignment = 16
-        vma_alloc_info.memoryTypeBits = impl.valid_memory_type_bits
 
         vma_allocation: vma.Allocation
         vma_allocation_info: vma.AllocationInfo
-        if res := vma.CreateBuffer(
+        alloc_res := vma.AllocateMemoryForBuffer(
             impl.vma_allocator,
-            vk_info,
+            vk_buffer,
             vma_alloc_info,
-            &vk_buffer,
             &vma_allocation,
             &vma_allocation_info,
-        ); res != .SUCCESS {
-            vk_try(device, res, "vmaCreateBuffer", loc)
+        )
+        if alloc_res != .SUCCESS &&
+           selection.has_fallback &&
+           vk_result_to_error(alloc_res) == .Out_Of_Memory {
+            vma_alloc_info.memoryTypeBits = selection.fallback_bits
+            alloc_res = vma.AllocateMemoryForBuffer(
+                impl.vma_allocator,
+                vk_buffer,
+                vma_alloc_info,
+                &vma_allocation,
+                &vma_allocation_info,
+            )
+        }
+        if alloc_res != .SUCCESS {
+            vk_try(device, alloc_res, "vmaAllocateMemoryForBuffer", loc)
+            impl.fp.DestroyBuffer(impl.vk_device, vk_buffer, nil)
+            return {}
+        }
+        if bind_res := vma.BindBufferMemory(impl.vma_allocator, vma_allocation, vk_buffer);
+           bind_res != .SUCCESS {
+            vk_try(device, bind_res, "vmaBindBufferMemory", loc)
+            vma.FreeMemory(impl.vma_allocator, vma_allocation)
+            impl.fp.DestroyBuffer(impl.vk_device, vk_buffer, nil)
             return {}
         }
 
-        if .HOST_VISIBLE in mem_flags {
-            alloc_mem_flags: vk.MemoryPropertyFlags
-            vma.GetAllocationMemoryProperties(impl.vma_allocator, vma_allocation, &alloc_mem_flags)
-            is_coherent_memory = .HOST_COHERENT in alloc_mem_flags
+        vma.GetAllocationMemoryProperties(
+            impl.vma_allocator,
+            vma_allocation,
+            &alloc_memory_properties,
+        )
+        is_coherent_memory = .HOST_COHERENT in alloc_memory_properties
 
-            if .MAPPED in vma_alloc_info.flags {
-                if res := vma.MapMemory(impl.vma_allocator, vma_allocation, &mapped_ptr);
-                   res != .SUCCESS {
-                    vk_try(device, res, "vmaMapMemory", loc)
-                    vma.DestroyBuffer(impl.vma_allocator, vk_buffer, vma_allocation)
-                    return {}
-                }
+        if should_map {
+            if res := vma.MapMemory(impl.vma_allocator, vma_allocation, &mapped_ptr);
+               res != .SUCCESS {
+                vk_try(device, res, "vmaMapMemory", loc)
+                vma.DestroyBuffer(impl.vma_allocator, vk_buffer, vma_allocation)
+                return {}
             }
         }
     } else {
-        // Create buffer
-        if res := impl.fp.CreateBuffer(impl.vk_device, &vk_info, nil, &vk_buffer);
-           res != .SUCCESS {
-            vk_try(device, res, "vkCreateBuffer", loc)
-            return {}
-        }
-
-        requirements: vk.MemoryRequirements
-        impl.fp.GetBufferMemoryRequirements(impl.vk_device, vk_buffer, &requirements)
-
         masked_requirements := requirements
-        masked_requirements.memoryTypeBits &= impl.valid_memory_type_bits
-        assert(
-            masked_requirements.memoryTypeBits != 0,
-            "VULKAN: no valid memory type for buffer allocation",
-            loc,
-        )
+        masked_requirements.memoryTypeBits = selection.primary_bits
 
         alloc_desc := gpua.VK_Allocation_Create_Desc {
             name              = desc.label,
             requirements      = masked_requirements,
-            location          = vk_buffer_usage_to_location(desc.usage),
+            location          = selection.location,
             linear            = true, // buffers are always linear
             allocation_scheme = gpua.VK_ALLOCATION_SCHEME_MANAGED,
         }
 
         gpu_allocation: gpua.VK_Allocation
-        gpua.gpu_alloc_check(
-            gpua.vk_allocator_allocate(&impl.gpu_allocator, alloc_desc, &gpu_allocation, loc),
+        alloc_err := gpua.vk_allocator_allocate(
+            &impl.gpu_allocator,
+            alloc_desc,
+            &gpu_allocation,
+            loc,
         )
+        if alloc_err == .Out_Of_Memory && selection.has_fallback {
+            alloc_desc.requirements.memoryTypeBits = selection.fallback_bits
+            alloc_err = gpua.vk_allocator_allocate(
+                &impl.gpu_allocator,
+                alloc_desc,
+                &gpu_allocation,
+                loc,
+            )
+        }
+        if alloc_err != .None {
+            impl.fp.DestroyBuffer(impl.vk_device, vk_buffer, nil)
+            gpua.gpu_alloc_check(alloc_err, loc)
+            return {}
+        }
 
-        alloc_mem_flags := gpu_allocation.memory_properties
-        is_coherent_memory = .HOST_COHERENT in alloc_mem_flags
+        alloc_memory_properties = gpu_allocation.memory_properties
+        is_coherent_memory = .HOST_COHERENT in alloc_memory_properties
 
         if res := impl.fp.BindBufferMemory(
             impl.vk_device,
@@ -166,7 +227,7 @@ vk_create_buffer :: proc(
 
         if should_map {
             ensure(
-                .HOST_VISIBLE in alloc_mem_flags,
+                .HOST_VISIBLE in alloc_memory_properties,
                 "mappable buffer did not receive host-visible memory",
                 loc,
             )
@@ -175,18 +236,19 @@ vk_create_buffer :: proc(
     }
 
     buffer_impl, buffer_handle := add_impl(&impl.buffers, VK_Buffer_Impl {
-            map_state       = Buffer_Map_State_Idle{},
-            device          = device,
-            vk_buffer       = vk_buffer,
-            size            = desc.size,
-            visible_size    = descriptor.size,
-            public_usage    = descriptor.usage,
-            vk_size         = vk.DeviceSize(desc.size),
-            mapped_ptr      = mapped_ptr,
-            vk_buffer_flags = vk_buffer_flags,
-            vk_mem_flags    = mem_flags,
-            usage           = desc.usage,
-            is_coherent     = is_coherent_memory,
+            map_state               = Buffer_Map_State_Idle{},
+            device                  = device,
+            vk_buffer               = vk_buffer,
+            size                    = desc.size,
+            visible_size            = descriptor.size,
+            public_usage            = descriptor.usage,
+            vk_size                 = vk.DeviceSize(desc.size),
+            mapped_ptr              = mapped_ptr,
+            vk_buffer_flags         = vk_buffer_flags,
+            vk_mem_flags            = mem_flags,
+            alloc_memory_properties = alloc_memory_properties,
+            usage                   = desc.usage,
+            is_coherent             = is_coherent_memory,
         })
 
     when USE_VMA {
@@ -467,6 +529,55 @@ vk_buffer_get_usage :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_U
     return unmap_buffer_usage(impl.usage)
 }
 
+// Makes every device write tracked for this buffer visible to a following host
+// read mapping. A fence wait only orders execution; the HOST_READ dependency
+// needs a submitted barrier whose source access covers the buffer's prior
+// device-write uses.
+@(private = "file")
+vk_buffer_record_host_read_barrier :: proc(
+    device_impl: ^VK_Device_Impl,
+    buffer: Buffer,
+    loc := #caller_location,
+) {
+    if device_impl.submitter.last_submit_handle == {} {
+        return
+    }
+
+    buffer_impl := vk_buffer_get_impl(buffer, loc)
+    src_uses := Buffer_Uses{.Copy_Dst}
+    if .Storage_Read_Write in buffer_impl.usage {
+        src_uses += {.Storage_Read_Write}
+    }
+    if .Query_Resolve in buffer_impl.usage {
+        src_uses += {.Query_Resolve}
+    }
+    if .Acceleration_Structure_Scratch in buffer_impl.usage {
+        src_uses += {.Acceleration_Structure_Scratch}
+    }
+    if .Acceleration_Structure_Query in buffer_impl.usage {
+        src_uses += {.Acceleration_Structure_Query}
+    }
+
+    device := Device(device_impl)
+    encoder := vk_create_command_encoder(device, {}, loc)
+    encoder_impl := vk_command_encoder_get_impl(encoder, loc)
+    vk_command_buffer_barrier(
+        device_impl,
+        encoder_impl.cmdbuf.current_cmdbuf,
+        buffer_impl.vk_buffer,
+        src_uses,
+        {.Map_Read},
+        0,
+        vk.DeviceSize(vk.WHOLE_SIZE),
+        loc,
+    )
+    command_buffer := vk_command_encoder_finish(encoder, loc = loc)
+    cmdbuf_impl := vk_command_buffer_get_impl(command_buffer, loc)
+    _ = vk_submit_context_submit(&device_impl.submitter, cmdbuf_impl, loc)
+    vk_command_buffer_release(command_buffer, loc)
+    vk_command_encoder_release(encoder, loc)
+}
+
 @(require_results)
 vk_buffer_map_async :: proc(
     buffer: Buffer,
@@ -547,6 +658,9 @@ vk_buffer_map_async :: proc(
     // Pending host writes are queue work: submit them before the mapping so the
     // copy is ordered ahead of the host read.
     _, _ = vk_queue_flush_writes_for_buffer(buffer.device, buffer, loc)
+    if mode == .Read {
+        vk_buffer_record_host_read_barrier(device_impl, buffer, loc)
+    }
 
     adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
     instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
@@ -614,7 +728,9 @@ vk_buffer_map_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
 vk_buffer_map_sync_resolve :: proc(userdata: Future_Data) {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
-        #force_inline vk_buffer_map_sync(data.buffer, data.mode, data.offset, data.size, data.loc)
+        // The mapping's ordering was already established by
+        // `vk_buffer_map_wait`, so only the memory needs to be handed out.
+        #force_inline vk_buffer_map_range(data.buffer, data.mode, data.offset, data.size, data.loc)
         if data.callback_info.callback != nil {
             data.callback_info.callback(
                 .Success,
@@ -628,7 +744,13 @@ vk_buffer_map_sync_resolve :: proc(userdata: Future_Data) {
     }
 }
 
-vk_buffer_map_sync :: proc(
+// Maps host-visible memory and returns the pointer.
+//
+// Assumes any queue work whose result has to be visible has already completed:
+// this runs inside the mapping futures' resolve path, where waiting again would
+// re-enter the submitter.
+@(private)
+vk_buffer_map_range :: proc(
     buffer: Buffer,
     mode: Map_Mode,
     offset: uint,
@@ -674,11 +796,16 @@ vk_buffer_map_sync :: proc(
                 ),
             )
         } else {
+            mask := device_impl.non_coherent_atom_size_mask
+            base_offset := vk.DeviceSize(impl.gpu_allocation.offset) + vk.DeviceSize(offset)
+            aligned_offset := base_offset & ~mask
+            aligned_size := (vk.DeviceSize(resolved_size) + mask) & ~mask
+
             range := vk.MappedMemoryRange {
                 sType  = .MAPPED_MEMORY_RANGE,
                 memory = impl.gpu_allocation.device_memory,
-                offset = vk.DeviceSize(impl.gpu_allocation.offset) + vk.DeviceSize(offset),
-                size   = vk.DeviceSize(resolved_size),
+                offset = aligned_offset,
+                size   = aligned_size,
             }
             vk_check(device_impl.fp.InvalidateMappedMemoryRanges(device_impl.vk_device, 1, &range))
         }
@@ -700,6 +827,42 @@ vk_buffer_map_sync :: proc(
     }
 
     return impl.mapped_ptr
+}
+
+// Blocks until the mapping is ready, then hands out the pointer.
+//
+// A read mapping must observe work already queued against this buffer, so
+// pending host writes are flushed and the submission carrying them is awaited;
+// `buffer_map_async` gets the same ordering from `vk_buffer_map_wait`. A write
+// mapping only needs host access, so it skips the queue drain - waiting there
+// would put every staging upload behind the GPU.
+vk_buffer_map_sync :: proc(
+    buffer: Buffer,
+    mode: Map_Mode,
+    offset: uint,
+    size: uint,
+    loc := #caller_location,
+) -> rawptr {
+    impl := vk_buffer_get_impl(buffer, loc)
+    assert(!impl.destroyed, "buffer has been destroyed", loc)
+
+    #partial switch _ in impl.map_state {
+    case Buffer_Map_State_Active:
+        return impl.mapped_ptr
+    }
+
+    if mode == .Read {
+        device_impl := vk_device_get_impl(impl.device, loc)
+
+        _, _ = vk_queue_flush_writes_for_buffer(buffer.device, buffer, loc)
+        vk_buffer_record_host_read_barrier(device_impl, buffer, loc)
+        if handle := device_impl.submitter.last_submit_handle; handle != {} {
+            _ = vk_submit_context_wait_timeout(&device_impl.submitter, handle, max(u64), loc)
+            vk_submit_context_purge(&device_impl.submitter, loc)
+        }
+    }
+
+    return vk_buffer_map_range(buffer, mode, offset, size, loc)
 }
 
 @(require_results)
@@ -772,12 +935,6 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
             to     = {.Copy_Src},
         }
 
-        transition_dst := Buffer_State_Transition {
-            buffer = buffer,
-            from   = {},
-            to     = {.Copy_Dst},
-        }
-
         deferred_writes := &device_impl.queue.deferred_writes
 
         // Held across the whole record: there is a single scratch encoder, so this
@@ -786,11 +943,22 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
         sync.guard(&deferred_writes.mtx)
 
         encoder := vk_deferred_writes_activate_locked(deferred_writes, loc)
+        encoder_impl := vk_command_encoder_get_impl(encoder, loc)
 
-        _command_encoder_transition_buffers(encoder, {transition_src, transition_dst})
+        // The staging buffer is outside the transcript, so its Map_Write ->
+        // Copy_Src transition is encoded directly. The destination's Copy_Dst
+        // usage stays in the transcript and its transit barrier is prepended at
+        // submit, ahead of this raw copy.
+        _command_encoder_transition_buffers(encoder, {transition_src})
+        buffer_tracker_set_single(
+            &encoder_impl.cmdbuf.tracker.buffers,
+            impl.tracker_index,
+            buffer,
+            {.Copy_Dst},
+        )
+        vk_flush_pending_transitions(device_impl, encoder_impl.cmdbuf, loc)
         // Internal copy of the whole allocation (including padding), so it
         // cannot go through the public copy validation.
-        encoder_impl := vk_command_encoder_get_impl(encoder, loc)
         region := vk.BufferCopy {
             srcOffset = 0,
             dstOffset = 0,
@@ -804,7 +972,12 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
             1,
             &region,
         )
-        buffer_init_tracker_mark_initialized(&impl.init, 0, staging_buffer.size)
+        tracker_record_buffer_init(
+            &encoder_impl.cmdbuf.tracker,
+            buffer,
+            {start = 0, end = staging_buffer.size},
+            .Implicitly_Initialized,
+        )
 
         vk_deferred_writes_insert_buffer_locked(deferred_writes, buffer)
         vk_deferred_writes_consume_locked(deferred_writes, staging_buffer)
@@ -1022,8 +1195,8 @@ pre_device_create_buffer :: proc(
     if buffer_usage_intersects(descriptor.usage, {.Blas_Input, .Tlas_Input}) {
         valid &= gpu_validate(
             device,
-            has_features(device_impl.features[:], {.Ray_Query}),
-            "ray tracing buffer usage requires the [Ray_Query] feature",
+            has_any_features(device_impl.features[:], {.Ray_Query, .Ray_Tracing_Pipelines}),
+            "ray tracing buffer usage requires the [Ray_Query] or [Ray_Tracing_Pipelines] feature",
             loc,
         )
     }

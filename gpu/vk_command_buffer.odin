@@ -7,6 +7,7 @@ import "base:runtime"
 import hm "core:container/handle_map"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:strconv"
 import "core:sync"
 
 // Vendor
@@ -14,35 +15,109 @@ import vk "vendor:vulkan"
 
 VK_Command_Buffer_Handle :: distinct hm.Handle64
 
+// Error in `Vulkan_Backend_Options.command_pool_trim_window` is handled by
+// resolving a non-zero window when the instance is created.
+@(require_results)
+vk_resolve_command_pool_trim_window :: proc(requested: u32, env_value: string) -> u32 {
+    if requested > 0 {
+        return requested
+    }
+    if env_value != "" {
+        if value, ok := strconv.parse_u64_of_base(env_value, 10);
+           ok && value > 0 && value <= u64(max(u32)) {
+            return u32(value)
+        }
+    }
+    return DEFAULT_VULKAN_COMMAND_POOL_TRIM_WINDOW
+}
+
+// Accounting for freeing split command buffers that went unused across every
+// reset in the trim window. `min_unused == max(u32)` means no reset has been
+// observed since the last trim.
+VK_Command_Pool_Trim_State :: struct {
+    min_unused:        u32,
+    resets_since_trim: u32,
+}
+
+vk_command_pool_trim_state_init :: proc() -> VK_Command_Pool_Trim_State {
+    return {min_unused = max(u32)}
+}
+
+// Records one command buffer reset with `unused` spare buffers and returns how
+// many buffers to free when the trim window completes. `trim_pool` requests
+// returning the freed memory to the driver with vkTrimCommandPool.
+vk_command_pool_trim_record_reset :: proc(
+    state: ^VK_Command_Pool_Trim_State,
+    unused: u32,
+    trim_window: u32,
+) -> (
+    free_count: u32,
+    trim_pool: bool,
+) {
+    state.min_unused = min(state.min_unused, unused)
+    state.resets_since_trim += 1
+    if state.resets_since_trim < max(trim_window, 1) {
+        return 0, false
+    }
+    state.resets_since_trim = 0
+    free_count = state.min_unused
+    state.min_unused = max(u32)
+    return free_count, free_count > 0
+}
+
+@(require_results)
+vk_command_pool_trim_window :: proc(device_impl: ^VK_Device_Impl, loc := #caller_location) -> u32 {
+    adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
+    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
+    return max(instance_impl.command_pool_trim_window, 1)
+}
+
+// `vkTrimCommandPool` is core in Vulkan 1.1 and comes from VK_KHR_maintenance1
+// on Vulkan 1.0; the adapter requires that extension for 1.0 devices.
+vk_device_trim_command_pool :: proc(device_impl: ^VK_Device_Impl, pool: vk.CommandPool) {
+    if pool == {} {
+        return
+    }
+    if device_impl.fp.TrimCommandPool != nil {
+        device_impl.fp.TrimCommandPool(device_impl.vk_device, pool, {})
+    } else if device_impl.fp.TrimCommandPoolKHR != nil {
+        device_impl.fp.TrimCommandPoolKHR(device_impl.vk_device, pool, {})
+    }
+}
+
 VK_Command_Buffer_Impl :: struct {
     // public base #subtype
     using base: _Command_Buffer_Impl,
 
     // Backend
-    vk_cmdbuf:           vk.CommandBuffer,
-    vk_cmdbuf_allocated: vk.CommandBuffer,
-    vk_pool:             vk.CommandPool,
+    vk_cmdbuf:                      vk.CommandBuffer,
+    vk_cmdbuf_allocated:            vk.CommandBuffer,
+    vk_pool:                        vk.CommandPool,
     // The closed buffers of this recording, in submission order.
-    command_buffers:     [dynamic]vk.CommandBuffer,
+    command_buffers:                [dynamic]vk.CommandBuffer,
     // Buffers allocated by splits in the current recording.
-    extra_cmdbufs:       [dynamic]vk.CommandBuffer,
+    extra_cmdbufs:                  [dynamic]vk.CommandBuffer,
     // Buffers retired by a previous recording, reset and reused instead of
     // freed/reallocated on every pass.
-    cmdbuf_pool:         [dynamic]vk.CommandBuffer,
+    cmdbuf_pool:                    [dynamic]vk.CommandBuffer,
+    cmdbuf_trim:                    VK_Command_Pool_Trim_State,
+    // Framebuffers cached by this slot's render passes, retained across resets
+    // under a bounded idle policy (guarded by device `framebuffer_cache_mtx`).
+    framebuffer_cache:              VK_Framebuffer_Cache_Map,
+    framebuffer_evict_keys:         [dynamic]VK_Framebuffer_Key,
+    framebuffer_evict_framebuffers: [dynamic]vk.Framebuffer,
     // The buffer currently open for recording, or `{}` when all are closed.
-    current_cmdbuf:      vk.CommandBuffer,
+    current_cmdbuf:                 vk.CommandBuffer,
     // The open buffer while a pass is isolated from the submission sequence.
-    isolated_cmdbuf:     vk.CommandBuffer,
-    // Whether this recording's initial device-to-start barriers were emitted.
-    did_prepare:         bool,
+    isolated_cmdbuf:                vk.CommandBuffer,
     // WebGPU invalidates a command buffer as soon as it is passed to submit,
     // whether that submission succeeds or is refused.
-    submitted:           bool,
-    vk_semaphore:        vk.Semaphore,
-    submit_handle:       VK_Submit_Handle,
+    submitted:                      bool,
+    vk_semaphore:                   vk.Semaphore,
+    submit_handle:                  VK_Submit_Handle,
     // The value this recording's submission signals on the fence arm. Assigned
     // at submit, so concurrent encoders never share a value.
-    submit_value:        u64,
+    submit_value:                   u64,
 
     // Recording scratch reused across frames; sized once, cleared per use.
     scan_query_uses:          [dynamic]Query_Set_Write,
@@ -58,6 +133,9 @@ VK_Command_Buffer_Impl :: struct {
     pass_occlusion_used:      [dynamic]u32,
     // Dynamic offsets gathered for one multi-set `CmdBindDescriptorSets`.
     bind_offsets_scratch:     [dynamic]u32,
+    // Structures with `Allow_Update` built or updated by this recording. If
+    // submission is refused, their recorded last-build inputs are invalidated.
+    accel_builds:             [dynamic]Acceleration_Structure,
 
     // Per-recording scratch state
     temp_arena: virtual.Arena,
@@ -113,6 +191,10 @@ vk_command_buffer_init :: proc(
     buf.command_buffers.allocator = allocator
     buf.extra_cmdbufs.allocator = allocator
     buf.cmdbuf_pool.allocator = allocator
+    buf.cmdbuf_trim = vk_command_pool_trim_state_init()
+    buf.framebuffer_cache.allocator = allocator
+    buf.framebuffer_evict_keys.allocator = allocator
+    buf.framebuffer_evict_framebuffers.allocator = allocator
 
     buf.scan_query_uses.allocator = allocator
     buf.initial_buffers.allocator = allocator
@@ -125,9 +207,12 @@ vk_command_buffer_init :: proc(
     buf.init_buffer_ranges.allocator = allocator
     buf.pass_occlusion_used.allocator = allocator
     buf.bind_offsets_scratch.allocator = allocator
+    buf.accel_builds.allocator = allocator
     reserve(&buf.command_buffers, 4)
     reserve(&buf.extra_cmdbufs, 4)
     reserve(&buf.cmdbuf_pool, 4)
+    reserve(&buf.framebuffer_evict_keys, VK_FRAMEBUFFER_CACHE_RETENTION_LIMIT)
+    reserve(&buf.framebuffer_evict_framebuffers, VK_FRAMEBUFFER_CACHE_RETENTION_LIMIT)
     reserve(&buf.scan_query_uses, 16)
     reserve(&buf.initial_buffers, 16)
     reserve(&buf.initial_textures, 16)
@@ -139,6 +224,7 @@ vk_command_buffer_init :: proc(
     reserve(&buf.init_buffer_ranges, 16)
     reserve(&buf.pass_occlusion_used, 8)
     reserve(&buf.bind_offsets_scratch, 16)
+    reserve(&buf.accel_builds, 4)
 
     command_allocator_init(&buf.commands, allocator)
 
@@ -195,6 +281,22 @@ vk_command_buffer_uninit :: proc(buf: ^VK_Command_Buffer_Impl, loc := #caller_lo
     usage_scope_free(&buf.pass_scope)
     usage_scope_pool_free(&buf.scope_pool)
     device_impl := vk_device_get_impl(buf.device, loc)
+    if len(buf.framebuffer_cache) > 0 {
+        {
+            sync.guard(&device_impl.framebuffer_cache_mtx)
+            clear(&buf.framebuffer_evict_framebuffers)
+            for _, entry in buf.framebuffer_cache {
+                append(&buf.framebuffer_evict_framebuffers, entry.vk_framebuffer)
+            }
+            clear(&buf.framebuffer_cache)
+        }
+        for framebuffer in buf.framebuffer_evict_framebuffers {
+            device_impl.fp.DestroyFramebuffer(device_impl.vk_device, framebuffer, nil)
+        }
+    }
+    delete(buf.framebuffer_cache)
+    delete(buf.framebuffer_evict_keys)
+    delete(buf.framebuffer_evict_framebuffers)
     device_impl.fp.DestroySemaphore(device_impl.vk_device, buf.vk_semaphore, nil)
     // The pool is destroyed after every slot is uninitialized; drop the split
     // buffers explicitly so nothing dangles.
@@ -219,6 +321,7 @@ vk_command_buffer_uninit :: proc(buf: ^VK_Command_Buffer_Impl, loc := #caller_lo
     delete(buf.cmdbuf_pool)
     delete(buf.scan_query_uses)
     delete(buf.initial_buffers)
+    delete(buf.accel_builds)
     delete(buf.initial_textures)
     delete(buf.image_barriers)
     delete(buf.buffer_barriers)
@@ -419,21 +522,45 @@ vk_command_buffer_take_bundle_refs :: proc(
 vk_command_buffer_reset :: proc(buf: ^VK_Command_Buffer_Impl, loc := #caller_location) {
     device_impl := vk_device_get_impl(buf.device, loc)
 
-    vk_check(device_impl.fp.ResetCommandBuffer(buf.vk_cmdbuf, {}), loc = loc)
+    vk_check(device_impl.fp.ResetCommandPool(device_impl.vk_device, buf.vk_pool, {}), loc = loc)
 
     // Split buffers are no longer referenced by a pending submission. Keep
     // them for the next recording instead of freeing and reallocating every
     // pass; `vk_command_buffer_allocate_recording` resets one before reuse.
+    // Buffers that go unused at every reset across the trim window are freed
+    // and the pool is trimmed to return their memory to the driver.
+    unused := u32(len(buf.cmdbuf_pool))
     if len(buf.extra_cmdbufs) > 0 {
         append(&buf.cmdbuf_pool, ..buf.extra_cmdbufs[:])
         clear(&buf.extra_cmdbufs)
     }
+    free_count, trim_pool := vk_command_pool_trim_record_reset(
+        &buf.cmdbuf_trim,
+        unused,
+        vk_command_pool_trim_window(device_impl, loc),
+    )
+    if free_count > 0 {
+        count := min(int(free_count), len(buf.cmdbuf_pool))
+        if count > 0 {
+            excess := buf.cmdbuf_pool[len(buf.cmdbuf_pool) - count:]
+            device_impl.fp.FreeCommandBuffers(
+                device_impl.vk_device,
+                buf.vk_pool,
+                u32(count),
+                raw_data(excess),
+            )
+            resize(&buf.cmdbuf_pool, len(buf.cmdbuf_pool) - count)
+        }
+        if trim_pool {
+            vk_device_trim_command_pool(device_impl, buf.vk_pool)
+        }
+    }
     clear(&buf.command_buffers)
     buf.current_cmdbuf = {}
-    buf.did_prepare = false
     clear(&buf.scan_query_uses)
     clear(&buf.initial_buffers)
     clear(&buf.initial_textures)
+    clear(&buf.accel_builds)
     buf.submitted = false
     clear(&buf.image_barriers)
     clear(&buf.buffer_barriers)
@@ -441,6 +568,21 @@ vk_command_buffer_reset :: proc(buf: ^VK_Command_Buffer_Impl, loc := #caller_loc
     clear(&buf.pass_texture_transitions)
 
     tracker_clear(&buf.tracker)
+
+    // Retain the most recently useful framebuffers across resets, bounded by
+    // the idle-reset and retention limits; destroy the rest now that the slot
+    // is no longer in flight.
+    {
+        sync.guard(&device_impl.framebuffer_cache_mtx)
+        vk_framebuffer_cache_retain_after_reset(
+            &buf.framebuffer_cache,
+            &buf.framebuffer_evict_keys,
+            &buf.framebuffer_evict_framebuffers,
+        )
+    }
+    for framebuffer in buf.framebuffer_evict_framebuffers {
+        device_impl.fp.DestroyFramebuffer(device_impl.vk_device, framebuffer, nil)
+    }
 
     // Clear commands here, each recording appends,so otherwise the array grows
     // for the buffer's lifetime and scales with runtime.

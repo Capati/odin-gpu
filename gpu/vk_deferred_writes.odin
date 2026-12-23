@@ -194,6 +194,7 @@ vk_deferred_writes_defer_staging_locked :: proc(
             VK_Staging_Reclaim {
                 value   = 0, // assigned when the batch is submitted
                 ring    = reservation.ring,
+                start   = reservation.reclaim_start,
                 abs_end = reservation.abs_end,
             },
         ),
@@ -346,8 +347,8 @@ vk_deferred_writes_clear_buffer_locked :: proc(
     assert(offset % 4 == 0, "clear offset must be a multiple of 4", loc)
     assert(size % 4 == 0, "clear size must be a multiple of 4", loc)
 
-    device_impl := _device_get_internal_impl(self.device, loc)
-    buffer_impl := _buffer_get_internal_impl(buffer, loc)
+    device_impl := vk_device_get_impl(self.device, loc)
+    buffer_impl := vk_buffer_get_impl(buffer, loc)
 
     // Written to avoid u64 overflow in offset + size.
     assert(
@@ -358,31 +359,27 @@ vk_deferred_writes_clear_buffer_locked :: proc(
     assert(.Copy_Dst in buffer_impl.usage, "buffer missing Copy_Dst usage", loc)
 
     encoder := vk_deferred_writes_activate_locked(self, loc)
+    encoder_impl := vk_command_encoder_get_impl(encoder, loc)
 
-    ta := default_temp_allocator()
-    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-
-    barriers := make([dynamic]Buffer_State_Transition, 0, 2, ta)
-    defer delete(barriers)
-    {
-        sync.guard(&device_impl.trackers_mtx)
-        device_buffer_tracker_set_single(
-            &device_impl.trackers.buffers,
-            buffer_impl.tracker_index,
-            buffer,
-            {.Copy_Dst},
-            &barriers,
-        )
-    }
-
-    if len(barriers) > 0 {
-        vk_command_encoder_transition_buffers(encoder, barriers[:], loc)
-    }
+    // Keep destination usage in the batch transcript; submit prepends the
+    // device-to-copy barrier ahead of the recorded fill.
+    buffer_tracker_set_single(
+        &encoder_impl.cmdbuf.tracker.buffers,
+        buffer_impl.tracker_index,
+        buffer,
+        {.Copy_Dst},
+    )
+    vk_flush_pending_transitions(device_impl, encoder_impl.cmdbuf, loc)
 
     // Internal padding clear: bypasses the public clearBuffer validation, which
     // works in terms of the application-visible size and usages.
     vk_command_encoder_clear_buffer_internal(encoder, buffer, offset, size, loc)
-    buffer_init_tracker_mark_initialized(&buffer_impl.init, offset, offset + size)
+    tracker_record_buffer_init(
+        &encoder_impl.cmdbuf.tracker,
+        buffer,
+        {start = offset, end = offset + size},
+        .Implicitly_Initialized,
+    )
 
     vk_deferred_writes_insert_buffer_locked(self, buffer)
 }

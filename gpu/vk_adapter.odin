@@ -27,41 +27,56 @@ VK_Physical_Device_Properties :: struct {
     mesh_shader:            Maybe(vk.PhysicalDeviceMeshShaderPropertiesEXT),
     multiview:              Maybe(vk.PhysicalDeviceMultiviewPropertiesKHR),
     pci_bus_info:           Maybe(vk.PhysicalDevicePCIBusInfoPropertiesEXT),
+    cooperative_matrix:     Maybe(vk.PhysicalDeviceCooperativeMatrixPropertiesKHR),
 }
 
 // Features supported by a `vk.PhysicalDevice` and its extensions.
 VK_Physical_Device_Features :: struct {
-    using core:                       vk.PhysicalDeviceFeatures,
-    descriptor_indexing:              Maybe(vk.PhysicalDeviceDescriptorIndexingFeaturesEXT),
-    uniform_buffer_standard_layout:   Maybe(vk.PhysicalDeviceUniformBufferStandardLayoutFeatures),
-    timeline_semaphore:               Maybe(vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR),
-    image_robustness:                 Maybe(vk.PhysicalDeviceImageRobustnessFeaturesEXT),
-    robustness2:                      Maybe(vk.PhysicalDeviceRobustness2FeaturesEXT),
-    multiview:                        Maybe(vk.PhysicalDeviceMultiviewFeaturesKHR),
-    sampler_ycbcr_conversion:         Maybe(vk.PhysicalDeviceSamplerYcbcrConversionFeatures),
-    astc_hdr:                         Maybe(vk.PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT),
-    shader_float16_int8:              Maybe(vk.PhysicalDeviceShaderFloat16Int8Features),
-    _16bit_storage:                   Maybe(vk.PhysicalDevice16BitStorageFeatures),
-    acceleration_structure:           Maybe(vk.PhysicalDeviceAccelerationStructureFeaturesKHR),
-    buffer_device_address:            Maybe(vk.PhysicalDeviceBufferDeviceAddressFeaturesKHR),
-    ray_query:                        Maybe(vk.PhysicalDeviceRayQueryFeaturesKHR),
-    ray_tracing_pipeline:             Maybe(vk.PhysicalDeviceRayTracingPipelineFeaturesKHR),
-    zero_initialize_workgroup_memory: Maybe(
+    using core:                          vk.PhysicalDeviceFeatures,
+    descriptor_indexing:                 Maybe(vk.PhysicalDeviceDescriptorIndexingFeaturesEXT),
+    uniform_buffer_standard_layout:      Maybe(
+        vk.PhysicalDeviceUniformBufferStandardLayoutFeatures,
+    ),
+    timeline_semaphore:                  Maybe(vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR),
+    image_robustness:                    Maybe(vk.PhysicalDeviceImageRobustnessFeaturesEXT),
+    robustness2:                         Maybe(vk.PhysicalDeviceRobustness2FeaturesEXT),
+    multiview:                           Maybe(vk.PhysicalDeviceMultiviewFeaturesKHR),
+    sampler_ycbcr_conversion:            Maybe(vk.PhysicalDeviceSamplerYcbcrConversionFeatures),
+    astc_hdr:                            Maybe(
+        vk.PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT,
+    ),
+    shader_float16_int8:                 Maybe(vk.PhysicalDeviceShaderFloat16Int8Features),
+    _16bit_storage:                      Maybe(vk.PhysicalDevice16BitStorageFeatures),
+    acceleration_structure:              Maybe(vk.PhysicalDeviceAccelerationStructureFeaturesKHR),
+    buffer_device_address:               Maybe(vk.PhysicalDeviceBufferDeviceAddressFeaturesKHR),
+    ray_query:                           Maybe(vk.PhysicalDeviceRayQueryFeaturesKHR),
+    ray_tracing_pipeline:                Maybe(vk.PhysicalDeviceRayTracingPipelineFeaturesKHR),
+    zero_initialize_workgroup_memory:    Maybe(
         vk.PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures,
     ),
-    position_fetch:                   Maybe(vk.PhysicalDeviceRayTracingPositionFetchFeaturesKHR),
-    shader_atomic_int64:              Maybe(vk.PhysicalDeviceShaderAtomicInt64Features),
-    shader_image_atomic_int64:        Maybe(vk.PhysicalDeviceShaderImageAtomicInt64FeaturesEXT),
-    shader_atomic_float:              Maybe(vk.PhysicalDeviceShaderAtomicFloatFeaturesEXT),
-    subgroup_size_control:            Maybe(vk.PhysicalDeviceSubgroupSizeControlFeatures),
-    maintenance4:                     Maybe(vk.PhysicalDeviceMaintenance4FeaturesKHR),
-    mesh_shader:                      Maybe(vk.PhysicalDeviceMeshShaderFeaturesEXT),
-    shader_integer_dot_product:       Maybe(vk.PhysicalDeviceShaderIntegerDotProductFeaturesKHR),
-    shader_barycentrics:              Maybe(vk.PhysicalDeviceFragmentShaderBarycentricFeaturesKHR),
-    portability_subset:               Maybe(vk.PhysicalDevicePortabilitySubsetFeaturesKHR),
-    cooperative_matrix:               Maybe(vk.PhysicalDeviceCooperativeMatrixFeaturesKHR),
-    vulkan_memory_model:              Maybe(vk.PhysicalDeviceVulkanMemoryModelFeaturesKHR),
-    shader_draw_parameters:           Maybe(vk.PhysicalDeviceShaderDrawParametersFeatures),
+    position_fetch:                      Maybe(
+        vk.PhysicalDeviceRayTracingPositionFetchFeaturesKHR,
+    ),
+    shader_atomic_int64:                 Maybe(vk.PhysicalDeviceShaderAtomicInt64Features),
+    shader_image_atomic_int64:           Maybe(vk.PhysicalDeviceShaderImageAtomicInt64FeaturesEXT),
+    shader_atomic_float:                 Maybe(vk.PhysicalDeviceShaderAtomicFloatFeaturesEXT),
+    subgroup_size_control:               Maybe(vk.PhysicalDeviceSubgroupSizeControlFeatures),
+    maintenance4:                        Maybe(vk.PhysicalDeviceMaintenance4FeaturesKHR),
+    mesh_shader:                         Maybe(vk.PhysicalDeviceMeshShaderFeaturesEXT),
+    shader_integer_dot_product:          Maybe(
+        vk.PhysicalDeviceShaderIntegerDotProductFeaturesKHR,
+    ),
+    shader_barycentrics:                 Maybe(
+        vk.PhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
+    ),
+    portability_subset:                  Maybe(vk.PhysicalDevicePortabilitySubsetFeaturesKHR),
+    cooperative_matrix:                  Maybe(vk.PhysicalDeviceCooperativeMatrixFeaturesKHR),
+    vulkan_memory_model:                 Maybe(vk.PhysicalDeviceVulkanMemoryModelFeaturesKHR),
+    shader_draw_parameters:              Maybe(vk.PhysicalDeviceShaderDrawParametersFeatures),
+    variable_pointers:                   Maybe(vk.PhysicalDeviceVariablePointersFeatures),
+    shader_uniform_buffer_unsized_array: Maybe(
+        vk.PhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT,
+    ),
 }
 
 // Set of internal capabilities, which affect the code paths taken internally.
@@ -80,6 +95,7 @@ VK_Private_Capabilities :: struct {
     robust_buffer_access2:                bool,
     robust_image_access2:                 bool,
     zero_initialize_workgroup_memory:     bool,
+    uniform_buffer_standard_layout:       bool,
     image_format_list:                    bool,
     maximum_samplers:                     u32,
     shader_integer_dot_product:           bool,
@@ -88,23 +104,25 @@ VK_Private_Capabilities :: struct {
     scratch_buffer_alignment:             u32,
     ray_tracing_pipeline_group_data_size: u32,
     store_op_none:                        bool,
-    uniform_buffer_standard_layout:       bool,
+    workarounds:                          VK_Workarounds,
 }
 
 VK_Adapter_Impl :: struct {
-    using base:         _Adapter_Impl,
-    vk_physical_device: vk.PhysicalDevice,
-    vk_properties:      VK_Physical_Device_Properties,
-    vk_features:        VK_Physical_Device_Features,
-    vk_queue_families:  []vk.QueueFamilyProperties,
-    graphics_family:    u32,
-    present_family:     u32,
-    has_present_family: bool,
-    vk_mem_properties:  vk.PhysicalDeviceMemoryProperties,
-    known_memory_flags: vk.MemoryPropertyFlags,
-    arena_buf:          []u8,
-    caps:               VK_Private_Capabilities,
-    arena:              mem.Arena,
+    using base:                    _Adapter_Impl,
+    vk_physical_device:            vk.PhysicalDevice,
+    vk_properties:                 VK_Physical_Device_Properties,
+    vk_features:                   VK_Physical_Device_Features,
+    vk_queue_families:             []vk.QueueFamilyProperties,
+    graphics_family:               u32,
+    present_family:                u32,
+    has_present_family:            bool,
+    vk_mem_properties:             vk.PhysicalDeviceMemoryProperties,
+    known_memory_flags:            vk.MemoryPropertyFlags,
+    arena_buf:                     []u8,
+    caps:                          VK_Private_Capabilities,
+    arena:                         mem.Arena,
+    // Filtered cooperative matrix configurations usable by Odin shaders.
+    cooperative_matrix_properties: []vk.CooperativeMatrixPropertiesKHR,
 
     // Format capabilities are immutable for a physical device, but
     // `GetPhysicalDeviceFormatProperties` is a driver call. Render-pass and
@@ -112,6 +130,40 @@ VK_Adapter_Impl :: struct {
     format_caps:       [Texture_Format]Texture_Format_Capabilities,
     format_caps_ready: [Texture_Format]bool,
     format_caps_mtx:   sync.Mutex,
+}
+
+// `vkGetPhysicalDeviceProperties2`/`Features2` are core in Vulkan 1.1, but a
+// driver may only expose the KHR extension on a Vulkan 1.0 instance.
+@(private = "file")
+vk_query_physical_device_properties2 :: proc(
+    pd: vk.PhysicalDevice,
+    properties: ^vk.PhysicalDeviceProperties2,
+) -> bool {
+    if vk.GetPhysicalDeviceProperties2 != nil {
+        vk.GetPhysicalDeviceProperties2(pd, properties)
+        return true
+    }
+    if vk.GetPhysicalDeviceProperties2KHR != nil {
+        vk.GetPhysicalDeviceProperties2KHR(pd, properties)
+        return true
+    }
+    return false
+}
+
+@(private = "file")
+vk_query_physical_device_features2 :: proc(
+    pd: vk.PhysicalDevice,
+    features: ^vk.PhysicalDeviceFeatures2,
+) -> bool {
+    if vk.GetPhysicalDeviceFeatures2 != nil {
+        vk.GetPhysicalDeviceFeatures2(pd, features)
+        return true
+    }
+    if vk.GetPhysicalDeviceFeatures2KHR != nil {
+        vk.GetPhysicalDeviceFeatures2KHR(pd, features)
+        return true
+    }
+    return false
 }
 
 @(require_results)
@@ -129,6 +181,142 @@ vk_adapter_get_internal_impl :: #force_inline proc "contextless" (
     loc := #caller_location,
 ) -> ^_Adapter_Impl {
     return vk_adapter_get_impl(adapter, loc)
+}
+
+@(private = "file")
+vk_cooperative_matrix_scalar_supported :: proc(
+    type: vk.ComponentTypeKHR,
+    supports_f16: bool,
+) -> bool {
+    #partial switch type {
+    case .FLOAT32:
+        return true
+    case .FLOAT16:
+        return supports_f16
+    }
+    return false
+}
+
+// Whether the Vulkan device can support Odin's cooperative matrix compute
+// shaders: Vulkan 1.3+ (needed for the SPIR-V version we emit), the feature,
+// compute stage support, and at least one non-saturating f32/f16 configuration
+// whose scalar types are all usable.
+vk_cooperative_matrix_compute_is_supported :: proc(
+    api_version: u32,
+    cooperative_matrix: bool,
+    supported_stages: vk.ShaderStageFlags,
+    configs: []vk.CooperativeMatrixPropertiesKHR,
+    supports_f16: bool,
+) -> bool {
+    if api_version < vk.API_VERSION_1_3 ||
+       !cooperative_matrix ||
+       .COMPUTE not_in supported_stages {
+        return false
+    }
+    for config in configs {
+        if bool(config.saturatingAccumulation) {
+            continue
+        }
+        if vk_cooperative_matrix_scalar_supported(config.AType, supports_f16) &&
+           vk_cooperative_matrix_scalar_supported(config.BType, supports_f16) &&
+           vk_cooperative_matrix_scalar_supported(config.CType, supports_f16) &&
+           vk_cooperative_matrix_scalar_supported(config.ResultType, supports_f16) {
+            return true
+        }
+    }
+    return false
+}
+
+@(private = "file")
+vk_query_cooperative_matrix_properties :: proc(
+    pd: vk.PhysicalDevice,
+    allocator := context.allocator,
+    loc := #caller_location,
+) -> []vk.CooperativeMatrixPropertiesKHR {
+    if vk.GetPhysicalDeviceCooperativeMatrixPropertiesKHR == nil {
+        return nil
+    }
+    count: u32
+    if vk.GetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &count, nil) != .SUCCESS ||
+       count == 0 {
+        return nil
+    }
+    properties := make([]vk.CooperativeMatrixPropertiesKHR, count, allocator)
+    for &property in properties {
+        property = {
+            sType = .COOPERATIVE_MATRIX_PROPERTIES_KHR,
+        }
+    }
+    if vk.GetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &count, raw_data(properties)) !=
+       .SUCCESS {
+        delete(properties, allocator)
+        return nil
+    }
+    if count == 0 || int(count) > len(properties) {
+        delete(properties, allocator)
+        return nil
+    }
+    if int(count) < len(properties) {
+        truncated := make([]vk.CooperativeMatrixPropertiesKHR, int(count), allocator)
+        copy(truncated, properties[:int(count)])
+        delete(properties, allocator)
+        return truncated
+    }
+    return properties
+}
+
+// Properties exposed for the adapter. Configurations stay useful for raw
+// SPIR-V passthrough even when f16 is unavailable, except that f16 entries are
+// hidden without `Shader_F16`.
+// Features in `out.features` are not sorted until adapter creation finishes,
+// so membership checks here scan linearly.
+@(private = "file")
+vk_feature_list_has :: proc(available: []Feature_Name, feature: Feature_Name) -> bool {
+    for candidate in available {
+        if candidate == feature {
+            return true
+        }
+    }
+    return false
+}
+
+vk_exposed_cooperative_matrix_properties :: proc(
+    available_features: []Feature_Name,
+    properties: []vk.CooperativeMatrixPropertiesKHR,
+    allocator := context.allocator,
+) -> []vk.CooperativeMatrixPropertiesKHR {
+    if !vk_feature_list_has(available_features, .Cooperative_Matrix) || len(properties) == 0 {
+        return nil
+    }
+    if vk_feature_list_has(available_features, .Shader_F16) {
+        result := make([]vk.CooperativeMatrixPropertiesKHR, len(properties), allocator)
+        copy(result, properties)
+        return result
+    }
+    count := 0
+    for property in properties {
+        if property.AType != .FLOAT16 &&
+           property.BType != .FLOAT16 &&
+           property.CType != .FLOAT16 &&
+           property.ResultType != .FLOAT16 {
+            count += 1
+        }
+    }
+    if count == 0 {
+        return nil
+    }
+    result := make([]vk.CooperativeMatrixPropertiesKHR, count, allocator)
+    index := 0
+    for property in properties {
+        if property.AType != .FLOAT16 &&
+           property.BType != .FLOAT16 &&
+           property.CType != .FLOAT16 &&
+           property.ResultType != .FLOAT16 {
+            result[index] = property
+            index += 1
+        }
+    }
+    return result
 }
 
 @(require_results)
@@ -177,6 +365,7 @@ vk_create_adapter :: proc(
 
     out.vk_properties.extensions = make([]string, extension_count, out.allocator)
     defer if !ok {delete(out.vk_properties.extensions, out.allocator)}
+    defer if !ok {delete(out.cooperative_matrix_properties, out.allocator)}
 
     for &ext, i in available_extensions {
         ext_name := byte_arr_str(&ext.extensionName)
@@ -188,134 +377,176 @@ vk_create_adapter :: proc(
 
     // Get base properties
     vk.GetPhysicalDeviceProperties(pd, &out.vk_properties.properties)
-    api_version := out.vk_properties.apiVersion
+    // Device-level functionality is limited by the lower of the instance and
+    // physical-device API versions.
+    api_version := min(out.vk_properties.apiVersion, instance_impl.instance_version)
+    has_properties2 := instance_impl.has_properties2
 
     properties_chain := make([dynamic]^vk.BaseOutStructure, ta)
+    if has_properties2 {
 
-    // VK_KHR_maintenance3
-    if api_version >= vk.API_VERSION_1_1 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_MAINTENANCE_3_EXTENSION_NAME) {
-        out.vk_properties.maintenance3 = vk.PhysicalDeviceMaintenance3Properties {
-            sType = .PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
+        // VK_KHR_maintenance3
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(out.vk_properties.extensions, vk.KHR_MAINTENANCE_3_EXTENSION_NAME) {
+            out.vk_properties.maintenance3 = vk.PhysicalDeviceMaintenance3Properties {
+                sType = .PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
+            }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.maintenance3)
         }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.maintenance3)
-    }
 
-    // VK_KHR_maintenance4
-    if api_version >= vk.API_VERSION_1_3 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_MAINTENANCE_4_EXTENSION_NAME) {
-        out.vk_properties.maintenance4 = vk.PhysicalDeviceMaintenance4Properties {
-            sType = .PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
+        // VK_KHR_maintenance4 (core in Vulkan 1.3; as an extension it requires
+        // Vulkan 1.1).
+        if api_version >= vk.API_VERSION_1_3 ||
+           (api_version >= vk.API_VERSION_1_1 &&
+                   vk_has_extension(
+                       out.vk_properties.extensions,
+                       vk.KHR_MAINTENANCE_4_EXTENSION_NAME,
+                   )) {
+            out.vk_properties.maintenance4 = vk.PhysicalDeviceMaintenance4Properties {
+                sType = .PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
+            }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.maintenance4)
         }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.maintenance4)
-    }
 
-    // VK_EXT_descriptor_indexing
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(out.vk_properties.extensions, vk.EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) {
-        out.vk_properties.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingProperties {
-            sType = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
+        // VK_EXT_descriptor_indexing
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
+           ) {
+            out.vk_properties.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingProperties {
+                sType = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
+            }
+            append(
+                &properties_chain,
+                cast(^vk.BaseOutStructure)&out.vk_properties.descriptor_indexing,
+            )
         }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.descriptor_indexing)
-    }
 
-    // VK_KHR_acceleration_structure
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-    ) {
-        out.vk_properties.acceleration_structure =
-            vk.PhysicalDeviceAccelerationStructurePropertiesKHR {
-                sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
-            }
-        append(
-            &properties_chain,
-            cast(^vk.BaseOutStructure)&out.vk_properties.acceleration_structure,
-        )
-    }
-
-    // VK_KHR_acceleration_structure
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) {
-        out.vk_properties.ray_tracing_pipeline = vk.PhysicalDeviceRayTracingPipelinePropertiesKHR {
-                sType = .PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR,
-            }
-        append(
-            &properties_chain,
-            cast(^vk.BaseOutStructure)&out.vk_properties.ray_tracing_pipeline,
-        )
-    }
-
-    // VK_KHR_driver_properties
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_DRIVER_PROPERTIES_EXTENSION_NAME) {
-        out.vk_properties.driver = vk.PhysicalDeviceDriverPropertiesKHR {
-                sType = .PHYSICAL_DEVICE_DRIVER_PROPERTIES,
-            }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.driver)
-    }
-
-    // Subgroup
-    if api_version >= vk.API_VERSION_1_1 {
-        out.vk_properties.subgroup = vk.PhysicalDeviceSubgroupProperties {
-                sType = .PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
-            }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.subgroup)
-    }
-
-    // VK_EXT_subgroup_size_control
-    if api_version >= vk.API_VERSION_1_3 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
-       ) {
-        out.vk_properties.subgroup_size_control = vk.PhysicalDeviceSubgroupSizeControlProperties {
-                sType = .PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
-            }
-        append(
-            &properties_chain,
-            cast(^vk.BaseOutStructure)&out.vk_properties.subgroup_size_control,
-        )
-    }
-
-    // VK_EXT_robustness2
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
-        out.vk_properties.robustness2 = vk.PhysicalDeviceRobustness2PropertiesEXT {
-                sType = .PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT,
-            }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.robustness2)
-    }
-
-    // VK_EXT_mesh_shader
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_MESH_SHADER_EXTENSION_NAME) {
-        out.vk_properties.mesh_shader = vk.PhysicalDeviceMeshShaderPropertiesEXT {
-                sType = .PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
-            }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.mesh_shader)
-    }
-
-    // VK_KHR_multiview
-    if api_version >= vk.API_VERSION_1_1 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_MULTIVIEW_EXTENSION_NAME) {
-        out.vk_properties.multiview = vk.PhysicalDeviceMultiviewPropertiesKHR {
-                sType = .PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
-            }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.multiview)
-    }
-
-    // VK_EXT_pci_bus_info
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_PCI_BUS_INFO_EXTENSION_NAME) {
-        out.vk_properties.pci_bus_info = vk.PhysicalDevicePCIBusInfoPropertiesEXT {
-                sType = .PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT,
-            }
-        append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.pci_bus_info)
-    }
-
-    properties2 := vk.PhysicalDeviceProperties2KHR {
-            sType = .PHYSICAL_DEVICE_PROPERTIES_2,
+        // VK_KHR_acceleration_structure
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+        ) {
+            out.vk_properties.acceleration_structure =
+                vk.PhysicalDeviceAccelerationStructurePropertiesKHR {
+                    sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+                }
+            append(
+                &properties_chain,
+                cast(^vk.BaseOutStructure)&out.vk_properties.acceleration_structure,
+            )
         }
-    vk_setup_pnext_chain(&properties2, properties_chain[:])
-    vk.GetPhysicalDeviceProperties2(pd, &properties2)
-    out.vk_properties.properties = properties2.properties
+
+        // VK_KHR_acceleration_structure
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+        ) {
+            out.vk_properties.ray_tracing_pipeline =
+                vk.PhysicalDeviceRayTracingPipelinePropertiesKHR {
+                    sType = .PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR,
+                }
+            append(
+                &properties_chain,
+                cast(^vk.BaseOutStructure)&out.vk_properties.ray_tracing_pipeline,
+            )
+        }
+
+        // VK_KHR_driver_properties
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_DRIVER_PROPERTIES_EXTENSION_NAME,
+           ) {
+            out.vk_properties.driver = vk.PhysicalDeviceDriverPropertiesKHR {
+                    sType = .PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+                }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.driver)
+        }
+
+        // Subgroup
+        if api_version >= vk.API_VERSION_1_1 {
+            out.vk_properties.subgroup = vk.PhysicalDeviceSubgroupProperties {
+                    sType = .PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+                }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.subgroup)
+        }
+
+        // VK_EXT_subgroup_size_control
+        if api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
+           ) {
+            out.vk_properties.subgroup_size_control =
+                vk.PhysicalDeviceSubgroupSizeControlProperties {
+                    sType = .PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
+                }
+            append(
+                &properties_chain,
+                cast(^vk.BaseOutStructure)&out.vk_properties.subgroup_size_control,
+            )
+        }
+
+        // VK_EXT_robustness2
+        if vk_has_extension(out.vk_properties.extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
+            out.vk_properties.robustness2 = vk.PhysicalDeviceRobustness2PropertiesEXT {
+                    sType = .PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT,
+                }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.robustness2)
+        }
+
+        // VK_EXT_mesh_shader
+        if vk_has_extension(out.vk_properties.extensions, vk.EXT_MESH_SHADER_EXTENSION_NAME) {
+            out.vk_properties.mesh_shader = vk.PhysicalDeviceMeshShaderPropertiesEXT {
+                    sType = .PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
+                }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.mesh_shader)
+        }
+
+        // VK_KHR_multiview
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(out.vk_properties.extensions, vk.KHR_MULTIVIEW_EXTENSION_NAME) {
+            out.vk_properties.multiview = vk.PhysicalDeviceMultiviewPropertiesKHR {
+                    sType = .PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
+                }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.multiview)
+        }
+
+        // VK_EXT_pci_bus_info
+        if vk_has_extension(out.vk_properties.extensions, vk.EXT_PCI_BUS_INFO_EXTENSION_NAME) {
+            out.vk_properties.pci_bus_info = vk.PhysicalDevicePCIBusInfoPropertiesEXT {
+                    sType = .PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT,
+                }
+            append(&properties_chain, cast(^vk.BaseOutStructure)&out.vk_properties.pci_bus_info)
+        }
+
+        // VK_KHR_cooperative_matrix stage support.
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
+        ) {
+            out.vk_properties.cooperative_matrix =
+                vk.PhysicalDeviceCooperativeMatrixPropertiesKHR {
+                    sType = .PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR,
+                }
+            append(
+                &properties_chain,
+                cast(^vk.BaseOutStructure)&out.vk_properties.cooperative_matrix,
+            )
+        }
+    }
+
+    if has_properties2 {
+        properties2 := vk.PhysicalDeviceProperties2KHR {
+                sType = .PHYSICAL_DEVICE_PROPERTIES_2,
+            }
+        vk_setup_pnext_chain(&properties2, properties_chain[:])
+        if vk_query_physical_device_properties2(pd, &properties2) {
+            out.vk_properties.properties = properties2.properties
+        }
+    }
 
     name := byte_arr_str(&out.vk_properties.deviceName)
 
@@ -405,312 +636,426 @@ vk_create_adapter :: proc(
             log.debugf("VULKAN: No PRESENT queue found, ignoring adapter: [%s]", name)
             return
         }
-        out.present_family = present_family
+
+        // The default queue must keep GRAPHICS so barrier stage masks stay
+        // correct. Present from that same family when it supports the surface;
+        // otherwise this adapter would need a separate present queue.
+        graphics_presents: b32
+        if vk.GetPhysicalDeviceSurfaceSupportKHR(
+               pd,
+               out.graphics_family,
+               surface_impl.vk_surface,
+               &graphics_presents,
+           ) !=
+               .SUCCESS ||
+           !graphics_presents {
+            log.debugf(
+                "VULKAN: Graphics queue cannot present and a separate present family is not supported: [%s]",
+                name,
+            )
+            return
+        }
+        out.present_family = out.graphics_family
         out.has_present_family = true
     }
 
     features_chain := make([dynamic]^vk.BaseOutStructure, ta)
+    if has_properties2 {
 
-    // VK_KHR_multiview
-    if api_version >= vk.API_VERSION_1_1 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_MULTIVIEW_EXTENSION_NAME) {
-        out.vk_features.multiview = vk.PhysicalDeviceMultiviewFeatures {
-            sType = .PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+        // VK_KHR_multiview
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(out.vk_properties.extensions, vk.KHR_MULTIVIEW_EXTENSION_NAME) {
+            out.vk_features.multiview = vk.PhysicalDeviceMultiviewFeatures {
+                sType = .PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+            }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.multiview)
         }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.multiview)
-    }
 
-    // VK_KHR_sampler_ycbcr_conversion
-    if api_version >= vk.API_VERSION_1_1 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME,
-       ) {
-        out.vk_features.sampler_ycbcr_conversion =
-            vk.PhysicalDeviceSamplerYcbcrConversionFeatures {
-                sType = .PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
-            }
-        append(
-            &features_chain,
-            cast(^vk.BaseOutStructure)&out.vk_features.sampler_ycbcr_conversion,
-        )
-    }
+        // VK_KHR_sampler_ycbcr_conversion
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME,
+           ) {
+            out.vk_features.sampler_ycbcr_conversion =
+                vk.PhysicalDeviceSamplerYcbcrConversionFeatures {
+                    sType = .PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.sampler_ycbcr_conversion,
+            )
+        }
 
-    // VK_EXT_descriptor_indexing
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) {
-        out.vk_features.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingFeaturesEXT {
-                sType = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.descriptor_indexing)
-    }
+        // VK_EXT_descriptor_indexing (core in Vulkan 1.2)
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
+           ) {
+            out.vk_features.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingFeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.descriptor_indexing)
+        }
 
-    // VK_KHR_uniform_buffer_standard_layout (core in Vulkan 1.2)
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
-       ) {
-        out.vk_features.uniform_buffer_standard_layout =
-            vk.PhysicalDeviceUniformBufferStandardLayoutFeatures {
-                sType = .PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES,
-            }
-        append(
-            &features_chain,
-            cast(^vk.BaseOutStructure)&out.vk_features.uniform_buffer_standard_layout,
-        )
-    }
+        // VK_KHR_uniform_buffer_standard_layout
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
+           ) {
+            out.vk_features.uniform_buffer_standard_layout =
+                vk.PhysicalDeviceUniformBufferStandardLayoutFeatures {
+                    sType = .PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.uniform_buffer_standard_layout,
+            )
+        }
 
-    // VK_KHR_timeline_semaphore
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) {
-        out.vk_features.timeline_semaphore = vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.timeline_semaphore)
-    }
+        // VK_KHR_timeline_semaphore (core in Vulkan 1.2)
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+           ) {
+            out.vk_features.timeline_semaphore = vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.timeline_semaphore)
+        }
 
-    // VK_KHR_shader_atomic_int64
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME) {
-        out.vk_features.shader_atomic_int64 = vk.PhysicalDeviceShaderAtomicInt64Features {
-                sType = .PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_atomic_int64)
-    }
+        // VK_KHR_shader_atomic_int64
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME,
+           ) {
+            out.vk_features.shader_atomic_int64 = vk.PhysicalDeviceShaderAtomicInt64Features {
+                    sType = .PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_atomic_int64)
+        }
 
-    // VK_EXT_shader_image_atomic_int64
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME,
-    ) {
-        out.vk_features.shader_image_atomic_int64 =
-            vk.PhysicalDeviceShaderImageAtomicInt64FeaturesEXT {
-                sType = .PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT,
-            }
-        append(
-            &features_chain,
-            cast(^vk.BaseOutStructure)&out.vk_features.shader_image_atomic_int64,
-        )
-    }
+        // VK_EXT_shader_image_atomic_int64
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME,
+        ) {
+            out.vk_features.shader_image_atomic_int64 =
+                vk.PhysicalDeviceShaderImageAtomicInt64FeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.shader_image_atomic_int64,
+            )
+        }
 
-    // VK_EXT_shader_atomic_float
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) {
-        out.vk_features.shader_atomic_float = vk.PhysicalDeviceShaderAtomicFloatFeaturesEXT {
-                sType = .PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_atomic_float)
-    }
+        // VK_EXT_shader_atomic_float
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,
+        ) {
+            out.vk_features.shader_atomic_float = vk.PhysicalDeviceShaderAtomicFloatFeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_atomic_float)
+        }
 
-    // VK_EXT_image_robustness
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME) {
-        out.vk_features.image_robustness = vk.PhysicalDeviceImageRobustnessFeaturesEXT {
-                sType = .PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.image_robustness)
-    }
+        // VK_EXT_image_robustness (core in Vulkan 1.3)
+        if api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(out.vk_properties.extensions, vk.EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME) {
+            out.vk_features.image_robustness = vk.PhysicalDeviceImageRobustnessFeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.image_robustness)
+        }
 
-    // VK_EXT_robustness2
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
-        out.vk_features.robustness2 = vk.PhysicalDeviceRobustness2FeaturesEXT {
-                sType = .PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.robustness2)
-    }
+        // VK_EXT_robustness2
+        if vk_has_extension(out.vk_properties.extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
+            out.vk_features.robustness2 = vk.PhysicalDeviceRobustness2FeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.robustness2)
+        }
 
-    // VK_EXT_texture_compression_astc_hdr
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.EXT_TEXTURE_COMPRESSION_ASTC_HDR_EXTENSION_NAME,
-    ) {
-        out.vk_features.astc_hdr = vk.PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT {
-                sType = .PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES_EXT,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.astc_hdr)
-    }
+        // VK_EXT_texture_compression_astc_hdr (core in Vulkan 1.3)
+        if api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.EXT_TEXTURE_COMPRESSION_ASTC_HDR_EXTENSION_NAME,
+           ) {
+            out.vk_features.astc_hdr = vk.PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES_EXT,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.astc_hdr)
+        }
 
-    // VK_KHR_shader_float16_int8
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) {
-        out.vk_features.shader_float16_int8 = vk.PhysicalDeviceShaderFloat16Int8FeaturesKHR {
-                sType = .PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_float16_int8)
-    }
+        // VK_KHR_shader_float16_int8
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
+           ) {
+            out.vk_features.shader_float16_int8 = vk.PhysicalDeviceShaderFloat16Int8FeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_float16_int8)
+        }
 
-    // VK_KHR_16bit_storage
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_16BIT_STORAGE_EXTENSION_NAME) {
-        out.vk_features._16bit_storage = vk.PhysicalDevice16BitStorageFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features._16bit_storage)
-    }
+        // VK_KHR_16bit_storage (core in Vulkan 1.1)
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(out.vk_properties.extensions, vk.KHR_16BIT_STORAGE_EXTENSION_NAME) {
+            out.vk_features._16bit_storage = vk.PhysicalDevice16BitStorageFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features._16bit_storage)
+        }
 
-    // VK_KHR_acceleration_structure
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-    ) {
-        out.vk_features.acceleration_structure =
-            vk.PhysicalDeviceAccelerationStructureFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.acceleration_structure)
-    }
+        // VK_KHR_acceleration_structure
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+        ) {
+            out.vk_features.acceleration_structure =
+                vk.PhysicalDeviceAccelerationStructureFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.acceleration_structure,
+            )
+        }
 
-    // VK_KHR_buffer_device_address
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
-       ) {
-        out.vk_features.buffer_device_address = vk.PhysicalDeviceBufferDeviceAddressFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.buffer_device_address)
-    }
+        // VK_KHR_buffer_device_address (core in Vulkan 1.2; as an extension it
+        // requires Vulkan 1.1).
+        if api_version >= vk.API_VERSION_1_2 ||
+           (api_version >= vk.API_VERSION_1_1 &&
+                   vk_has_extension(
+                       out.vk_properties.extensions,
+                       vk.KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
+                   )) {
+            out.vk_features.buffer_device_address =
+                vk.PhysicalDeviceBufferDeviceAddressFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.buffer_device_address,
+            )
+        }
 
-    // VK_KHR_ray_query
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_RAY_QUERY_EXTENSION_NAME) {
-        out.vk_features.ray_query = vk.PhysicalDeviceRayQueryFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.ray_query)
-    }
+        // VK_KHR_ray_query
+        if vk_has_extension(out.vk_properties.extensions, vk.KHR_RAY_QUERY_EXTENSION_NAME) {
+            out.vk_features.ray_query = vk.PhysicalDeviceRayQueryFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.ray_query)
+        }
 
-    // Ray tracing pipelines are optional alongside ray queries.
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) {
-        out.vk_features.ray_tracing_pipeline = vk.PhysicalDeviceRayTracingPipelineFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.ray_tracing_pipeline)
-    }
+        // Ray tracing pipelines are optional alongside ray queries.
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+        ) {
+            out.vk_features.ray_tracing_pipeline = vk.PhysicalDeviceRayTracingPipelineFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.ray_tracing_pipeline,
+            )
+        }
 
-    // VK_KHR_ray_tracing_position_fetch
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
-    ) {
-        out.vk_features.position_fetch = vk.PhysicalDeviceRayTracingPositionFetchFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.position_fetch)
-    }
+        // VK_KHR_ray_tracing_position_fetch
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
+        ) {
+            out.vk_features.position_fetch = vk.PhysicalDeviceRayTracingPositionFetchFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.position_fetch)
+        }
 
-    // VK_KHR_maintenance4
-    if api_version >= vk.API_VERSION_1_3 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_MAINTENANCE_4_EXTENSION_NAME) {
-        out.vk_features.maintenance4 = vk.PhysicalDeviceMaintenance4Features {
-                sType = .PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.maintenance4)
-    }
+        // VK_KHR_maintenance4 (core in Vulkan 1.3; as an extension it requires
+        // Vulkan 1.1).
+        if api_version >= vk.API_VERSION_1_3 ||
+           (api_version >= vk.API_VERSION_1_1 &&
+                   vk_has_extension(
+                       out.vk_properties.extensions,
+                       vk.KHR_MAINTENANCE_4_EXTENSION_NAME,
+                   )) {
+            out.vk_features.maintenance4 = vk.PhysicalDeviceMaintenance4Features {
+                    sType = .PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.maintenance4)
+        }
 
-    // VK_KHR_zero_initialize_workgroup_memory
-    if api_version >= vk.API_VERSION_1_3 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY_EXTENSION_NAME,
-       ) {
-        out.vk_features.zero_initialize_workgroup_memory =
-            vk.PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures {
-                sType = .PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES,
-            }
-        append(
-            &features_chain,
-            cast(^vk.BaseOutStructure)&out.vk_features.zero_initialize_workgroup_memory,
-        )
-    }
+        // VK_KHR_zero_initialize_workgroup_memory
+        if api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY_EXTENSION_NAME,
+           ) {
+            out.vk_features.zero_initialize_workgroup_memory =
+                vk.PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures {
+                    sType = .PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.zero_initialize_workgroup_memory,
+            )
+        }
 
-    // VK_EXT_subgroup_size_control
-    if api_version >= vk.API_VERSION_1_3 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
-       ) {
-        out.vk_features.subgroup_size_control = vk.PhysicalDeviceSubgroupSizeControlFeatures {
-                sType = .PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.subgroup_size_control)
-    }
+        // VK_EXT_subgroup_size_control
+        if api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
+           ) {
+            out.vk_features.subgroup_size_control = vk.PhysicalDeviceSubgroupSizeControlFeatures {
+                    sType = .PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.subgroup_size_control,
+            )
+        }
 
-    // VK_EXT_mesh_shader
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_MESH_SHADER_EXTENSION_NAME) {
-        out.vk_features.mesh_shader = vk.PhysicalDeviceMeshShaderFeaturesEXT {
-                sType = .PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.mesh_shader)
-    }
+        // VK_EXT_mesh_shader
+        if vk_has_extension(out.vk_properties.extensions, vk.EXT_MESH_SHADER_EXTENSION_NAME) {
+            out.vk_features.mesh_shader = vk.PhysicalDeviceMeshShaderFeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.mesh_shader)
+        }
 
-    // VK_KHR_shader_integer_dot_product
-    if api_version >= vk.API_VERSION_1_3 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME,
-       ) {
-        out.vk_features.shader_integer_dot_product =
-            vk.PhysicalDeviceShaderIntegerDotProductFeatures {
-                sType = .PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
-            }
-        append(
-            &features_chain,
-            cast(^vk.BaseOutStructure)&out.vk_features.shader_integer_dot_product,
-        )
-    }
+        // VK_KHR_shader_integer_dot_product
+        if api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME,
+           ) {
+            out.vk_features.shader_integer_dot_product =
+                vk.PhysicalDeviceShaderIntegerDotProductFeatures {
+                    sType = .PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.shader_integer_dot_product,
+            )
+        }
 
-    // VK_KHR_fragment_shader_barycentric
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME,
-    ) {
-        out.vk_features.shader_barycentrics =
-            vk.PhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_barycentrics)
-    }
+        // VK_KHR_fragment_shader_barycentric
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME,
+        ) {
+            out.vk_features.shader_barycentrics =
+                vk.PhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_barycentrics)
+        }
 
-    // VK_KHR_portability_subset
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_PORTABILITY_SUBSET_EXTENSION_NAME) {
-        out.vk_features.portability_subset = vk.PhysicalDevicePortabilitySubsetFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.portability_subset)
-    }
+        // VK_KHR_portability_subset
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_PORTABILITY_SUBSET_EXTENSION_NAME,
+        ) {
+            out.vk_features.portability_subset = vk.PhysicalDevicePortabilitySubsetFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.portability_subset)
+        }
 
-    // VK_KHR_cooperative_matrix
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) {
-        out.vk_features.cooperative_matrix = vk.PhysicalDeviceCooperativeMatrixFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.cooperative_matrix)
-    }
+        // VK_KHR_cooperative_matrix
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
+        ) {
+            out.vk_features.cooperative_matrix = vk.PhysicalDeviceCooperativeMatrixFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.cooperative_matrix)
+        }
 
-    // VK_KHR_vulkan_memory_model
-    if api_version >= vk.API_VERSION_1_2 ||
-       vk_has_extension(out.vk_properties.extensions, vk.KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME) {
-        out.vk_features.vulkan_memory_model = vk.PhysicalDeviceVulkanMemoryModelFeaturesKHR {
-                sType = .PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.vulkan_memory_model)
-    }
+        // VK_KHR_vulkan_memory_model
+        if api_version >= vk.API_VERSION_1_2 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME,
+           ) {
+            out.vk_features.vulkan_memory_model = vk.PhysicalDeviceVulkanMemoryModelFeaturesKHR {
+                    sType = .PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.vulkan_memory_model)
+        }
 
-    // VK_KHR_shader_draw_parameters (core in 1.1)
-    if api_version >= vk.API_VERSION_1_1 ||
-       vk_has_extension(
-           out.vk_properties.extensions,
-           vk.KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME,
-       ) {
-        out.vk_features.shader_draw_parameters = vk.PhysicalDeviceShaderDrawParametersFeatures {
-                sType = .PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
-            }
-        append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.shader_draw_parameters)
+        // VK_KHR_variable_pointers (core in Vulkan 1.1)
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_VARIABLE_POINTERS_EXTENSION_NAME,
+           ) {
+            out.vk_features.variable_pointers = vk.PhysicalDeviceVariablePointersFeatures {
+                    sType = .PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES,
+                }
+            append(&features_chain, cast(^vk.BaseOutStructure)&out.vk_features.variable_pointers)
+        }
+
+        // VK_EXT_shader_uniform_buffer_unsized_array. Uniform buffer views lower
+        // to a uniform block ending in a runtime array.
+        if vk_has_extension(
+            out.vk_properties.extensions,
+            vk.EXT_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_EXTENSION_NAME,
+        ) {
+            out.vk_features.shader_uniform_buffer_unsized_array =
+                vk.PhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT {
+                    sType = .PHYSICAL_DEVICE_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_FEATURES_EXT,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.shader_uniform_buffer_unsized_array,
+            )
+        }
+
+        // VK_KHR_shader_draw_parameters (core in 1.1)
+        if api_version >= vk.API_VERSION_1_1 ||
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME,
+           ) {
+            out.vk_features.shader_draw_parameters =
+                vk.PhysicalDeviceShaderDrawParametersFeatures {
+                    sType = .PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
+                }
+            append(
+                &features_chain,
+                cast(^vk.BaseOutStructure)&out.vk_features.shader_draw_parameters,
+            )
+        }
     }
 
     features2 := vk.PhysicalDeviceFeatures2 {
             sType = .PHYSICAL_DEVICE_FEATURES_2,
         }
-    vk_setup_pnext_chain(&features2, features_chain[:])
-    vk.GetPhysicalDeviceFeatures2(pd, &features2)
-    out.vk_features.core = features2.features
+    if has_properties2 {
+        vk_setup_pnext_chain(&features2, features_chain[:])
+    }
+    if !has_properties2 || !vk_query_physical_device_features2(pd, &features2) {
+        vk.GetPhysicalDeviceFeatures(pd, &out.vk_features.core)
+    } else {
+        out.vk_features.core = features2.features
+    }
+
+    if props, props_ok := out.vk_features.uniform_buffer_standard_layout.?; props_ok {
+        out.caps.uniform_buffer_standard_layout = bool(props.uniformBufferStandardLayout)
+    }
 
     // Always-available features
     append(&out.features, Feature_Name.Mappable_Primary_Buffers)
@@ -856,7 +1201,9 @@ vk_create_adapter :: proc(
     }
 
     if props, props_ok := out.vk_features.shader_atomic_int64.?; props_ok {
-        if props.shaderBufferInt64Atomics && props.shaderSharedInt64Atomics {
+        if out.vk_features.shaderInt64 &&
+           props.shaderBufferInt64Atomics &&
+           props.shaderSharedInt64Atomics {
             append(&out.features, Feature_Name.Shader_Int64_Atomic_All_Ops)
             append(&out.features, Feature_Name.Shader_Int64_Atomic_Min_Max)
         }
@@ -881,14 +1228,16 @@ vk_create_adapter :: proc(
         }
     }
 
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) {
+    if api_version >= vk.API_VERSION_1_2 ||
+       vk_has_extension(out.vk_properties.extensions, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) {
         append(&out.features, Feature_Name.Multi_Draw_Indirect_Count)
     }
 
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME,
-    ) {
+    if has_properties2 &&
+       vk_has_extension(
+           out.vk_properties.extensions,
+           vk.EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME,
+       ) {
         append(&out.features, Feature_Name.Conservative_Rasterization)
     }
 
@@ -904,13 +1253,20 @@ vk_create_adapter :: proc(
         // update after bind.
         //
         // As such, we enable all features as a whole, rather individually.
+        // Sampled images, storage images, and storage buffers all need
+        // update-after-bind support.
         supports_descriptor_indexing :=
+            out.vk_features.shaderUniformBufferArrayDynamicIndexing &&
+            out.vk_features.shaderSampledImageArrayDynamicIndexing &&
+            out.vk_features.shaderStorageBufferArrayDynamicIndexing &&
+            out.vk_features.shaderStorageImageArrayDynamicIndexing &&
+            props.runtimeDescriptorArray &&
             props.shaderSampledImageArrayNonUniformIndexing &&
-            props.descriptorBindingSampledImageUpdateAfterBind &&// Sampled Images
+            props.descriptorBindingSampledImageUpdateAfterBind &&
             props.shaderStorageImageArrayNonUniformIndexing &&
-            props.descriptorBindingStorageImageUpdateAfterBind &&// Storage Images
+            props.descriptorBindingStorageImageUpdateAfterBind &&
             props.shaderStorageBufferArrayNonUniformIndexing &&
-            props.descriptorBindingStorageBufferUpdateAfterBind// Storage Buffers
+            props.descriptorBindingStorageBufferUpdateAfterBind
 
         if supports_descriptor_indexing {
             append(&out.features, Feature_Name.Buffer_Binding_Array)
@@ -987,6 +1343,39 @@ vk_create_adapter :: proc(
         append(&out.features, Feature_Name.BGRA8_Unorm_Storage)
     }
 
+    // VK_KHR / core shaderStorageImageExtendedFormats combined with the
+    // renderable 16-bit-normal formats grants the WebGPU tier-1 and tier-2
+    // texture format capabilities.
+    if out.vk_features.core.shaderStorageImageExtendedFormats {
+        tier_formats_ok := true
+        for tier_format in ([?]vk.Format {
+                .R16_UNORM,
+                .R16_SNORM,
+                .R16G16_UNORM,
+                .R16G16_SNORM,
+                .R16G16B16A16_UNORM,
+                .R16G16B16A16_SNORM,
+                .R8_SNORM,
+                .R8G8_SNORM,
+                .R8G8B8A8_SNORM,
+                .B10G11R11_UFLOAT_PACK32,
+            }) {
+            if !vk_supports_format(
+                pd,
+                tier_format,
+                .OPTIMAL,
+                {.COLOR_ATTACHMENT, .COLOR_ATTACHMENT_BLEND},
+            ) {
+                tier_formats_ok = false
+                break
+            }
+        }
+        if tier_formats_ok {
+            append(&out.features, Feature_Name.Texture_Formats_Tier1)
+            append(&out.features, Feature_Name.Texture_Formats_Tier2)
+        }
+    }
+
     planar_features := vk.FormatFeatureFlags {
             .SAMPLED_IMAGE,
             .TRANSFER_SRC,
@@ -1050,7 +1439,12 @@ vk_create_adapter :: proc(
             out.vk_properties.extensions,
             vk.KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
         ) &&
-        vk_has_extension(out.vk_properties.extensions, vk.KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)
+        (api_version >= vk.API_VERSION_1_2 ||
+                (api_version >= vk.API_VERSION_1_1 &&
+                        vk_has_extension(
+                            out.vk_properties.extensions,
+                            vk.KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
+                        )))
     supports_ray_query :=
         supports_acceleration_structure &&
         vk_has_extension(out.vk_properties.extensions, vk.KHR_RAY_QUERY_EXTENSION_NAME)
@@ -1072,33 +1466,44 @@ vk_create_adapter :: proc(
     if supports_ray_tracing_pipelines {
         append(&out.features, Feature_Name.Ray_Tracing_Pipelines)
     }
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
-    ) {
+    if has_properties2 &&
+       vk_has_extension(
+           out.vk_properties.extensions,
+           vk.KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
+       ) {
         append(&out.features, Feature_Name.Ray_Hit_Vertex_Return)
     }
 
-    if vk_has_extension(out.vk_properties.extensions, vk.EXT_MESH_SHADER_EXTENSION_NAME) {
+    if has_properties2 &&
+       vk_has_extension(out.vk_properties.extensions, vk.EXT_MESH_SHADER_EXTENSION_NAME) {
         append(&out.features, Feature_Name.Mesh_Shader)
         append(&out.features, Feature_Name.Mesh_Shader_Points)
         if props, props_ok := out.vk_features.mesh_shader.?; props_ok {
             if props.multiviewMeshShader {
-                append(&out.features, Feature_Name.Mesh_Shader_Multiview)
+                supports_multiview := false
+                if mv, mv_ok := out.vk_features.multiview.?; mv_ok {
+                    supports_multiview = bool(mv.multiview)
+                }
+                if supports_multiview {
+                    append(&out.features, Feature_Name.Mesh_Shader_Multiview)
+                }
             }
         }
     }
 
-    if vk_has_extension(out.vk_properties.extensions, vk.KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) {
+    if api_version >= vk.API_VERSION_1_1 &&
+       vk_has_extension(out.vk_properties.extensions, vk.KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) {
         append(&out.features, Feature_Name.Vulkan_External_Memory_Fd)
     }
-    if vk_has_extension(
-        out.vk_properties.extensions,
-        vk.KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
-    ) {
+    if api_version >= vk.API_VERSION_1_1 &&
+       vk_has_extension(
+           out.vk_properties.extensions,
+           vk.KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
+       ) {
         append(&out.features, Feature_Name.Vulkan_External_Memory_Win32)
     }
-    if vk_has_extension(
+    if api_version >= vk.API_VERSION_1_1 &&
+       vk_has_extension(
            out.vk_properties.extensions,
            vk.EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
        ) &&
@@ -1113,18 +1518,33 @@ vk_create_adapter :: proc(
     }
 
     if props, props_ok := out.vk_features.cooperative_matrix.?; props_ok {
-        if props.cooperativeMatrix {
-            if memory_model, memory_model_ok := out.vk_features.vulkan_memory_model.?;
-               memory_model_ok {
-                if memory_model.vulkanMemoryModel && memory_model.vulkanMemoryModelDeviceScope {
-                    count: u32
-                    if vk.GetPhysicalDeviceCooperativeMatrixPropertiesKHR != nil &&
-                       vk.GetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &count, nil) ==
-                           .SUCCESS &&
-                       count > 0 {
-                        append(&out.features, Feature_Name.Cooperative_Matrix)
-                    }
-                }
+        if memory_model, memory_model_ok := out.vk_features.vulkan_memory_model.?;
+           memory_model_ok &&
+           memory_model.vulkanMemoryModel &&
+           memory_model.vulkanMemoryModelDeviceScope &&
+           vk_has_extension(
+               out.vk_properties.extensions,
+               vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
+           ) {
+            supported_stages: vk.ShaderStageFlags
+            if stage_props, stage_ok := out.vk_properties.cooperative_matrix.?; stage_ok {
+                supported_stages = stage_props.cooperativeMatrixSupportedStages
+            }
+            raw_properties := vk_query_cooperative_matrix_properties(pd, ta, loc)
+            supports_f16 := vk_feature_list_has(out.features[:], .Shader_F16)
+            if vk_cooperative_matrix_compute_is_supported(
+                api_version,
+                bool(props.cooperativeMatrix),
+                supported_stages,
+                raw_properties,
+                supports_f16,
+            ) {
+                append(&out.features, Feature_Name.Cooperative_Matrix)
+                out.cooperative_matrix_properties = vk_exposed_cooperative_matrix_properties(
+                    out.features[:],
+                    raw_properties,
+                    out.allocator,
+                )
             }
         }
     }
@@ -1167,7 +1587,7 @@ vk_create_adapter :: proc(
     }
 
     if has_features(out.features[:], {.Texture_Compression_BC}) ||
-       has_features(out.features[:], {.Texture_Compression_ETC2, .Texture_Compression_ASTC}) {
+       has_any_features(out.features[:], {.Texture_Compression_ETC2, .Texture_Compression_ASTC}) {
         out.dl_features |= {.Texture_Compression}
     }
 
@@ -1190,12 +1610,12 @@ vk_create_adapter :: proc(
 
     // The set of property flag bits the allocator logic actually handles.
     out.known_memory_flags = {
-            .DEVICE_LOCAL,
-            .HOST_VISIBLE,
-            .HOST_COHERENT,
-            .HOST_CACHED,
-            .LAZILY_ALLOCATED,
-        }
+        .DEVICE_LOCAL,
+        .HOST_VISIBLE,
+        .HOST_COHERENT,
+        .HOST_CACHED,
+        .LAZILY_ALLOCATED,
+    }
 
     device_type: Device_Type
     switch out.vk_properties.deviceType {
@@ -1217,10 +1637,6 @@ vk_create_adapter :: proc(
 
     if props, props_ok := out.vk_features.timeline_semaphore.?; props_ok {
         out.caps.timeline_semaphores = bool(props.timelineSemaphore)
-    }
-
-    if props, props_ok := out.vk_features.uniform_buffer_standard_layout.?; props_ok {
-        out.caps.uniform_buffer_standard_layout = bool(props.uniformBufferStandardLayout)
     }
 
     out.caps.texture_d24 = vk_supports_depth_format(pd, .X8_D24_UNORM_PACK32)
@@ -1276,6 +1692,12 @@ vk_create_adapter :: proc(
             vk.QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME,
         ) ||
         vk_has_extension(out.vk_properties.extensions, vk.EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME)
+
+    out.caps.workarounds = vk_workarounds_for(
+        &out.vk_properties.properties,
+        api_version,
+        out.vk_properties.driver,
+    )
 
     vk_limits := out.vk_properties.limits
 
@@ -1358,6 +1780,10 @@ vk_create_adapter :: proc(
         vk_limits.maxPerStageDescriptorSamplers,
         vk_limits.maxDescriptorSetSamplers / 2,
     )
+    max_multiview_views: u32
+    if props, props_ok := out.vk_properties.multiview.?; props_ok {
+        max_multiview_views = min(props.maxMultiviewViewCount, u32(32))
+    }
 
     out.limits = {
         max_texture_dimension_1d                            = vk_limits.maxImageDimension1D,
@@ -1411,6 +1837,7 @@ vk_create_adapter :: proc(
             4 - 1,
         max_color_attachments                               = max_colors,
         max_color_attachment_bytes_per_sample               = max_colors * 32,
+        max_multiview_view_count                            = max_multiview_views,
         max_compute_workgroup_storage_size                  = vk_limits.maxComputeSharedMemorySize,
         max_compute_invocations_per_workgroup               = min(
             vk_limits.maxComputeWorkGroupInvocations,
@@ -1432,7 +1859,20 @@ vk_create_adapter :: proc(
         ),
         max_compute_workgroups_per_dimension                = min(
             min(vk_limits.maxComputeWorkGroupCount[0], vk_limits.maxComputeWorkGroupCount[1]),
-            vk_limits.maxComputeWorkGroupCount[2],
+            min(
+                min(
+                    vk_limits.maxComputeWorkGroupCount[2],
+                    u32(
+                        min(
+                            u64(vk_limits.maxComputeWorkGroupSize[0]) *
+                            u64(vk_limits.maxComputeWorkGroupSize[1]) *
+                            u64(vk_limits.maxComputeWorkGroupSize[2]),
+                            u64(max(u32) - 1),
+                        ),
+                    ),
+                ),
+                max(u32) - 1,
+            ),
         ),
         max_immediate_size                                  = min(
             vk_limits.maxPushConstantsSize,
@@ -1444,6 +1884,56 @@ vk_create_adapter :: proc(
         ),
         max_binding_array_elements_per_shader_stage         = max_binding_array_elements,
         max_binding_array_sampler_elements_per_shader_stage = max_sampler_binding_array_elements,
+    }
+
+    if supports_acceleration_structure {
+        if props, props_ok := out.vk_properties.acceleration_structure.?; props_ok {
+            out.limits.max_blas_geometry_count = u32(min(props.maxGeometryCount, u64(max(u32))))
+            out.limits.max_blas_primitive_count = u32(min(props.maxPrimitiveCount, u64(max(u32))))
+            out.limits.max_tlas_instance_count = u32(min(props.maxInstanceCount, u64(max(u32))))
+            out.limits.max_acceleration_structures_per_shader_stage =
+                props.maxPerStageDescriptorAccelerationStructures
+            out.limits.max_buffers_and_acceleration_structures_per_shader_stage = max(u32)
+        }
+    }
+    if supports_ray_tracing_pipelines {
+        if props, props_ok := out.vk_properties.ray_tracing_pipeline.?; props_ok {
+            out.limits.max_ray_dispatch_count = props.maxRayDispatchInvocationCount
+            out.limits.max_ray_recursion_depth = props.maxRayRecursionDepth
+        }
+    }
+    if has_features(out.features[:], {.Mesh_Shader}) {
+        if props, props_ok := out.vk_properties.mesh_shader.?; props_ok {
+            out.limits.max_task_workgroup_total_count = props.maxTaskWorkGroupTotalCount
+            out.limits.max_task_workgroups_per_dimension = min(
+                props.maxTaskWorkGroupCount[0],
+                props.maxTaskWorkGroupCount[1],
+                props.maxTaskWorkGroupCount[2],
+            )
+            out.limits.max_mesh_workgroup_total_count = props.maxMeshWorkGroupTotalCount
+            out.limits.max_mesh_workgroups_per_dimension = min(
+                props.maxMeshWorkGroupCount[0],
+                props.maxMeshWorkGroupCount[1],
+                props.maxMeshWorkGroupCount[2],
+            )
+            out.limits.max_task_invocations_per_workgroup = props.maxTaskWorkGroupInvocations
+            out.limits.max_task_invocations_per_dimension = min(
+                props.maxTaskWorkGroupSize[0],
+                props.maxTaskWorkGroupSize[1],
+                props.maxTaskWorkGroupSize[2],
+            )
+            out.limits.max_mesh_invocations_per_workgroup = props.maxMeshWorkGroupInvocations
+            out.limits.max_mesh_invocations_per_dimension = min(
+                props.maxMeshWorkGroupSize[0],
+                props.maxMeshWorkGroupSize[1],
+                props.maxMeshWorkGroupSize[2],
+            )
+            out.limits.max_task_payload_size = props.maxTaskPayloadSize
+            out.limits.max_mesh_output_vertices = props.maxMeshOutputVertices
+            out.limits.max_mesh_output_primitives = props.maxMeshOutputPrimitives
+            out.limits.max_mesh_output_layers = props.maxMeshOutputLayers
+            out.limits.max_mesh_multiview_view_count = props.maxMeshMultiviewViewCount
+        }
     }
 
     out.alignments = {
@@ -1474,6 +1964,7 @@ vk_fill_device_features :: proc(
     out: ^VK_Physical_Device_Features,
     requested: []Feature_Name,
     probe: ^VK_Physical_Device_Features,
+    robust_buffer_access := false,
     loc := #caller_location,
 ) {
     pick :: #force_inline proc(wanted: bool, supported: b32) -> b32 {
@@ -1482,8 +1973,18 @@ vk_fill_device_features :: proc(
 
     // Core features.
     out.core.shaderInt16 = pick(has_features(requested, {.Shader_I16}), probe.core.shaderInt16)
-    out.core.shaderInt64 = pick(has_features(requested, {.Shader_Int64}), probe.core.shaderInt64)
+    out.core.shaderInt64 = pick(
+        has_any_features(
+            requested,
+            {.Shader_Int64, .Shader_Int64_Atomic_Min_Max, .Shader_Int64_Atomic_All_Ops},
+        ),
+        probe.core.shaderInt64,
+    )
     out.core.shaderFloat64 = pick(has_features(requested, {.Shader_F64}), probe.core.shaderFloat64)
+    out.core.shaderStorageImageExtendedFormats = pick(
+        has_any_features(requested, {.Texture_Formats_Tier1, .Texture_Formats_Tier2}),
+        probe.core.shaderStorageImageExtendedFormats,
+    )
     out.core.shaderClipDistance = pick(
         has_features(requested, {.Clip_Distances}),
         probe.core.shaderClipDistance,
@@ -1524,16 +2025,51 @@ vk_fill_device_features :: proc(
     // the API can describe is allowed to use it when the device has it.
     out.core.samplerAnisotropy = probe.core.samplerAnisotropy
 
+    // Binding arrays index descriptor arrays dynamically; the shader compiler
+    // emits the matching SPIR-V capabilities whenever any indexing feature is
+    // requested.
+    if has_any_features(requested, INDEXING_FEATURES) {
+        out.core.shaderUniformBufferArrayDynamicIndexing =
+            probe.core.shaderUniformBufferArrayDynamicIndexing
+        out.core.shaderSampledImageArrayDynamicIndexing =
+            probe.core.shaderSampledImageArrayDynamicIndexing
+        out.core.shaderStorageBufferArrayDynamicIndexing =
+            probe.core.shaderStorageBufferArrayDynamicIndexing
+        out.core.shaderStorageImageArrayDynamicIndexing =
+            probe.core.shaderStorageImageArrayDynamicIndexing
+    }
+
+    // VK_KHR_variable_pointers, implied by SPIR-V pointer parameters.
+    if f, ok := probe.variable_pointers.?; ok {
+        if f.variablePointers || f.variablePointersStorageBuffer {
+            out.variable_pointers = vk.PhysicalDeviceVariablePointersFeatures {
+                sType                         = .PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES,
+                variablePointersStorageBuffer = f.variablePointersStorageBuffer,
+                variablePointers              = f.variablePointers,
+            }
+        }
+    }
+
+    // VK_EXT_shader_uniform_buffer_unsized_array, used by uniform buffer views.
+    if f, ok := probe.shader_uniform_buffer_unsized_array.?;
+       ok && f.shaderUniformBufferUnsizedArray {
+        out.shader_uniform_buffer_unsized_array =
+            vk.PhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT {
+                sType                           = .PHYSICAL_DEVICE_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_FEATURES_EXT,
+                shaderUniformBufferUnsizedArray = true,
+            }
+    }
+
     // VK_KHR_shader_float16_int8.
     if f, ok := probe.shader_float16_int8.?; ok {
         want_f16 := has_features(requested, {.Shader_F16})
         want_i16 := has_features(requested, {.Shader_I16})
         if (want_f16 && f.shaderFloat16) || (want_i16 && f.shaderInt8) {
             out.shader_float16_int8 = vk.PhysicalDeviceShaderFloat16Int8Features {
-                sType         = .PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
-                shaderFloat16 = pick(want_f16, f.shaderFloat16),
-                shaderInt8    = pick(want_i16, f.shaderInt8),
-            }
+                    sType         = .PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+                    shaderFloat16 = pick(want_f16, f.shaderFloat16),
+                    shaderInt8    = pick(want_i16, f.shaderInt8),
+                }
         }
     }
 
@@ -1541,25 +2077,27 @@ vk_fill_device_features :: proc(
     if f, ok := probe._16bit_storage.?; ok {
         if has_features(requested, {.Shader_F16}) || has_features(requested, {.Shader_I16}) {
             out._16bit_storage = vk.PhysicalDevice16BitStorageFeatures {
-                sType                              = .PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-                storageBuffer16BitAccess           = f.storageBuffer16BitAccess,
-                uniformAndStorageBuffer16BitAccess = f.uniformAndStorageBuffer16BitAccess,
-                storagePushConstant16              = f.storagePushConstant16,
-                storageInputOutput16               = f.storageInputOutput16,
-            }
+                    sType                              = .PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+                    storageBuffer16BitAccess           = f.storageBuffer16BitAccess,
+                    uniformAndStorageBuffer16BitAccess = f.uniformAndStorageBuffer16BitAccess,
+                    storagePushConstant16              = f.storagePushConstant16,
+                    storageInputOutput16               = f.storageInputOutput16,
+                }
         }
     }
 
-    // VK_KHR_multiview.
+    // VK_KHR_multiview. Mesh shader multiview also requires the multiview
+    // feature to be enabled.
     if f, ok := probe.multiview.?; ok {
         if has_features(requested, {.Multiview}) ||
-           has_features(requested, {.Selective_Multiview}) {
+           has_features(requested, {.Selective_Multiview}) ||
+           has_features(requested, {.Mesh_Shader_Multiview}) {
             out.multiview = vk.PhysicalDeviceMultiviewFeaturesKHR {
-                sType                       = .PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
-                multiview                   = f.multiview,
-                multiviewGeometryShader     = f.multiviewGeometryShader,
-                multiviewTessellationShader = f.multiviewTessellationShader,
-            }
+                    sType                       = .PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+                    multiview                   = f.multiview,
+                    multiviewGeometryShader     = f.multiviewGeometryShader,
+                    multiviewTessellationShader = f.multiviewTessellationShader,
+                }
         }
     }
 
@@ -1568,9 +2106,9 @@ vk_fill_device_features :: proc(
         if has_features(requested, {.Texture_Compression_Astc_Hdr}) &&
            f.textureCompressionASTC_HDR {
             out.astc_hdr = vk.PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT {
-                sType                      = .PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES_EXT,
-                textureCompressionASTC_HDR = true,
-            }
+                    sType                      = .PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES_EXT,
+                    textureCompressionASTC_HDR = true,
+                }
         }
     }
 
@@ -1579,10 +2117,10 @@ vk_fill_device_features :: proc(
         if has_features(requested, {.Shader_Int64_Atomic_Min_Max}) ||
            has_features(requested, {.Shader_Int64_Atomic_All_Ops}) {
             out.shader_atomic_int64 = vk.PhysicalDeviceShaderAtomicInt64Features {
-                sType                    = .PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES,
-                shaderBufferInt64Atomics = f.shaderBufferInt64Atomics,
-                shaderSharedInt64Atomics = f.shaderSharedInt64Atomics,
-            }
+                    sType                    = .PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES,
+                    shaderBufferInt64Atomics = f.shaderBufferInt64Atomics,
+                    shaderSharedInt64Atomics = f.shaderSharedInt64Atomics,
+                }
         }
     }
 
@@ -1590,9 +2128,9 @@ vk_fill_device_features :: proc(
     if f, ok := probe.shader_image_atomic_int64.?; ok {
         if has_features(requested, {.Texture_Int64_Atomic}) {
             out.shader_image_atomic_int64 = vk.PhysicalDeviceShaderImageAtomicInt64FeaturesEXT {
-                sType                   = .PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT,
-                shaderImageInt64Atomics = f.shaderImageInt64Atomics,
-            }
+                    sType                   = .PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT,
+                    shaderImageInt64Atomics = f.shaderImageInt64Atomics,
+                }
         }
     }
 
@@ -1600,14 +2138,14 @@ vk_fill_device_features :: proc(
     if f, ok := probe.shader_atomic_float.?; ok {
         if has_features(requested, {.Shader_Float32_Atomic}) {
             out.shader_atomic_float = vk.PhysicalDeviceShaderAtomicFloatFeaturesEXT {
-                sType                        = .PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT,
-                shaderBufferFloat32Atomics   = f.shaderBufferFloat32Atomics,
-                shaderBufferFloat32AtomicAdd = f.shaderBufferFloat32AtomicAdd,
-                shaderSharedFloat32Atomics   = f.shaderSharedFloat32Atomics,
-                shaderSharedFloat32AtomicAdd = f.shaderSharedFloat32AtomicAdd,
-                shaderImageFloat32Atomics    = f.shaderImageFloat32Atomics,
-                shaderImageFloat32AtomicAdd  = f.shaderImageFloat32AtomicAdd,
-            }
+                    sType                        = .PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT,
+                    shaderBufferFloat32Atomics   = f.shaderBufferFloat32Atomics,
+                    shaderBufferFloat32AtomicAdd = f.shaderBufferFloat32AtomicAdd,
+                    shaderSharedFloat32Atomics   = f.shaderSharedFloat32Atomics,
+                    shaderSharedFloat32AtomicAdd = f.shaderSharedFloat32AtomicAdd,
+                    shaderImageFloat32Atomics    = f.shaderImageFloat32Atomics,
+                    shaderImageFloat32AtomicAdd  = f.shaderImageFloat32AtomicAdd,
+                }
         }
     }
 
@@ -1615,9 +2153,9 @@ vk_fill_device_features :: proc(
     if f, ok := probe.shader_barycentrics.?; ok {
         if has_features(requested, {.Shader_Barycentrics}) && f.fragmentShaderBarycentric {
             out.shader_barycentrics = vk.PhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
-                sType                     = .PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
-                fragmentShaderBarycentric = true,
-            }
+                    sType                     = .PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+                    fragmentShaderBarycentric = true,
+                }
         }
     }
 
@@ -1626,10 +2164,10 @@ vk_fill_device_features :: proc(
         if has_features(requested, {.Subgroup_Size_Control}) ||
            has_features(requested, {.Subgroup}) {
             out.subgroup_size_control = vk.PhysicalDeviceSubgroupSizeControlFeatures {
-                sType                = .PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
-                subgroupSizeControl  = f.subgroupSizeControl,
-                computeFullSubgroups = f.computeFullSubgroups,
-            }
+                    sType                = .PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+                    subgroupSizeControl  = f.subgroupSizeControl,
+                    computeFullSubgroups = f.computeFullSubgroups,
+                }
         }
     }
 
@@ -1637,18 +2175,21 @@ vk_fill_device_features :: proc(
     if f, ok := probe.cooperative_matrix.?; ok {
         if has_features(requested, {.Cooperative_Matrix}) && f.cooperativeMatrix {
             out.cooperative_matrix = vk.PhysicalDeviceCooperativeMatrixFeaturesKHR {
-                sType             = .PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
-                cooperativeMatrix = true,
-            }
+                    sType                               = .PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+                    cooperativeMatrix                   = true,
+                    cooperativeMatrixRobustBufferAccess = b32(
+                        robust_buffer_access && bool(f.cooperativeMatrixRobustBufferAccess),
+                    ),
+                }
         }
     }
 
     // VK_KHR_maintenance4.
     if f, ok := probe.maintenance4.?; ok && f.maintenance4 {
         out.maintenance4 = vk.PhysicalDeviceMaintenance4FeaturesKHR {
-            sType        = .PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES,
-            maintenance4 = true,
-        }
+                sType        = .PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES,
+                maintenance4 = true,
+            }
     }
 
     // Acceleration structures and ray tracing. All three are required as a
@@ -1662,38 +2203,39 @@ vk_fill_device_features :: proc(
     if wants_ray_tracing {
         if f, ok := probe.acceleration_structure.?; ok && f.accelerationStructure {
             out.acceleration_structure = vk.PhysicalDeviceAccelerationStructureFeaturesKHR {
-                sType                 = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
-                accelerationStructure = true,
-            }
+                    sType                 = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+                    accelerationStructure = true,
+                }
         }
         if f, ok := probe.buffer_device_address.?; ok && f.bufferDeviceAddress {
             out.buffer_device_address = vk.PhysicalDeviceBufferDeviceAddressFeaturesKHR {
-                sType               = .PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
-                bufferDeviceAddress = true,
-            }
+                    sType               = .PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
+                    bufferDeviceAddress = true,
+                }
         }
         if has_features(requested, {.Ray_Query}) {
             if f, ok := probe.ray_query.?; ok && f.rayQuery {
                 out.ray_query = vk.PhysicalDeviceRayQueryFeaturesKHR {
-                    sType    = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
-                    rayQuery = true,
-                }
+                        sType    = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+                        rayQuery = true,
+                    }
             }
         }
         if has_features(requested, {.Ray_Tracing_Pipelines}) {
             if f, ok := probe.ray_tracing_pipeline.?; ok && f.rayTracingPipeline {
                 out.ray_tracing_pipeline = vk.PhysicalDeviceRayTracingPipelineFeaturesKHR {
-                    sType              = .PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
-                    rayTracingPipeline = true,
-                }
+                        sType                               = .PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR,
+                        rayTracingPipeline                  = true,
+                        rayTracingPipelineTraceRaysIndirect = f.rayTracingPipelineTraceRaysIndirect,
+                    }
             }
         }
         if has_features(requested, {.Ray_Hit_Vertex_Return}) {
             if f, ok := probe.position_fetch.?; ok && f.rayTracingPositionFetch {
                 out.position_fetch = vk.PhysicalDeviceRayTracingPositionFetchFeaturesKHR {
-                    sType                   = .PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
-                    rayTracingPositionFetch = true,
-                }
+                        sType                   = .PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
+                        rayTracingPositionFetch = true,
+                    }
             }
         }
     }
@@ -1703,12 +2245,13 @@ vk_fill_device_features :: proc(
         want_mesh := has_features(requested, {.Mesh_Shader})
         want_multiview := has_features(requested, {.Mesh_Shader_Multiview})
         if want_mesh || want_multiview {
+            enable_mesh := want_mesh || want_multiview
             out.mesh_shader = vk.PhysicalDeviceMeshShaderFeaturesEXT {
-                sType               = .PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
-                taskShader          = pick(want_mesh, f.taskShader),
-                meshShader          = pick(want_mesh, f.meshShader),
-                multiviewMeshShader = pick(want_multiview, f.multiviewMeshShader),
-            }
+                    sType               = .PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+                    taskShader          = pick(enable_mesh, f.taskShader),
+                    meshShader          = pick(enable_mesh, f.meshShader),
+                    multiviewMeshShader = pick(want_multiview, f.multiviewMeshShader),
+                }
         }
     }
 }
@@ -1845,6 +2388,7 @@ vk_adapter_release_internal :: proc(impl: ^VK_Adapter_Impl, loc := #caller_locat
     delete(impl.vk_properties.extensions)
     delete(impl.vk_queue_families)
     delete(impl.arena_buf)
+    delete(impl.cooperative_matrix_properties)
     delete(impl.label)
     vk_instance_release(impl.instance)
 }

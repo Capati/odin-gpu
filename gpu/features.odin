@@ -831,12 +831,13 @@ Feature_Name :: enum i32 {
     // Enables cooperative matrix operations: a workgroup collectively loads,
     // stores, and multiply-accumulates small tiles.
     //
-    // Current limitation: only 8x8 f32 matrices.
+    // Current limitation: only 8x8 and 16x16 f32/f16 matrices.
     //
     // Supported platforms:
     //
     // - Metal (MSL 2.3+ on Apple7+/Mac2+)
-    // - Vulkan (with `VK_KHR_cooperative_matrix`, if 8x8 f32 is supported)
+    // - Vulkan 1.3+ (with `VK_KHR_cooperative_matrix`, compute stage support,
+    //   and a non-saturating configuration)
     //
     // This is a native only feature.
     Cooperative_Matrix,

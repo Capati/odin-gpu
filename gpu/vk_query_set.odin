@@ -181,6 +181,66 @@ vk_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
 // Recording
 // -----------------------------------------------------------------------------
 
+// Validate a timestamp write issued through a pass or encoder: the set must be
+// live on this device, be a timestamp set, and the slot must be in range.
+vk_timestamp_write_validate :: proc(
+    device: Device,
+    device_impl: ^VK_Device_Impl,
+    query_set: Query_Set,
+    query_index: u32,
+    loc := #caller_location,
+) -> bool {
+    if query_set == {} {
+        gpu_report_validation_error(device, "timestamp write requires a query set", loc)
+        return false
+    }
+    if query_set.device != device {
+        gpu_report_validation_error(device, "timestamp query set belongs to another device", loc)
+        return false
+    }
+    set_impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(VK_Query_Set_Handle, query_set.handle),
+    )
+    if set_impl == nil || set_impl.device != device {
+        gpu_report_validation_error(device, "timestamp query set is not a live set", loc)
+        return false
+    }
+    if set_impl.type != .Timestamp {
+        gpu_report_validation_error(device, "timestamp writes require a timestamp query set", loc)
+        return false
+    }
+    if query_index >= set_impl.count {
+        gpu_report_validation_error(device, "timestamp write index is out of bounds", loc)
+        return false
+    }
+    return true
+}
+
+// Record a timestamp without resetting its slot. Used inside a render pass,
+// where `vkCmdResetQueryPool` is illegal: the pass resets its timestamp slots in
+// the pre-pass transit buffer instead.
+vk_record_write_timestamp_only :: proc(
+    device_impl: ^VK_Device_Impl,
+    cmdbuf: ^VK_Command_Buffer_Impl,
+    query_set: Query_Set,
+    query_index: u32,
+    stage: vk.PipelineStageFlags = {.BOTTOM_OF_PIPE},
+    loc := #caller_location,
+) {
+    set_impl := vk_query_set_get_impl(query_set, loc)
+
+    device_impl.fp.CmdWriteTimestamp(
+        cmdbuf.current_cmdbuf,
+        stage,
+        set_impl.vk_query_pool,
+        query_index,
+    )
+
+    query_set_tracker_insert_single(&cmdbuf.tracker.query_sets, set_impl.tracker_index, query_set)
+    tracker_record_query_write(&cmdbuf.tracker, query_set, query_index)
+}
+
 // Record a timestamp and count it as a write, so a later resolve in the same
 // buffer copies a result rather than zero. Reset the slot immediately before the
 // write, outside any pass (`vkCmdResetQueryPool` is illegal inside one): the
@@ -197,16 +257,7 @@ vk_record_write_timestamp :: proc(
     set_impl := vk_query_set_get_impl(query_set, loc)
 
     device_impl.fp.CmdResetQueryPool(cmdbuf.current_cmdbuf, set_impl.vk_query_pool, query_index, 1)
-
-    device_impl.fp.CmdWriteTimestamp(
-        cmdbuf.current_cmdbuf,
-        stage,
-        set_impl.vk_query_pool,
-        query_index,
-    )
-
-    query_set_tracker_insert_single(&cmdbuf.tracker.query_sets, set_impl.tracker_index, query_set)
-    tracker_record_query_write(&cmdbuf.tracker, query_set, query_index)
+    vk_record_write_timestamp_only(device_impl, cmdbuf, query_set, query_index, stage, loc)
 }
 
 // Begin a query the pass ends later. Occlusion and pipeline statistics share the
@@ -254,9 +305,8 @@ vk_query_use_append :: proc(
 }
 
 // Encode the resets a pass's uses need, one `vkCmdResetQueryPool` per run of
-// adjacent slots, just before `vkCmdBeginRenderPass` (resets are illegal inside
-// a pass). Timestamp slots are skipped: `vk_record_write_timestamp` resets those
-// immediately before writing them.
+// adjacent slots, just before the pass (resets are illegal inside a Vulkan
+// render pass). This includes timestamp slots written inside the pass.
 vk_encode_query_resets :: proc(
     device_impl: ^VK_Device_Impl,
     vk_cmdbuf: vk.CommandBuffer,
@@ -293,9 +343,6 @@ vk_encode_query_resets :: proc(
         }
 
         set_impl := vk_query_set_get_impl(set, loc)
-        if set_impl.type == .Timestamp {
-            continue
-        }
         device_impl.fp.CmdResetQueryPool(vk_cmdbuf, set_impl.vk_query_pool, first, run)
     }
 }
@@ -388,6 +435,8 @@ vk_query_type :: proc(query_type: Query_Type) -> vk.QueryType {
         return .TIMESTAMP
     case .Pipeline_Statistics:
         return .PIPELINE_STATISTICS
+    case .Acceleration_Structure_Compacted_Size:
+        return .ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR
     }
     return .OCCLUSION
 }

@@ -59,6 +59,40 @@ Texel_Copy_Texture_Info :: struct {
     aspect:    Texture_Aspect,
 }
 
+// Validates that a copy between two ranges of the same texture does not share
+// a subresource. Each 3D mip level and each 1D mip level is a single
+// subresource across all of its slices; only 2D array layers can be disjoint.
+@(private = "package")
+_validate_copy_texture_to_texture_overlap :: proc(
+    device: Device,
+    source: Texel_Copy_Texture_Info,
+    destination: Texel_Copy_Texture_Info,
+    copy_size: Extent_3D,
+    dimension: Texture_Dimension,
+    loc := #caller_location,
+) -> bool {
+    if source.texture != destination.texture ||
+       source.mip_level != destination.mip_level ||
+       !texture_init_aspects_overlap(source.aspect, destination.aspect) {
+        return true
+    }
+
+    if dimension == .D2 {
+        src_z_end := u64(source.origin.z) + u64(copy_size.depth_or_array_layers)
+        dst_z_end := u64(destination.origin.z) + u64(copy_size.depth_or_array_layers)
+        if u64(source.origin.z) >= dst_z_end || u64(destination.origin.z) >= src_z_end {
+            return true
+        }
+    }
+
+    gpu_report_validation_error(
+        device,
+        "copy source and destination share a subresource of the same texture",
+        loc,
+    )
+    return false
+}
+
 // Subresource range within an image.
 Image_Subresource_Range :: struct {
     // Aspect of the texture. Color textures must be `Texture_Aspect.All`.
@@ -185,6 +219,62 @@ command_encoder_copy_texture_to_texture: proc(
     loc := #caller_location,
 )
 
+// Records bottom-level and top-level acceleration-structure builds.
+//
+// All BLAS builds are recorded before TLAS builds so a TLAS may reference
+// BLASes built in the same call. Invalid handles, missing buffer usages or
+// geometry mismatches are reported through the device's validation path and
+// the invalid entries are skipped. `Prefer_Update` structures are refit in
+// place when their inputs match the previous build and rebuilt otherwise.
+command_encoder_build_acceleration_structures: proc(
+    command_encoder: Command_Encoder,
+    blas_builds: []Blas_Build_Entry = {},
+    tlas_builds: []Tlas_Build_Entry = {},
+    loc := #caller_location,
+)
+
+// Records incremental updates for previously built acceleration structures.
+// Every BLAS and TLAS named here must have been built earlier and created with
+// `Allow_Update`; geometry and instance layouts must match the previous build.
+// For a BLAS that means the same geometry count, vertex/index counts and
+// strides (or AABB primitive counts and strides); buffers and offsets may
+// differ. For a TLAS the instance count must match, while transforms and the
+// BLASes referenced by each instance may differ.
+command_encoder_update_acceleration_structures: proc(
+    command_encoder: Command_Encoder,
+    blas_updates: []Blas_Build_Entry = {},
+    tlas_updates: []Tlas_Build_Entry = {},
+    loc := #caller_location,
+)
+
+// Copies `source` into `destination`; both must have the same kind (BLAS or
+// TLAS). `.Clone` duplicates the structure and requires a destination at least
+// as large as the source. `.Compact` requires a built source created with
+// `Allow_Compaction` and a destination created with
+// `device_create_blas_copy()`/`device_create_tlas_copy()` using the compacted
+// size from an `Acceleration_Structure_Compacted_Size` query.
+command_encoder_copy_acceleration_structure: proc(
+    command_encoder: Command_Encoder,
+    source: Acceleration_Structure,
+    destination: Acceleration_Structure,
+    mode: Acceleration_Structure_Copy_Mode = .Clone,
+    loc := #caller_location,
+)
+
+// Records compacted-size property queries for `structures` into `query_set`.
+//
+// `query_set` must be an `Acceleration_Structure_Compacted_Size` query set and
+// receives one result per structure starting at `first_query`. The structures
+// must be live and built. Resolve the results with
+// `command_encoder_resolve_query_set()` to read one `u64` size per query.
+command_encoder_write_acceleration_structure_properties: proc(
+    command_encoder: Command_Encoder,
+    query_set: Query_Set,
+    first_query: u32,
+    structures: []Acceleration_Structure,
+    loc := #caller_location,
+)
+
 // Finishes recording and returns a command buffer ready for submission.
 //
 // The encoder is consumed; further recording calls are invalid.
@@ -274,6 +364,7 @@ _Command_Encoder_Impl :: struct {
     is_encoding:    bool,
     is_computing:   bool,
     is_rendering:   bool,
+    is_ray_tracing: bool,
 }
 
 _command_encoder_get_internal_impl: proc "contextless" (

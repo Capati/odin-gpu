@@ -639,6 +639,18 @@ Query_Type :: enum i32 {
     //
     // `Pipeline_Statistics_Query` feature must be enabled to use this query type.
     Pipeline_Statistics,
+    // An acceleration-structure compacted-size query records the compacted size
+    // in bytes of an acceleration structure.
+    //
+    // Compacted-size queries are performed by:
+    //
+    // * Calling `command_encoder_write_acceleration_structure_properties()`.
+    //
+    // Each query writes a single `u64` result slot in the query set.
+    //
+    // Requires the `Ray_Query` or `Ray_Tracing_Pipelines` feature. This is a
+    // Vulkan-only query type; other backends reject it explicitly.
+    Acceleration_Structure_Compacted_Size,
 }
 
 // Status code delivered to the callback of `queue_on_submitted_work_done()`.

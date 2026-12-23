@@ -94,6 +94,59 @@ Surface_Color_Management :: struct {
     tone_mapping_mode: Tone_Mapping_Mode,
 }
 
+// Vulkan-specific swapchain creation flags.
+//
+// Matches `VkSwapchainCreateFlagBitsKHR`.
+Vulkan_Swapchain_Create_Flag :: enum u32 {
+    Split_Instance_Bind_Regions           = 0,
+    Protected                             = 1,
+    Mutable_Format                        = 2,
+    Deferred_Memory_Allocation            = 3,
+    Present_Id_2                          = 6,
+    Present_Wait_2                        = 7,
+    Multisampled_Render_To_Single_Sampled = 8,
+    Present_Timing                        = 9,
+}
+
+Vulkan_Swapchain_Create_Flags :: distinct bit_set[Vulkan_Swapchain_Create_Flag;u32]
+
+// Vulkan-specific options for `surface_configure()`.
+//
+// These options are consumed only by the configuration call that receives
+// them; they are not stored or returned by `surface_get_configuration()`.
+// Configure again with the same options after a resize or unconfigure.
+Vulkan_Surface_Configuration :: struct {
+    // Flags included in `VkSwapchainCreateInfoKHR::flags`. The backend adds
+    // `Mutable_Format` automatically when `view_formats` requires it.
+    swapchain_create_flags: Vulkan_Swapchain_Create_Flags,
+    // Raw pointer to a caller-owned `pNext` chain of Vulkan structures that
+    // extend `VkSwapchainCreateInfoKHR` (for example
+    // `VkSwapchainLatencyCreateInfoNV`). Extensions used by the chain must be
+    // enabled on the device.
+    //
+    // The chain must remain valid and unmodified until `surface_configure()`
+    // returns. The Vulkan backend links its internal structures ahead of this
+    // chain without modifying the caller's chain.
+    swapchain_create_chain: rawptr,
+}
+
+// Backend-specific options for `surface_configure()`.
+//
+// Backends that do not support the specified options reject the configuration
+// with a validation error.
+Surface_Backend_Options :: struct {
+    // Options for the Vulkan backend's swapchain creation.
+    vulkan: Vulkan_Surface_Configuration,
+}
+
+// Returns true when no backend-specific surface option is set.
+surface_backend_options_is_empty :: proc(options: Surface_Backend_Options) -> bool {
+    return(
+        options.vulkan.swapchain_create_flags == {} &&
+        options.vulkan.swapchain_create_chain == nil \
+    )
+}
+
 // Describes a `Surface`.
 //
 // For use with `surface_configure`.
@@ -171,6 +224,9 @@ Surface_Configuration :: struct {
     //   submissions are still outstanding, bounding queue depth and latency
     //   (but not frame rate: mailbox still presents as fast as rendered).
     // - DX12: Calls `IDXGISwapChain2::SetMaximumFrameLatency`.
+    // - DX11: Uses a waitable swapchain with `SetMaximumFrameLatency`, and waits
+    //   before the first frame/render work to avoid DXGI's extra Present queue
+    //   latency.
     // - Metal: Sets the `maximumDrawableCount` of the underlying `CAMetalLayer`
     //   to `desired_maximum_frame_latency + 1`, clamped to the supported range.
     // - OpenGL: Ignored
@@ -351,8 +407,16 @@ surface_get_configuration: proc(
 //
 // The device must be compatible with the surface, the format must be supported,
 // and width/height must be nonzero. Invalid configurations are reported through
-// the device's validation path.
-surface_configure: proc(surface: Surface, config: Surface_Configuration, loc := #caller_location)
+// the device's validation path. Backend-specific options are passed in
+// `backend_options`; backends that do not support them report a validation
+// error. These options are consumed for this call only and are not returned by
+// `surface_get_configuration()`.
+surface_configure: proc(
+    surface: Surface,
+    config: Surface_Configuration,
+    backend_options := Surface_Backend_Options{},
+    loc := #caller_location,
+)
 
 // Returns the surface capabilities for `adapter`.
 //
@@ -371,6 +435,20 @@ surface_get_capabilities: proc(
 // The returned texture must be presented with `surface_texture_present()` or
 // retired with `surface_texture_discard()` before the next acquire.
 surface_get_current_texture: proc(surface: Surface, loc := #caller_location) -> Surface_Texture
+
+// Blocks until the swapchain can accept another frame, when the backend has a
+// frame-latency gate (e.g. a DXGI waitable swapchain). Call this at the top of
+// the frame loop, before sampling input, to keep input-to-present latency low.
+// Backends without a gate return immediately.
+surface_wait_frame :: proc(surface: Surface, loc := #caller_location) {
+    if surface == nil {
+        return
+    }
+    base := _surface_get_internal_impl(surface, loc)
+    if base != nil && base.wait_frame != nil {
+        base.wait_frame(surface, loc)
+    }
+}
 
 // Presents the most recently acquired surface texture.
 surface_present: proc(surface: Surface, loc := #caller_location) -> Status
@@ -416,11 +494,12 @@ surface_capabilities_free_members: proc(
 // -----------------------------------------------------------------------------
 
 _Surface_Impl :: struct {
-    instance:  Instance,
-    device:    Device,
-    ref:       Ref_Count_Type,
-    config:    Surface_Configuration,
-    allocator: runtime.Allocator,
+    instance:   Instance,
+    device:     Device,
+    ref:        Ref_Count_Type,
+    config:     Surface_Configuration,
+    allocator:  runtime.Allocator,
+    wait_frame: proc(surface: Surface, loc := #caller_location),
 }
 
 // Returns the concrete implementation behind a surface handle.

@@ -1,6 +1,7 @@
 package gpu
 
 // Core
+import "core:fmt"
 import "core:log"
 import "core:sync"
 
@@ -39,12 +40,23 @@ gpu_report_error :: proc(
     log.errorf("%s", message, location = loc)
 }
 
-gpu_report_validation_error :: proc(
+gpu_report_validation_error :: proc(device: Device, message: string, loc := #caller_location) {
+    gpu_report_error(device, .Validation, message, loc)
+}
+
+// Reports an error attributed to one entry of a render pass's color
+// attachment list, so callers can tell which attachment was rejected.
+gpu_report_color_attachment_error :: proc(
     device: Device,
+    index: int,
     message: string,
     loc := #caller_location,
 ) {
-    gpu_report_error(device, .Validation, message, loc)
+    gpu_report_validation_error(
+        device,
+        fmt.tprintf("Color attachment at index %d is invalid: %s", index, message),
+        loc,
+    )
 }
 
 // `gpu_validate` reports `message` when `condition` is false and returns the

@@ -13,6 +13,8 @@ VK_Render_Bundle_Handle :: distinct hm.Handle64
 VK_Render_Bundle_Impl :: struct {
     using base:        _Render_Bundle_Impl,
     handle:            VK_Render_Bundle_Handle,
+    // Multiview mask the bundle was recorded for; must match the pass.
+    multiview_mask:    u32,
     // The compact replay stream (see `vk_bundle_commands.odin`). Backend-agnostic
     // bundles do not carry one: it is a Vulkan replay detail, not part of the
     // public bundle shape.

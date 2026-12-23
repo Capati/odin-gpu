@@ -21,13 +21,55 @@ VK_Framebuffer_Key :: struct {
     texture_views:    [MAX_ATTACHMENT_COUNT]VK_Framebuffer_Cache_Texture_View,
 }
 
+VK_FRAMEBUFFER_CACHE_RETENTION_LIMIT :: 32
+VK_FRAMEBUFFER_CACHE_MAX_IDLE_RESETS :: 8
+
 VK_Framebuffer_Cache :: struct {
     using key:      VK_Framebuffer_Key,
     vk_framebuffer: vk.Framebuffer,
     attachments:    [MAX_ATTACHMENT_COUNT]vk.ImageView,
+    // Command-buffer resets since a render pass last used this framebuffer.
+    idle_resets:    u8,
 }
 
 VK_Framebuffer_Cache_Map :: map[VK_Framebuffer_Key]VK_Framebuffer_Cache
+
+// Keeps a recently used entry across a reset, expiring entries that sit idle
+// for too many resets and bounding the working set. Returns false when the
+// entry should be destroyed.
+vk_framebuffer_cache_entry_retain_after_reset :: proc(
+    entry: ^VK_Framebuffer_Cache,
+    retained: ^u32,
+) -> bool {
+    if entry.idle_resets >= VK_FRAMEBUFFER_CACHE_MAX_IDLE_RESETS ||
+       retained^ >= VK_FRAMEBUFFER_CACHE_RETENTION_LIMIT {
+        return false
+    }
+    entry.idle_resets += 1
+    retained^ += 1
+    return true
+}
+
+// Applies reset retention to one command buffer's cache, collecting evicted
+// keys and framebuffers for the caller to delete and destroy.
+vk_framebuffer_cache_retain_after_reset :: proc(
+    cache: ^VK_Framebuffer_Cache_Map,
+    evicted_keys: ^[dynamic]VK_Framebuffer_Key,
+    evicted_framebuffers: ^[dynamic]vk.Framebuffer,
+) {
+    retained: u32
+    clear(evicted_keys)
+    clear(evicted_framebuffers)
+    for key, &entry in cache {
+        if !vk_framebuffer_cache_entry_retain_after_reset(&entry, &retained) {
+            append(evicted_keys, key)
+            append(evicted_framebuffers, entry.vk_framebuffer)
+        }
+    }
+    for key in evicted_keys {
+        delete_key(cache, key)
+    }
+}
 
 vk_framebuffer_query_set_extent :: proc(query: ^VK_Framebuffer_Cache, width: u32, height: u32) {
     query.width = width
@@ -83,7 +125,37 @@ VK_Render_Pass_Key :: struct {
     stencil_read_only: bool,
 }
 
-VK_RENDER_PASS_CACHE_MAX :: 64
+VK_RENDER_PASS_CACHE_MAX  :: 64
+VK_RENDER_PASS_RECENT_MAX :: 4
+
+VK_Render_Pass_Recent :: struct {
+    used:        bool,
+    signature:   u64,
+    key:         VK_Render_Pass_Key,
+    render_pass: vk.RenderPass,
+}
+
+// Cheap pre-filter for the full key comparison. Attachment count, sample count
+// and both format ends are enough to reject almost every miss before hashing
+// the 360-byte key.
+vk_render_pass_key_signature :: proc(key: VK_Render_Pass_Key) -> u64 {
+    color_count := u32(0)
+    for color in key.colors {
+        if color.base.format == .UNDEFINED {
+            break
+        }
+        color_count += 1
+    }
+    signature :=
+        u64(key.sample_count) |
+        (u64(color_count) << 32) |
+        (u64(u32(key.colors[0].base.format)) << 40) |
+        (u64(u32(key.depth_stencil.format)) << 48)
+    // Mixing the mask keeps default vs multiview keys from colliding in the
+    // signature pre-filter; the full key comparison stays authoritative.
+    signature ~= u64(key.multiview_mask) * 0x9E37_79B9_7F4A_7C15
+    return signature
+}
 
 vk_render_pass_order_remove :: proc(
     order: ^[VK_RENDER_PASS_CACHE_MAX]vk.RenderPass,
@@ -119,77 +191,85 @@ VK_Render_Pass_Impl :: struct {
     cached_cmdbuf:  ^VK_Command_Buffer_Impl,
 
     // Direct-recording state.
-    active_pipeline:      Render_Pipeline,
+    active_pipeline:        Render_Pipeline,
     // Resolved impl of `active_pipeline`, cached on pipeline bind so the draw
     // paths do not pay the handle-map probe (a mutex-protected map lookup) per
     // draw. The pass impl is created fresh per `begin_render_pass`, so the
     // pointer starts nil every pass, and the pass's tracker holds a reference
     // for as long as the pass can run, so the impl outlives the cache.
-    active_pipeline_impl: ^VK_Render_Pipeline_Impl,
+    active_pipeline_impl:   ^VK_Render_Pipeline_Impl,
     // Layout of `active_pipeline`, cached so the per-draw bind-group flush does
     // not resolve the pipeline impl again.
-    active_layout:        Pipeline_Layout,
+    active_layout:          Pipeline_Layout,
     // Resolved impl of `active_layout`, cached on pipeline bind for the same
     // reason as `active_pipeline_impl`: the draw-time bind-group validation and
     // the bind flush need the layout's children and slot mask, and resolving
     // the handle map per draw costs a shared-mutex probe. Read only while this
     // pass records, like the other recording-time caches above.
-    active_layout_impl:   ^VK_Pipeline_Layout_Impl,
+    active_layout_impl:     ^VK_Pipeline_Layout_Impl,
     // Set when the bound groups or pipeline layout changed since the last draw;
     // draw paths revalidate only while set (see vk_pipeline_bind_groups_validate).
-    bind_groups_dirty:    bool,
-    index_buffer:         Buffer,
-    index_format:         Index_Format,
-    index_buffer_size:    u64,
+    bind_groups_dirty:      bool,
+    index_buffer:           Buffer,
+    index_format:           Index_Format,
+    index_buffer_size:      u64,
     // Offset of the current index binding, kept so a rebind of identical values can
     // be skipped (`vk_render_pass_set_index_buffer`).
-    index_buffer_offset:  u64,
-    has_index_buffer:     bool,
-    vertex_slots:         [MAX_VERTEX_BUFFERS]bool,
-    vertex_offsets:       [MAX_VERTEX_BUFFERS]u64,
-    vertex_sizes:         [MAX_VERTEX_BUFFERS]u64,
+    index_buffer_offset:    u64,
+    has_index_buffer:       bool,
+    vertex_slots:           [MAX_VERTEX_BUFFERS]bool,
+    vertex_offsets:         [MAX_VERTEX_BUFFERS]u64,
+    vertex_sizes:           [MAX_VERTEX_BUFFERS]u64,
     // Vulkan handles are emitted lazily, one `CmdBindVertexBuffers` per
     // contiguous dirty run before the next draw, so per-slot WebGPU calls do
     // not each become a driver call.
-    vertex_buffers:       [MAX_VERTEX_BUFFERS]vk.Buffer,
-    vertex_dirty_mask:    u32,
-    bind_group_slots:     [MAX_BIND_GROUPS]VK_Bind_Group_Slot,
+    vertex_buffers:         [MAX_VERTEX_BUFFERS]vk.Buffer,
+    vertex_dirty_mask:      u32,
+    bind_group_slots:       [MAX_BIND_GROUPS]VK_Bind_Group_Slot,
     // Set only while `execute_bundles` replays a bundle. The bundle's commands
     // were validated and its resource usage tallied when it was encoded, and the
     // whole tally is merged into the pass once before the replay, so the replayed
     // setters skip re-validating offsets and re-merging usage. Without this a
     // bundle pays validation twice and is slower than recording directly.
-    replaying_bundle:     bool,
-    timestamp_writes:     Render_Pass_Timestamp_Writes,
-    occlusion_query_set:  Query_Set,
+    replaying_bundle:       bool,
+    timestamp_writes:       Render_Pass_Timestamp_Writes,
+    occlusion_query_set:    Query_Set,
     // The depth/stencil attachment and the aspects the pass writes, kept so a
     // sampled/storage group bound to the same subresource can be checked per
     // aspect (the generic usage scope does not carry a view's aspect).
-    depth_texture:        Texture,
-    depth_selector:       Texture_Selector,
-    depth_uses:           Texture_Uses,
-    active_query_set:     Query_Set,
-    active_query_index:   u32,
-    used_queries:         [32]Query_Set_Write,
-    used_query_count:     u32,
-    present_textures:     [MAX_ATTACHMENT_COUNT]Texture,
-    present_count:        u32,
+    depth_texture:          Texture,
+    depth_selector:         Texture_Selector,
+    depth_uses:             Texture_Uses,
+    active_query_set:       Query_Set,
+    active_query_index:     u32,
+    used_queries:           [32]Query_Set_Write,
+    used_query_count:       u32,
+    present_textures:       [MAX_ATTACHMENT_COUNT]Texture,
+    present_count:          u32,
     // What each color attachment's load/store ops were, kept so `render_pass_end`
     // can record the memory-initialisation actions the pass implies: a store
     // defines the range, a discard makes it undefined again.
-    color_attachments:    [MAX_ATTACHMENT_COUNT]Render_Pass_Color_Attachment,
-    color_count:          u32,
-    // The store op of each writable depth/stencil aspect, resolved at begin time.
-    // `.Undefined` means the aspect is not written by this pass (it is absent, or
-    // read-only), so it records no init action.
-    depth_store_op:       Store_Op,
-    stencil_store_op:     Store_Op,
-    width:                u32,
-    height:               u32,
-    debug_group_depth:    u32,
+    color_attachments:      [MAX_ATTACHMENT_COUNT]Render_Pass_Color_Attachment,
+    color_count:            u32,
+    // The load/store ops of each depth/stencil aspect, resolved at begin time.
+    // `.Undefined` means the aspect is absent or not written by this pass.
+    // Read-only aspects load as `.Load` and have an undefined store, so they
+    // request initialization without discarding their contents.
+    depth_load_op:          Load_Op,
+    depth_store_op:         Store_Op,
+    stencil_load_op:        Load_Op,
+    stencil_store_op:       Store_Op,
+    width:                  u32,
+    height:                 u32,
+    // Effective multiview mask of the open pass; pipelines must match it.
+    multiview_mask:         u32,
+    debug_group_depth:      u32,
     // A tombstone for a refused `begin_render_pass`: ending it reports misuse
     // and poisons the encoder, but it records nothing.
-    is_invalid:           bool,
+    is_invalid:             bool,
+    // Surfaces discarded earlier in this command buffer and read by this pass;
+    // their repair clears are emitted into the transit buffer at pass end.
+    pending_discard_fixups: [dynamic]Texture_Discard,
 }
 
 VK_RENDER_PASS_MAX_QUERY_USES :: 32
@@ -219,6 +299,40 @@ vk_render_pass_track_query_use :: proc(
         index     = query_index,
     }
     impl.used_query_count += 1
+}
+
+// Multiview mask actually used by the pass: an explicit mask wins; otherwise a
+// multi-layer attachment implies the full contiguous mask (matching GLES).
+vk_render_pass_effective_multiview_mask :: proc(
+    desc: ^_Render_Pass_Descriptor_Impl,
+    loc := #caller_location,
+) -> u32 {
+    if mask, has_mask := desc.multiview_mask.?; has_mask && mask != 0 {
+        return mask
+    }
+    layers: u32 = 1
+    for color in desc.color_attachments {
+        view_impl := vk_texture_view_get_impl(color.view, loc)
+        if view_impl.selector.layer_count > 1 {
+            layers = view_impl.selector.layer_count
+            break
+        }
+    }
+    if layers == 1 {
+        if ds, has_ds := desc.depth_stencil_attachment.?; has_ds {
+            view_impl := vk_texture_view_get_impl(ds.view, loc)
+            if view_impl.selector.layer_count > 1 {
+                layers = view_impl.selector.layer_count
+            }
+        }
+    }
+    if layers < 2 {
+        return 0
+    }
+    if layers >= 32 {
+        return ~u32(0)
+    }
+    return (u32(1) << layers) - 1
 }
 
 vk_create_render_pass :: proc(
@@ -397,6 +511,23 @@ vk_render_pass_cache_lookup :: proc(
     found: bool,
 ) {
     sync.guard(&device_impl.render_pass_cache_mtx)
+    signature := vk_render_pass_key_signature(key)
+    for entry in device_impl.render_pass_recent {
+        if !entry.used || entry.signature != signature || entry.key != key {
+            continue
+        }
+        cached = entry.render_pass
+        found = true
+        vk_render_pass_order_remove(
+            &device_impl.render_pass_cache_order,
+            &device_impl.render_pass_cache_order_len,
+            cached,
+        )
+        device_impl.render_pass_cache_order[device_impl.render_pass_cache_order_len] = cached
+        device_impl.render_pass_cache_order_len += 1
+        return
+    }
+
     cached, found = device_impl.render_pass_cache[key]
     if found {
         vk_render_pass_order_remove(
@@ -406,6 +537,16 @@ vk_render_pass_cache_lookup :: proc(
         )
         device_impl.render_pass_cache_order[device_impl.render_pass_cache_order_len] = cached
         device_impl.render_pass_cache_order_len += 1
+
+        recent := &device_impl.render_pass_recent[device_impl.render_pass_recent_next]
+        recent^ = {
+            used        = true,
+            signature   = signature,
+            key         = key,
+            render_pass = cached,
+        }
+        device_impl.render_pass_recent_next =
+            (device_impl.render_pass_recent_next + 1) % VK_RENDER_PASS_RECENT_MAX
     }
     return
 }
@@ -422,6 +563,15 @@ vk_render_pass_cache_insert_if_absent :: proc(
 ) {
     sync.guard(&device_impl.render_pass_cache_mtx)
     if cached, found := device_impl.render_pass_cache[key]; found {
+        recent := &device_impl.render_pass_recent[device_impl.render_pass_recent_next]
+        recent^ = {
+            used        = true,
+            signature   = vk_render_pass_key_signature(key),
+            key         = key,
+            render_pass = cached,
+        }
+        device_impl.render_pass_recent_next =
+            (device_impl.render_pass_recent_next + 1) % VK_RENDER_PASS_RECENT_MAX
         return cached, false, {}
     }
     device_impl.render_pass_cache[key] = candidate
@@ -451,7 +601,46 @@ vk_render_pass_cache_insert_if_absent :: proc(
     }
     device_impl.render_pass_cache_order[device_impl.render_pass_cache_order_len] = candidate
     device_impl.render_pass_cache_order_len += 1
+    device_impl.render_pass_recent = {}
+    device_impl.render_pass_recent_next = 0
+    recent := &device_impl.render_pass_recent[0]
+    recent^ = {
+        used        = true,
+        signature   = vk_render_pass_key_signature(key),
+        key         = key,
+        render_pass = candidate,
+    }
+    device_impl.render_pass_recent_next = 1 % VK_RENDER_PASS_RECENT_MAX
     return candidate, true, evicted
+}
+
+// Removes every cached framebuffer for `render_pass` from every command-buffer
+// slot and appends their handles to `matched`, without deferring destruction.
+vk_framebuffer_cache_remove_render_pass_collect :: proc(
+    device_impl: ^VK_Device_Impl,
+    render_pass: vk.RenderPass,
+    matched: ^[dynamic]vk.Framebuffer,
+) {
+    stale_keys: [dynamic]VK_Framebuffer_Key
+    stale_keys.allocator = device_impl.allocator
+    defer delete(stale_keys)
+
+    sync.guard(&device_impl.framebuffer_cache_mtx)
+    for &buf in device_impl.submitter.buffers {
+        if len(buf.framebuffer_cache) == 0 {
+            continue
+        }
+        clear(&stale_keys)
+        for key, cache in buf.framebuffer_cache {
+            if key.render_pass == render_pass {
+                append(matched, cache.vk_framebuffer)
+                append(&stale_keys, key)
+            }
+        }
+        for key in stale_keys {
+            delete_key(&buf.framebuffer_cache, key)
+        }
+    }
 }
 
 vk_framebuffer_cache_remove_render_pass :: proc(
@@ -460,26 +649,31 @@ vk_framebuffer_cache_remove_render_pass :: proc(
     loc := #caller_location,
 ) {
     matched: [dynamic]vk.Framebuffer
-    stale_keys: [dynamic]VK_Framebuffer_Key
     matched.allocator = device_impl.allocator
-    stale_keys.allocator = device_impl.allocator
-    {
-        sync.guard(&device_impl.framebuffer_cache_mtx)
-        for key, cache in device_impl.framebuffer_cache {
-            if key.render_pass == render_pass {
-                append(&matched, cache.vk_framebuffer)
-                append(&stale_keys, key)
-            }
-        }
-        for key in stale_keys {
-            delete_key(&device_impl.framebuffer_cache, key)
-        }
-    }
+    defer delete(matched)
+
+    vk_framebuffer_cache_remove_render_pass_collect(device_impl, render_pass, &matched)
     for framebuffer in matched {
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, framebuffer)
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, framebuffer, loc)
     }
-    delete(matched)
-    delete(stale_keys)
+}
+
+// Removes every cached framebuffer from every command-buffer slot, collecting
+// the handles for deferred destruction. Used by device teardown.
+vk_framebuffer_cache_clear_all :: proc(
+    device_impl: ^VK_Device_Impl,
+    matched: ^[dynamic]vk.Framebuffer,
+) {
+    sync.guard(&device_impl.framebuffer_cache_mtx)
+    for &buf in device_impl.submitter.buffers {
+        if len(buf.framebuffer_cache) == 0 {
+            continue
+        }
+        for _, cache in buf.framebuffer_cache {
+            append(matched, cache.vk_framebuffer)
+        }
+        clear(&buf.framebuffer_cache)
+    }
 }
 
 vk_render_pass_cache_get_or_create :: proc(
@@ -506,40 +700,49 @@ vk_render_pass_cache_get_or_create :: proc(
 @(require_results)
 vk_framebuffer_cache_lookup :: proc(
     device_impl: ^VK_Device_Impl,
+    buf: ^VK_Command_Buffer_Impl,
     key: VK_Framebuffer_Key,
 ) -> (
     cached: VK_Framebuffer_Cache,
     found: bool,
 ) {
-    sync.shared_guard(&device_impl.framebuffer_cache_mtx)
-    return device_impl.framebuffer_cache[key]
+    sync.guard(&device_impl.framebuffer_cache_mtx)
+    if entry, ok := &buf.framebuffer_cache[key]; ok {
+        entry.idle_resets = 0
+        return entry^, true
+    }
+    return
 }
 
 @(require_results)
 vk_framebuffer_cache_insert_if_absent :: proc(
     device_impl: ^VK_Device_Impl,
+    buf: ^VK_Command_Buffer_Impl,
     candidate: VK_Framebuffer_Cache,
 ) -> (
     result: vk.Framebuffer,
     inserted: bool,
 ) {
     sync.guard(&device_impl.framebuffer_cache_mtx)
-    if cached, found := device_impl.framebuffer_cache[candidate.key]; found {
+    if cached, found := buf.framebuffer_cache[candidate.key]; found {
         return cached.vk_framebuffer, false
     }
-    device_impl.framebuffer_cache[candidate.key] = candidate
-    return candidate.vk_framebuffer, true
+    entry := candidate
+    entry.idle_resets = 0
+    buf.framebuffer_cache[candidate.key] = entry
+    return entry.vk_framebuffer, true
 }
 
 vk_framebuffer_cache_get_or_create :: proc(
     device_impl: ^VK_Device_Impl,
+    buf: ^VK_Command_Buffer_Impl,
     query: ^VK_Framebuffer_Cache,
     render_pass: vk.RenderPass,
     width, height: u32,
     loc := #caller_location,
 ) -> vk.Framebuffer {
     query.render_pass = render_pass
-    if cached, found := vk_framebuffer_cache_lookup(device_impl, query.key); found {
+    if cached, found := vk_framebuffer_cache_lookup(device_impl, buf, query.key); found {
         return cached.vk_framebuffer
     }
 
@@ -550,6 +753,8 @@ vk_framebuffer_cache_get_or_create :: proc(
         pAttachments    = raw_data(query.attachments[:query.attachment_count]),
         width           = width,
         height          = height,
+        // Vulkan requires layers == 1 for multiview render passes; layered
+        // attachments are addressed through the subpass view mask instead.
         layers          = 1,
     }
     created: vk.Framebuffer
@@ -559,7 +764,7 @@ vk_framebuffer_cache_get_or_create :: proc(
     )
 
     query.vk_framebuffer = created
-    result, inserted := vk_framebuffer_cache_insert_if_absent(device_impl, query^)
+    result, inserted := vk_framebuffer_cache_insert_if_absent(device_impl, buf, query^)
     if !inserted {
         device_impl.fp.DestroyFramebuffer(device_impl.vk_device, created, nil)
     }
@@ -655,6 +860,7 @@ vk_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_location
             encoder_impl.is_rendering = false
             encoder_impl.is_encoding = false
         }
+        delete(impl.pending_discard_fixups)
         vk_command_encoder_release(impl.encoder, loc)
         device_impl := vk_device_get_impl(impl.device, loc)
         vk_label_remove(&device_impl.labels, .Render_Pass, pack_handle(impl.handle))

@@ -24,6 +24,55 @@ VK_Acquire_Slot :: struct {
     submit_wait: VK_Submit_Handle,
 }
 
+// Recoverable backend failure from `surface_configure`. The next acquire
+// reports this status after checking device validity, without touching the
+// backend, until the surface is configured again.
+VK_Surface_Configure_Failure :: enum u8 {
+    None,
+    Outdated,
+    Lost,
+}
+
+// Links the backend-built swapchain pNext head ahead of a caller-provided
+// chain without mutating the caller's structures.
+@(require_results)
+vk_surface_chain_swapchain_pnext :: proc(
+    internal_head: ^vk.BaseOutStructure,
+    caller_chain: rawptr,
+) -> rawptr {
+    if internal_head != nil {
+        internal_head.pNext = cast(^vk.BaseOutStructure)caller_chain
+        return rawptr(internal_head)
+    }
+    return caller_chain
+}
+
+@(require_results)
+vk_surface_configure_failure_for_result :: proc(
+    result: vk.Result,
+) -> VK_Surface_Configure_Failure {
+    #partial switch result {
+    case .SUBOPTIMAL_KHR, .ERROR_OUT_OF_DATE_KHR, .NOT_READY:
+        return .Outdated
+    case .ERROR_SURFACE_LOST_KHR:
+        return .Lost
+    }
+    return .None
+}
+
+@(require_results)
+vk_surface_failed_configure_status :: proc(
+    failure: VK_Surface_Configure_Failure,
+) -> Surface_Get_Current_Texture_Status {
+    #partial switch failure {
+    case .Outdated:
+        return .Outdated
+    case .Lost:
+        return .Lost
+    }
+    return .Success
+}
+
 VK_Surface_Impl :: struct {
     using base:           _Surface_Impl,
     swapchain_textures:   [dynamic; VK_MAX_SWAPCHAIN_IMAGES]Texture,
@@ -34,6 +83,7 @@ VK_Surface_Impl :: struct {
     num_swapchain_images: u32,
     current_image_index:  u32,
     get_next_image:       bool,
+    failed_configure:     VK_Surface_Configure_Failure,
     // Windows-only acquire fence for DXGI pacing. Null elsewhere.
     acquire_fence:        vk.Fence,
     // Past presented submits, oldest first. Caps in-flight frames to latency.
@@ -301,7 +351,7 @@ vk_surface_get_configuration :: proc(
     bool,
 ) {
     impl := vk_surface_get_impl(surface, loc)
-    if impl.vk_swapchain == {} {
+    if impl.vk_swapchain == {} && impl.failed_configure == .None {
         return {}, false
     }
     return impl.config, true
@@ -310,6 +360,7 @@ vk_surface_get_configuration :: proc(
 vk_surface_configure :: proc(
     surface: Surface,
     config: Surface_Configuration,
+    backend_options := Surface_Backend_Options{},
     loc := #caller_location,
 ) {
     assert(config.device != nil, "Invalid device", loc)
@@ -433,10 +484,11 @@ vk_surface_configure :: proc(
     if image_extent.width == 0 || image_extent.height == 0 {
         return
     }
-    // Platform may force extent (Wayland/HiDPI); store actual size.
-    impl.config = config
-    impl.config.width = image_extent.width
-    impl.config.height = image_extent.height
+    // Platform may force extent (Wayland/HiDPI); store actual size once the
+    // configuration is accepted.
+    resolved_config := config
+    resolved_config.width = image_extent.width
+    resolved_config.height = image_extent.height
     image_usage := vk_conv_to_image_usage_flags(config.usage, config.format)
 
     present_mode := config.present_mode
@@ -482,7 +534,7 @@ vk_surface_configure :: proc(
             return
         }
     }
-    impl.config.present_mode = present_mode
+    resolved_config.present_mode = present_mode
 
     alpha_mode := config.alpha_mode
     if alpha_mode == .Auto {
@@ -506,12 +558,12 @@ vk_surface_configure :: proc(
         )
         return
     }
-    impl.config.alpha_mode = alpha_mode
+    resolved_config.alpha_mode = alpha_mode
 
     composite_alpha := vk_conv_to_composite_alpha_flags(alpha_mode)
     vk_present_mode := vk_conv_to_present_mode(present_mode)
 
-    flags: vk.SwapchainCreateFlagsKHR
+    flags := vk_conv_to_swapchain_create_flags(backend_options.vulkan.swapchain_create_flags)
     format_list_info: vk.ImageFormatListCreateInfo
     view_formats: [dynamic]vk.Format
     view_formats.allocator = ta
@@ -561,9 +613,17 @@ vk_surface_configure :: proc(
         }
     }
 
+    internal_pnext: ^vk.BaseOutStructure
+    if has_view_formats {
+        internal_pnext = cast(^vk.BaseOutStructure)&format_list_info
+    }
+
     info := vk.SwapchainCreateInfoKHR {
         sType                 = .SWAPCHAIN_CREATE_INFO_KHR,
-        pNext                 = has_view_formats ? &format_list_info : nil,
+        pNext                 = vk_surface_chain_swapchain_pnext(
+            internal_pnext,
+            backend_options.vulkan.swapchain_create_chain,
+        ),
         flags                 = flags,
         surface               = impl.vk_surface,
         minImageCount         = image_count,
@@ -582,22 +642,63 @@ vk_surface_configure :: proc(
         oldSwapchain          = {}, // assigned below
     }
 
-    // Create-before-destroy: new swapchain first, teardown after.
-    is_reconfigure := impl.vk_swapchain != {}
-    if !is_reconfigure {
-        // First configure pins the device for the surface lifetime.
+    // Create-before-destroy: new swapchain first, teardown after. The device is
+    // pinned once a configuration reaches the backend, including recoverable
+    // failures, so the stored configuration stays valid until reconfigure.
+    if impl.device != {} {
+        assert(impl.device == config.device, "surface reconfigure with different device", loc)
+    } else {
         impl.device = config.device
         vk_device_add_ref(impl.device)
-    } else {
-        assert(impl.device == config.device, "surface reconfigure with different device", loc)
-        info.oldSwapchain = impl.vk_swapchain
     }
+    old_swapchain := impl.vk_swapchain
+    info.oldSwapchain = old_swapchain
+    impl.config = resolved_config
 
     // Old wrappers stay alive across Create.
     new_swapchain: vk.SwapchainKHR
-    vk_check(vk.CreateSwapchainKHR(device_impl.vk_device, &info, nil, &new_swapchain))
-    if info.oldSwapchain != {} {
-        old_swapchain := info.oldSwapchain
+    create_result := vk.CreateSwapchainKHR(device_impl.vk_device, &info, nil, &new_swapchain)
+    if create_result == .SUBOPTIMAL_KHR {
+        // Some drivers (notably NVIDIA on Wayland) return SUBOPTIMAL_KHR
+        // without creating a swapchain. The old swapchain is retired either
+        // way, so destroy it and retry once without it.
+        if old_swapchain != {} {
+            vk_surface_retire_swapchain_locked(impl, device_impl, loc)
+            old_swapchain = {}
+            info.oldSwapchain = {}
+        }
+        create_result = vk.CreateSwapchainKHR(device_impl.vk_device, &info, nil, &new_swapchain)
+    }
+
+    if create_result != .SUCCESS {
+        failure := vk_surface_configure_failure_for_result(create_result)
+        if failure != .None {
+            // The configuration was accepted, but the backend could not create
+            // the swapchain this time. Report it as Outdated/Lost on acquire
+            // instead of raising a validation error, so the caller can
+            // reconfigure later.
+            if old_swapchain != {} {
+                vk_surface_retire_swapchain_locked(impl, device_impl, loc)
+            }
+            impl.failed_configure = failure
+            impl.get_next_image = true
+            return
+        }
+
+        if create_result == .ERROR_DEVICE_LOST {
+            vk_device_note_lost(config.device, .Unknown, "vkCreateSwapchainKHR: device lost", loc)
+        } else {
+            _ = vk_try(config.device, create_result, "vkCreateSwapchainKHR", loc)
+        }
+        if old_swapchain != {} {
+            vk_surface_retire_swapchain_locked(impl, device_impl, loc)
+        }
+        vk_surface_unconfigure_locked(impl, loc)
+        return
+    }
+
+    impl.failed_configure = .None
+    if old_swapchain != {} {
         impl.vk_swapchain = new_swapchain
         info.oldSwapchain = {}
         // Retire old-image work, purge stale acquires, then destroy old
@@ -809,7 +910,7 @@ vk_surface_fill_capabilities :: proc(
     }
 
     // sRGB formats first.
-    slice.stable_sort_by(formats[:], proc(a, b: Texture_Format) -> bool {
+    slice.sort_by(formats[:], proc(a, b: Texture_Format) -> bool {
         a_srgb := texture_format_is_srgb(a)
         b_srgb := texture_format_is_srgb(b)
         if a_srgb != b_srgb {
@@ -917,6 +1018,10 @@ vk_surface_get_current_texture :: proc(
 
     surface_texture.surface = surface
     surface_texture.status = .Success
+    if impl.failed_configure != .None {
+        surface_texture.status = vk_surface_failed_configure_status(impl.failed_configure)
+        return
+    }
     if impl.vk_swapchain == {} || len(impl.acquire_slots) == 0 {
         surface_texture.status = .Outdated
         return
@@ -1057,6 +1162,15 @@ vk_surface_get_current_texture :: proc(
     return
 }
 
+// A rendered texture has already been transitioned to PRESENT by its
+// submission. Only a texture whose last use is not PRESENT needs the fallback
+// prepare transition; a frame with no submission still needs a submit to
+// produce a present wait semaphore.
+@(require_results)
+vk_surface_needs_present_submit :: proc(texture_state: Texture_Uses, has_signals: bool) -> bool {
+    return texture_state != TEXTURE_USES_PRESENT || !has_signals
+}
+
 // Submits a Present transition for the current image. Holds the surface lock.
 vk_surface_submit_transition_locked :: proc(
     impl: ^VK_Surface_Impl,
@@ -1101,7 +1215,7 @@ vk_surface_present_impl :: proc(impl: ^VK_Surface_Impl, loc := #caller_location)
     _ = vk_queue_flush_pending_writes(impl.device, loc)
 
     sync.guard(&impl.mtx)
-    if impl.vk_swapchain == {} || impl.get_next_image {
+    if impl.failed_configure != .None || impl.vk_swapchain == {} || impl.get_next_image {
         return .Error
     }
     ensure(impl.current_image_index < impl.num_swapchain_images, loc = loc)
@@ -1126,13 +1240,16 @@ vk_surface_present_impl :: proc(impl: ^VK_Surface_Impl, loc := #caller_location)
             texture,
         )
     }
-    needs_present_transition := texture_state != TEXTURE_USES_PRESENT
+    has_present_signals := vk_surface_present_pool_has_signals(
+        impl,
+        submitter,
+        impl.current_image_index,
+    )
 
     // Present waits on pool signals, never the acquire directly. Ensure one
     // submit touched this image: transition if needed, or a signal-only submit
     // for empty frames.
-    if needs_present_transition ||
-       !vk_surface_present_pool_has_signals(impl, submitter, impl.current_image_index) {
+    if vk_surface_needs_present_submit(texture_state, has_present_signals) {
         vk_surface_submit_transition_locked(impl, device_impl, loc)
     }
 
@@ -1253,6 +1370,24 @@ vk_swapchain_destroy_resources :: proc(impl: ^VK_Surface_Impl, loc := #caller_lo
     impl.get_next_image = true
 }
 
+// Destroys the current swapchain and all resources owned by it. Holds
+// `impl.mtx`; leaves the surface unconfigured with no swapchain, but keeps the
+// device pinned.
+vk_surface_retire_swapchain_locked :: proc(
+    impl: ^VK_Surface_Impl,
+    device_impl: ^VK_Device_Impl,
+    loc := #caller_location,
+) {
+    if impl.vk_swapchain == {} {
+        return
+    }
+    swapchain := impl.vk_swapchain
+    vk_surface_purge_pending(&device_impl.submitter, impl, loc)
+    vk_swapchain_destroy_resources(impl, loc)
+    device_impl.fp.DestroySwapchainKHR(device_impl.vk_device, swapchain, nil)
+    impl.vk_swapchain = {}
+}
+
 vk_surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
     impl := vk_surface_get_impl(surface, loc)
     sync.guard(&impl.mtx)
@@ -1312,23 +1447,30 @@ vk_surface_abandon_frame_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_l
 
 // Holds `impl.mtx`.
 vk_surface_unconfigure_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_location) {
-    if impl.vk_swapchain == {} {
-        return
-    }
-
     device := impl.device
-    device_impl := vk_device_get_impl(device, loc)
-    // Retire work, purge stale acquires while slots are alive.
-    vk_submit_context_queue_wait_idle(&device_impl.submitter, loc)
-    // Drop stale pending acquires while slot semaphores are alive.
-    vk_surface_purge_pending(&device_impl.submitter, impl, loc)
-    vk_swapchain_destroy_resources(impl, loc)
-    // Pools die here after idle; reconfigure regrows them.
-    vk_surface_present_pools_destroy(impl, device_impl, loc)
-    device_impl.fp.DestroySwapchainKHR(device_impl.vk_device, impl.vk_swapchain, nil)
-    impl.vk_swapchain = {}
-    vk_device_release(device, loc)
-    impl.device = {}
+    if device != {} {
+        device_impl := vk_device_get_impl(device, loc)
+        // Retire work, purge stale acquires while slots are alive.
+        vk_submit_context_queue_wait_idle(&device_impl.submitter, loc)
+        if impl.vk_swapchain != {} {
+            swapchain := impl.vk_swapchain
+            vk_surface_purge_pending(&device_impl.submitter, impl, loc)
+            vk_swapchain_destroy_resources(impl, loc)
+            // Pools die here after idle; reconfigure regrows them.
+            vk_surface_present_pools_destroy(impl, device_impl, loc)
+            device_impl.fp.DestroySwapchainKHR(device_impl.vk_device, swapchain, nil)
+            impl.vk_swapchain = {}
+        } else {
+            // Recoverable configure failure leaves the device pinned with no
+            // swapchain; still release the present pools and reset state.
+            vk_surface_present_pools_destroy(impl, device_impl, loc)
+        }
+        vk_device_release(device, loc)
+        impl.device = {}
+    }
+    impl.config = {}
+    impl.failed_configure = .None
+    impl.get_next_image = true
 }
 
 vk_surface_add_ref :: proc(surface: Surface, loc := #caller_location) {
@@ -1352,7 +1494,7 @@ vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
             if !vk_surface_wait_for_present_timeout_locked(impl) {
                 vk_surface_abandon_frame_locked(impl, loc)
             }
-            if impl.vk_swapchain != {} {
+            if impl.vk_swapchain != {} || impl.device != {} {
                 vk_surface_unconfigure_locked(impl, loc)
             }
         }

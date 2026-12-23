@@ -163,18 +163,17 @@ Storage_Texture_Access :: enum i32 {
     Write_Only,
     // The texture can only be read in the shader.
     //
-    // `Texture_Adapter_Specific_Format_Features` feature must be enabled to
-    // use this access mode. This is a native-only extension.
+    // Requires the format to support `Storage_Read_Only` (see
+    // `readonly_and_readwrite_storage_textures`).
     Read_Only,
     // The texture can be both read and written in the shader.
     //
-    // `Texture_Adapter_Specific_Format_Features` feature must be enabled to use
-    // this access mode.  This is a nonstandard, native-only extension.
+    // Requires the format to support `Storage_Read_Write`.
     Read_Write,
     // The texture can be both read and written in the shader via atomics.
     //
-    // `Texture_Adapter_Specific_Format_Features` feature must be enabled to
-    // use this access mode.  This is a nonstandard, native-only extension.
+    // Requires the format to support `Storage_Atomic` and the `Texture_Atomic`
+    // device feature.
     Atomic,
 }
 
@@ -188,9 +187,11 @@ Storage_Texture_Access :: enum i32 {
 Storage_Texture_Binding_Layout :: struct {
     // Allowed access to this texture.
     //
-    // `.Undefined` behaves as `.Write_Only`. `.Read_Only`, `.Read_Write` and
-    // `.Atomic` require the `Texture_Adapter_Specific_Format_Features` feature.
-    // The Vulkan backend does not support `.Read_Write` or `.Atomic`.
+    // `.Undefined` behaves as `.Write_Only`. `.Read_Only` and `.Read_Write`
+    // require the format to support the corresponding storage flag (see
+    // `readonly_and_readwrite_storage_textures`). `.Atomic` also requires the
+    // `Texture_Atomic` device feature. The requested access must be supported
+    // by the texture format's feature flags.
     access:         Storage_Texture_Access,
     // Format of the texture.
     //

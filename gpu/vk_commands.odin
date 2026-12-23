@@ -1,9 +1,6 @@
 #+build !js
 package gpu
 
-// Core
-import "core:sync"
-
 // Vendor
 import vk "vendor:vulkan"
 
@@ -13,6 +10,34 @@ VK_Render_Pass_Begin_State :: struct {
     vk_framebuffer:   vk.Framebuffer,
     present_textures: [MAX_ATTACHMENT_COUNT]Texture,
     present_count:    u32,
+}
+
+// A render-pass clear value has to match the attachment's sample type: integer
+// formats read the union's int32/uint32 arm, floating-point formats the float32
+// arm. Putting float bits into an integer attachment would clear it to the bit
+// pattern of the float instead of the requested value.
+@(private)
+vk_clear_color_value :: proc(format: Texture_Format, color: Color) -> vk.ClearValue {
+    sample_type := texture_format_sample_type(format, .All, nil)
+    #partial switch sample_type {
+    case .Uint:
+        return {
+            color = {
+                uint32 = {u32(color.r), u32(color.g), u32(color.b), u32(color.a)},
+            },
+        }
+    case .Sint:
+        return {
+            color = {
+                int32 = {i32(color.r), i32(color.g), i32(color.b), i32(color.a)},
+            },
+        }
+    }
+    return {
+        color = {
+            float32 = {f32(color.r), f32(color.g), f32(color.b), f32(color.a)},
+        },
+    }
 }
 
 vk_render_pass_begin_record :: proc(
@@ -25,6 +50,9 @@ vk_render_pass_begin_record :: proc(
 
     rp_key: VK_Render_Pass_Key
     fb_query: VK_Framebuffer_Cache
+    if mask, has_multiview := rpass.multiview_mask.?; has_multiview {
+        rp_key.multiview_mask = mask
+    }
 
     vk_clear_values: [dynamic; MAX_ATTACHMENT_COUNT]vk.ClearValue
     present_textures: [dynamic; MAX_ATTACHMENT_COUNT]Texture
@@ -60,16 +88,7 @@ vk_render_pass_begin_record :: proc(
             store_op     = color.ops.store,
         }
 
-        append(&vk_clear_values, vk.ClearValue {
-            color = {
-                float32 = {
-                    f32(color.ops.clear_value.r),
-                    f32(color.ops.clear_value.g),
-                    f32(color.ops.clear_value.b),
-                    f32(color.ops.clear_value.a),
-                },
-            },
-        })
+        append(&vk_clear_values, vk_clear_color_value(texture_impl.format, color.ops.clear_value))
 
         vk_framebuffer_query_add_attachment(&fb_query, color.view, view_impl.vk_image_view)
 
@@ -102,17 +121,14 @@ vk_render_pass_begin_record :: proc(
                 append(&present_textures, resolve_view_impl.texture)
             }
 
-            // A swapchain resolve target still has to end presentable,
-            // otherwise the resolved image is never handed to the display.
-            resolve_final_layout: vk.ImageLayout =
-                (resolve_texture_impl.is_swapchain ? .COLOR_ATTACHMENT_OPTIMAL : .COLOR_ATTACHMENT_OPTIMAL)
-
+            // A resolve target is always written by the resolve and stored
+            // afterwards, regardless of the color attachment's own ops.
             rp_key.colors[i].resolve = {
                 format       = resolve_texture_impl.vk_image_format,
                 layout       = .COLOR_ATTACHMENT_OPTIMAL,
-                final_layout = resolve_final_layout,
-                load_op      = color.ops.load,
-                store_op     = color.ops.store,
+                final_layout = .COLOR_ATTACHMENT_OPTIMAL,
+                load_op      = .Clear,
+                store_op     = .Store,
             }
 
             // Dummy clear value to match 1:1
@@ -217,6 +233,7 @@ vk_render_pass_begin_record :: proc(
 
     vk_framebuffer := vk_framebuffer_cache_get_or_create(
         device_impl,
+        cmdbuf,
         &fb_query,
         vk_render_pass,
         rpass.width,
@@ -285,8 +302,6 @@ vk_render_pass_begin_record :: proc(
     device_impl.fp.CmdBeginRenderPass(cmdbuf.current_cmdbuf, &begin_info, .INLINE)
 
     // Call default commands for the dynamic state
-    device_impl.fp.CmdSetLineWidth(cmdbuf.current_cmdbuf, 1.0)
-    device_impl.fp.CmdSetDepthBounds(cmdbuf.current_cmdbuf, 0.0, 1.0)
     device_impl.fp.CmdSetStencilReference(cmdbuf.current_cmdbuf, {.FRONT, .BACK}, 0)
     device_impl.fp.CmdSetBlendConstants(cmdbuf.current_cmdbuf, &{0.0, 0.0, 0.0, 0.0})
     device_impl.fp.CmdSetViewport(cmdbuf.current_cmdbuf, 0, 1, &vk.Viewport {
@@ -312,64 +327,6 @@ vk_render_pass_begin_record :: proc(
     return state
 }
 
-// Emit the barriers moving every resource this command buffer uses from the state
-// the device was left in to the state the buffer starts from. The device state is
-// only read: it advances at submit, once this recording is queued.
-vk_record_commands_emit_initial_barriers :: proc(
-    device_impl: ^VK_Device_Impl,
-    cmdbuf: ^VK_Command_Buffer_Impl,
-    loc := #caller_location,
-) {
-    initial_buffers := &cmdbuf.initial_buffers
-    clear(initial_buffers)
-    initial_textures := &cmdbuf.initial_textures
-    clear(initial_textures)
-
-    // The device state is read here, but `prepare` also grows and rewrites it,
-    // so recording takes the exclusive lock. Recording into the command buffer
-    // itself stays outside it.
-    {
-        sync.guard(&device_impl.trackers_mtx)
-
-        index: Tracker_Index
-        it_b: Metadata_Index_Iterator(Buffer)
-        metadata_index_iterator_init(&it_b, &cmdbuf.tracker.buffers.metadata)
-        for metadata_index_iterator_next(&it_b, &index) {
-            buffer := resource_metadata_get(&cmdbuf.tracker.buffers.metadata, index)
-            device_buffer_tracker_prepare(&device_impl.trackers.buffers, index, buffer)
-            provider := Buffer_State_Provider {
-                state = cmdbuf.tracker.buffers.start[:],
-            }
-            buffer_barrier(
-                device_impl.trackers.buffers.current[:],
-                index,
-                buffer,
-                provider,
-                initial_buffers,
-                device_impl.trackers.buffers.ordered,
-            )
-        }
-
-        it_t: Metadata_Index_Iterator(Tracked_Texture)
-        metadata_index_iterator_init(&it_t, &cmdbuf.tracker.textures.metadata)
-        for metadata_index_iterator_next(&it_t, &index) {
-            texture := resource_metadata_get(&cmdbuf.tracker.textures.metadata, index)
-            device_texture_tracker_prepare(&device_impl.trackers.textures, index, texture)
-            texture_barrier(
-                &device_impl.trackers.textures.current,
-                index,
-                texture,
-                texture_state_provider_set(&cmdbuf.tracker.textures.start),
-                initial_textures,
-                device_impl.trackers.textures.ordered,
-                true,
-            )
-        }
-    }
-
-    vk_encode_barriers(device_impl, cmdbuf, initial_textures^[:], initial_buffers^[:], loc)
-}
-
 // Encode the transitions a scope fold left pending, then clear them. Used by
 // immediate verbs that need their barriers before their own command.
 vk_flush_pending_transitions :: proc(
@@ -389,16 +346,6 @@ vk_flush_pending_transitions :: proc(
     texture_tracker_clear_pending(&cmdbuf.tracker.textures)
 }
 
-// Emit this recording's initial barriers once, before its first command.
-vk_command_encoder_prepare :: proc(cmdbuf: ^VK_Command_Buffer_Impl, loc := #caller_location) {
-    if cmdbuf.did_prepare {
-        return
-    }
-    device_impl := vk_device_get_impl(cmdbuf.device, loc)
-    vk_record_commands_emit_initial_barriers(device_impl, cmdbuf, loc)
-    cmdbuf.did_prepare = true
-}
-
 // Issue every command recorded since the last call, in order. This is what makes
 // recording immediate: verbs call it as they go instead of leaving a transcript
 // for submit.
@@ -407,7 +354,6 @@ vk_execute_pending :: proc(
     cmdbuf: ^VK_Command_Buffer_Impl,
     loc := #caller_location,
 ) {
-    vk_command_encoder_prepare(cmdbuf, loc)
     vk_record_commands_run(device, cmdbuf, loc)
 }
 
@@ -604,11 +550,14 @@ vk_record_commands_run :: proc(
                 1,
                 &copy_region,
             )
-            buffer_init_tracker_mark_initialized(
-                &dst_impl.init,
-                cmd.dst_offset,
-                cmd.dst_offset + cmd.size,
-            )
+            if cmd.size > 0 {
+                tracker_record_buffer_init(
+                    &cmdbuf.tracker,
+                    cmd.dst,
+                    {start = cmd.dst_offset, end = cmd.dst_offset + cmd.size},
+                    .Implicitly_Initialized,
+                )
+            }
 
         case Copy_Buffer_To_Texture_Cmd:
             src_impl := vk_buffer_get_impl(cmd.src.buffer, cmd.loc)
@@ -653,26 +602,26 @@ vk_record_commands_run :: proc(
                 layer_end   = dst_base_layer + dst_layers,
             }
 
-            // Whatever init the destination needs must run before the copy fills it,
-            // otherwise the clear would wipe what the copy just wrote.
-            // A partial copy leaves the rest of the subresource undefined, so it
-            // asks for a clear instead of claiming the whole range is defined.
+            // Whatever init the destination needs must run at submit, before the
+            // copy fills it, otherwise the clear would wipe what the copy just
+            // wrote. A partial copy leaves the rest of the subresource undefined,
+            // so it asks for a clear instead of claiming the whole range is defined.
             switch copy_destination_init_kind(&dst_impl.desc, &cmd.dst, cmd.size) {
             case .Implicitly_Initialized:
-                aspects := init_tracked_aspects(dst_impl.format, cmd.dst.aspect)
-                for i in 0 ..< aspects.count {
-                    texture_init_tracker_mark_initialized(
-                        &dst_impl.init,
-                        init_range,
-                        aspects.slots[i],
-                    )
-                }
-            case .Needs_Initialized_Memory:
-                vk_init_clear_texture_undefined_per_slot(
-                    device_impl,
+                vk_command_buffer_record_texture_init(
                     cmdbuf,
-                    dst_impl,
+                    cmd.dst.texture,
                     init_range,
+                    .Implicitly_Initialized,
+                    cmd.dst.aspect,
+                    loc,
+                )
+            case .Needs_Initialized_Memory:
+                vk_command_buffer_record_texture_init(
+                    cmdbuf,
+                    cmd.dst.texture,
+                    init_range,
+                    .Needs_Initialized_Memory,
                     cmd.dst.aspect,
                     loc,
                 )
@@ -792,9 +741,6 @@ vk_record_commands_run :: proc(
         case Clear_Texture_Cmd:
             unimplemented(loc = cmd.loc)
 
-        case Build_Acceleration_Structures_Cmd:
-            unimplemented(loc = cmd.loc)
-
         case Resolve_Query_Set_Cmd:
             vk_record_resolve_query_set(device_impl, cmdbuf, cmd, cmd.loc)
 
@@ -825,7 +771,7 @@ vk_record_commands_run :: proc(
         }
     }
 
-    // Fold this buffer's query writes into their sets, so a later submission
-    // resolving the same slots treats them as initialized.
-    vk_commit_query_writes(cmdbuf, loc)
+    // Fold this buffer's query writes into their sets at submit, in submission
+    // order. Committing while just flushing deferred writes would mark results
+    // from an unsubmitted encoder.
 }

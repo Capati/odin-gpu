@@ -4,6 +4,7 @@ package gpu
 // Core
 import "base:intrinsics"
 import "core:log"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -23,6 +24,8 @@ VK_BUFFER_ORDERED_USES_MASK  :: BUFFER_USES_INCLUSIVE | {.Map_Write}
 VK_TEXTURE_ORDERED_USES_MASK :: TEXTURE_USES_INCLUSIVE
 
 VK_DHM_Bind_Groups            :: DHM_Resource(VK_Bind_Group_Impl, VK_Bind_Group_Handle)
+VK_DHM_Blas                   :: DHM_Resource(VK_Blas_Impl, VK_Blas_Handle)
+VK_DHM_Tlas                   :: DHM_Resource(VK_Tlas_Impl, VK_Tlas_Handle)
 VK_DHM_Bind_Group_Layouts     :: DHM_Resource(
     VK_Bind_Group_Layout_Impl,
     VK_Bind_Group_Layout_Handle,
@@ -31,6 +34,11 @@ VK_DHM_Buffers                :: DHM_Resource(VK_Buffer_Impl, VK_Buffer_Handle)
 VK_DHM_Command_Buffers        :: DHM_Resource(VK_Command_Buffer_Wrapper, VK_Command_Buffer_Handle)
 VK_DHM_Command_Encoders       :: DHM_Resource(VK_Command_Encoder_Impl, VK_Command_Encoder_Handle)
 VK_DHM_Compute_Passes         :: DHM_Resource(VK_Compute_Pass_Impl, VK_Compute_Pass_Handle)
+VK_DHM_Ray_Tracing_Pipelines  :: DHM_Resource(
+    VK_Ray_Tracing_Pipeline_Impl,
+    VK_Ray_Tracing_Pipeline_Handle,
+)
+VK_DHM_Ray_Tracing_Passes     :: DHM_Resource(VK_Ray_Tracing_Pass_Impl, VK_Ray_Tracing_Pass_Handle)
 VK_DHM_Pipeline_Layouts       :: DHM_Resource(VK_Pipeline_Layout_Impl, VK_Pipeline_Layout_Handle)
 VK_DHM_Queues                 :: DHM_Resource(VK_Queue_Impl, VK_Queue_Handle)
 VK_DHM_Render_Passes          :: DHM_Resource(VK_Render_Pass_Impl, VK_Render_Pass_Handle)
@@ -59,12 +67,16 @@ VK_Device_Impl :: struct {
 
     // Resources
     bind_groups:            VK_DHM_Bind_Groups,
+    blas_s:                 VK_DHM_Blas,
+    tlas_s:                 VK_DHM_Tlas,
     bind_group_layouts:     VK_DHM_Bind_Group_Layouts,
     buffers:                VK_DHM_Buffers,
     command_buffers:        VK_DHM_Command_Buffers,
     command_encoders:       VK_DHM_Command_Encoders,
     computer_passes:        VK_DHM_Compute_Passes,
     compute_pipelines:      VK_DHM_Compute_Pipelines,
+    ray_tracing_pipelines:  VK_DHM_Ray_Tracing_Pipelines,
+    ray_tracing_passes:     VK_DHM_Ray_Tracing_Passes,
     pipeline_layouts:       VK_DHM_Pipeline_Layouts,
     queues:                 VK_DHM_Queues,
     render_passes:          VK_DHM_Render_Passes,
@@ -93,6 +105,9 @@ VK_Device_Impl :: struct {
     non_coherent_atom_size_mask: vk.DeviceSize,
     // Global bit mask AND-ed with any memoryTypeBits to disallow certain memory types.
     valid_memory_type_bits:      u32,
+    // Subset of valid memory types that are HOST_VISIBLE | HOST_COHERENT and
+    // not DEVICE_LOCAL, preferred for staging buffers.
+    host_only_memory_types:      u32,
     queue_flags:                 vk.QueueFlags,
     caps:                        VK_Private_Capabilities,
 
@@ -106,10 +121,11 @@ VK_Device_Impl :: struct {
     // shifting 8-byte handles is far cheaper than shifting 360-byte keys.
     render_pass_cache_order:     [VK_RENDER_PASS_CACHE_MAX]vk.RenderPass,
     render_pass_cache_order_len: u32,
+    render_pass_recent:          [VK_RENDER_PASS_RECENT_MAX]VK_Render_Pass_Recent,
+    render_pass_recent_next:     u8,
     // Separate locks keep cache access independent. They are dropped before
     // Vulkan object destruction or deferred-deletion enqueueing.
     render_pass_cache_mtx:       sync.RW_Mutex,
-    framebuffer_cache:           VK_Framebuffer_Cache_Map,
     framebuffer_cache_mtx:       sync.RW_Mutex,
     sampler_cache:               VK_Sampler_Cache,
     // Labels for resources that are only a pool key.
@@ -145,6 +161,45 @@ VK_Device_Impl :: struct {
     staging_mtx:      sync.Mutex,
     staging_rings:    [dynamic]^VK_Staging_Ring,
     staging_reclaims: [dynamic]VK_Staging_Reclaim,
+
+    // Shared zero-filled transfer source for clears that image clear commands
+    // cannot address (compressed formats, multi-planar planes). Created lazily.
+    zero_buffer_mtx: sync.Mutex,
+    zero_buffer:     VK_Accel_Buffer,
+}
+
+VK_ZERO_BUFFER_SIZE :: 64 * 1024
+
+// Returns the shared zero-filled transfer-source buffer, creating it on first
+// use. The buffer is host-visible and coherent, so writing its mapped memory
+// once at creation makes the zeros readable by every transfer command.
+vk_device_zero_buffer :: proc(
+    device_impl: ^VK_Device_Impl,
+    loc := #caller_location,
+) -> (
+    buffer: vk.Buffer,
+    size: u64,
+    ok: bool,
+) {
+    sync.guard(&device_impl.zero_buffer_mtx)
+    if device_impl.zero_buffer.buffer != {} {
+        return device_impl.zero_buffer.buffer, u64(device_impl.zero_buffer.size), true
+    }
+    created, created_ok := vk_accel_buffer_create(
+        Device(device_impl),
+        device_impl,
+        vk.DeviceSize(VK_ZERO_BUFFER_SIZE),
+        {.TRANSFER_SRC},
+        true,
+        "VULKAN zero buffer",
+        loc,
+    )
+    if !created_ok {
+        return {}, 0, false
+    }
+    mem.set(created.mapped, 0, int(created.size))
+    device_impl.zero_buffer = created
+    return created.buffer, u64(created.size), true
 }
 
 @(require_results)
@@ -157,8 +212,19 @@ vk_create_device :: proc(
     ok: bool,
 ) {
     adapter_impl := vk_adapter_get_impl(adapter, loc)
+    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
 
-    for feature in descriptor.required_features {
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+    // Feature-query helpers binary-search the requested list, and the caller's
+    // slice has no ordering guarantee. Sort a private copy so every feature
+    // gate and pNext decision below sees the same sorted set.
+    required_features := make([]Feature_Name, len(descriptor.required_features), ta)
+    copy(required_features, descriptor.required_features)
+    slice.sort(required_features)
+
+    for feature in required_features {
         if !adapter_has_feature(adapter, feature, loc) {
             log.errorf("VULKAN: adapter does not support requested feature [%v]", feature)
             return
@@ -184,13 +250,9 @@ vk_create_device :: proc(
         return
     }
 
-    // Alias to the temporary allocator
-    ta := default_temp_allocator()
-    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    api_version := min(adapter_impl.vk_properties.apiVersion, instance_impl.instance_version)
 
-    api_version := adapter_impl.vk_properties.apiVersion
-
-    impl: VK_Device_Impl
+    impl := new(VK_Device_Impl, adapter_impl.allocator)
 
     impl.allocator = adapter_impl.allocator
     impl.adapter = adapter
@@ -198,7 +260,7 @@ vk_create_device :: proc(
     impl.alignments = adapter_impl.alignments
     impl.dl_features = adapter_impl.dl_features
     impl.limits = descriptor.required_limits
-    for feature in descriptor.required_features {
+    for feature in required_features {
         append(&impl.features, feature)
     }
     slice.sort(impl.features[:])
@@ -225,6 +287,7 @@ vk_create_device :: proc(
         delete(impl.error_scopes)
         delete(impl.staging_rings)
         delete(impl.staging_reclaims)
+        free(impl, adapter_impl.allocator)
     }
 
     for i in 0 ..< adapter_impl.vk_mem_properties.memoryTypeCount {
@@ -233,6 +296,10 @@ vk_create_device :: proc(
             impl.valid_memory_type_bits |= (1 << i)
         }
     }
+    impl.host_only_memory_types = vk_compute_host_only_memory_types(
+        &adapter_impl.vk_mem_properties,
+        adapter_impl.known_memory_flags,
+    )
 
     vk_limits := adapter_impl.vk_properties.limits
 
@@ -241,7 +308,7 @@ vk_create_device :: proc(
 
     available_extensions := adapter_impl.vk_properties.extensions
 
-    needs_bindless := has_any_features(descriptor.required_features, INDEXING_FEATURES)
+    needs_bindless := has_any_features(required_features, INDEXING_FEATURES)
 
     // Enabled extensions
     extensions_to_enable := make([dynamic]cstring, 0, 16, ta)
@@ -259,7 +326,8 @@ vk_create_device :: proc(
         }
 
         // Optional VK_KHR_maintenance3
-        if vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_3_EXTENSION_NAME) {
+        if instance_impl.has_properties2 &&
+           vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_3_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_MAINTENANCE_3_EXTENSION_NAME)
         }
 
@@ -267,17 +335,19 @@ vk_create_device :: proc(
         append(&extensions_to_enable, vk.KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME)
 
         // Required VK_KHR_multiview (if requested)
-        if has_features(descriptor.required_features, {.Multiview}) {
+        if has_features(required_features, {.Multiview}) ||
+           has_features(required_features, {.Selective_Multiview}) ||
+           has_features(required_features, {.Mesh_Shader_Multiview}) {
             append(&extensions_to_enable, vk.KHR_MULTIVIEW_EXTENSION_NAME)
         }
 
         // Required VK_KHR_sampler_ycbcr_conversion (if requested)
-        if has_features(descriptor.required_features, {.Texture_Format_Nv12}) {
+        if has_features(required_features, {.Texture_Format_Nv12}) {
             append(&extensions_to_enable, vk.KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)
         }
 
         // Required VK_KHR_16bit_storage (if `Shader_F16` or `Shader_I16` was requested)
-        if has_any_features(descriptor.required_features, {.Shader_F16, .Shader_I16}) {
+        if has_any_features(required_features, {.Shader_F16, .Shader_I16}) {
             // Shader_F16 needs VK_KHR_shader_float16_int8 (already required if available).
             // VK_KHR_16bit_storage needs VK_KHR_storage_buffer_storage_class (also already
             // required if available).
@@ -285,7 +355,7 @@ vk_create_device :: proc(
         }
 
         // Required VK_KHR_shader_draw_parameters (if requested)
-        if has_features(descriptor.required_features, {.Shader_Draw_Index}) {
+        if has_features(required_features, {.Shader_Draw_Index}) {
             append(&extensions_to_enable, vk.KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME)
         }
     }
@@ -297,12 +367,15 @@ vk_create_device :: proc(
         }
 
         // Optional VK_KHR_driver_properties
-        if vk_has_extension(available_extensions, vk.KHR_DRIVER_PROPERTIES_EXTENSION_NAME) {
+        if instance_impl.has_properties2 &&
+           vk_has_extension(available_extensions, vk.KHR_DRIVER_PROPERTIES_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_DRIVER_PROPERTIES_EXTENSION_NAME)
         }
 
         // Optional VK_KHR_uniform_buffer_standard_layout
-        if vk_has_extension(
+        if instance_impl.has_properties2 &&
+           api_version < vk.API_VERSION_1_2 &&
+           vk_has_extension(
                available_extensions,
                vk.KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
            ) {
@@ -310,7 +383,8 @@ vk_create_device :: proc(
         }
 
         // Optional VK_KHR_timeline_semaphore
-        if vk_has_extension(available_extensions, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) {
+        if instance_impl.has_properties2 &&
+           vk_has_extension(available_extensions, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)
         }
 
@@ -322,34 +396,41 @@ vk_create_device :: proc(
         // Always require `VK_KHR_shader_float16_int8` if available as it enables
         // Int8 optimizations. Also require it even if it's not available but
         // requested so that we get a corresponding error message.
-        if has_features(descriptor.required_features, {.Shader_F16}) ||
-           vk_has_extension(available_extensions, vk.KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) {
+        if has_features(required_features, {.Shader_F16}) ||
+           (instance_impl.has_properties2 &&
+                   vk_has_extension(
+                       available_extensions,
+                       vk.KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
+                   )) {
             append(&extensions_to_enable, vk.KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)
         }
     }
 
     if api_version < vk.API_VERSION_1_3 {
-        // Optional VK_KHR_maintenance4
-        if vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_4_EXTENSION_NAME) {
+        // Optional VK_KHR_maintenance4 (requires Vulkan 1.1 as an extension)
+        if api_version >= vk.API_VERSION_1_1 &&
+           vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_4_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_MAINTENANCE_4_EXTENSION_NAME)
         }
 
         // Optional VK_EXT_image_robustness
-        if vk_has_extension(available_extensions, vk.EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME) {
+        if instance_impl.has_properties2 &&
+           vk_has_extension(available_extensions, vk.EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME)
         }
 
         // Require VK_EXT_subgroup_size_control if the associated feature was requested
-        if has_features(descriptor.required_features, {.Subgroup}) ||
-           has_features(descriptor.required_features, {.Subgroup_Size_Control}) {
+        if has_features(required_features, {.Subgroup}) ||
+           has_features(required_features, {.Subgroup_Size_Control}) {
             append(&extensions_to_enable, vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)
         }
 
         // Optional VK_KHR_shader_integer_dot_product
-        if vk_has_extension(
-            available_extensions,
-            vk.KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME,
-        ) {
+        if api_version >= vk.API_VERSION_1_1 &&
+           vk_has_extension(
+               available_extensions,
+               vk.KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME,
+           ) {
             append(&extensions_to_enable, vk.KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)
         }
 
@@ -381,75 +462,106 @@ vk_create_device :: proc(
     }
 
     // Optional VK_EXT_robustness2
-    if vk_has_extension(available_extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
+    if instance_impl.has_properties2 &&
+       api_version >= vk.API_VERSION_1_1 &&
+       vk_has_extension(available_extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME)
     }
 
-    // Optional VK_KHR_external_memory_win32
-    if vk_has_extension(available_extensions, vk.KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) {
-        append(&extensions_to_enable, vk.KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME)
-    }
+    // Optional external memory / semaphore and DRM format modifier extensions
+    // require Vulkan 1.1 (or dependency extensions this backend does not enable).
+    if api_version >= vk.API_VERSION_1_1 {
+        // Optional VK_KHR_external_memory_win32
+        if vk_has_extension(available_extensions, vk.KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) {
+            append(&extensions_to_enable, vk.KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME)
+        }
 
-    // Optional VK_KHR_external_memory_fd
-    if vk_has_extension(available_extensions, vk.KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) {
-        append(&extensions_to_enable, vk.KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
-    }
+        // Optional VK_KHR_external_semaphore_win32
 
-    // Optional VK_EXT_external_memory_dma_buf
-    if vk_has_extension(available_extensions, vk.EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) {
-        append(&extensions_to_enable, vk.EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)
-    }
+        // Optional VK_KHR_external_memory_fd
+        if vk_has_extension(available_extensions, vk.KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) {
+            append(&extensions_to_enable, vk.KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
+        }
 
-    // Optional VK_EXT_image_drm_format_modifier
-    if vk_has_extension(available_extensions, vk.EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) {
-        append(&extensions_to_enable, vk.EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME)
+        // Optional VK_EXT_external_memory_dma_buf
+        if vk_has_extension(available_extensions, vk.EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) {
+            append(&extensions_to_enable, vk.EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)
+        }
+
+        // Optional VK_EXT_image_drm_format_modifier
+        if vk_has_extension(
+            available_extensions,
+            vk.EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+        ) {
+            append(&extensions_to_enable, vk.EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME)
+        }
     }
 
     // Optional VK_EXT_memory_budget
-    if vk_has_extension(available_extensions, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME) {
+    if instance_impl.has_properties2 &&
+       api_version >= vk.API_VERSION_1_1 &&
+       vk_has_extension(available_extensions, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME)
     }
 
-    // Require VK_KHR_draw_indirect_count (if requested)
-    if has_features(descriptor.required_features, {.Multi_Draw_Indirect_Count}) {
+    // Optional VK_KHR_variable_pointers (core in Vulkan 1.1)
+    if api_version < vk.API_VERSION_1_1 &&
+       vk_has_extension(available_extensions, vk.KHR_VARIABLE_POINTERS_EXTENSION_NAME) {
+        append(&extensions_to_enable, vk.KHR_VARIABLE_POINTERS_EXTENSION_NAME)
+    }
+
+    // Optional VK_EXT_shader_uniform_buffer_unsized_array
+    if instance_impl.has_properties2 &&
+       vk_has_extension(
+           available_extensions,
+           vk.EXT_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_EXTENSION_NAME,
+       ) {
+        append(&extensions_to_enable, vk.EXT_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_EXTENSION_NAME)
+    }
+
+    // Require VK_KHR_draw_indirect_count (core in Vulkan 1.2).
+    if api_version < vk.API_VERSION_1_2 &&
+       has_features(required_features, {.Multi_Draw_Indirect_Count}) {
         append(&extensions_to_enable, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)
     }
 
     // Require acceleration structures, buffer device addresses and ray queries
     // as a set when either ray-tracing feature is requested.
-    if has_features(descriptor.required_features, {.Ray_Query}) ||
-       has_features(descriptor.required_features, {.Ray_Tracing_Pipelines}) ||
-       has_features(descriptor.required_features, {.Ray_Hit_Vertex_Return}) ||
-       has_features(
-           descriptor.required_features,
-           {.Extended_Acceleration_Structure_Vertex_Formats},
-       ) {
+    if has_features(required_features, {.Ray_Query}) ||
+       has_features(required_features, {.Ray_Tracing_Pipelines}) ||
+       has_features(required_features, {.Ray_Hit_Vertex_Return}) ||
+       has_features(required_features, {.Extended_Acceleration_Structure_Vertex_Formats}) {
         if vk_has_extension(available_extensions, vk.KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)
         }
         append(&extensions_to_enable, vk.KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)
-        append(&extensions_to_enable, vk.KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)
-        if has_features(descriptor.required_features, {.Ray_Query}) {
+        if api_version >= vk.API_VERSION_1_1 && api_version < vk.API_VERSION_1_2 {
+            append(&extensions_to_enable, vk.KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)
+        }
+        if has_features(required_features, {.Ray_Query}) {
             append(&extensions_to_enable, vk.KHR_RAY_QUERY_EXTENSION_NAME)
         }
-        if has_features(descriptor.required_features, {.Ray_Tracing_Pipelines}) {
+        if has_features(required_features, {.Ray_Tracing_Pipelines}) {
+            if api_version < vk.API_VERSION_1_2 {
+                append(&extensions_to_enable, vk.KHR_SPIRV_1_4_EXTENSION_NAME)
+            }
             append(&extensions_to_enable, vk.KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME)
         }
-        if has_features(descriptor.required_features, {.Ray_Hit_Vertex_Return}) {
+        if has_features(required_features, {.Ray_Hit_Vertex_Return}) {
             append(&extensions_to_enable, vk.KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME)
         }
     }
 
     // VK_EXT_mesh_shader requires SPIR-V 1.4 on Vulkan 1.1.
-    if has_features(descriptor.required_features, {.Mesh_Shader}) ||
-       has_features(descriptor.required_features, {.Mesh_Shader_Multiview}) {
+    if has_features(required_features, {.Mesh_Shader}) ||
+       has_features(required_features, {.Mesh_Shader_Multiview}) {
         if api_version < vk.API_VERSION_1_2 {
             append(&extensions_to_enable, vk.KHR_SPIRV_1_4_EXTENSION_NAME)
         }
         append(&extensions_to_enable, vk.EXT_MESH_SHADER_EXTENSION_NAME)
     }
 
-    if has_features(descriptor.required_features, {.Vulkan_Google_Display_Timing}) {
+    if has_features(required_features, {.Vulkan_Google_Display_Timing}) {
         append(&extensions_to_enable, vk.GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)
     }
 
@@ -458,41 +570,43 @@ vk_create_device :: proc(
         append(&extensions_to_enable, vk.KHR_PORTABILITY_SUBSET_EXTENSION_NAME)
     }
 
-    // VK_EXT_texture_compression_astc_hdr.
-    if has_features(descriptor.required_features, {.Texture_Compression_Astc_Hdr}) &&
+    // VK_EXT_texture_compression_astc_hdr (core in Vulkan 1.3).
+    if api_version < vk.API_VERSION_1_3 &&
+       has_features(required_features, {.Texture_Compression_Astc_Hdr}) &&
        vk_has_extension(available_extensions, vk.EXT_TEXTURE_COMPRESSION_ASTC_HDR_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_TEXTURE_COMPRESSION_ASTC_HDR_EXTENSION_NAME)
     }
 
-    // VK_KHR_shader_atomic_int64.
-    if (has_features(descriptor.required_features, {.Shader_Int64_Atomic_Min_Max}) ||
-           has_features(descriptor.required_features, {.Shader_Int64_Atomic_All_Ops})) &&
+    // VK_KHR_shader_atomic_int64 (core in Vulkan 1.2).
+    if api_version < vk.API_VERSION_1_2 &&
+       (has_features(required_features, {.Shader_Int64_Atomic_Min_Max}) ||
+               has_features(required_features, {.Shader_Int64_Atomic_All_Ops})) &&
        vk_has_extension(available_extensions, vk.KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME)
     }
 
     // VK_EXT_shader_image_atomic_int64.
-    if has_features(descriptor.required_features, {.Texture_Int64_Atomic}) &&
+    if has_features(required_features, {.Texture_Int64_Atomic}) &&
        vk_has_extension(available_extensions, vk.EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)
     }
 
     // VK_EXT_shader_atomic_float.
-    if has_features(descriptor.required_features, {.Shader_Float32_Atomic}) &&
+    if has_features(required_features, {.Shader_Float32_Atomic}) &&
        vk_has_extension(available_extensions, vk.EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)
     }
 
     // VK_KHR_fragment_shader_barycentric. Vulkan bundles barycentrics and
     // per-vertex attributes under the same feature.
-    if (has_features(descriptor.required_features, {.Shader_Barycentrics}) ||
-           has_features(descriptor.required_features, {.Shader_Per_Vertex})) &&
+    if (has_features(required_features, {.Shader_Barycentrics}) ||
+           has_features(required_features, {.Shader_Per_Vertex})) &&
        vk_has_extension(available_extensions, vk.KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME)
     }
 
     // VK_KHR_cooperative_matrix.
-    if has_features(descriptor.required_features, {.Cooperative_Matrix}) &&
+    if has_features(required_features, {.Cooperative_Matrix}) &&
        vk_has_extension(available_extensions, vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)
     }
@@ -505,7 +619,7 @@ vk_create_device :: proc(
             sampleRateShading         = .Multisampled_Shading in adapter_impl.dl_features,
             multiDrawIndirect         = adapter_impl.vk_features.multiDrawIndirect,
             drawIndirectFirstInstance = b32(
-                has_features(descriptor.required_features, {.Indirect_First_Instance}),
+                has_features(required_features, {.Indirect_First_Instance}),
             ),
             samplerAnisotropy         = .Anisotropic_Filtering in adapter_impl.dl_features,
             fragmentStoresAndAtomics  = .Fragment_Writable_Storage in adapter_impl.dl_features,
@@ -519,8 +633,9 @@ vk_create_device :: proc(
     // asked for.
     vk_fill_device_features(
         &features_to_enable,
-        descriptor.required_features,
+        required_features,
         &adapter_impl.vk_features,
+        adapter_impl.caps.robust_buffer_access,
         loc,
     )
 
@@ -531,10 +646,7 @@ vk_create_device :: proc(
     append(&pnext_chain, cast(^vk.BaseOutStructure)&features2)
 
     if needs_bindless {
-        needs_partially_bound := has_features(
-            descriptor.required_features,
-            {.Partially_Bound_Binding_Array},
-        )
+        needs_partially_bound := has_features(required_features, {.Partially_Bound_Binding_Array})
         features_to_enable.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingFeaturesEXT {
             sType                                         = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
             shaderSampledImageArrayNonUniformIndexing     = true,
@@ -544,6 +656,7 @@ vk_create_device :: proc(
             descriptorBindingStorageImageUpdateAfterBind  = true,
             descriptorBindingStorageBufferUpdateAfterBind = true,
             descriptorBindingPartiallyBound               = b32(needs_partially_bound),
+            runtimeDescriptorArray                        = true,
         }
         append(&pnext_chain, cast(^vk.BaseOutStructure)&features_to_enable.descriptor_indexing)
     }
@@ -567,20 +680,20 @@ vk_create_device :: proc(
     if api_version >= vk.API_VERSION_1_2 ||
        vk_has_extension(available_extensions, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) {
         features_to_enable.timeline_semaphore = vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR {
-            sType             = .PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-            timelineSemaphore = b32(adapter_impl.caps.timeline_semaphores),
-        }
+                sType             = .PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+                timelineSemaphore = b32(adapter_impl.caps.timeline_semaphores),
+            }
         append(&pnext_chain, cast(^vk.BaseOutStructure)&features_to_enable.timeline_semaphore)
     }
 
     // VK_KHR_shader_draw_parameters (core in Vulkan 1.1). Required by any
     // shader that reads `InstanceIndex`/`VertexIndex` draw parameters, which
     // makes the SPIR-V declare the `DrawParameters` capability.
-    if has_features(descriptor.required_features, {.Shader_Draw_Index}) {
+    if has_features(required_features, {.Shader_Draw_Index}) {
         features_to_enable.shader_draw_parameters = vk.PhysicalDeviceShaderDrawParametersFeatures {
-            sType                = .PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
-            shaderDrawParameters = true,
-        }
+                sType                = .PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
+                shaderDrawParameters = true,
+            }
     }
 
     if feature, feature_ok := &features_to_enable.image_robustness.?; feature_ok {
@@ -655,6 +768,13 @@ vk_create_device :: proc(
     if feature, feature_ok := &features_to_enable.shader_draw_parameters.?; feature_ok {
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
+    if feature, feature_ok := &features_to_enable.variable_pointers.?; feature_ok {
+        append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
+    }
+    if feature, feature_ok := &features_to_enable.shader_uniform_buffer_unsized_array.?;
+       feature_ok {
+        append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
+    }
 
     default_family_index := adapter_impl.graphics_family
     if adapter_impl.has_present_family {
@@ -667,19 +787,19 @@ vk_create_device :: proc(
     default_queue_priority: f32 = 1.0
 
     queue_create_info: vk.DeviceQueueCreateInfo = {
-        sType            = .DEVICE_QUEUE_CREATE_INFO,
-        queueFamilyIndex = default_family_index,
-        queueCount       = 1,
-        pQueuePriorities = &default_queue_priority,
-    }
+            sType            = .DEVICE_QUEUE_CREATE_INFO,
+            queueFamilyIndex = default_family_index,
+            queueCount       = 1,
+            pQueuePriorities = &default_queue_priority,
+        }
 
     device_create_info := vk.DeviceCreateInfo {
-        sType                   = .DEVICE_CREATE_INFO,
-        queueCreateInfoCount    = 1,
-        pQueueCreateInfos       = &queue_create_info,
-        enabledExtensionCount   = u32(len(extensions_to_enable)),
-        ppEnabledExtensionNames = raw_data(extensions_to_enable),
-    }
+            sType                   = .DEVICE_CREATE_INFO,
+            queueCreateInfoCount    = 1,
+            pQueueCreateInfos       = &queue_create_info,
+            enabledExtensionCount   = u32(len(extensions_to_enable)),
+            ppEnabledExtensionNames = raw_data(extensions_to_enable),
+        }
 
     impl.queue_flags = adapter_impl.vk_queue_families[default_family_index].queueFlags
 
@@ -713,7 +833,7 @@ vk_create_device :: proc(
         impl.pipeline_cache = {}
     }
 
-    device_impl := new_clone(impl, adapter_impl.allocator)
+    device_impl := impl
     init_ref(device_impl)
     device_out := Device(device_impl)
 
@@ -749,16 +869,18 @@ vk_create_device :: proc(
         device_impl.fp,
     )
 
+    buffer_device_address_enabled := false
+    if feature, feature_ok := features_to_enable.buffer_device_address.?; feature_ok {
+        buffer_device_address_enabled = bool(feature.bufferDeviceAddress)
+    }
+
     when USE_VMA {
         log.debug("VULKAN: using Vulkan Memory Allocator (VMA)")
-
-        instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
 
         // Initializes a subset of Vulkan functions required by VMA
         vma_vulkan_functions := vma.create_device_vulkan_functions(device_impl.fp)
 
         vma_create_info: vma.AllocatorCreateInfo = {
-            // flags            = { .BUFFER_DEVICE_ADDRESS },
             instance         = instance_impl.vk_instance,
             physicalDevice   = adapter_impl.vk_physical_device,
             device           = device_impl.vk_device,
@@ -767,6 +889,9 @@ vk_create_device :: proc(
                 instance_impl.instance_version,
                 adapter_impl.vk_properties.apiVersion,
             ),
+        }
+        if buffer_device_address_enabled {
+            vma_create_info.flags = {.BUFFER_DEVICE_ADDRESS}
         }
 
         // Create the VMA (Vulkan Memory Allocator)
@@ -778,10 +903,11 @@ vk_create_device :: proc(
         gpu_vulkan_functions := gpua.create_device_vulkan_functions(device_impl.fp)
 
         allocator_desc := gpua.VK_Allocator_Create_Desc {
-            physical_device  = adapter_impl.vk_physical_device,
-            device           = device_impl.vk_device,
-            allocation_sizes = gpua.DEFAULT_ALLOCATION_SIZES,
-            vulkan_functions = gpu_vulkan_functions,
+            physical_device       = adapter_impl.vk_physical_device,
+            device                = device_impl.vk_device,
+            allocation_sizes      = gpua.DEFAULT_ALLOCATION_SIZES,
+            vulkan_functions      = gpu_vulkan_functions,
+            buffer_device_address = buffer_device_address_enabled,
         }
 
         when ODIN_DEBUG {
@@ -831,7 +957,7 @@ vk_create_device :: proc(
     )
 
     // Set default allocator
-    device_impl.framebuffer_cache.allocator = device_impl.allocator
+    // Init framebuffer cache allocator is owned by each submit-context slot.
     device_impl.render_pass_cache.allocator = device_impl.allocator
 
     // Initialize the sampler cache
@@ -846,12 +972,16 @@ vk_create_device :: proc(
 
     // Initialize resources
     dhm_init(&device_impl.bind_groups, device_impl.allocator)
+    dhm_init(&device_impl.blas_s, device_impl.allocator)
+    dhm_init(&device_impl.tlas_s, device_impl.allocator)
     dhm_init(&device_impl.bind_group_layouts, device_impl.allocator)
     dhm_init(&device_impl.buffers, device_impl.allocator)
     dhm_init(&device_impl.command_buffers, device_impl.allocator)
     dhm_init(&device_impl.command_encoders, device_impl.allocator)
     dhm_init(&device_impl.computer_passes, device_impl.allocator)
     dhm_init(&device_impl.compute_pipelines, device_impl.allocator)
+    dhm_init(&device_impl.ray_tracing_pipelines, device_impl.allocator)
+    dhm_init(&device_impl.ray_tracing_passes, device_impl.allocator)
     dhm_init(&device_impl.pipeline_layouts, device_impl.allocator)
     dhm_init(&device_impl.queues, device_impl.allocator)
     dhm_init(&device_impl.render_passes, device_impl.allocator)
@@ -1299,19 +1429,15 @@ vk_device_clear_render_passes :: proc(device: Device, loc := #caller_location) {
     render_passes := make([dynamic]vk.RenderPass, 0, 2, ta)
 
     {
-        sync.guard(&impl.framebuffer_cache_mtx)
-        for _, fb in impl.framebuffer_cache {
-            append(&framebuffers, fb.vk_framebuffer)
-        }
-        clear(&impl.framebuffer_cache)
-    }
-    {
+        vk_framebuffer_cache_clear_all(impl, &framebuffers)
         sync.guard(&impl.render_pass_cache_mtx)
         for _, rp in impl.render_pass_cache {
             append(&render_passes, rp)
         }
         clear(&impl.render_pass_cache)
         impl.render_pass_cache_order_len = 0
+        impl.render_pass_recent = {}
+        impl.render_pass_recent_next = 0
     }
 
     for fb in framebuffers {
@@ -1339,15 +1465,12 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
 
         vk_device_clear_render_passes(device, loc)
         {
-            sync.guard(&impl.framebuffer_cache_mtx)
-            delete(impl.framebuffer_cache)
-        }
-        {
             sync.guard(&impl.render_pass_cache_mtx)
             delete(impl.render_pass_cache)
         }
 
         vk_staging_uninit(impl, loc)
+        vk_accel_buffer_destroy(impl, &impl.zero_buffer, loc)
 
         vk_deferred_wait_and_process_all(&impl.deferred, &impl.submitter)
 
@@ -1400,12 +1523,16 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
         // }
 
         dhm_destroy(&impl.bind_groups)
+        dhm_destroy(&impl.blas_s)
+        dhm_destroy(&impl.tlas_s)
         dhm_destroy(&impl.bind_group_layouts)
         dhm_destroy(&impl.buffers)
         dhm_destroy(&impl.command_buffers)
         dhm_destroy(&impl.command_encoders)
         dhm_destroy(&impl.computer_passes)
         dhm_destroy(&impl.compute_pipelines)
+        dhm_destroy(&impl.ray_tracing_pipelines)
+        dhm_destroy(&impl.ray_tracing_passes)
         dhm_destroy(&impl.pipeline_layouts)
         dhm_destroy(&impl.queues)
         dhm_destroy(&impl.render_passes)

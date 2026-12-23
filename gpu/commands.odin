@@ -252,11 +252,6 @@ Clear_Texture_Cmd :: struct {
     loc:               runtime.Source_Code_Location,
 }
 
-Build_Acceleration_Structures_Cmd :: struct {
-    // TODO
-    loc: runtime.Source_Code_Location,
-}
-
 Resolve_Query_Set_Cmd :: struct {
     query_set:          Query_Set,
     start_query:        u32,
@@ -300,6 +295,7 @@ Transition_Resources_Cmd :: struct {
 }
 
 Command :: union {
+    Begin_Render_Pass_Cmd,
     Render_Pass_End_Cmd,
     Begin_Compute_Pass_Cmd,
     End_Compute_Pass_Cmd,
@@ -335,7 +331,6 @@ Command :: union {
     Copy_Texture_To_Texture_Cmd,
     Clear_Buffer_Cmd,
     Clear_Texture_Cmd,
-    Build_Acceleration_Structures_Cmd,
     Resolve_Query_Set_Cmd,
     // Transition_Resources_Cmd,
     Transition_Buffer_Cmd,
@@ -356,6 +351,7 @@ command_allocator_init :: proc(
     loc := #caller_location,
 ) {
     assert(self != nil, loc = loc)
+    self.allocator = allocator
     xar.array_init(&self.data, allocator)
     command_allocator_iterator_reset(self)
 }

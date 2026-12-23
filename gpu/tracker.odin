@@ -3,8 +3,8 @@ package gpu
 // Core
 import intr "base:intrinsics"
 import "base:runtime"
-import "core:sync"
 import hm "core:container/handle_map"
+import "core:sync"
 
 // Resource-state tracker.
 //
@@ -272,7 +272,10 @@ resource_metadata_grow_to :: proc(md: ^$R/Resource_Metadata($T), index: Tracker_
 resource_metadata_lookup :: #force_inline proc "contextless" (
     md: ^$R/Resource_Metadata($T),
     index: Tracker_Index,
-) -> (bool, ^T) {
+) -> (
+    bool,
+    ^T,
+) {
     // Same two-table bound as `resource_metadata_contains`: the payload table being
     // long enough does not mean the membership table is.
     word := u32(index) / METADATA_WORD_BITS
@@ -1281,10 +1284,7 @@ stateless_tracker_len :: #force_inline proc "contextless" (t: ^$S/Stateless_Trac
 // was the one that added it, which is what a caller needs to take a single
 // reference per resource without hashing the handle a second time itself. See
 // `Stateless_Tracker`.
-stateless_tracker_insert_single :: proc(
-    t: ^$S/Stateless_Tracker($T),
-    resource: T,
-) -> (T, bool) {
+stateless_tracker_insert_single :: proc(t: ^$S/Stateless_Tracker($T), resource: T) -> (T, bool) {
     slot := stateless_tracker_slot(resource)
     if stateless_tracker_test(t, slot) {
         return resource, false
@@ -3822,6 +3822,15 @@ copy_destination_init_kind :: proc(
     )
 }
 
+// A surface whose contents were discarded by a store op earlier in the same
+// command buffer. A later read has to be repaired with an immediate clear at the
+// point of use; a later write implicitly defines it and cancels the discard.
+Texture_Discard :: struct {
+    texture: Texture,
+    range:   Texture_Init_Range,
+    aspect:  Texture_Aspect,
+}
+
 // One action a command buffer recorded, applied when it is submitted.
 Texture_Init_Action :: struct {
     texture: Texture,
@@ -3831,6 +3840,122 @@ Texture_Init_Action :: struct {
     // depth-stencil format tracks its two aspects separately, so the action is
     // split per aspect when it is applied.
     aspect:  Texture_Aspect,
+}
+
+texture_init_ranges_overlap :: proc "contextless" (a, b: Texture_Init_Range) -> bool {
+    return(
+        a.mip_start < b.mip_end &&
+        b.mip_start < a.mip_end &&
+        a.layer_start < b.layer_end &&
+        b.layer_start < a.layer_end \
+    )
+}
+
+texture_init_range_intersection :: proc "contextless" (
+    a, b: Texture_Init_Range,
+) -> (
+    out: Texture_Init_Range,
+    ok: bool,
+) {
+    out = {
+        mip_start   = max(a.mip_start, b.mip_start),
+        mip_end     = min(a.mip_end, b.mip_end),
+        layer_start = max(a.layer_start, b.layer_start),
+        layer_end   = min(a.layer_end, b.layer_end),
+    }
+    return out, out.mip_start < out.mip_end && out.layer_start < out.layer_end
+}
+
+// The parts of `outer` outside `inner`, which must be contained in `outer`.
+// Up to four disjoint rectangles cover the difference.
+texture_init_range_subtract :: proc "contextless" (
+    outer, inner: Texture_Init_Range,
+) -> (
+    pieces: [4]Texture_Init_Range,
+    count: int,
+) {
+    if outer.mip_start < inner.mip_start {
+        pieces[count] = {
+            mip_start   = outer.mip_start,
+            mip_end     = inner.mip_start,
+            layer_start = outer.layer_start,
+            layer_end   = outer.layer_end,
+        }
+        count += 1
+    }
+    if inner.mip_end < outer.mip_end {
+        pieces[count] = {
+            mip_start   = inner.mip_end,
+            mip_end     = outer.mip_end,
+            layer_start = outer.layer_start,
+            layer_end   = outer.layer_end,
+        }
+        count += 1
+    }
+    if outer.layer_start < inner.layer_start {
+        pieces[count] = {
+            mip_start   = inner.mip_start,
+            mip_end     = inner.mip_end,
+            layer_start = outer.layer_start,
+            layer_end   = inner.layer_start,
+        }
+        count += 1
+    }
+    if inner.layer_end < outer.layer_end {
+        pieces[count] = {
+            mip_start   = inner.mip_start,
+            mip_end     = inner.mip_end,
+            layer_start = inner.layer_end,
+            layer_end   = outer.layer_end,
+        }
+        count += 1
+    }
+    return
+}
+
+texture_init_aspects_overlap :: proc "contextless" (a, b: Texture_Aspect) -> bool {
+    return a == .All || b == .All || a == b
+}
+
+texture_init_aspect_intersection :: proc "contextless" (
+    a, b: Texture_Aspect,
+) -> (
+    out: Texture_Aspect,
+    ok: bool,
+) {
+    if a == .All {
+        return b, true
+    }
+    if b == .All {
+        return a, true
+    }
+    if a == b {
+        return a, true
+    }
+    return .All, false
+}
+
+// The aspect left over of `discarded` once `covered` has been canceled.
+texture_init_aspect_remainder :: proc "contextless" (
+    discarded, covered: Texture_Aspect,
+) -> (
+    out: Texture_Aspect,
+    ok: bool,
+) {
+    if discarded != .All || covered == .All {
+        return .All, false
+    }
+    #partial switch covered {
+    case .Depth_Only:
+        return .Stencil_Only, true
+    case .Stencil_Only:
+        return .Depth_Only, true
+    case .Plane0:
+        return .Plane1, true
+    case .Plane1:
+        return .Plane0, true
+    }
+    return .All, false
 }
 
 // The tracker's aspect slots: slot 0 is the primary aspect (a colour image's
@@ -4719,6 +4844,10 @@ Tracker :: struct {
     blas_s:              Blas_Tracker,
     tlas_s:              Stateless_Tracker(Tlas),
     init_actions:        [dynamic]Texture_Init_Action,
+    // Discarded surfaces still pending within this recording. Kept apart from
+    // init_actions so a later read can insert its repair clear in place and a
+    // later write can cancel the discard outright.
+    texture_discards:    [dynamic]Texture_Discard,
     // The buffer counterpart: the byte ranges a command buffer defines, needs or
     // discards, in the order it recorded them.
     buffer_init_actions: [dynamic]Buffer_Init_Action,
@@ -4748,6 +4877,7 @@ tracker_init :: proc(
     blas_tracker_init(&t.blas_s, allocator)
     stateless_tracker_init(&t.tlas_s, allocator)
     t.init_actions.allocator = allocator
+    t.texture_discards.allocator = allocator
     t.buffer_init_actions.allocator = allocator
     t.query_set_writes.allocator = allocator
     t.scratch_indices.allocator = allocator
@@ -4769,6 +4899,7 @@ tracker_free :: proc(t: ^Tracker) {
     blas_tracker_free(&t.blas_s)
     stateless_tracker_free(&t.tlas_s)
     delete(t.init_actions)
+    delete(t.texture_discards)
     delete(t.buffer_init_actions)
     delete(t.query_set_writes)
     delete(t.scratch_indices)
@@ -4791,6 +4922,7 @@ tracker_clear :: proc(t: ^Tracker) {
     blas_tracker_clear(&t.blas_s)
     stateless_tracker_clear(&t.tlas_s)
     clear(&t.init_actions)
+    clear(&t.texture_discards)
     clear(&t.buffer_init_actions)
     clear(&t.query_set_writes)
     clear(&t.scratch_indices)
@@ -4829,14 +4961,99 @@ tracker_set_and_remove_from_usage_scope_sparse :: proc(
 }
 
 // Record what this encoder did to a texture's contents. Applied at submit, in
-// order.
+// order. `Discarded` goes to the pending-discard list; a later read or write for
+// an overlapping surface cancels that discard, and `Needs_Initialized_Memory`
+// hands the canceled surface to `discard_fixups` so the backend can clear it at
+// the point of use.
 tracker_record_init :: proc(
     t: ^Tracker,
     texture: Texture,
     range: Texture_Init_Range,
     kind: Memory_Init_Kind,
     aspect: Texture_Aspect = .All,
+    discard_fixups: ^[dynamic]Texture_Discard = nil,
 ) {
+    if kind == .Discarded {
+        append(
+            &t.texture_discards,
+            Texture_Discard{texture = texture, range = range, aspect = aspect},
+        )
+        return
+    }
+
+    if len(t.texture_discards) > 0 {
+        i := 0
+        for i < len(t.texture_discards) {
+            discard := t.texture_discards[i]
+            if discard.texture != texture {
+                i += 1
+                continue
+            }
+            covered_aspect, aspect_ok := texture_init_aspect_intersection(discard.aspect, aspect)
+            if !aspect_ok {
+                i += 1
+                continue
+            }
+            overlap, overlap_ok := texture_init_range_intersection(discard.range, range)
+            if !overlap_ok {
+                i += 1
+                continue
+            }
+            if kind == .Needs_Initialized_Memory && discard_fixups != nil {
+                append(discard_fixups, Texture_Discard {
+                    texture = discard.texture,
+                    range   = overlap,
+                    aspect  = covered_aspect,
+                })
+            }
+
+            // Only the overlapped surface is canceled. Keep whatever part of
+            // the discarded range or aspect the action did not cover, so a
+            // partial write or read cannot silently mark the rest initialized.
+            pieces, piece_count := texture_init_range_subtract(discard.range, overlap)
+            remainder_aspect, has_aspect_remainder := texture_init_aspect_remainder(
+                discard.aspect,
+                covered_aspect,
+            )
+            inserted := 0
+            if piece_count > 0 {
+                t.texture_discards[i] = Texture_Discard {
+                    texture = discard.texture,
+                    range   = pieces[0],
+                    aspect  = discard.aspect,
+                }
+                for p in 1 ..< piece_count {
+                    ok, _ := inject_at(&t.texture_discards, i + p, Texture_Discard {
+                            texture = discard.texture,
+                            range   = pieces[p],
+                            aspect  = discard.aspect,
+                        })
+                    assert(ok, "texture discard list out of memory")
+                }
+                inserted += piece_count - 1
+            }
+            if has_aspect_remainder {
+                remainder := Texture_Discard {
+                    texture = discard.texture,
+                    range   = overlap,
+                    aspect  = remainder_aspect,
+                }
+                if piece_count == 0 {
+                    t.texture_discards[i] = remainder
+                } else {
+                    ok, _ := inject_at(&t.texture_discards, i + piece_count, remainder)
+                    assert(ok, "texture discard list out of memory")
+                    inserted += 1
+                }
+            }
+            if piece_count == 0 && !has_aspect_remainder {
+                _ = tracker_dynamic_remove_at(&t.texture_discards, i)
+                continue
+            }
+            i += 1 + inserted
+        }
+    }
+
     append(
         &t.init_actions,
         Texture_Init_Action{texture = texture, range = range, kind = kind, aspect = aspect},
@@ -4865,6 +5082,19 @@ tracker_was_discarded :: proc(
     range: Texture_Init_Range,
     aspect: Texture_Aspect = .All,
 ) -> bool {
+    for discard in t.texture_discards {
+        if discard.texture != texture {
+            continue
+        }
+        if !texture_init_ranges_overlap(discard.range, range) {
+            continue
+        }
+        if !texture_init_aspects_overlap(discard.aspect, aspect) {
+            continue
+        }
+        return true
+    }
+    // Also honor explicit discard actions recorded through the older list path.
     for i := len(t.init_actions) - 1; i >= 0; i -= 1 {
         action := t.init_actions[i]
         if action.texture != texture {

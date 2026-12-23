@@ -606,8 +606,9 @@ create_instance :: proc(
             }
         }
         if .GL in backends {
-            // TODO
-            unimplemented()
+            if instance := gles_create_instance(allocator, descriptor, loc); instance != nil {
+                return instance
+            }
         }
         return nil
     } else when ODIN_OS == .Windows {

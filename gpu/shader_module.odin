@@ -30,14 +30,18 @@ Shader_Define :: struct {
 
 Shader_Source_GLSL :: struct {
     // The source code of the shader.
-    shader:  string,
+    shader:   string,
     // The shader stage that the shader targets. For example,
     // `naga: :ShaderStage::Vertex`
-    stage:   Shader_Stage,
+    stage:    Shader_Stage,
     // Key-value pairs to represent defines sent to the glsl preprocessor.
     //
     // If the same name is defined multiple times, the last value is used.
-    defines: []Shader_Define,
+    defines:  []Shader_Define,
+    // Contents of the matching `.glsl.bindings` v1 sidecar (for example
+    // emitted by `wgslc --glsl`). Required by the WebGL2 backend for any
+    // shader module that uses uniform blocks or sampled textures.
+    bindings: string,
 }
 
 // Slang module represented by a source string.

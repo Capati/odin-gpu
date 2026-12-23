@@ -221,7 +221,16 @@ run :: proc(
 
     required_limits := g_ctx.desc.required_limits
     if required_limits == {} {
-        required_limits = gpu.DEFAULT_DOWNLEVEL_LIMITS
+        if g_ctx.desc.use_adapter_limits {
+            required_limits = gpu.adapter_get_limits(g_ctx.adapter)
+        } else {
+            required_limits = gpu.DEFAULT_DOWNLEVEL_LIMITS
+            when ODIN_OS == .JS {
+                if gpu.instance_backend(g_ctx.instance) == .OpenGLES {
+                    required_limits = gpu.DEFAULT_DOWNLEVEL_WEBGL2_LIMITS
+                }
+            }
+        }
     }
 
     // Create the logical device

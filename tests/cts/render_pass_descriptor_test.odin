@@ -1,6 +1,7 @@
 package cts
 
 // Core
+import "core:strings"
 import "core:testing"
 
 // Local
@@ -21,12 +22,12 @@ cts_rp_texture :: proc(
     usage: gpu.Texture_Usages = {.Render_Attachment},
 ) -> gpu.Texture {
     return gpu.device_create_texture(device, {
-        usage           = usage,
-        dimension       = .D2,
-        format          = format,
-        size            = {width = width, height = height, depth_or_array_layers = layers},
+        usage = usage,
+        dimension = .D2,
+        format = format,
+        size = {width = width, height = height, depth_or_array_layers = layers},
         mip_level_count = mips,
-        sample_count    = samples,
+        sample_count = samples,
     })
 }
 
@@ -52,8 +53,8 @@ cts_rp_color :: proc(view: gpu.Texture_View) -> gpu.Render_Pass_Color_Attachment
 
 cts_rp_depth :: proc(view: gpu.Texture_View) -> gpu.Render_Pass_Depth_Stencil_Attachment {
     return {
-        view        = view,
-        depth_ops   = {load = .Clear, store = .Store},
+        view = view,
+        depth_ops = {load = .Clear, store = .Store},
         stencil_ops = {load = .Clear, store = .Store},
     }
 }
@@ -81,6 +82,73 @@ cts_render_pass_one_attachment :: proc(t: ^testing.T) {
     depth := cts_rp_depth(depth_view)
     errors = cts_try_render_pass(t, f, {depth_stencil_attachment = &depth})
     cts_expect_outcome(t, errors ? 1 : 0, false, "one depth/stencil attachment")
+}
+
+@(test)
+cts_render_pass_color_attachment_error_reports_index :: proc(t: ^testing.T) {
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    color0 := cts_rp_texture(f.device, .RGBA8_Unorm)
+    color1 := cts_rp_texture(f.device, .RGBA8_Unorm)
+    depth := cts_rp_texture(f.device, .Depth24Plus_Stencil8)
+    transient := cts_rp_texture(
+        f.device,
+        .RGBA8_Unorm,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Render_Attachment, .Transient_Attachment},
+    )
+    defer gpu.texture_release(color0)
+    defer gpu.texture_release(color1)
+    defer gpu.texture_release(depth)
+    defer gpu.texture_release(transient)
+
+    color0_view := cts_rp_view(color0)
+    color1_view := cts_rp_view(color1)
+    depth_view := cts_rp_view(depth)
+    transient_view := cts_rp_view(transient)
+    defer gpu.texture_view_release(color0_view)
+    defer gpu.texture_view_release(color1_view)
+    defer gpu.texture_view_release(depth_view)
+    defer gpu.texture_view_release(transient_view)
+
+    // An invalid attachment in slot 2 reports that index.
+    attachments := [3]gpu.Render_Pass_Color_Attachment {
+        cts_rp_color(color0_view),
+        cts_rp_color(color1_view),
+        cts_rp_color(depth_view),
+    }
+    {
+        message, errors := cts_render_pass_begin_error(t, f, {color_attachments = attachments[:]})
+        defer delete(message)
+        cts_expect_outcome(t, errors, true, "depth view as the third color attachment")
+        testing.expectf(
+            t,
+            strings.contains(message, "Color attachment at index 2 is invalid"),
+            "the error should name attachment index 2, got: %s",
+            message,
+        )
+    }
+
+    // An invalid transient op reports the slot it belongs to.
+    attachments[1] = cts_rp_color(transient_view)
+    attachments[1].ops.load = .Clear
+    attachments[1].ops.store = .Store
+    {
+        message, errors := cts_render_pass_begin_error(t, f, {color_attachments = attachments[:2]})
+        defer delete(message)
+        cts_expect_outcome(t, errors, true, "invalid transient ops on the second attachment")
+        testing.expectf(
+            t,
+            strings.contains(message, "Color attachment at index 1 is invalid"),
+            "the error should name attachment index 1, got: %s",
+            message,
+        )
+    }
 }
 
 @(test)
@@ -136,12 +204,13 @@ cts_render_pass_same_size :: proc(t: ^testing.T) {
     defer gpu.texture_view_release(depth1_view)
     defer gpu.texture_view_release(depth_big_view)
 
-    attachments := [2]gpu.Render_Pass_Color_Attachment{
-        cts_rp_color(color1_view), cts_rp_color(color2_view),
+    attachments := [2]gpu.Render_Pass_Color_Attachment {
+        cts_rp_color(color1_view),
+        cts_rp_color(color2_view),
     }
     depth := cts_rp_depth(depth1_view)
     errors := cts_try_render_pass(t, f, {
-        color_attachments = attachments[:],
+        color_attachments        = attachments[:],
         depth_stencil_attachment = &depth,
     })
     cts_expect_outcome(t, errors ? 1 : 0, false, "attachments of one size")
@@ -153,7 +222,7 @@ cts_render_pass_same_size :: proc(t: ^testing.T) {
     attachments = {cts_rp_color(color1_view), cts_rp_color(color2_view)}
     depth_big_desc := cts_rp_depth(depth_big_view)
     errors = cts_try_render_pass(t, f, {
-        color_attachments = attachments[:],
+        color_attachments        = attachments[:],
         depth_stencil_attachment = &depth_big_desc,
     })
     cts_expect_outcome(t, errors ? 1 : 0, true, "depth/stencil attachment of another size")
@@ -175,13 +244,11 @@ cts_render_pass_color_depth_mismatch :: proc(t: ^testing.T) {
 
     attachments := [1]gpu.Render_Pass_Color_Attachment{cts_rp_color(depth_view)}
     errors := cts_try_render_pass(t, f, {color_attachments = attachments[:]})
-    cts_expect_outcome(t, errors ? 1 : 0, true,
-        "depth/stencil texture as a color attachment")
+    cts_expect_outcome(t, errors ? 1 : 0, true, "depth/stencil texture as a color attachment")
 
     depth_desc := cts_rp_depth(color_view)
     errors = cts_try_render_pass(t, f, {depth_stencil_attachment = &depth_desc})
-    cts_expect_outcome(t, errors ? 1 : 0, true,
-        "color texture as the depth/stencil attachment")
+    cts_expect_outcome(t, errors ? 1 : 0, true, "color texture as the depth/stencil attachment")
 }
 
 @(test)
@@ -276,8 +343,9 @@ cts_render_pass_sample_counts :: proc(t: ^testing.T) {
     })
     cts_expect_outcome(t, errors ? 1 : 0, false, "multisampled attachment without resolve")
 
-    attachments := [2]gpu.Render_Pass_Color_Attachment{
-        cts_rp_color(single_view), cts_rp_color(multi_view),
+    attachments := [2]gpu.Render_Pass_Color_Attachment {
+        cts_rp_color(single_view),
+        cts_rp_color(multi_view),
     }
     errors = cts_try_render_pass(t, f, {color_attachments = attachments[:]})
     cts_expect_outcome(t, errors ? 1 : 0, true, "attachments of different sample counts")
@@ -445,36 +513,40 @@ cts_render_pass_depth_ops :: proc(t: ^testing.T) {
         cts_expect_outcome(t, errors ? 1 : 0, should_fail, what)
     }
 
-    check(t, f, {view = combined_view}, true,
-        "writable depth/stencil attachment without ops")
-    check(t, f, {view = combined_view, depth_read_only = true, stencil_read_only = true},
-        false, "read-only depth/stencil attachment without ops")
+    check(t, f, {view = combined_view}, true, "writable depth/stencil attachment without ops")
+    check(
+        t,
+        f,
+        {view = combined_view, depth_read_only = true, stencil_read_only = true},
+        false,
+        "read-only depth/stencil attachment without ops",
+    )
     check(t, f, {
-        view             = combined_view,
-        depth_read_only  = true,
-        stencil_read_only = true,
-        depth_ops        = {load = .Load, store = .Store},
-    }, true, "read-only attachment carrying depth ops")
+            view = combined_view,
+            depth_read_only = true,
+            stencil_read_only = true,
+            depth_ops = {load = .Load, store = .Store},
+        }, true, "read-only attachment carrying depth ops")
     check(t, f, {
-        view      = depth_only_view,
-        depth_ops = {load = .Load, store = .Store},
-    }, false, "depth-only attachment with only depth ops")
+            view = depth_only_view,
+            depth_ops = {load = .Load, store = .Store},
+        }, false, "depth-only attachment with only depth ops")
     check(t, f, {
-        view        = combined_view,
-        depth_ops   = {load = .Load},
-        stencil_ops = {load = .Load, store = .Store},
-    }, true, "writable depth aspect without a store op")
+            view = combined_view,
+            depth_ops = {load = .Load},
+            stencil_ops = {load = .Load, store = .Store},
+        }, true, "writable depth aspect without a store op")
     check(t, f, {
-        view            = combined_view,
-        depth_read_only = true,
-        depth_ops       = {store = .Store},
-        stencil_ops     = {load = .Load, store = .Store},
-    }, true, "read-only depth aspect carrying a store op")
+            view = combined_view,
+            depth_read_only = true,
+            depth_ops = {store = .Store},
+            stencil_ops = {load = .Load, store = .Store},
+        }, true, "read-only depth aspect carrying a store op")
     check(t, f, {
-        view            = combined_view,
-        depth_read_only = true,
-        stencil_ops     = {load = .Load, store = .Store},
-    }, false, "read-only depth with writable stencil ops")
+            view = combined_view,
+            depth_read_only = true,
+            stencil_ops = {load = .Load, store = .Store},
+        }, false, "read-only depth with writable stencil ops")
 }
 
 @(test)
@@ -491,8 +563,8 @@ cts_render_pass_depth_clear_value :: proc(t: ^testing.T) {
     expected := [6]bool{true, false, false, false, true, true}
     for value, i in values {
         attachment := gpu.Render_Pass_Depth_Stencil_Attachment {
-            view        = view,
-            depth_ops   = {load = .Clear, store = .Store, clear_value = value},
+            view = view,
+            depth_ops = {load = .Clear, store = .Store, clear_value = value},
             stencil_ops = {load = .Clear, store = .Store},
         }
         errors := cts_try_render_pass(t, f, {depth_stencil_attachment = &attachment})
@@ -500,8 +572,8 @@ cts_render_pass_depth_clear_value :: proc(t: ^testing.T) {
     }
 
     attachment := gpu.Render_Pass_Depth_Stencil_Attachment {
-        view        = view,
-        depth_ops   = {load = .Load, store = .Store, clear_value = 1.5},
+        view = view,
+        depth_ops = {load = .Load, store = .Store, clear_value = 1.5},
         stencil_ops = {load = .Clear, store = .Store},
     }
     errors := cts_try_render_pass(t, f, {depth_stencil_attachment = &attachment})
@@ -516,8 +588,7 @@ cts_render_pass_resolve_format :: proc(t: ^testing.T) {
     multi := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 4)
     other_format := cts_rp_texture(f.device, .BGRA8_Unorm, 16, 16, 1, 1, 1)
     bigger := cts_rp_texture(f.device, .RGBA8_Unorm, 32, 32, 1, 2, 1)
-    no_usage := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 1,
-        {.Texture_Binding})
+    no_usage := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 1, {.Texture_Binding})
     defer gpu.texture_release(multi)
     defer gpu.texture_release(other_format)
     defer gpu.texture_release(bigger)
@@ -600,15 +671,18 @@ cts_render_pass_depth_sample_counts :: proc(t: ^testing.T) {
     depth_single := cts_rp_depth(ds_single_view)
     depth_multi := cts_rp_depth(ds_multi_view)
     errors := cts_try_render_pass(t, f, {
-        color_attachments = colors_multi[:], depth_stencil_attachment = &depth_single,
+        color_attachments        = colors_multi[:],
+        depth_stencil_attachment = &depth_single,
     })
     cts_expect_outcome(t, errors ? 1 : 0, true, "multisample color, single-sample depth")
     errors = cts_try_render_pass(t, f, {
-        color_attachments = colors_single[:], depth_stencil_attachment = &depth_multi,
+        color_attachments        = colors_single[:],
+        depth_stencil_attachment = &depth_multi,
     })
     cts_expect_outcome(t, errors ? 1 : 0, true, "single-sample color, multisample depth")
     errors = cts_try_render_pass(t, f, {
-        color_attachments = colors_multi[:], depth_stencil_attachment = &depth_multi,
+        color_attachments        = colors_multi[:],
+        depth_stencil_attachment = &depth_multi,
     })
     cts_expect_outcome(t, errors ? 1 : 0, false, "multisampled color and depth")
     errors = cts_try_render_pass(t, f, {depth_stencil_attachment = &depth_multi})
@@ -619,8 +693,16 @@ cts_render_pass_depth_sample_counts :: proc(t: ^testing.T) {
 cts_render_pass_color_transient_ops :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    transient := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 1,
-        {.Render_Attachment, .Transient_Attachment})
+    transient := cts_rp_texture(
+        f.device,
+        .RGBA8_Unorm,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Render_Attachment, .Transient_Attachment},
+    )
     plain := cts_rp_texture(f.device, .RGBA8_Unorm)
     defer gpu.texture_release(transient)
     defer gpu.texture_release(plain)
@@ -662,8 +744,16 @@ cts_render_pass_color_transient_ops :: proc(t: ^testing.T) {
 cts_render_pass_depth_transient_ops :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    transient := cts_rp_texture(f.device, .Depth24Plus_Stencil8, 16, 16, 1, 1, 1,
-        {.Render_Attachment, .Transient_Attachment})
+    transient := cts_rp_texture(
+        f.device,
+        .Depth24Plus_Stencil8,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Render_Attachment, .Transient_Attachment},
+    )
     defer gpu.texture_release(transient)
     view := cts_rp_view(transient)
     defer gpu.texture_view_release(view)

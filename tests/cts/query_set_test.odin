@@ -36,7 +36,7 @@ cts_query_set_count :: proc(t: ^testing.T) {
         }
         target := timestamp ? timestamp_device : f.device
         for count in counts {
-            valid := count > 0 && count <= 4096
+            valid := count <= 4096
 
             before := cts_errors()
             set := gpu.device_create_query_set(target, {
@@ -44,8 +44,12 @@ cts_query_set_count :: proc(t: ^testing.T) {
                 count = count,
             })
             errors := cts_errors() - before
-            cts_expect_outcome(t, errors, !valid,
-                fmt.tprintf("%s count %d", timestamp ? "timestamp" : "occlusion", count))
+            cts_expect_outcome(
+                t,
+                errors,
+                !valid,
+                fmt.tprintf("%s count %d", timestamp ? "timestamp" : "occlusion", count),
+            )
             if set != {} {
                 gpu.query_set_release(set)
             }
@@ -58,6 +62,44 @@ cts_query_set_count :: proc(t: ^testing.T) {
 
     cts_require_rows(t, rows, 3, "count")
     cts_require_both(t, any_accepted, any_refused, "count")
+}
+
+@(test)
+cts_query_set_zero_count_resolve :: proc(t: ^testing.T) {
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    set := gpu.device_create_query_set(f.device, {
+        type  = .Occlusion,
+        count = 0,
+    })
+    testing.expect(t, set != {}, "failed to create the zero-count query set")
+    if set == {} {
+        return
+    }
+    defer gpu.query_set_release(set)
+    testing.expect_value(t, gpu.query_set_get_count(set), u32(0))
+
+    buffer := gpu.device_create_buffer(f.device, {
+        size  = 256,
+        usage = {.Query_Resolve},
+    })
+    defer gpu.buffer_release(buffer)
+
+    before := cts_errors()
+    encoder := gpu.device_create_command_encoder(f.device)
+    gpu.command_encoder_resolve_query_set(encoder, set, 0, 1, buffer, 0)
+    cb := gpu.command_encoder_finish(encoder)
+    if cb != {} {
+        gpu.command_buffer_release(cb)
+    }
+    gpu.command_encoder_release(encoder)
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        true,
+        "resolving a query from a zero-count query set",
+    )
 }
 
 @(test)

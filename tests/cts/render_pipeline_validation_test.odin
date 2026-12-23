@@ -25,7 +25,10 @@ cts_try_render_pipeline :: proc(
     t: ^testing.T,
     device: gpu.Device,
     descriptor: gpu.Render_Pipeline_Descriptor,
-) -> (gpu.Render_Pipeline, bool) {
+) -> (
+    gpu.Render_Pipeline,
+    bool,
+) {
     before := cts_errors()
     pipeline := gpu.device_create_render_pipeline(device, descriptor)
     failed := cts_errors() - before > 0
@@ -49,8 +52,12 @@ cts_render_pipeline_attachment_requirement :: proc(t: ^testing.T) {
         vertex = {module = vertex, entry_point = "vs_main"},
     }
     pipeline, failed := cts_try_render_pipeline(t, f.device, no_fragment)
-    cts_expect_outcome(t, failed ? 1 : 0, true,
-        "a pipeline with no color target or depth/stencil attachment")
+    cts_expect_outcome(
+        t,
+        failed ? 1 : 0,
+        true,
+        "a pipeline with no color target or depth/stencil attachment",
+    )
     if pipeline != {} {
         gpu.render_pipeline_release(pipeline)
     }
@@ -62,7 +69,7 @@ cts_render_pipeline_attachment_requirement :: proc(t: ^testing.T) {
         targets     = targets[:],
     }
     basic := gpu.Render_Pipeline_Descriptor {
-        vertex   = {module = vertex, entry_point = "vs_main"},
+        vertex = {module = vertex, entry_point = "vs_main"},
         fragment = &fragment_state,
     }
     pipeline, failed = cts_try_render_pipeline(t, f.device, basic)
@@ -76,12 +83,11 @@ cts_render_pipeline_attachment_requirement :: proc(t: ^testing.T) {
     depth.depth_compare = .Always
     depth.depth_write_enabled = false
     vertex_only := gpu.Render_Pipeline_Descriptor {
-        vertex        = {module = vertex, entry_point = "vs_main"},
+        vertex = {module = vertex, entry_point = "vs_main"},
         depth_stencil = &depth,
     }
     pipeline, failed = cts_try_render_pipeline(t, f.device, vertex_only)
-    cts_expect_outcome(t, failed ? 1 : 0, false,
-        "a vertex-only pipeline with a depth attachment")
+    cts_expect_outcome(t, failed ? 1 : 0, false, "a vertex-only pipeline with a depth attachment")
     if pipeline != {} {
         gpu.render_pipeline_release(pipeline)
     }
@@ -111,11 +117,15 @@ cts_render_pipeline_shader_module_ownership :: proc(t: ^testing.T) {
             targets     = targets[:],
         }
         pipeline, failed := cts_try_render_pipeline(t, f.device, {
-            vertex   = {module = vertex_module, entry_point = "vs_main"},
+            vertex = {module = vertex_module, entry_point = "vs_main"},
             fragment = &fragment_state,
         })
-        cts_expect_outcome(t, failed ? 1 : 0, mismatched != 0,
-            "render pipeline shader module ownership")
+        cts_expect_outcome(
+            t,
+            failed ? 1 : 0,
+            mismatched != 0,
+            "render pipeline shader module ownership",
+        )
         if pipeline != {} {
             gpu.render_pipeline_release(pipeline)
         }
@@ -141,11 +151,15 @@ cts_render_pipeline_invalid_shader_module :: proc(t: ^testing.T) {
             targets     = targets[:],
         }
         pipeline, failed := cts_try_render_pipeline(t, f.device, {
-            vertex   = {module = vertex_module, entry_point = "vs_main"},
+            vertex = {module = vertex_module, entry_point = "vs_main"},
             fragment = &fragment_state,
         })
-        cts_expect_outcome(t, failed ? 1 : 0, true,
-            "render pipeline with an invalid shader module")
+        cts_expect_outcome(
+            t,
+            failed ? 1 : 0,
+            true,
+            "render pipeline with an invalid shader module",
+        )
         if pipeline != {} {
             gpu.render_pipeline_release(pipeline)
         }
@@ -165,9 +179,21 @@ cts_render_pipeline_layout_ownership :: proc(t: ^testing.T) {
         })
         targets := cts_plain_target(.RGBA8_Unorm)
         pipeline := cts_make_render_pipeline_full(
-            f.device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, layout)
-        cts_expect_outcome(t, pipeline == {} ? 1 : 0, mismatched != 0,
-            "render pipeline layout ownership")
+            f.device,
+            targets[:],
+            nil,
+            1,
+            .Triangle_List,
+            .Undefined,
+            nil,
+            layout,
+        )
+        cts_expect_outcome(
+            t,
+            pipeline == {} ? 1 : 0,
+            mismatched != 0,
+            "render pipeline layout ownership",
+        )
         if pipeline != {} {
             gpu.render_pipeline_release(pipeline)
         }

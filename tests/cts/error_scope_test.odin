@@ -2,6 +2,7 @@ package cts
 
 // Core
 import "core:testing"
+import "core:thread"
 
 // Local
 import gpu "../../gpu"
@@ -95,6 +96,37 @@ cts_error_scope_simple :: proc(t: ^testing.T) {
     testing.expect_value(t, result.type, gpu.Error_Type.No_Error)
     testing.expect_value(t, state.uncaptured, 1)
     testing.expect_value(t, state.last_type, gpu.Error_Type.Validation)
+}
+
+cts_error_scope_cross_thread_worker :: proc(raw: rawptr) {
+    device := cast(^gpu.Device)raw
+    cts_generate_error(device^)
+}
+
+@(test)
+cts_error_scope_cross_thread :: proc(t: ^testing.T) {
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+    state: CTS_Error_State
+    device := cts_error_device(f, &state)
+    defer gpu.device_release(device)
+
+    // Odin's device error scopes are shared by all threads. A scope pushed on
+    // one thread must capture an error reported by another thread, and can be
+    // popped on a third.
+    gpu.device_push_error_scope(device, .Validation)
+    worker := thread.create_and_start_with_poly_data(
+        rawptr(&device),
+        cts_error_scope_cross_thread_worker,
+    )
+    thread.join(worker)
+    thread.destroy(worker)
+
+    result := cts_pop_error_scope(device)
+    testing.expect_value(t, result.status, gpu.Pop_Error_Scope_Status.Success)
+    testing.expect_value(t, result.type, gpu.Error_Type.Validation)
+    testing.expect(t, result.message != "", "cross-thread scope lost the message")
+    testing.expect_value(t, state.uncaptured, 0)
 }
 
 @(test)

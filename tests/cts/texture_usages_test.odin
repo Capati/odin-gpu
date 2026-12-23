@@ -24,11 +24,10 @@ cts_tu_sampled_group :: proc(
     dimension: gpu.Texture_View_Dimension,
     sample_type: gpu.Texture_Sample_Type = .Unfilterable_Float,
 ) -> CTS_TU_Group {
-    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
+    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
         cts_layout_texture(0, {.Fragment}, sample_type, dimension),
     })
-    group := cts_pb_group(f.device, layout,
-        []gpu.Bind_Group_Entry{{binding = 0, resource = view}})
+    group := cts_pb_group(f.device, layout, []gpu.Bind_Group_Entry{{binding = 0, resource = view}})
     return {layout = layout, group = group}
 }
 
@@ -37,12 +36,18 @@ cts_tu_storage_group :: proc(
     view: gpu.Texture_View,
     dimension: gpu.Texture_View_Dimension = .D2,
 ) -> CTS_TU_Group {
-    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
-        {binding = 0, visibility = {.Fragment}, type = gpu.Storage_Texture_Binding_Layout{
-            access = .Write_Only, format = .R32_Float, view_dimension = dimension}},
+    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
+        {
+            binding = 0,
+            visibility = {.Fragment},
+            type = gpu.Storage_Texture_Binding_Layout {
+                access         = .Write_Only,
+                format         = .R32_Float,
+                view_dimension = dimension,
+            },
+        },
     })
-    group := cts_pb_group(f.device, layout,
-        []gpu.Bind_Group_Entry{{binding = 0, resource = view}})
+    group := cts_pb_group(f.device, layout, []gpu.Bind_Group_Entry{{binding = 0, resource = view}})
     return {layout = layout, group = group}
 }
 
@@ -91,8 +96,9 @@ cts_texture_usage_color_attachments :: proc(t: ^testing.T) {
     before := cts_errors()
     encoder := gpu.device_create_command_encoder(f.device)
     pass := gpu.command_encoder_begin_render_pass(encoder, {
-        color_attachments = []gpu.Render_Pass_Color_Attachment{
-            cts_rp_color(layer0), cts_rp_color(layer0),
+        color_attachments = []gpu.Render_Pass_Color_Attachment {
+            cts_rp_color(layer0),
+            cts_rp_color(layer0),
         },
     })
     gpu.render_pass_end(pass)
@@ -102,8 +108,9 @@ cts_texture_usage_color_attachments :: proc(t: ^testing.T) {
     before = cts_errors()
     encoder = gpu.device_create_command_encoder(f.device)
     pass = gpu.command_encoder_begin_render_pass(encoder, {
-        color_attachments = []gpu.Render_Pass_Color_Attachment{
-            cts_rp_color(layer0), cts_rp_color(layer1),
+        color_attachments = []gpu.Render_Pass_Color_Attachment {
+            cts_rp_color(layer0),
+            cts_rp_color(layer1),
         },
     })
     gpu.render_pass_end(pass)
@@ -171,10 +178,16 @@ cts_texture_usage_color_attachment_and_group :: proc(t: ^testing.T) {
     defer cts_tu_group_free(&storage)
     defer cts_tu_group_free(&storage_next_layer)
 
-    Row :: struct {group: ^CTS_TU_Group, fail: bool}
-    rows := [6]Row{
-        {&sampled, true}, {&sampled_next_layer, false}, {&sampled_next_mip, false},
-        {&sampled_two_layers, true}, {&storage, true}, {&storage_next_layer, false},
+    Row :: struct {
+        group: ^CTS_TU_Group,fail:  bool,
+    }
+    rows := [6]Row {
+        {&sampled, true},
+        {&sampled_next_layer, false},
+        {&sampled_next_mip, false},
+        {&sampled_two_layers, true},
+        {&storage, true},
+        {&storage_next_layer, false},
     }
     for row in rows {
         before := cts_errors()
@@ -185,8 +198,7 @@ cts_texture_usage_color_attachment_and_group :: proc(t: ^testing.T) {
         gpu.render_pass_set_bind_group(pass, 0, row.group.group, nil)
         gpu.render_pass_end(pass)
         cts_ru_finish(f, encoder)
-        cts_expect_outcome(t, cts_errors() - before, row.fail,
-            "attachment and bind group row")
+        cts_expect_outcome(t, cts_errors() - before, row.fail, "attachment and bind group row")
     }
 
     before := cts_errors()
@@ -201,8 +213,12 @@ cts_texture_usage_color_attachment_and_group :: proc(t: ^testing.T) {
     gpu.render_pass_set_bind_group(pass, 0, sampled.group, nil)
     gpu.render_pass_end(pass)
     cts_ru_finish(f, encoder)
-    cts_expect_outcome(t, cts_errors() - before, false,
-        "attachment and sampled binding in two passes")
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        false,
+        "attachment and sampled binding in two passes",
+    )
 }
 
 cts_tu_ds_row :: proc(
@@ -220,32 +236,50 @@ cts_tu_ds_row :: proc(
         depth.depth_read_only = true
         depth.depth_ops = {}
     } else {
-        depth.depth_ops = {load = .Load, store = .Store}
+        depth.depth_ops = {
+            load  = .Load,
+            store = .Store,
+        }
     }
     if stencil_read_only {
         depth.stencil_read_only = true
         depth.stencil_ops = {}
     } else {
-        depth.stencil_ops = {load = .Load, store = .Store}
+        depth.stencil_ops = {
+            load  = .Load,
+            store = .Store,
+        }
     }
     pass := gpu.command_encoder_begin_render_pass(encoder, {
-        depth_stencil_attachment = &depth,
-    })
+            depth_stencil_attachment = &depth,
+        })
     if group != {} {
         gpu.render_pass_set_bind_group(pass, 0, group, nil)
     }
     gpu.render_pass_end(pass)
     cts_ru_finish(f, encoder)
-    cts_expect_outcome(t, cts_errors() - before, fail,
-        fmt.tprintf("ds row depth_ro=%v stencil_ro=%v", depth_read_only, stencil_read_only))
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        fail,
+        fmt.tprintf("ds row depth_ro=%v stencil_ro=%v", depth_read_only, stencil_read_only),
+    )
 }
 
 @(test)
 cts_texture_usage_depth_stencil_attachment_and_group :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    texture := cts_rp_texture(f.device, .Depth24Plus_Stencil8, 16, 16, 3, 3, 1,
-        {.Render_Attachment, .Texture_Binding})
+    texture := cts_rp_texture(
+        f.device,
+        .Depth24Plus_Stencil8,
+        16,
+        16,
+        3,
+        3,
+        1,
+        {.Render_Attachment, .Texture_Binding},
+    )
     defer gpu.texture_release(texture)
     attachment := cts_tu_view(texture, 0, 0, .All)
     depth_same := cts_tu_view(texture, 0, 0, .Depth_Only)
@@ -281,8 +315,14 @@ cts_texture_usage_depth_stencil_attachment_and_group :: proc(t: ^testing.T) {
     before := cts_errors()
     encoder := gpu.device_create_command_encoder(f.device)
     depth := cts_rp_depth(attachment)
-    depth.depth_ops = {load = .Load, store = .Store}
-    depth.stencil_ops = {load = .Load, store = .Store}
+    depth.depth_ops = {
+        load  = .Load,
+        store = .Store,
+    }
+    depth.stencil_ops = {
+        load  = .Load,
+        store = .Store,
+    }
     pass := gpu.command_encoder_begin_render_pass(encoder, {
         depth_stencil_attachment = &depth,
     })
@@ -293,7 +333,12 @@ cts_texture_usage_depth_stencil_attachment_and_group :: proc(t: ^testing.T) {
     gpu.render_pass_set_bind_group(pass, 0, depth_group.group, nil)
     gpu.render_pass_end(pass)
     cts_ru_finish(f, encoder)
-    cts_expect_outcome(t, cts_errors() - before, false, "depth attachment and sample in two passes")
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        false,
+        "depth attachment and sample in two passes",
+    )
 }
 
 @(test)
@@ -329,8 +374,10 @@ cts_texture_usage_multiple_bind_groups :: proc(t: ^testing.T) {
     color_view := cts_rp_view(color_texture)
     defer gpu.texture_view_release(color_view)
 
-    Row :: struct {first, second: gpu.Bind_Group, fail: bool}
-    rows := [7]Row{
+    Row :: struct {
+        first, second: gpu.Bind_Group,fail:          bool,
+    }
+    rows := [7]Row {
         {sampled.group, storage.group, true},
         {sampled.group, sampled.group, false},
         {storage.group, storage.group, false},
@@ -344,14 +391,14 @@ cts_texture_usage_multiple_bind_groups :: proc(t: ^testing.T) {
         encoder := gpu.device_create_command_encoder(f.device)
         if index == 6 {
             pass := gpu.command_encoder_begin_render_pass(encoder, {
-                color_attachments = []gpu.Render_Pass_Color_Attachment{
+                color_attachments = []gpu.Render_Pass_Color_Attachment {
                     cts_rp_color(color_view),
                 },
             })
             gpu.render_pass_set_bind_group(pass, 0, row.first, nil)
             gpu.render_pass_end(pass)
             pass = gpu.command_encoder_begin_render_pass(encoder, {
-                color_attachments = []gpu.Render_Pass_Color_Attachment{
+                color_attachments = []gpu.Render_Pass_Color_Attachment {
                     cts_rp_color(color_view),
                 },
             })
@@ -359,7 +406,7 @@ cts_texture_usage_multiple_bind_groups :: proc(t: ^testing.T) {
             gpu.render_pass_end(pass)
         } else {
             pass := gpu.command_encoder_begin_render_pass(encoder, {
-                color_attachments = []gpu.Render_Pass_Color_Attachment{
+                color_attachments = []gpu.Render_Pass_Color_Attachment {
                     cts_rp_color(color_view),
                 },
             })
@@ -376,8 +423,7 @@ cts_texture_usage_multiple_bind_groups :: proc(t: ^testing.T) {
 cts_texture_usage_depth_stencil_in_groups :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    texture := cts_rp_texture(f.device, .Depth24Plus_Stencil8, 16, 16, 3, 3, 1,
-        {.Texture_Binding})
+    texture := cts_rp_texture(f.device, .Depth24Plus_Stencil8, 16, 16, 3, 3, 1, {.Texture_Binding})
     defer gpu.texture_release(texture)
     depth_cell := cts_tu_view(texture, 0, 0, .Depth_Only)
     stencil_cell := cts_tu_view(texture, 0, 0, .Stencil_Only)
@@ -402,8 +448,10 @@ cts_texture_usage_depth_stencil_in_groups :: proc(t: ^testing.T) {
     color_view := cts_rp_view(color_texture)
     defer gpu.texture_view_release(color_view)
 
-    Row :: struct {groups: [3]gpu.Bind_Group, count: int}
-    rows := [3]Row{
+    Row :: struct {
+        groups: [3]gpu.Bind_Group,count:  int,
+    }
+    rows := [3]Row {
         {{depth_group.group, stencil_group.group, {}}, 2},
         {{depth_group.group, depth_group.group, {}}, 2},
         {{depth_group.group, depth_mip1_group.group, depth_layer1_group.group}, 3},
@@ -453,8 +501,7 @@ cts_texture_usage_same_index_color :: proc(t: ^testing.T) {
     layers12 := cts_rp_view(texture, 0, 1, 1, 2)
     defer gpu.texture_view_release(layer0)
     defer gpu.texture_view_release(layers12)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -468,8 +515,10 @@ cts_texture_usage_same_index_color :: proc(t: ^testing.T) {
     defer cts_tu_group_free(&sampled12)
     defer cts_tu_group_free(&storage12)
 
-    Row :: struct {first, second, replacement: gpu.Bind_Group, fail: bool}
-    rows := [4]Row{
+    Row :: struct {
+        first, second, replacement: gpu.Bind_Group,fail:                       bool,
+    }
+    rows := [4]Row {
         {sampled0.group, sampled0.group, sampled12.group, false},
         {sampled0.group, storage0.group, sampled12.group, true},
         {storage0.group, storage0.group, storage12.group, false},
@@ -486,8 +535,16 @@ cts_texture_usage_same_index_color :: proc(t: ^testing.T) {
 cts_texture_usage_same_index_depth :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    depth_stencil := cts_rp_texture(f.device, .Depth24Plus_Stencil8, 16, 16, 1, 1, 1,
-        {.Texture_Binding, .Render_Attachment})
+    depth_stencil := cts_rp_texture(
+        f.device,
+        .Depth24Plus_Stencil8,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Texture_Binding, .Render_Attachment},
+    )
     defer gpu.texture_release(depth_stencil)
     attachment := cts_tu_view(depth_stencil, 0, 0, .All)
     depth_view := cts_tu_view(depth_stencil, 0, 0, .Depth_Only)
@@ -500,16 +557,26 @@ cts_texture_usage_same_index_depth :: proc(t: ^testing.T) {
     defer cts_tu_group_free(&depth_group)
     defer cts_tu_group_free(&stencil_group)
 
-    color_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Texture_Binding, .Storage_Binding})
+    color_texture := cts_rp_texture(
+        f.device,
+        .R32_Float,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Texture_Binding, .Storage_Binding},
+    )
     defer gpu.texture_release(color_texture)
     color_view := cts_tu_view(color_texture, 0, 0, .All)
     defer gpu.texture_view_release(color_view)
     valid_group := cts_tu_sampled_group(f, color_view, .D2)
     defer cts_tu_group_free(&valid_group)
 
-    Row :: struct {group: gpu.Bind_Group, read_only: bool}
-    rows := [4]Row{
+    Row :: struct {
+        group:     gpu.Bind_Group,read_only: bool,
+    }
+    rows := [4]Row {
         {depth_group.group, false},
         {depth_group.group, true},
         {stencil_group.group, false},
@@ -525,8 +592,14 @@ cts_texture_usage_same_index_depth :: proc(t: ^testing.T) {
             depth.depth_ops = {}
             depth.stencil_ops = {}
         } else {
-            depth.depth_ops = {load = .Load, store = .Store}
-            depth.stencil_ops = {load = .Load, store = .Store}
+            depth.depth_ops = {
+                load  = .Load,
+                store = .Store,
+            }
+            depth.stencil_ops = {
+                load  = .Load,
+                store = .Store,
+            }
         }
         pass := gpu.command_encoder_begin_render_pass(encoder, {
             depth_stencil_attachment = &depth,
@@ -535,8 +608,7 @@ cts_texture_usage_same_index_depth :: proc(t: ^testing.T) {
         gpu.render_pass_set_bind_group(pass, 0, valid_group.group, nil)
         gpu.render_pass_end(pass)
         cts_ru_finish(f, encoder)
-        cts_expect_outcome(t, cts_errors() - before, !row.read_only,
-            "same-index depth rebind row")
+        cts_expect_outcome(t, cts_errors() - before, !row.read_only, "same-index depth rebind row")
     }
 }
 
@@ -568,8 +640,7 @@ cts_texture_usage_unused_bind_group :: proc(t: ^testing.T) {
     defer gpu.texture_release(texture)
     view := cts_rp_view(texture, 0, 1, 0, 1)
     defer gpu.texture_view_release(view)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -582,21 +653,37 @@ cts_texture_usage_unused_bind_group :: proc(t: ^testing.T) {
     targets := [1]gpu.Color_Target_State {
         {format = .R32_Float, write_mask = gpu.COLOR_WRITES_ALL},
     }
-    sampled_layout := cts_pb_pipeline_layout(f.device,
-        []gpu.Bind_Group_Layout{sampled.layout})
-    storage_layout := cts_pb_pipeline_layout(f.device,
-        []gpu.Bind_Group_Layout{storage.layout})
+    sampled_layout := cts_pb_pipeline_layout(f.device, []gpu.Bind_Group_Layout{sampled.layout})
+    storage_layout := cts_pb_pipeline_layout(f.device, []gpu.Bind_Group_Layout{storage.layout})
     defer gpu.pipeline_layout_release(sampled_layout)
     defer gpu.pipeline_layout_release(storage_layout)
     sampled_pipeline := cts_make_render_pipeline_full(
-        f.device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, sampled_layout)
+        f.device,
+        targets[:],
+        nil,
+        1,
+        .Triangle_List,
+        .Undefined,
+        nil,
+        sampled_layout,
+    )
     storage_pipeline := cts_make_render_pipeline_full(
-        f.device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, storage_layout)
+        f.device,
+        targets[:],
+        nil,
+        1,
+        .Triangle_List,
+        .Undefined,
+        nil,
+        storage_layout,
+    )
     defer gpu.render_pipeline_release(sampled_pipeline)
     defer gpu.render_pipeline_release(storage_pipeline)
 
-    Row :: struct {first, second: gpu.Bind_Group, pipeline: gpu.Render_Pipeline, fail: bool}
-    rows := [4]Row{
+    Row :: struct {
+        first, second: gpu.Bind_Group,pipeline:      gpu.Render_Pipeline,fail:          bool,
+    }
+    rows := [4]Row {
         {sampled.group, storage.group, sampled_pipeline, true},
         {storage.group, sampled.group, storage_pipeline, true},
         {sampled.group, sampled.group, sampled_pipeline, false},
@@ -614,16 +701,23 @@ cts_texture_usage_unused_bind_group :: proc(t: ^testing.T) {
     uniform_bgl := cts_pb_buffer_layout(f.device, compute, .Uniform, false)
     defer gpu.bind_group_layout_release(storage_bgl)
     defer gpu.bind_group_layout_release(uniform_bgl)
-    storage_group := cts_pb_group(f.device, storage_bgl,
-        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, 16)})
-    uniform_group := cts_pb_group(f.device, uniform_bgl,
-        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, 16)})
+    storage_group := cts_pb_group(
+        f.device,
+        storage_bgl,
+        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, 16)},
+    )
+    uniform_group := cts_pb_group(
+        f.device,
+        uniform_bgl,
+        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, 16)},
+    )
     defer gpu.bind_group_release(storage_group)
     defer gpu.bind_group_release(uniform_group)
-    one_layout := cts_pb_pipeline_layout(f.device,
-        []gpu.Bind_Group_Layout{storage_bgl})
-    two_layout := cts_pb_pipeline_layout(f.device,
-        []gpu.Bind_Group_Layout{storage_bgl, uniform_bgl})
+    one_layout := cts_pb_pipeline_layout(f.device, []gpu.Bind_Group_Layout{storage_bgl})
+    two_layout := cts_pb_pipeline_layout(
+        f.device,
+        []gpu.Bind_Group_Layout{storage_bgl, uniform_bgl},
+    )
     defer gpu.pipeline_layout_release(one_layout)
     defer gpu.pipeline_layout_release(two_layout)
     one_pipeline := cts_pb_compute_pipeline(f.device, one_layout)
@@ -657,13 +751,21 @@ cts_texture_usage_unused_bind_group :: proc(t: ^testing.T) {
 }
 
 cts_tu_copy :: proc(f: CTS_Fixture, texture: gpu.Texture, buffer: gpu.Buffer, from: bool) {
-    image := gpu.Texel_Copy_Texture_Info{texture = texture}
-    linear := gpu.Texel_Copy_Buffer_Info{
-        buffer = buffer,
-        layout = {bytes_per_row = gpu.COPY_STRIDE_UNDEFINED,
-            rows_per_image = gpu.COPY_STRIDE_UNDEFINED},
+    image := gpu.Texel_Copy_Texture_Info {
+        texture = texture,
     }
-    size := gpu.Extent_3D{width = 1, height = 1, depth_or_array_layers = 1}
+    linear := gpu.Texel_Copy_Buffer_Info {
+        buffer = buffer,
+        layout = {
+            bytes_per_row  = gpu.COPY_STRIDE_UNDEFINED,
+            rows_per_image = gpu.COPY_STRIDE_UNDEFINED,
+        },
+    }
+    size := gpu.Extent_3D {
+        width                 = 1,
+        height                = 1,
+        depth_or_array_layers = 1,
+    }
     encoder := gpu.device_create_command_encoder(f.device)
     if from {
         gpu.command_encoder_copy_texture_to_buffer(encoder, image, linear, size)
@@ -677,10 +779,17 @@ cts_tu_copy :: proc(f: CTS_Fixture, texture: gpu.Texture, buffer: gpu.Buffer, fr
 cts_texture_usage_copy_and_pass :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Copy_Src, .Copy_Dst, .Texture_Binding, .Storage_Binding, .Render_Attachment})
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    texture := cts_rp_texture(
+        f.device,
+        .R32_Float,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Copy_Src, .Copy_Dst, .Texture_Binding, .Storage_Binding, .Render_Attachment},
+    )
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(texture)
     defer gpu.texture_release(target_texture)
     attachment := cts_rp_view(texture)
@@ -701,13 +810,21 @@ cts_texture_usage_copy_and_pass :: proc(t: ^testing.T) {
     // Copy then pass, or pass then copy: a copy is its own scope.
     before := cts_errors()
     encoder := gpu.device_create_command_encoder(f.device)
-    image := gpu.Texel_Copy_Texture_Info{texture = texture}
-    linear := gpu.Texel_Copy_Buffer_Info{
-        buffer = buffer,
-        layout = {bytes_per_row = gpu.COPY_STRIDE_UNDEFINED,
-            rows_per_image = gpu.COPY_STRIDE_UNDEFINED},
+    image := gpu.Texel_Copy_Texture_Info {
+        texture = texture,
     }
-    size := gpu.Extent_3D{width = 1, height = 1, depth_or_array_layers = 1}
+    linear := gpu.Texel_Copy_Buffer_Info {
+        buffer = buffer,
+        layout = {
+            bytes_per_row  = gpu.COPY_STRIDE_UNDEFINED,
+            rows_per_image = gpu.COPY_STRIDE_UNDEFINED,
+        },
+    }
+    size := gpu.Extent_3D {
+        width                 = 1,
+        height                = 1,
+        depth_or_array_layers = 1,
+    }
     gpu.command_encoder_copy_texture_to_buffer(encoder, image, linear, size)
     pass := gpu.command_encoder_begin_render_pass(encoder, {
         color_attachments = []gpu.Render_Pass_Color_Attachment{cts_rp_color(attachment)},
@@ -750,10 +867,7 @@ cts_texture_usage_copy_and_pass :: proc(t: ^testing.T) {
     cts_expect_outcome(t, cts_errors() - before, false, "sampled pass then copy")
 }
 
-cts_tu_view_usage :: proc(
-    texture: gpu.Texture,
-    usage: gpu.Texture_Usages,
-) -> gpu.Texture_View {
+cts_tu_view_usage :: proc(texture: gpu.Texture, usage: gpu.Texture_Usages) -> gpu.Texture_View {
     return gpu.texture_create_view(texture, {
         dimension         = .D2,
         usage             = usage,
@@ -766,8 +880,16 @@ cts_tu_view_usage :: proc(
 cts_texture_usage_view_usages :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Texture_Binding, .Storage_Binding, .Render_Attachment, .Copy_Src})
+    texture := cts_rp_texture(
+        f.device,
+        .R32_Float,
+        16,
+        16,
+        1,
+        1,
+        1,
+        {.Texture_Binding, .Storage_Binding, .Render_Attachment, .Copy_Src},
+    )
     defer gpu.texture_release(texture)
     copy_only := cts_tu_view_usage(texture, {.Copy_Src})
     sampled_only := cts_tu_view_usage(texture, {.Texture_Binding})
@@ -782,11 +904,11 @@ cts_texture_usage_view_usages :: proc(t: ^testing.T) {
 
     make_sampled :: proc(t: ^testing.T, f: CTS_Fixture, view: gpu.Texture_View) {
         before := cts_errors()
-        layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
+        layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
             cts_layout_texture(0, {.Fragment}, .Unfilterable_Float, .D2),
         })
         group := gpu.device_create_bind_group(f.device, {
-            layout = layout,
+            layout  = layout,
             entries = []gpu.Bind_Group_Entry{{binding = 0, resource = view}},
         })
         cts_expect_outcome(t, cts_errors() - before, false, "sampled view usage")
@@ -797,11 +919,14 @@ cts_texture_usage_view_usages :: proc(t: ^testing.T) {
     }
 
     before := cts_errors()
-    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
+    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
         cts_layout_texture(0, {.Fragment}, .Unfilterable_Float, .D2),
     })
-    group := cts_pb_group(f.device, layout,
-        []gpu.Bind_Group_Entry{{binding = 0, resource = copy_only}})
+    group := cts_pb_group(
+        f.device,
+        layout,
+        []gpu.Bind_Group_Entry{{binding = 0, resource = copy_only}},
+    )
     testing.expect(t, group == {}, "a sampled group over a copy-only view")
     if group != {} {
         gpu.bind_group_release(group)
@@ -810,12 +935,22 @@ cts_texture_usage_view_usages :: proc(t: ^testing.T) {
     make_sampled(t, f, sampled_only)
 
     before = cts_errors()
-    layout = cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
-        {binding = 0, visibility = {.Fragment}, type = gpu.Storage_Texture_Binding_Layout{
-            access = .Write_Only, format = .R32_Float, view_dimension = .D2}},
+    layout = cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
+        {
+            binding = 0,
+            visibility = {.Fragment},
+            type = gpu.Storage_Texture_Binding_Layout {
+                access         = .Write_Only,
+                format         = .R32_Float,
+                view_dimension = .D2,
+            },
+        },
     })
-    group = cts_pb_group(f.device, layout,
-        []gpu.Bind_Group_Entry{{binding = 0, resource = sampled_only}})
+    group = cts_pb_group(
+        f.device,
+        layout,
+        []gpu.Bind_Group_Entry{{binding = 0, resource = sampled_only}},
+    )
     testing.expect(t, group == {}, "a storage group over a sampled-only view")
     if group != {} {
         gpu.bind_group_release(group)
@@ -823,12 +958,22 @@ cts_texture_usage_view_usages :: proc(t: ^testing.T) {
     gpu.bind_group_layout_release(layout)
 
     before = cts_errors()
-    layout = cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
-        {binding = 0, visibility = {.Fragment}, type = gpu.Storage_Texture_Binding_Layout{
-            access = .Write_Only, format = .R32_Float, view_dimension = .D2}},
+    layout = cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
+        {
+            binding = 0,
+            visibility = {.Fragment},
+            type = gpu.Storage_Texture_Binding_Layout {
+                access         = .Write_Only,
+                format         = .R32_Float,
+                view_dimension = .D2,
+            },
+        },
     })
-    group = cts_pb_group(f.device, layout,
-        []gpu.Bind_Group_Entry{{binding = 0, resource = storage_only}})
+    group = cts_pb_group(
+        f.device,
+        layout,
+        []gpu.Bind_Group_Entry{{binding = 0, resource = storage_only}},
+    )
     cts_expect_outcome(t, cts_errors() - before, false, "storage group over storage view")
     if group != {} {
         gpu.bind_group_release(group)
@@ -838,7 +983,7 @@ cts_texture_usage_view_usages :: proc(t: ^testing.T) {
     before = cts_errors()
     encoder := gpu.device_create_command_encoder(f.device)
     pass := gpu.command_encoder_begin_render_pass(encoder, {
-        color_attachments = []gpu.Render_Pass_Color_Attachment{
+        color_attachments = []gpu.Render_Pass_Color_Attachment {
             cts_rp_color(no_attachment),
         },
     })
@@ -849,7 +994,7 @@ cts_texture_usage_view_usages :: proc(t: ^testing.T) {
     before = cts_errors()
     encoder = gpu.device_create_command_encoder(f.device)
     pass = gpu.command_encoder_begin_render_pass(encoder, {
-        color_attachments = []gpu.Render_Pass_Color_Attachment{
+        color_attachments = []gpu.Render_Pass_Color_Attachment {
             cts_rp_color(attachment_ok),
         },
     })
@@ -884,8 +1029,7 @@ cts_texture_usage_scope_basic_render :: proc(t: ^testing.T) {
     defer gpu.texture_release(texture)
     view := cts_rp_view(texture, 0, 1, 0, 1)
     defer gpu.texture_view_release(view)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -956,8 +1100,7 @@ cts_texture_usage_scope_pass_boundary :: proc(t: ^testing.T) {
     defer gpu.texture_release(texture)
     view := cts_rp_view(texture, 0, 1, 0, 1)
     defer gpu.texture_view_release(view)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -969,30 +1112,76 @@ cts_texture_usage_scope_pass_boundary :: proc(t: ^testing.T) {
     targets := [1]gpu.Color_Target_State {
         {format = .R32_Float, write_mask = gpu.COLOR_WRITES_ALL},
     }
-    sampled_layout := cts_pb_pipeline_layout(f.device,
-        []gpu.Bind_Group_Layout{sampled.layout})
-    storage_layout := cts_pb_pipeline_layout(f.device,
-        []gpu.Bind_Group_Layout{storage.layout})
+    sampled_layout := cts_pb_pipeline_layout(f.device, []gpu.Bind_Group_Layout{sampled.layout})
+    storage_layout := cts_pb_pipeline_layout(f.device, []gpu.Bind_Group_Layout{storage.layout})
     defer gpu.pipeline_layout_release(sampled_layout)
     defer gpu.pipeline_layout_release(storage_layout)
     sampled_pipeline := cts_make_render_pipeline_full(
-        f.device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, sampled_layout)
+        f.device,
+        targets[:],
+        nil,
+        1,
+        .Triangle_List,
+        .Undefined,
+        nil,
+        sampled_layout,
+    )
     storage_pipeline := cts_make_render_pipeline_full(
-        f.device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, storage_layout)
+        f.device,
+        targets[:],
+        nil,
+        1,
+        .Triangle_List,
+        .Undefined,
+        nil,
+        storage_layout,
+    )
     defer gpu.render_pipeline_release(sampled_pipeline)
     defer gpu.render_pipeline_release(storage_pipeline)
 
-    errors := cts_tu_split_pass_row(f, target, sampled.group, storage.group,
-        sampled_pipeline, storage_pipeline, false, false)
+    errors := cts_tu_split_pass_row(
+        f,
+        target,
+        sampled.group,
+        storage.group,
+        sampled_pipeline,
+        storage_pipeline,
+        false,
+        false,
+    )
     cts_expect_outcome(t, errors, true, "two groups in one pass, no draws")
-    errors = cts_tu_split_pass_row(f, target, sampled.group, storage.group,
-        sampled_pipeline, storage_pipeline, false, true)
+    errors = cts_tu_split_pass_row(
+        f,
+        target,
+        sampled.group,
+        storage.group,
+        sampled_pipeline,
+        storage_pipeline,
+        false,
+        true,
+    )
     cts_expect_outcome(t, errors, true, "two groups in one pass, with draws")
-    errors = cts_tu_split_pass_row(f, target, sampled.group, storage.group,
-        sampled_pipeline, storage_pipeline, true, false)
+    errors = cts_tu_split_pass_row(
+        f,
+        target,
+        sampled.group,
+        storage.group,
+        sampled_pipeline,
+        storage_pipeline,
+        true,
+        false,
+    )
     cts_expect_outcome(t, errors, false, "two groups in two passes, no draws")
-    errors = cts_tu_split_pass_row(f, target, sampled.group, storage.group,
-        sampled_pipeline, storage_pipeline, true, true)
+    errors = cts_tu_split_pass_row(
+        f,
+        target,
+        sampled.group,
+        storage.group,
+        sampled_pipeline,
+        storage_pipeline,
+        true,
+        true,
+    )
     cts_expect_outcome(t, errors, false, "two groups in two passes, with draws")
 }
 
@@ -1001,12 +1190,19 @@ cts_tu_visibility_group :: proc(
     sampled_view, storage_view: gpu.Texture_View,
     read_vis, write_vis: gpu.Shader_Stages,
 ) -> CTS_TU_Group {
-    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
+    layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
         cts_layout_texture(0, read_vis, .Unfilterable_Float, .D2),
-        {binding = 1, visibility = write_vis, type = gpu.Storage_Texture_Binding_Layout{
-            access = .Write_Only, format = .R32_Float, view_dimension = .D2}},
+        {
+            binding = 1,
+            visibility = write_vis,
+            type = gpu.Storage_Texture_Binding_Layout {
+                access         = .Write_Only,
+                format         = .R32_Float,
+                view_dimension = .D2,
+            },
+        },
     })
-    group := cts_pb_group(f.device, layout, []gpu.Bind_Group_Entry{
+    group := cts_pb_group(f.device, layout, []gpu.Bind_Group_Entry {
         {binding = 0, resource = sampled_view},
         {binding = 1, resource = storage_view},
     })
@@ -1025,8 +1221,7 @@ cts_texture_usage_visibility_storage :: proc(t: ^testing.T) {
     other_view := cts_rp_view(other, 0, 1, 0, 1)
     defer gpu.texture_view_release(view)
     defer gpu.texture_view_release(other_view)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -1072,11 +1267,14 @@ cts_texture_usage_visibility_attachment :: proc(t: ^testing.T) {
     // Replace the compute group's layout visibility with compute.
     gpu.bind_group_release(compute_group.group)
     gpu.bind_group_layout_release(compute_group.layout)
-    compute_group.layout = cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
+    compute_group.layout = cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
         cts_layout_texture(0, {.Compute}, .Unfilterable_Float, .D2),
     })
-    compute_group.group = cts_pb_group(f.device, compute_group.layout,
-        []gpu.Bind_Group_Entry{{binding = 0, resource = view}})
+    compute_group.group = cts_pb_group(
+        f.device,
+        compute_group.layout,
+        []gpu.Bind_Group_Entry{{binding = 0, resource = view}},
+    )
 
     errors := cts_tu_pass_with_group(f, view, sampled.group)
     cts_expect_outcome(t, errors, true, "sampled and attached in one pass")
@@ -1113,8 +1311,7 @@ cts_texture_usage_unused_bindings_in_pipeline :: proc(t: ^testing.T) {
     defer gpu.texture_release(texture)
     view := cts_rp_view(texture, 0, 1, 0, 1)
     defer gpu.texture_view_release(view)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -1157,7 +1354,8 @@ cts_tu_bundle_row :: proc(
     before := cts_errors()
     formats := [1]gpu.Texture_Format{.R32_Float}
     bundle_encoder := gpu.device_create_render_bundle_encoder(f.device, {
-        color_formats = formats[:], sample_count = 1,
+        color_formats = formats[:],
+        sample_count  = 1,
     })
     gpu.render_bundle_encoder_set_bind_group(bundle_encoder, 0, bundle_group, nil)
     bundle := gpu.render_bundle_encoder_finish(bundle_encoder)
@@ -1188,8 +1386,7 @@ cts_texture_usage_bindings_in_bundle :: proc(t: ^testing.T) {
     defer gpu.texture_release(texture)
     view := cts_rp_view(texture, 0, 1, 0, 1)
     defer gpu.texture_view_release(view)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -1208,7 +1405,8 @@ cts_texture_usage_bindings_in_bundle :: proc(t: ^testing.T) {
     before := cts_errors()
     formats := [1]gpu.Texture_Format{.R32_Float}
     bundle_encoder := gpu.device_create_render_bundle_encoder(f.device, {
-        color_formats = formats[:], sample_count = 1,
+        color_formats = formats[:],
+        sample_count  = 1,
     })
     gpu.render_bundle_encoder_set_bind_group(bundle_encoder, 0, storage.group, nil)
     bundle := gpu.render_bundle_encoder_finish(bundle_encoder)
@@ -1235,8 +1433,7 @@ cts_texture_usage_replaced_binding :: proc(t: ^testing.T) {
     defer gpu.texture_release(first_texture)
     second_texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
     defer gpu.texture_release(second_texture)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     first_view := cts_rp_view(first_texture, 0, 1, 0, 1)
     second_view := cts_rp_view(second_texture, 0, 1, 0, 1)
@@ -1258,7 +1455,6 @@ cts_texture_usage_replaced_binding :: proc(t: ^testing.T) {
         group0, second, replacement: gpu.Bind_Group,
         draw: bool,
     ) {
-        before := cts_errors()
         encoder := gpu.device_create_command_encoder(f.device)
         pass := gpu.command_encoder_begin_render_pass(encoder, {
             color_attachments = []gpu.Render_Pass_Color_Attachment{cts_rp_color(target)},
@@ -1280,8 +1476,10 @@ cts_texture_usage_replaced_binding :: proc(t: ^testing.T) {
         _ = t
     }
 
-    Row :: struct {second, replacement: gpu.Bind_Group, draw, fail: bool}
-    rows := [4]Row{
+    Row :: struct {
+        second, replacement: gpu.Bind_Group,draw, fail:          bool,
+    }
+    rows := [4]Row {
         {sampled_second.group, sampled_second.group, false, false},
         {sampled_second.group, sampled_second.group, true, false},
         {storage_second.group, sampled_second.group, false, true},
@@ -1298,8 +1496,16 @@ cts_texture_usage_replaced_binding :: proc(t: ^testing.T) {
 cts_texture_usage_combination_aspect :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    texture := cts_rp_texture(f.device, .Depth24Plus_Stencil8, 16, 16, 3, 3, 1,
-        {.Texture_Binding, .Render_Attachment})
+    texture := cts_rp_texture(
+        f.device,
+        .Depth24Plus_Stencil8,
+        16,
+        16,
+        3,
+        3,
+        1,
+        {.Texture_Binding, .Render_Attachment},
+    )
     defer gpu.texture_release(texture)
     attachment := cts_tu_view(texture, 0, 0, .All)
     depth_cell := cts_tu_view(texture, 0, 0, .Depth_Only)
@@ -1311,8 +1517,7 @@ cts_texture_usage_combination_aspect :: proc(t: ^testing.T) {
     defer gpu.texture_view_release(stencil_cell)
     defer gpu.texture_view_release(depth_mip1)
     defer gpu.texture_view_release(depth_layer1)
-    color_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    color_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(color_texture)
     color_target := cts_rp_view(color_texture)
     defer gpu.texture_view_release(color_target)
@@ -1371,8 +1576,16 @@ cts_texture_usage_no_dispatch :: proc(t: ^testing.T) {
 cts_texture_usage_combination_color :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
-    texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 3, 3, 1,
-        {.Texture_Binding, .Storage_Binding, .Render_Attachment})
+    texture := cts_rp_texture(
+        f.device,
+        .R32_Float,
+        16,
+        16,
+        3,
+        3,
+        1,
+        {.Texture_Binding, .Storage_Binding, .Render_Attachment},
+    )
     defer gpu.texture_release(texture)
     cell := cts_rp_view(texture, 0, 1, 0, 1)
     next_mip := cts_rp_view(texture, 1, 1, 0, 1)
@@ -1382,8 +1595,7 @@ cts_texture_usage_combination_color :: proc(t: ^testing.T) {
     defer gpu.texture_view_release(next_mip)
     defer gpu.texture_view_release(next_layer)
     defer gpu.texture_view_release(all_mips)
-    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1,
-        {.Render_Attachment})
+    target_texture := cts_rp_texture(f.device, .R32_Float, 16, 16, 1, 1, 1, {.Render_Attachment})
     defer gpu.texture_release(target_texture)
     target := cts_rp_view(target_texture)
     defer gpu.texture_view_release(target)
@@ -1403,8 +1615,10 @@ cts_texture_usage_combination_color :: proc(t: ^testing.T) {
     defer cts_tu_group_free(&storage_layer1)
     defer cts_tu_group_free(&sampled_chain)
 
-    Row :: struct {first, second: gpu.Bind_Group, fail: bool}
-    rows := [6]Row{
+    Row :: struct {
+        first, second: gpu.Bind_Group,fail:          bool,
+    }
+    rows := [6]Row {
         {sampled.group, storage.group, true},
         {sampled.group, storage_mip1.group, false},
         {sampled.group, storage_layer1.group, false},
@@ -1440,8 +1654,9 @@ cts_texture_usage_combination_color :: proc(t: ^testing.T) {
     before = cts_errors()
     encoder = gpu.device_create_command_encoder(f.device)
     pass = gpu.command_encoder_begin_render_pass(encoder, {
-        color_attachments = []gpu.Render_Pass_Color_Attachment{
-            cts_rp_color(cell), cts_rp_color(cell),
+        color_attachments = []gpu.Render_Pass_Color_Attachment {
+            cts_rp_color(cell),
+            cts_rp_color(cell),
         },
     })
     gpu.render_pass_end(pass)

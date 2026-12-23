@@ -26,7 +26,7 @@ cts_debug_kind_group :: proc(
 
     switch kind {
     case 0:
-        for i in 0 ..< push_count {
+        for _ in 0 ..< push_count {
             gpu.command_encoder_push_debug_group(encoder, label)
         }
         for _ in 0 ..< pop_count {
@@ -90,12 +90,7 @@ cts_debug_kind_group :: proc(
     return errors > 0
 }
 
-cts_debug_kind_marker :: proc(
-    t: ^testing.T,
-    f: CTS_Fixture,
-    kind: uint,
-    label: string,
-) -> bool {
+cts_debug_kind_marker :: proc(t: ^testing.T, f: CTS_Fixture, kind: uint, label: string) -> bool {
     texture := cts_query_attachment_texture(f)
     view := gpu.texture_create_view(texture)
     defer gpu.texture_view_release(view)
@@ -162,8 +157,12 @@ cts_debug_group_balanced :: proc(t: ^testing.T) {
             for pop_count in counts {
                 balanced := push_count == pop_count
                 errors := cts_debug_kind_group(t, f, uint(kind), push_count, pop_count, "g")
-                cts_expect_outcome(t, errors ? 1 : 0, !balanced,
-                    "debug group balance per encoder kind")
+                cts_expect_outcome(
+                    t,
+                    errors ? 1 : 0,
+                    !balanced,
+                    "debug group balance per encoder kind",
+                )
                 any_accepted = any_accepted || balanced
                 any_refused = any_refused || !balanced
             }
@@ -177,7 +176,7 @@ cts_debug_group_labels :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
 
-    labels := [5]string{
+    labels := [5]string {
         "",
         "group",
         "null\x00in\x00group\x00label",
@@ -188,8 +187,12 @@ cts_debug_group_labels :: proc(t: ^testing.T) {
     for kind in 0 ..< 4 {
         for label in labels {
             errors := cts_debug_kind_group(t, f, uint(kind), 1, 1, label)
-            cts_expect_outcome(t, errors ? 1 : 0, false,
-                "a debug group label is never itself an error")
+            cts_expect_outcome(
+                t,
+                errors ? 1 : 0,
+                false,
+                "a debug group label is never itself an error",
+            )
         }
     }
 }
@@ -199,7 +202,7 @@ cts_debug_marker_labels :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
 
-    labels := [5]string{
+    labels := [5]string {
         "",
         "marker",
         "null\x00in\x00marker",
@@ -210,8 +213,12 @@ cts_debug_marker_labels :: proc(t: ^testing.T) {
     for kind in 0 ..< 4 {
         for label in labels {
             errors := cts_debug_kind_marker(t, f, uint(kind), label)
-            cts_expect_outcome(t, errors ? 1 : 0, false,
-                "a debug marker label is never itself an error")
+            cts_expect_outcome(
+                t,
+                errors ? 1 : 0,
+                false,
+                "a debug marker label is never itself an error",
+            )
         }
     }
 }

@@ -1,6 +1,7 @@
 package cts
 
 // Core
+import "core:strings"
 import "core:testing"
 
 // Local
@@ -31,6 +32,47 @@ cts_resolve_row :: proc(
 }
 
 @(test)
+cts_render_pass_resolve_attachment_report_index :: proc(t: ^testing.T) {
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    multi0 := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 4)
+    multi1 := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 4)
+    target_bad := cts_rp_texture(f.device, .BGRA8_Unorm, 16, 16, 1, 1, 1)
+    defer gpu.texture_release(multi0)
+    defer gpu.texture_release(multi1)
+    defer gpu.texture_release(target_bad)
+
+    multi0_view := cts_rp_view(multi0)
+    multi1_view := cts_rp_view(multi1)
+    target_bad_view := cts_rp_view(target_bad)
+    defer gpu.texture_view_release(multi0_view)
+    defer gpu.texture_view_release(multi1_view)
+    defer gpu.texture_view_release(target_bad_view)
+
+    attachments := [2]gpu.Render_Pass_Color_Attachment {
+        cts_rp_color(multi0_view),
+        cts_rp_color(multi1_view),
+    }
+    attachments[1].resolve_target = target_bad_view
+    message, errors := cts_render_pass_begin_error(t, f, {color_attachments = attachments[:]})
+    defer delete(message)
+    cts_expect_outcome(t, errors, true, "resolve target with the wrong format")
+    testing.expectf(
+        t,
+        strings.contains(message, "Color attachment at index 1 is invalid"),
+        "the resolve error should name attachment index 1, got: %s",
+        message,
+    )
+    testing.expectf(
+        t,
+        strings.contains(message, "resolve target format"),
+        "the resolve error should still describe the resolve target, got: %s",
+        message,
+    )
+}
+
+@(test)
 cts_render_pass_resolve_attachment :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
@@ -47,8 +89,16 @@ cts_render_pass_resolve_attachment :: proc(t: ^testing.T) {
     srgb_ms := cts_rp_texture(f.device, .RGBA8_Unorm_Srgb, 8, 8, 1, 1, 4, attachment)
     bigger := cts_rp_texture(f.device, .RGBA8_Unorm, 16, 16, 1, 1, 1, attachment)
     copy_only := cts_rp_texture(f.device, .RGBA8_Unorm, 8, 8, 1, 1, 1, {.Copy_Src})
-    transient := cts_rp_texture(f.device, .RGBA8_Unorm, 8, 8, 1, 1, 1,
-        {.Render_Attachment, .Transient_Attachment})
+    transient := cts_rp_texture(
+        f.device,
+        .RGBA8_Unorm,
+        8,
+        8,
+        1,
+        1,
+        1,
+        {.Render_Attachment, .Transient_Attachment},
+    )
     other := cts_rp_texture(f.device, .RGBA8_Unorm, 8, 8, 1, 1, 4, attachment)
     other_target := cts_rp_texture(f.device, .RGBA8_Unorm, 8, 8, 1, 1, 1, attachment)
     defer gpu.texture_release(ms)

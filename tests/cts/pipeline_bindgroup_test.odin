@@ -18,7 +18,7 @@ cts_pb_buffer_layout :: proc(
     type: gpu.Buffer_Binding_Type,
     has_dynamic: bool,
 ) -> gpu.Bind_Group_Layout {
-    return cts_layout_create(device, []gpu.Bind_Group_Layout_Entry{
+    return cts_layout_create(device, []gpu.Bind_Group_Layout_Entry {
         cts_layout_buffer(0, visibility, type, has_dynamic),
     })
 }
@@ -103,7 +103,7 @@ cts_pb_run :: proc(
     switch kind {
     case 0:
         pipeline := cts_pb_compute_pipeline(device, pipeline_layout)
-        defer if pipeline != {} { gpu.compute_pipeline_release(pipeline) }
+        defer if pipeline != {} {gpu.compute_pipeline_release(pipeline)}
         encoder := gpu.device_create_command_encoder(device)
         pass := gpu.command_encoder_begin_compute_pass(encoder)
         gpu.compute_pass_set_pipeline(pass, pipeline)
@@ -123,10 +123,10 @@ cts_pb_run :: proc(
         cts_pb_finish(device, command_buffer)
     case 1:
         pipeline := cts_pb_render_pipeline(device, pipeline_layout)
-        defer if pipeline != {} { gpu.render_pipeline_release(pipeline) }
+        defer if pipeline != {} {gpu.render_pipeline_release(pipeline)}
         encoder := gpu.device_create_command_encoder(device)
         pass := gpu.command_encoder_begin_render_pass(encoder, {
-            color_attachments = []gpu.Render_Pass_Color_Attachment{
+            color_attachments = []gpu.Render_Pass_Color_Attachment {
                 {view = view, ops = {load = .Load, store = .Store}},
             },
         })
@@ -148,10 +148,11 @@ cts_pb_run :: proc(
     case:
         formats := [1]gpu.Texture_Format{.RGBA8_Unorm}
         bundle_encoder := gpu.device_create_render_bundle_encoder(device, {
-            color_formats = formats[:], sample_count = 1,
+            color_formats = formats[:],
+            sample_count  = 1,
         })
         bundle_pipeline := cts_pb_render_pipeline(device, pipeline_layout)
-        defer if bundle_pipeline != {} { gpu.render_pipeline_release(bundle_pipeline) }
+        defer if bundle_pipeline != {} {gpu.render_pipeline_release(bundle_pipeline)}
         gpu.render_bundle_encoder_set_pipeline(bundle_encoder, bundle_pipeline)
         for group, i in groups {
             if i >= len(present) || !present[i] {
@@ -168,7 +169,7 @@ cts_pb_run :: proc(
 
         encoder := gpu.device_create_command_encoder(device)
         pass := gpu.command_encoder_begin_render_pass(encoder, {
-            color_attachments = []gpu.Render_Pass_Color_Attachment{
+            color_attachments = []gpu.Render_Pass_Color_Attachment {
                 {view = view, ops = {load = .Load, store = .Store}},
             },
         })
@@ -188,12 +189,12 @@ cts_pb_run :: proc(
 
 cts_pb_view :: proc(device: gpu.Device) -> (gpu.Texture, gpu.Texture_View) {
     texture := gpu.device_create_texture(device, {
-        usage           = {.Render_Attachment},
-        dimension       = .D2,
-        format          = .RGBA8_Unorm,
-        size            = {width = 4, height = 4, depth_or_array_layers = 1},
+        usage = {.Render_Attachment},
+        dimension = .D2,
+        format = .RGBA8_Unorm,
+        size = {width = 4, height = 4, depth_or_array_layers = 1},
         mip_level_count = 1,
-        sample_count    = 1,
+        sample_count = 1,
     })
     return texture, gpu.texture_create_view(texture)
 }
@@ -206,8 +207,10 @@ cts_pipeline_bindgroup_mismatch :: proc(t: ^testing.T) {
     defer gpu.texture_release(target)
     defer gpu.texture_view_release(view)
 
-    Row :: struct {set0, set1, unused, success: bool}
-    rows := [5]Row{
+    Row :: struct {
+        set0, set1, unused, success: bool,
+    }
+    rows := [5]Row {
         {true, true, true, true},
         {true, true, false, true},
         {true, false, true, false},
@@ -217,40 +220,66 @@ cts_pipeline_bindgroup_mismatch :: proc(t: ^testing.T) {
     for kind in 0 ..< 3 {
         for row, row_index in rows {
             for has_dynamic in 0 ..< 2 {
-                visibility := kind == 0 ? gpu.Shader_Stages{.Compute} :
-                    gpu.Shader_Stages{.Fragment}
+                visibility :=
+                    kind == 0 ? gpu.Shader_Stages{.Compute} : gpu.Shader_Stages{.Fragment}
                 type := kind == 0 ? gpu.Buffer_Binding_Type.Storage : .Uniform
                 layout0 := cts_pb_buffer_layout(f.device, visibility, type, has_dynamic != 0)
                 layout1 := cts_pb_buffer_layout(f.device, visibility, type, has_dynamic != 0)
                 children := [2]gpu.Bind_Group_Layout{layout0, layout1}
                 pipeline_layout := cts_pb_pipeline_layout(f.device, children[:])
                 buffer := gpu.device_create_buffer(f.device, {
-                    size = 16, usage = kind == 0 ? gpu.Buffer_Usages{.Storage} :
-                        gpu.Buffer_Usages{.Uniform},
+                    size  = 16,
+                    usage = kind == 0 ? gpu.Buffer_Usages{.Storage} : gpu.Buffer_Usages{.Uniform},
                 })
                 groups: [3]gpu.Bind_Group
                 present: [3]bool
                 if row.set0 {
-                    groups[0] = cts_pb_group(f.device, layout0,
-                        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)})
+                    groups[0] = cts_pb_group(
+                        f.device,
+                        layout0,
+                        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)},
+                    )
                     present[0] = true
                 }
                 if row.set1 {
-                    groups[1] = cts_pb_group(f.device, layout1,
-                        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)})
+                    groups[1] = cts_pb_group(
+                        f.device,
+                        layout1,
+                        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)},
+                    )
                     present[1] = true
                 }
                 if row.unused {
-                    groups[2] = cts_pb_group(f.device, layout1,
-                        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)})
+                    groups[2] = cts_pb_group(
+                        f.device,
+                        layout1,
+                        []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)},
+                    )
                     present[2] = true
                 }
                 for call_arm in 0 ..< 2 {
-                    errors := cts_pb_run(f.device, view, kind, pipeline_layout,
-                        groups[:], present[:], has_dynamic != 0 ? 1 : 0, call_arm == 1)
-                    cts_expect_outcome(t, errors, call_arm == 1 && !row.success,
-                        fmt.tprintf("mismatch kind %d row %d dynamic %d call %d", kind,
-                            row_index, has_dynamic, call_arm))
+                    errors := cts_pb_run(
+                        f.device,
+                        view,
+                        kind,
+                        pipeline_layout,
+                        groups[:],
+                        present[:],
+                        has_dynamic != 0 ? 1 : 0,
+                        call_arm == 1,
+                    )
+                    cts_expect_outcome(
+                        t,
+                        errors,
+                        call_arm == 1 && !row.success,
+                        fmt.tprintf(
+                            "mismatch kind %d row %d dynamic %d call %d",
+                            kind,
+                            row_index,
+                            has_dynamic,
+                            call_arm,
+                        ),
+                    )
                 }
                 for group, i in groups {
                     if present[i] {
@@ -343,10 +372,22 @@ cts_pb_run_equivalence :: proc(
     groups[0] = group
     present[0] = true
     for call_arm in 0 ..< 2 {
-        errors := cts_pb_run(f.device, view, kind, pipeline_layout, groups[:], present[:],
-            dynamic_count, call_arm == 1)
-        cts_expect_outcome(t, errors, call_arm == 1 && !success,
-            fmt.tprintf("equivalence kind %d success %v call %d", kind, success, call_arm))
+        errors := cts_pb_run(
+            f.device,
+            view,
+            kind,
+            pipeline_layout,
+            groups[:],
+            present[:],
+            dynamic_count,
+            call_arm == 1,
+        )
+        cts_expect_outcome(
+            t,
+            errors,
+            call_arm == 1 && !success,
+            fmt.tprintf("equivalence kind %d success %v call %d", kind, success, call_arm),
+        )
     }
     gpu.pipeline_layout_release(pipeline_layout)
 }
@@ -363,8 +404,11 @@ cts_pipeline_bindgroup_equivalence_buffer :: proc(t: ^testing.T) {
         visibility := kind == 0 ? gpu.Shader_Stages{.Compute} : gpu.Shader_Stages{.Fragment}
         group_layout := cts_pb_buffer_layout(f.device, visibility, .Uniform, false)
         buffer := gpu.device_create_buffer(f.device, {size = 16, usage = {.Uniform}})
-        group := cts_pb_group(f.device, group_layout,
-            []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)})
+        group := cts_pb_group(
+            f.device,
+            group_layout,
+            []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)},
+        )
         for type in types {
             child := cts_pb_buffer_layout(f.device, visibility, type, false)
             cts_pb_run_equivalence(t, f, view, kind, group, child, 0, type == .Uniform)
@@ -387,22 +431,39 @@ cts_pipeline_bindgroup_equivalence_sampler :: proc(t: ^testing.T) {
     for kind in 0 ..< 2 {
         visibility := kind == 0 ? gpu.Shader_Stages{.Compute} : gpu.Shader_Stages{.Fragment}
         for group_type in types {
-            group_layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
-                {binding = 0, visibility = visibility,
-                    type = gpu.Sampler_Binding_Layout{type = group_type}},
+            group_layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
+                {
+                    binding = 0,
+                    visibility = visibility,
+                    type = gpu.Sampler_Binding_Layout{type = group_type},
+                },
             })
             sampler := gpu.device_create_sampler(f.device, {
                 compare = group_type == .Comparison ? .Always : .Undefined,
             })
-            group := cts_pb_group(f.device, group_layout,
-                []gpu.Bind_Group_Entry{{binding = 0, resource = sampler}})
+            group := cts_pb_group(
+                f.device,
+                group_layout,
+                []gpu.Bind_Group_Entry{{binding = 0, resource = sampler}},
+            )
             for pipeline_type in types {
-                child := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
-                    {binding = 0, visibility = visibility,
-                        type = gpu.Sampler_Binding_Layout{type = pipeline_type}},
-                })
-                cts_pb_run_equivalence(t, f, view, kind, group, child, 0,
-                    group_type == pipeline_type)
+                child := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
+                        {
+                            binding = 0,
+                            visibility = visibility,
+                            type = gpu.Sampler_Binding_Layout{type = pipeline_type},
+                        },
+                    })
+                cts_pb_run_equivalence(
+                    t,
+                    f,
+                    view,
+                    kind,
+                    group,
+                    child,
+                    0,
+                    group_type == pipeline_type,
+                )
                 gpu.bind_group_layout_release(child)
             }
             gpu.bind_group_release(group)
@@ -422,18 +483,31 @@ cts_pb_bindings_case :: proc(
 ) {
     visibility := kind == 0 ? gpu.Shader_Stages{.Compute} : gpu.Shader_Stages{.Fragment}
     buffer := gpu.device_create_buffer(f.device, {size = 256, usage = {.Uniform}})
-    group_entries := make([]gpu.Bind_Group_Layout_Entry, len(group_bindings), context.temp_allocator)
+    group_entries := make(
+        []gpu.Bind_Group_Layout_Entry,
+        len(group_bindings),
+        context.temp_allocator,
+    )
     concrete := make([]gpu.Bind_Group_Entry, len(group_bindings), context.temp_allocator)
     for binding, i in group_bindings {
         group_entries[i] = cts_layout_buffer(binding, visibility, .Uniform, has_dynamic)
-        concrete[i] = {binding = binding, resource = gpu.Buffer_Binding{
-            buffer = buffer, offset = 0, size = gpu.WHOLE_SIZE}}
+        concrete[i] = {
+            binding = binding,
+            resource = gpu.Buffer_Binding {
+                buffer = buffer,
+                offset = 0,
+                size   = gpu.WHOLE_SIZE,
+            },
+        }
     }
     group_layout := cts_layout_create(f.device, group_entries)
     group := cts_pb_group(f.device, group_layout, concrete)
 
-    pipeline_entries := make([]gpu.Bind_Group_Layout_Entry, len(pipeline_bindings),
-        context.temp_allocator)
+    pipeline_entries := make(
+        []gpu.Bind_Group_Layout_Entry,
+        len(pipeline_bindings),
+        context.temp_allocator,
+    )
     for binding, i in pipeline_bindings {
         pipeline_entries[i] = cts_layout_buffer(binding, visibility, .Uniform, has_dynamic)
     }
@@ -449,8 +523,16 @@ cts_pb_bindings_case :: proc(
         }
         success = success && found
     }
-    cts_pb_run_equivalence(t, f, view, kind, group, child,
-        has_dynamic ? len(group_bindings) : 0, success)
+    cts_pb_run_equivalence(
+        t,
+        f,
+        view,
+        kind,
+        group,
+        child,
+        has_dynamic ? len(group_bindings) : 0,
+        success,
+    )
 
     gpu.bind_group_layout_release(child)
     gpu.bind_group_release(group)
@@ -490,27 +572,53 @@ cts_pipeline_bindgroup_equivalence_visibility :: proc(t: ^testing.T) {
     target, view := cts_pb_view(f.device)
     defer gpu.texture_release(target)
     defer gpu.texture_view_release(view)
-    all_visibilities := [7]gpu.Shader_Stages{
-        {.Vertex}, {.Fragment}, {.Compute}, {.Vertex, .Fragment},
-        {.Vertex, .Compute}, {.Fragment, .Compute}, {.Vertex, .Fragment, .Compute},
+    all_visibilities := [7]gpu.Shader_Stages {
+        {.Vertex},
+        {.Fragment},
+        {.Compute},
+        {.Vertex, .Fragment},
+        {.Vertex, .Compute},
+        {.Fragment, .Compute},
+        {.Vertex, .Fragment, .Compute},
     }
-    render_visibilities := [3]gpu.Shader_Stages{
-        {.Vertex}, {.Fragment}, {.Vertex, .Fragment},
+    render_visibilities := [3]gpu.Shader_Stages {
+        {.Vertex},
+        {.Fragment},
+        {.Vertex, .Fragment},
     }
     compute_visibility := gpu.Shader_Stages{.Compute}
     for group_visibility in all_visibilities {
         buffer := gpu.device_create_buffer(f.device, {size = 16, usage = {.Uniform}})
         group_layout := cts_pb_buffer_layout(f.device, group_visibility, .Uniform, false)
-        group := cts_pb_group(f.device, group_layout,
-            []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)})
+        group := cts_pb_group(
+            f.device,
+            group_layout,
+            []gpu.Bind_Group_Entry{cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)},
+        )
         child := cts_pb_buffer_layout(f.device, compute_visibility, .Uniform, false)
-        cts_pb_run_equivalence(t, f, view, 0, group, child, 0,
-            group_visibility == compute_visibility)
+        cts_pb_run_equivalence(
+            t,
+            f,
+            view,
+            0,
+            group,
+            child,
+            0,
+            group_visibility == compute_visibility,
+        )
         gpu.bind_group_layout_release(child)
         for pipeline_visibility in render_visibilities {
             child = cts_pb_buffer_layout(f.device, pipeline_visibility, .Uniform, false)
-            cts_pb_run_equivalence(t, f, view, 1, group, child, 0,
-                group_visibility == pipeline_visibility)
+            cts_pb_run_equivalence(
+                t,
+                f,
+                view,
+                1,
+                group,
+                child,
+                0,
+                group_visibility == pipeline_visibility,
+            )
             gpu.bind_group_layout_release(child)
         }
         gpu.bind_group_release(group)
@@ -534,14 +642,23 @@ cts_pb_resource_entry :: proc(
     case .Buffer:
         return cts_layout_buffer(0, visibility, .Uniform, false)
     case .Sampler:
-        return {binding = 0, visibility = visibility,
-            type = gpu.Sampler_Binding_Layout{type = .Filtering}}
+        return {
+            binding = 0,
+            visibility = visibility,
+            type = gpu.Sampler_Binding_Layout{type = .Filtering},
+        }
     case .Texture:
         return cts_layout_texture(0, visibility, .Float, .D2)
     case .Storage_Texture:
-        return {binding = 0, visibility = visibility,
-            type = gpu.Storage_Texture_Binding_Layout{
-                access = .Write_Only, format = .R32_Float, view_dimension = .D2}}
+        return {
+            binding = 0,
+            visibility = visibility,
+            type = gpu.Storage_Texture_Binding_Layout {
+                access         = .Write_Only,
+                format         = .R32_Float,
+                view_dimension = .D2,
+            },
+        }
     }
     return {}
 }
@@ -554,8 +671,10 @@ cts_pb_resource_case :: proc(
     group_resource, pipeline_resource: cts_pb_resource,
 ) {
     visibility := kind == 0 ? gpu.Shader_Stages{.Compute} : gpu.Shader_Stages{.Fragment}
-    group_layout := cts_layout_create(f.device,
-        []gpu.Bind_Group_Layout_Entry{cts_pb_resource_entry(group_resource, visibility)})
+    group_layout := cts_layout_create(
+        f.device,
+        []gpu.Bind_Group_Layout_Entry{cts_pb_resource_entry(group_resource, visibility)},
+    )
     buffer: gpu.Buffer
     sampler: gpu.Sampler
     texture: gpu.Texture
@@ -567,28 +686,38 @@ cts_pb_resource_case :: proc(
         entry = cts_bg_buffer_entry(buffer, 0, gpu.WHOLE_SIZE)
     case .Sampler:
         sampler = gpu.device_create_sampler(f.device, gpu.DEFAULT_SAMPLER_DESCRIPTOR)
-        entry = {binding = 0, resource = sampler}
+        entry = {
+            binding  = 0,
+            resource = sampler,
+        }
     case .Texture:
         texture = cts_open_texture(f.device, {.Texture_Binding})
         texture_view = gpu.texture_create_view(texture)
-        entry = {binding = 0, resource = texture_view}
+        entry = {
+            binding  = 0,
+            resource = texture_view,
+        }
     case .Storage_Texture:
         texture = gpu.device_create_texture(f.device, {
-            usage           = {.Storage_Binding},
-            dimension       = .D2,
-            format          = .R32_Float,
-            size            = {width = 8, height = 8, depth_or_array_layers = 1},
-            mip_level_count = 1,
-            sample_count    = 1,
-        })
+                usage = {.Storage_Binding},
+                dimension = .D2,
+                format = .R32_Float,
+                size = {width = 8, height = 8, depth_or_array_layers = 1},
+                mip_level_count = 1,
+                sample_count = 1,
+            })
         texture_view = gpu.texture_create_view(texture)
-        entry = {binding = 0, resource = texture_view}
+        entry = {
+            binding  = 0,
+            resource = texture_view,
+        }
     }
     group := cts_pb_group(f.device, group_layout, []gpu.Bind_Group_Entry{entry})
-    child := cts_layout_create(f.device,
-        []gpu.Bind_Group_Layout_Entry{cts_pb_resource_entry(pipeline_resource, visibility)})
-    cts_pb_run_equivalence(t, f, view, kind, group, child, 0,
-        group_resource == pipeline_resource)
+    child := cts_layout_create(
+        f.device,
+        []gpu.Bind_Group_Layout_Entry{cts_pb_resource_entry(pipeline_resource, visibility)},
+    )
+    cts_pb_run_equivalence(t, f, view, kind, group, child, 0, group_resource == pipeline_resource)
     gpu.bind_group_layout_release(child)
     gpu.bind_group_release(group)
     if texture_view != {} {

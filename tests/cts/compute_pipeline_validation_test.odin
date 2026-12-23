@@ -31,7 +31,8 @@ cts_compute_pipeline_invalid_module :: proc(t: ^testing.T) {
     defer cts_destroy_fixture(f)
     before := cts_errors()
     pipeline := gpu.device_create_compute_pipeline(f.device, {
-        module = {}, entry_point = "main",
+        module      = {},
+        entry_point = "main",
     })
     cts_expect_outcome(t, cts_errors() - before, true, "compute pipeline with no module")
     testing.expect(t, pipeline == {}, "an empty shader module was accepted")
@@ -95,6 +96,78 @@ cts_compute_pipeline_layout_device :: proc(t: ^testing.T) {
 }
 
 @(test)
+cts_compute_pipeline_group_index_limit :: proc(t: ^testing.T) {
+    // Pipeline-creation group-limit validation needs shader reflection, which
+    // only the Vulkan backend exposes.
+    when ODIN_OS == .JS || CTS_USE_D3D11 {
+        return
+    }
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    limits := gpu.device_get_limits(f.device)
+    if limits.max_bind_groups == 0 {
+        return
+    }
+    source := `
+@group(7) @binding(0) var<storage> data: u32;
+
+@compute @workgroup_size(1)
+fn main() {
+    _ = data;
+}
+`
+    before := cts_errors()
+    module := gpu.device_create_shader_module(f.device, {
+        source = gpu.Shader_Source_WGSL{code = source},
+    })
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        false,
+        "shader module with a group index above max_bind_groups",
+    )
+    testing.expect(t, module != {}, "shader module with @group(7) was refused")
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    before = cts_errors()
+    derived := gpu.device_create_compute_pipeline(f.device, {
+        module      = module,
+        entry_point = "main",
+    })
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        true,
+        "pipeline with derived layout and group above max_bind_groups",
+    )
+    if derived != {} {
+        gpu.compute_pipeline_release(derived)
+    }
+
+    layout := gpu.device_create_pipeline_layout(f.device, {})
+    defer gpu.pipeline_layout_release(layout)
+    before = cts_errors()
+    explicit := gpu.device_create_compute_pipeline(f.device, {
+        layout      = layout,
+        module      = module,
+        entry_point = "main",
+    })
+    cts_expect_outcome(
+        t,
+        cts_errors() - before,
+        true,
+        "pipeline with explicit layout and group above max_bind_groups",
+    )
+    if explicit != {} {
+        gpu.compute_pipeline_release(explicit)
+    }
+}
+
+@(test)
 cts_get_bind_group_layout_index :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
@@ -108,14 +181,26 @@ cts_get_bind_group_layout_index :: proc(t: ^testing.T) {
         {format = .RGBA8_Unorm, write_mask = gpu.COLOR_WRITES_ALL},
     }
     pipeline := cts_make_render_pipeline_full(
-        f.device, targets[:], nil, 1, .Triangle_List, .Undefined, nil, pipeline_layout)
+        f.device,
+        targets[:],
+        nil,
+        1,
+        .Triangle_List,
+        .Undefined,
+        nil,
+        pipeline_layout,
+    )
     testing.expect(t, pipeline != {}, "failed to create the render pipeline")
     defer gpu.render_pipeline_release(pipeline)
     limits := gpu.device_get_limits(f.device)
     for index in 0 ..< 6 {
         before := cts_errors()
         _ = gpu.render_pipeline_get_bind_group_layout(pipeline, u32(index))
-        cts_expect_outcome(t, cts_errors() - before,
-            u32(index) >= limits.max_bind_groups, "getBindGroupLayout index row")
+        cts_expect_outcome(
+            t,
+            cts_errors() - before,
+            u32(index) >= limits.max_bind_groups,
+            "getBindGroupLayout index row",
+        )
     }
 }

@@ -1,6 +1,7 @@
 package cts
 
 // Core
+import "core:math"
 import "core:testing"
 
 // Local
@@ -25,6 +26,45 @@ cts_sampler_lod_clamp :: proc(t: ^testing.T) {
             if sampler != {} {
                 gpu.sampler_release(sampler)
             }
+        }
+    }
+}
+
+@(test)
+cts_sampler_lod_clamp_non_finite :: proc(t: ^testing.T) {
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    nan := math.nan_f32()
+    pos_inf := math.inf_f32(1)
+    neg_inf := math.inf_f32(-1)
+
+    Rows :: struct {
+        minimum: f32,
+        maximum: f32,
+        fail:    bool,
+        what:    string,
+    }
+    rows := [9]Rows {
+        {nan, 32, true, "NaN lodMinClamp"},
+        {pos_inf, pos_inf, true, "infinite lodMinClamp"},
+        {neg_inf, 32, true, "negative infinite lodMinClamp"},
+        {0, nan, true, "NaN lodMaxClamp"},
+        {0, pos_inf, true, "positive infinite lodMaxClamp"},
+        {0, neg_inf, true, "negative infinite lodMaxClamp"},
+        {0, 32, false, "finite 0..32"},
+        {0, 0, false, "finite 0..0"},
+        {1.5, 1.5, false, "finite 1.5..1.5"},
+    }
+    for row in rows {
+        before := cts_errors()
+        sampler := gpu.device_create_sampler(f.device, {
+            lod_min_clamp = row.minimum,
+            lod_max_clamp = row.maximum,
+        })
+        cts_expect_outcome(t, cts_errors() - before, row.fail, row.what)
+        if sampler != {} {
+            gpu.sampler_release(sampler)
         }
     }
 }

@@ -10,20 +10,22 @@ Every backend change runs the following, in this order. The short version:
 ```powershell
 odin check gpu -vet -vet-style -strict-style -vet-using-param -warnings-as-errors -no-entry-point
 odin test tests/unit; odin test tests/vulkan; odin test tests/cts
-tools/measure_allocs.ps1 -FailOnAllocs
-tools/measure_bench.ps1 -Suite <relevant> -Runs 5 -BaselineExe tests/build/vk_bench_baseline.exe
-tests/harness/harness.ps1 -Targets <...> -Modes release -SkipTests -PaceSeconds 3 -PaceCount 4
+python tests/bench/measure_allocs.py --fail-on-allocs
+python tests/bench/measure_bench.py --suite <relevant> --runs 5 --baseline-exe tests/build/vk_bench_baseline.exe
+python tests/harness/harness.py --targets <...> --modes release --skip-tests --pace-seconds 3 --pace-count 4
 ```
 
-A refused measurement is a result, not a pass; see section 4.
+On Unix, drop the `.exe` suffix on benchmark/baseline paths. A refused
+measurement is a result, not a pass; see section 4.
 
 ## 0. Keep the baselines current
 
 - Correctness first: `odin check gpu` with the vet/style set above, then
   `odin test tests/unit`, `odin test tests/vulkan`, `odin test tests/cts`.
   A change that fails CTS is not benchmarked.
-- After a validated change:
-  `copy tests/build/vk_bench.exe tests/build/vk_bench_baseline.exe`
+- After a validated change: copy `tests/build/vk_bench.exe` to
+  `tests/build/vk_bench_baseline.exe` (or pass `--save-baseline` when building;
+  omit the `.exe` suffix on Unix).
 - Record the allocation baseline for the suites you touch (see below) alongside the
   timing baseline. The benchmark binary embeds the tracker, so the two artifacts
   stay in step.
@@ -37,7 +39,7 @@ differed by 25% on one workload. Never compare against an exe from an earlier se
 ## 2. Headless A/B (timing attribution)
 
 ```powershell
-tools/measure_bench.ps1 -Suite <relevant> -Runs 5 -BaselineExe tests/build/vk_bench_baseline.exe
+python tests/bench/measure_bench.py --suite <relevant> --runs 5 --baseline-exe tests/build/vk_bench_baseline.exe
 ```
 
 - Use the suites that exercise the changed path.
@@ -48,7 +50,7 @@ tools/measure_bench.ps1 -Suite <relevant> -Runs 5 -BaselineExe tests/build/vk_be
 ## 3. Heap allocations (every change)
 
 ```powershell
-tools/measure_allocs.ps1 -FailOnAllocs
+python tests/bench/measure_allocs.py --fail-on-allocs
 ```
 
 This measures Odin heap traffic, not driver/VMA memory. It is the only instrument
@@ -58,7 +60,7 @@ below the timing harness's resolution.
 Acceptance:
 
 - **Steady state stays at the floor.** Every hot suite currently reads
-  0.01-0.03 allocations/frame. The script's hard gate is `-MaxAllocsPerFrame 0.25`
+  0.01-0.03 allocations/frame. The script's hard gate is `--max-allocs-per-frame 0.25`
   (catches anything scaling with frames, tolerates one-time growth); a change that
   adds a repeating site should be treated as a regression even below that.
 - **No site scales with frames.** Check `MEASURE-GPU-ALLOC-SITE` lines: counts that
@@ -72,7 +74,7 @@ Acceptance:
 
 Rules that make the numbers usable:
 
-- The gate takes the lower of `-Runs` (default 2) runs. `queue_write_buffer` can take
+- The gate takes the lower of `--runs` (default 2) runs. `queue_write_buffer` can take
   the staged path instead of the direct host write when the queue is busy; the
   minimum is the steady floor, not an average.
 - **Calibrate the instrument.** `--track-allocs 1 --alloc-selftest 1` must report
@@ -115,7 +117,7 @@ odin build examples/render_bundles -out:<candidate>.exe -o:speed -disable-assert
 ## 5. Frame pacing
 
 ```powershell
-tests/harness/harness.ps1 -Targets render_bundles,threaded_upload,two_cubes -Modes release -SkipTests -PaceSeconds 3 -PaceCount 4
+python tests/harness/harness.py --targets render_bundles,threaded_upload,two_cubes --modes release --skip-tests --pace-seconds 3 --pace-count 4
 ```
 
 Green means medians of 16.66-16.69 ms and `failures: 0 warnings: 0`. An occasional

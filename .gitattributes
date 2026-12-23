@@ -11,3 +11,8 @@ wasm/third-party/** linguist-vendored
 *.wgsl linguist-generated linguist-vendored
 *.glsl linguist-generated linguist-vendored
 *.metal linguist-generated linguist-vendored
+
+# Windows batch scripts require CRLF for cmd.exe to parse them correctly
+examples/*.bat text eol=crlf
+tests/*.bat text eol=crlf
+site/tools/*.bat text eol=crlf

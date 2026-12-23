@@ -387,6 +387,20 @@ webgpu_set_procedures :: proc() {
     bind_group_layout_add_ref = webgpu_bind_group_layout_add_ref
     bind_group_layout_release = webgpu_bind_group_layout_release
 
+    // Procedures of Blas / Tlas
+    device_create_blas_copy = webgpu_device_create_blas_copy
+    blas_get_storage_size = webgpu_blas_get_storage_size
+    blas_get_label = webgpu_blas_get_label
+    blas_set_label = webgpu_blas_set_label
+    blas_add_ref = webgpu_blas_add_ref
+    blas_release = webgpu_blas_release
+    device_create_tlas_copy = webgpu_device_create_tlas_copy
+    tlas_get_storage_size = webgpu_tlas_get_storage_size
+    tlas_get_label = webgpu_tlas_get_label
+    tlas_set_label = webgpu_tlas_set_label
+    tlas_add_ref = webgpu_tlas_add_ref
+    tlas_release = webgpu_tlas_release
+
     // Procedures of Buffer
     buffer_destroy = webgpu_buffer_destroy
     buffer_get_const_mapped_range = webgpu_buffer_get_const_mapped_range
@@ -410,9 +424,16 @@ webgpu_set_procedures :: proc() {
 
     // Procedures of Command_Encoder
     command_encoder_begin_compute_pass = webgpu_command_encoder_begin_compute_pass
+    command_encoder_begin_ray_tracing_pass = webgpu_command_encoder_begin_ray_tracing_pass
     command_encoder_begin_render_pass = webgpu_command_encoder_begin_render_pass
+    command_encoder_build_acceleration_structures =
+        webgpu_command_encoder_build_acceleration_structures
     command_encoder_clear_buffer = webgpu_command_encoder_clear_buffer
     command_encoder_clear_texture = webgpu_command_encoder_clear_texture
+    command_encoder_copy_acceleration_structure =
+        webgpu_command_encoder_copy_acceleration_structure
+    command_encoder_update_acceleration_structures =
+        webgpu_command_encoder_update_acceleration_structures
     command_encoder_copy_buffer_to_buffer = webgpu_command_encoder_copy_buffer_to_buffer
     command_encoder_copy_buffer_to_texture = webgpu_command_encoder_copy_buffer_to_texture
     command_encoder_copy_texture_to_buffer = webgpu_command_encoder_copy_texture_to_buffer
@@ -424,6 +445,8 @@ webgpu_set_procedures :: proc() {
     command_encoder_resolve_query_set = webgpu_command_encoder_resolve_query_set
     command_encoder_set_label = webgpu_command_encoder_set_label
     command_encoder_write_timestamp = webgpu_command_encoder_write_timestamp
+    command_encoder_write_acceleration_structure_properties =
+        webgpu_command_encoder_write_acceleration_structure_properties
     command_encoder_add_ref = webgpu_command_encoder_add_ref
     command_encoder_release = webgpu_command_encoder_release
 
@@ -451,19 +474,47 @@ webgpu_set_procedures :: proc() {
     compute_pipeline_add_ref = webgpu_compute_pipeline_add_ref
     compute_pipeline_release = webgpu_compute_pipeline_release
 
+    // Procedures of Ray_Tracing_Pipeline
+    ray_tracing_pipeline_get_bind_group_layout = webgpu_ray_tracing_pipeline_get_bind_group_layout
+    ray_tracing_pipeline_get_label = webgpu_ray_tracing_pipeline_get_label
+    ray_tracing_pipeline_set_label = webgpu_ray_tracing_pipeline_set_label
+    ray_tracing_pipeline_add_ref = webgpu_ray_tracing_pipeline_add_ref
+    ray_tracing_pipeline_release = webgpu_ray_tracing_pipeline_release
+
+    // Procedures of Ray_Tracing_Pass_Encoder
+    ray_tracing_pass_add_ref = webgpu_ray_tracing_pass_add_ref
+    ray_tracing_pass_end = webgpu_ray_tracing_pass_end
+    ray_tracing_pass_get_label = webgpu_ray_tracing_pass_get_label
+    ray_tracing_pass_insert_debug_marker = webgpu_ray_tracing_pass_insert_debug_marker
+    ray_tracing_pass_pop_debug_group = webgpu_ray_tracing_pass_pop_debug_group
+    ray_tracing_pass_push_debug_group = webgpu_ray_tracing_pass_push_debug_group
+    ray_tracing_pass_release = webgpu_ray_tracing_pass_release
+    ray_tracing_pass_set_bind_group = webgpu_ray_tracing_pass_set_bind_group
+    ray_tracing_pass_set_immediates = webgpu_ray_tracing_pass_set_immediates
+    ray_tracing_pass_set_label = webgpu_ray_tracing_pass_set_label
+    ray_tracing_pass_set_pipeline = webgpu_ray_tracing_pass_set_pipeline
+    ray_tracing_pass_trace_rays = webgpu_ray_tracing_pass_trace_rays
+    ray_tracing_pass_trace_rays_indirect = webgpu_ray_tracing_pass_trace_rays_indirect
+
     // Procedures of Device
     device_create_bind_group = webgpu_device_create_bind_group
     device_create_bind_group_layout = webgpu_device_create_bind_group_layout
+    device_create_blas_copy = webgpu_device_create_blas_copy
+    device_create_blas = webgpu_device_create_blas
     device_create_buffer = webgpu_device_create_buffer
     device_create_command_encoder = webgpu_device_create_command_encoder
     device_create_compute_pipeline = webgpu_device_create_compute_pipeline
     device_create_compute_pipeline_async = webgpu_device_create_compute_pipeline_async
+    device_create_external_texture = webgpu_device_create_external_texture
     device_create_pipeline_layout = webgpu_device_create_pipeline_layout
     device_create_query_set = webgpu_device_create_query_set
+    device_create_ray_tracing_pipeline = webgpu_device_create_ray_tracing_pipeline
     device_create_render_bundle_encoder = webgpu_device_create_render_bundle_encoder
     device_create_render_pipeline = webgpu_device_create_render_pipeline
     device_create_render_pipeline_async = webgpu_device_create_render_pipeline_async
     device_create_sampler = webgpu_device_create_sampler
+    device_create_tlas_copy = webgpu_device_create_tlas_copy
+    device_create_tlas = webgpu_device_create_tlas
     device_create_shader_module = webgpu_device_create_shader_module
     device_create_shader_module_spirv = webgpu_device_create_shader_module_spirv
     device_create_shader_module_trusted = webgpu_device_create_shader_module_trusted
@@ -563,6 +614,8 @@ webgpu_set_procedures :: proc() {
     render_pass_draw_indexed = webgpu_render_pass_draw_indexed
     render_pass_draw_indexed_indirect = webgpu_render_pass_draw_indexed_indirect
     render_pass_draw_indirect = webgpu_render_pass_draw_indirect
+    render_pass_draw_mesh_tasks = webgpu_render_pass_draw_mesh_tasks
+    render_pass_draw_mesh_tasks_indirect = webgpu_render_pass_draw_mesh_tasks_indirect
     render_pass_multi_draw_indirect = webgpu_render_pass_multi_draw_indirect
     render_pass_multi_draw_indexed_indirect = webgpu_render_pass_multi_draw_indexed_indirect
     render_pass_multi_draw_indirect_count = webgpu_render_pass_multi_draw_indirect_count
@@ -1461,6 +1514,14 @@ webgpu_device_create_query_set :: proc(
     descriptor: Query_Set_Descriptor,
     loc := #caller_location,
 ) -> Query_Set {
+    if descriptor.type == .Acceleration_Structure_Compacted_Size {
+        gpu_report_validation_error(
+            device,
+            "acceleration structure property queries are not supported on the browser backend",
+            loc,
+        )
+        return {}
+    }
     out: Handle_Packed
     webgpuDeviceCreateQuerySet(device, descriptor, &out)
     return new_handle_packed(Query_Set, device, out)
@@ -1481,6 +1542,22 @@ webgpu_device_create_render_pipeline :: proc(
     descriptor: Render_Pipeline_Descriptor,
     loc := #caller_location,
 ) -> Render_Pipeline {
+    if _, has_mesh := descriptor.mesh.?; has_mesh {
+        gpu_report_validation_error(
+            device,
+            "mesh shader pipelines are not supported on the browser backend",
+            loc,
+        )
+        return {}
+    }
+    if _, has_task := descriptor.task.?; has_task {
+        gpu_report_validation_error(
+            device,
+            "mesh shader pipelines are not supported on the browser backend",
+            loc,
+        )
+        return {}
+    }
     out: Handle_Packed
     webgpuDeviceCreateRenderPipeline(device, descriptor, &out)
     return new_handle_packed(Render_Pipeline, device, out)
@@ -1492,6 +1569,22 @@ webgpu_device_create_render_pipeline_async :: proc(
     callback_info: Create_Render_Pipeline_Async_Callback_Info,
     loc := #caller_location,
 ) -> Future {
+    if _, has_mesh := descriptor.mesh.?; has_mesh {
+        gpu_report_validation_error(
+            device,
+            "mesh shader pipelines are not supported on the browser backend",
+            loc,
+        )
+        return {}
+    }
+    if _, has_task := descriptor.task.?; has_task {
+        gpu_report_validation_error(
+            device,
+            "mesh shader pipelines are not supported on the browser backend",
+            loc,
+        )
+        return {}
+    }
     return webgpuDeviceCreateRenderPipelineAsync(device, descriptor, callback_info)
 }
 
@@ -1689,6 +1782,20 @@ webgpu_device_release :: proc(device: Device, loc := #caller_location) {
 // -----------------------------------------------------------------------------
 // Procedures of External_Texture
 // -----------------------------------------------------------------------------
+
+webgpu_device_create_external_texture :: proc(
+    device: Device,
+    descriptor: External_Texture_Descriptor,
+    loc := #caller_location,
+) -> External_Texture {
+    _ = descriptor
+    gpu_report_validation_error(
+        device,
+        "external textures are not supported by the WebGPU backend",
+        loc,
+    )
+    return {}
+}
 
 webgpu_external_texture_set_label :: proc(
     external_texture: External_Texture,
@@ -2546,8 +2653,19 @@ webgpu_supported_wgsl_language_features_free_members :: proc(
 webgpu_surface_configure :: proc(
     surface: Surface,
     config: Surface_Configuration,
+    backend_options := Surface_Backend_Options{},
     loc := #caller_location,
 ) {
+    if !surface_backend_options_is_empty(backend_options) {
+        if config.device != nil {
+            gpu_report_validation_error(
+                config.device,
+                "surface backend options are not supported by the WebGPU backend",
+                loc,
+            )
+        }
+        return
+    }
     webgpuSurfaceConfigure(surface, config)
 }
 

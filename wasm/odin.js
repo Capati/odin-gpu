@@ -2,11 +2,73 @@
 
 (function() {
 
-function getElement(name) {
-    if (name) {
-        return document.getElementById(name);
+function resolveCanvas(selector) {
+    if (!selector) {
+        return null;
     }
-    return undefined;
+    const name = String(selector).trim();
+    if (!name) {
+        return null;
+    }
+    let element = null;
+    const simpleId = /^[A-Za-z_][A-Za-z0-9_:.-]*$/;
+    if (name.startsWith("#")) {
+        const id = name.slice(1);
+        if (simpleId.test(id)) {
+            element = document.getElementById(id);
+        }
+        if (!element) {
+            try {
+                element = document.querySelector(name);
+            } catch (_) {
+                element = null;
+            }
+        }
+    } else if (simpleId.test(name)) {
+        element = document.getElementById(name);
+        if (!element) {
+            try {
+                element = document.querySelector(name);
+            } catch (_) {
+                element = null;
+            }
+        }
+    } else {
+        try {
+            element = document.querySelector(name);
+        } catch (_) {
+            element = null;
+        }
+    }
+    if (!element) {
+        return null;
+    }
+    if (typeof element.getContext !== "function") {
+        return null;
+    }
+    if (element.tagName && element.tagName.toLowerCase() !== "canvas") {
+        return null;
+    }
+    return element;
+}
+
+function getElement(name) {
+    if (!name) {
+        return null;
+    }
+    const id = String(name).trim();
+    if (!id) {
+        return null;
+    }
+    let element = document.getElementById(id);
+    if (!element) {
+        try {
+            element = document.querySelector(id);
+        } catch (_) {
+            element = null;
+        }
+    }
+    return element;
 }
 
 function stripNewline(str) {
@@ -181,64 +243,74 @@ class WasmMemoryInterface {
 class WebGLInterface {
     constructor(wasmMemoryInterface) {
         this.wasmMemoryInterface = wasmMemoryInterface;
-        this.ctxElement         = null;
-        this.ctx                = null;
-        this.ctxVersion         = 1.0;
-        this.counter            = 1;
-        this.lastError          = 0;
-        this.buffers            = [];
-        this.mappedBuffers      = {};
-        this.programs           = [];
-        this.framebuffers       = [];
-        this.renderbuffers      = [];
-        this.textures           = [];
-        this.uniforms           = [];
-        this.shaders            = [];
-        this.vaos               = [];
-        this.contexts           = [];
-        this.currentContext     = null;
-        this.offscreenCanvases  = {};
-        this.timerQueriesEXT    = [];
-        this.queries            = [];
-        this.samplers           = [];
+        this.ctxElement = null;
+        this.ctx = null;
+        this.ctxVersion = 0;
+        this.counter = 1;
+        this.lastError = 0;
+        this.buffers = [];
+        this.mappedBuffers = {};
+        this.programs = [];
+        this.framebuffers = [];
+        this.renderbuffers = [];
+        this.textures = [];
+        this.uniforms = [];
+        this.shaders = [];
+        this.vaos = [];
+        this.contexts = [];
+        this.currentContext = null;
+        this.offscreenCanvases = {};
+        this.timerQueriesEXT = [];
+        this.queries = [];
+        this.samplers = [];
         this.transformFeedbacks = [];
-        this.syncs              = [];
-        this.programInfos       = {};
-        this.extensions         = [];
+        this.syncs = [];
+        this.programInfos = {};
+        this.extensions = [];
     }
 
     get mem() {
-        return this.wasmMemoryInterface
+        return this.wasmMemoryInterface;
     }
 
     setCurrentContext(element, contextSettings) {
         if (!element) {
             return false;
         }
-        if (this.ctxElement == element) {
+        if (this.ctxElement == element && this.ctx && this.ctxVersion >= 2) {
             return true;
         }
 
         contextSettings = contextSettings ?? {};
-        this.ctx = element.getContext("webgl2", contextSettings) || element.getContext("webgl", contextSettings);
-        if (!this.ctx) {
+        // The gpu backend requires WebGL2 / GLES 3.0+. Never fall back to
+        // WebGL1 silently: a canvas already initialized with another context
+        // type also makes getContext("webgl2") return null, which is reported
+        // as a hard failure by the caller.
+        const ctx = element.getContext("webgl2", contextSettings);
+        if (!ctx) {
             return false;
         }
+        this.ctx = ctx;
         this.ctxElement = element;
-        if (this.ctx.getParameter(0x1F02).indexOf("WebGL 2.0") !== -1) {
+        this.ctxVersion = 0;
+        const version = ctx.getParameter(0x1f02);
+        if (typeof version === "string" && version.indexOf("WebGL 2.0") !== -1) {
             this.ctxVersion = 2.0;
         } else {
-            this.ctxVersion = 1.0;
+            this.ctx = null;
+            this.ctxElement = null;
+            return false;
         }
 
-        this.extensions = this.ctx.getSupportedExtensions();
-
+        this.extensions = ctx.getSupportedExtensions();
         return true;
     }
 
     assertWebGL2() {
         if (this.ctxVersion < 2) {
-            throw new Error("WebGL2 procedure called in a canvas without a WebGL2 context");
+            throw new Error(
+                "WebGL2 procedure called in a canvas without a WebGL2 context",
+            );
         }
     }
     getNewId(table) {
@@ -246,6 +318,24 @@ class WebGLInterface {
             table[i] = null;
         }
         return ret;
+    }
+    findId(table, obj) {
+        if (!obj) return 0;
+        const index = table.indexOf(obj);
+        return index >= 0 ? index : 0;
+    }
+    findAnyId(obj) {
+        if (!obj) return 0;
+        const tables = [
+            this.buffers, this.programs, this.framebuffers,
+            this.renderbuffers, this.textures, this.samplers,
+            this.vaos, this.queries, this.transformFeedbacks, this.syncs,
+        ];
+        for (const table of tables) {
+            const index = table.indexOf(obj);
+            if (index >= 0) return index;
+        }
+        return 0;
     }
     recordError(errorCode) {
         this.lastError || (this.lastError = errorCode);
@@ -258,16 +348,32 @@ class WebGLInterface {
             maxAttributeLength: -1,
             maxUniformBlockNameLength: -1,
         };
-        for (let ptable = this.programInfos[program], utable = ptable.uniforms, numUniforms = this.ctx.getProgramParameter(p, this.ctx.ACTIVE_UNIFORMS), i = 0; i < numUniforms; ++i) {
+        for (
+            let ptable = this.programInfos[program],
+                utable = ptable.uniforms,
+                numUniforms = this.ctx.getProgramParameter(
+                    p,
+                    this.ctx.ACTIVE_UNIFORMS,
+                ),
+                i = 0;
+            i < numUniforms;
+            ++i
+        ) {
             let u = this.ctx.getActiveUniform(p, i);
             let name = u.name;
-            if (ptable.maxUniformLength = Math.max(ptable.maxUniformLength, name.length + 1), name.indexOf("]", name.length - 1) !== -1) {
+            if (
+                ((ptable.maxUniformLength = Math.max(
+                    ptable.maxUniformLength,
+                    name.length + 1,
+                )),
+                name.indexOf("]", name.length - 1) !== -1)
+            ) {
                 name = name.slice(0, name.lastIndexOf("["));
             }
             let loc = this.ctx.getUniformLocation(p, name);
             if (loc !== null) {
                 let id = this.getNewId(this.uniforms);
-                utable[name] = [u.size, id], this.uniforms[id] = loc;
+                ((utable[name] = [u.size, id]), (this.uniforms[id] = loc));
                 for (let j = 1; j < u.size; ++j) {
                     let n = name + "[" + j + "]";
                     let loc = this.ctx.getUniformLocation(p, n);
@@ -278,61 +384,114 @@ class WebGLInterface {
         }
     }
     getSource(shader, strings_ptr, strings_length) {
-        const stringSize = this.mem.intSize*2;
+        const stringSize = this.mem.intSize * 2;
         let source = "";
         for (let i = 0; i < strings_length; i++) {
-            let ptr = this.mem.loadPtr(strings_ptr + i*stringSize);
-            let len = this.mem.loadPtr(strings_ptr + i*stringSize + 4);
+            let ptr = this.mem.loadPtr(strings_ptr + i * stringSize);
+            let len = this.mem.loadPtr(strings_ptr + i * stringSize + 4);
             let str = this.mem.loadString(ptr, len);
             source += str;
         }
         return source;
     }
 
+    loadAlignedTypedArray(loadFn, Type, data, count) {
+        if (data % Type.BYTES_PER_ELEMENT === 0) {
+            return loadFn.call(this.mem, data, count);
+        }
+        // WebGL requires a typed array view aligned to its element size, while
+        // WASM buffers handed to texture uploads may start at any byte offset.
+        const bytes = new Uint8Array(Type.BYTES_PER_ELEMENT * count);
+        bytes.set(this.mem.loadU8Array(data, bytes.length));
+        return new Type(bytes.buffer);
+    }
+
     loadTypedArrayFromTexelType(type, size, data) {
         switch (type) {
-            case this.ctx.SHORT: return this.mem.loadI16Array(data, size/2);
+            case this.ctx.SHORT:
+                return this.loadAlignedTypedArray(
+                    this.mem.loadI16Array,
+                    Int16Array,
+                    data,
+                    Math.floor(size / 2),
+                );
             case this.ctx.UNSIGNED_SHORT_5_5_5_1:
             case this.ctx.UNSIGNED_SHORT_5_6_5:
             case this.ctx.UNSIGNED_SHORT_4_4_4_4:
             case this.ctx.UNSIGNED_SHORT:
-            case this.ctx.HALF_FLOAT: return this.mem.loadU16Array(data, size/2);
-            case this.ctx.FLOAT: return this.mem.loadF32Array(data, size/4);
-            case this.ctx.INT: return this.mem.loadI32Array(data, size/4)
+            case this.ctx.HALF_FLOAT:
+                return this.loadAlignedTypedArray(
+                    this.mem.loadU16Array,
+                    Uint16Array,
+                    data,
+                    Math.floor(size / 2),
+                );
+            case this.ctx.FLOAT:
+                return this.loadAlignedTypedArray(
+                    this.mem.loadF32Array,
+                    Float32Array,
+                    data,
+                    Math.floor(size / 4),
+                );
+            case this.ctx.INT:
+                return this.loadAlignedTypedArray(
+                    this.mem.loadI32Array,
+                    Int32Array,
+                    data,
+                    Math.floor(size / 4),
+                );
             case this.ctx.UNSIGNED_INT_24_8:
             case this.ctx.UNSIGNED_INT_5_9_9_9_REV:
             case this.ctx.UNSIGNED_INT_10F_11F_11F_REV:
             case this.ctx.UNSIGNED_INT_2_10_10_10_REV:
-            case this.ctx.UNSIGNED_INT: return this.mem.loadU32Array(data, size/4)
-            case this.ctx.BYTE: return this.mem.loadI8Array(data, size);
-            case this.ctx.UNSIGNED_BYTE: return this.mem.loadU8Array(data, size);
+            case this.ctx.UNSIGNED_INT:
+                return this.loadAlignedTypedArray(
+                    this.mem.loadU32Array,
+                    Uint32Array,
+                    data,
+                    Math.floor(size / 4),
+                );
+            case this.ctx.BYTE:
+                return this.mem.loadI8Array(data, size);
+            case this.ctx.UNSIGNED_BYTE:
+                return this.mem.loadU8Array(data, size);
             case this.ctx.FLOAT_32_UNSIGNED_INT_24_8_REV:
-                throw new Error("Source data of type FLOAT_32_UNSIGNED_INT_24_8_REV must be null");
+                throw new Error(
+                    "Source data of type FLOAT_32_UNSIGNED_INT_24_8_REV must be null",
+                );
         }
-    
-        throw new Error(`Unsupported texture data type: 0x${type.toString(16)}`);
+
+        throw new Error(
+            `Unsupported texture data type: 0x${type.toString(16)}`,
+        );
     }
 
     getWebGL1Interface() {
         return {
             SetCurrentContextById: (name_ptr, name_len) => {
                 let name = this.mem.loadString(name_ptr, name_len);
-                let element = getElement(name);
-                return this.setCurrentContext(element, {alpha: true, antialias: true, depth: true, premultipliedAlpha: true});
+                let element = resolveCanvas(name);
+                return this.setCurrentContext(element, {
+                    alpha: true,
+                    antialias: false,
+                    depth: false,
+                    stencil: false,
+                    premultipliedAlpha: true,
+                });
             },
             CreateCurrentContextById: (name_ptr, name_len, attributes) => {
                 let name = this.mem.loadString(name_ptr, name_len);
-                let element = getElement(name);
+                let element = resolveCanvas(name);
 
                 let contextSettings = {
-                    alpha:                        !(attributes & (1<<0)),
-                    antialias:                    !(attributes & (1<<1)),
-                    depth:                        !(attributes & (1<<2)),
-                    failIfMajorPerformanceCaveat: !!(attributes & (1<<3)),
-                    premultipliedAlpha:           !(attributes & (1<<4)),
-                    preserveDrawingBuffer:        !!(attributes & (1<<5)),
-                    stencil:                      !!(attributes & (1<<6)),
-                    desynchronized:               !!(attributes & (1<<7)),
+                    alpha: !(attributes & (1 << 0)),
+                    antialias: !(attributes & (1 << 1)),
+                    depth: !(attributes & (1 << 2)),
+                    failIfMajorPerformanceCaveat: !!(attributes & (1 << 3)),
+                    premultipliedAlpha: !(attributes & (1 << 4)),
+                    preserveDrawingBuffer: !!(attributes & (1 << 5)),
+                    stencil: !!(attributes & (1 << 6)),
+                    desynchronized: !!(attributes & (1 << 7)),
                 };
 
                 return this.setCurrentContext(element, contextSettings);
@@ -343,27 +502,49 @@ class WebGLInterface {
                 }
                 let attrs = this.ctx.getContextAttributes();
                 let res = 0;
-                if (!attrs.alpha)                        res |= 1<<0;
-                if (!attrs.antialias)                    res |= 1<<1;
-                if (!attrs.depth)                        res |= 1<<2;
-                if (attrs.failIfMajorPerformanceCaveat)  res |= 1<<3;
-                if (!attrs.premultipliedAlpha)           res |= 1<<4;
-                if (attrs.preserveDrawingBuffer)         res |= 1<<5;
-                if (attrs.stencil)                       res |= 1<<6;
-                if (attrs.desynchronized)                res |= 1<<7;
+                if (!attrs.alpha) res |= 1 << 0;
+                if (!attrs.antialias) res |= 1 << 1;
+                if (!attrs.depth) res |= 1 << 2;
+                if (attrs.failIfMajorPerformanceCaveat) res |= 1 << 3;
+                if (!attrs.premultipliedAlpha) res |= 1 << 4;
+                if (attrs.preserveDrawingBuffer) res |= 1 << 5;
+                if (attrs.stencil) res |= 1 << 6;
+                if (attrs.desynchronized) res |= 1 << 7;
                 return res;
             },
 
-            DrawingBufferWidth:  () => this.ctx.drawingBufferWidth,
+            DrawingBufferWidth: () => this.ctx.drawingBufferWidth,
             DrawingBufferHeight: () => this.ctx.drawingBufferHeight,
+
+            ResizeCurrentCanvas: (width, height) => {
+                if (!this.ctxElement) {
+                    return false;
+                }
+                if (width > 0) {
+                    this.ctxElement.width = width;
+                }
+                if (height > 0) {
+                    this.ctxElement.height = height;
+                }
+                return true;
+            },
+
+            IsContextLost: () => {
+                return !this.ctx || this.ctx.isContextLost();
+            },
 
             IsExtensionSupported: (name_ptr, name_len) => {
                 let name = this.mem.loadString(name_ptr, name_len);
                 let extensions = this.extensions;
-                return extensions.indexOf(name) !== -1
+                return extensions.indexOf(name) !== -1;
             },
 
-            GetSupportedExtensionFromIndex: (index, buf_ptr, buf_len, length_ptr) => {
+            GetSupportedExtensionFromIndex: (
+                index,
+                buf_ptr,
+                buf_len,
+                length_ptr,
+            ) => {
                 let extensions = this.extensions;
                 if (index < 0 || index >= extensions.length) {
                     return false;
@@ -372,7 +553,9 @@ class WebGLInterface {
                 let ext = extensions[index];
                 const n = Math.min(buf_len, ext.length);
                 ext = ext.substring(0, n);
-                this.mem.loadBytes(buf_ptr, buf_len).set(new TextEncoder().encode(ext));
+                this.mem
+                    .loadBytes(buf_ptr, buf_len)
+                    .set(new TextEncoder().encode(ext));
 
                 this.mem.storeInt(length_ptr, n);
 
@@ -394,7 +577,7 @@ class WebGLInterface {
             },
 
             GetWebGLVersion: (major_ptr, minor_ptr) => {
-                let version = this.ctx.getParameter(0x1F02);
+                let version = this.ctx.getParameter(0x1f02);
                 if (version.indexOf("WebGL 2.0") !== -1) {
                     this.mem.storeI32(major_ptr, 2);
                     this.mem.storeI32(minor_ptr, 0);
@@ -405,7 +588,7 @@ class WebGLInterface {
                 this.mem.storeI32(minor_ptr, 0);
             },
             GetESVersion: (major_ptr, minor_ptr) => {
-                let version = this.ctx.getParameter(0x1F02);
+                let version = this.ctx.getParameter(0x1f02);
                 if (version.indexOf("OpenGL ES 3.0") !== -1) {
                     this.mem.storeI32(major_ptr, 3);
                     this.mem.storeI32(minor_ptr, 0);
@@ -416,16 +599,22 @@ class WebGLInterface {
                 this.mem.storeI32(minor_ptr, 0);
             },
 
-
             ActiveTexture: (x) => {
                 this.ctx.activeTexture(x);
             },
             AttachShader: (program, shader) => {
-                this.ctx.attachShader(this.programs[program], this.shaders[shader]);
+                this.ctx.attachShader(
+                    this.programs[program],
+                    this.shaders[shader],
+                );
             },
             BindAttribLocation: (program, index, name_ptr, name_len) => {
                 let name = this.mem.loadString(name_ptr, name_len);
-                this.ctx.bindAttribLocation(this.programs[program], index, name)
+                this.ctx.bindAttribLocation(
+                    this.programs[program],
+                    index,
+                    name,
+                );
             },
             BindBuffer: (target, buffer) => {
                 let bufferObj = buffer ? this.buffers[buffer] : null;
@@ -435,17 +624,26 @@ class WebGLInterface {
                     if (target == 35052) {
                         this.ctx.currentPixelUnpackBufferBinding = buffer;
                     }
-                    this.ctx.bindBuffer(target, bufferObj)
+                    this.ctx.bindBuffer(target, bufferObj);
                 }
             },
             BindFramebuffer: (target, framebuffer) => {
-                this.ctx.bindFramebuffer(target, framebuffer ? this.framebuffers[framebuffer] : null)
+                this.ctx.bindFramebuffer(
+                    target,
+                    framebuffer ? (this.framebuffers[framebuffer] ?? null) : null,
+                );
             },
             BindTexture: (target, texture) => {
-                this.ctx.bindTexture(target, texture ? this.textures[texture] : null)
+                this.ctx.bindTexture(
+                    target,
+                    texture ? (this.textures[texture] ?? null) : null,
+                );
             },
             BindRenderbuffer: (target, renderbuffer) => {
-                this.ctx.bindRenderbuffer(target, renderbuffer ? this.renderbuffers[renderbuffer] : null)
+                this.ctx.bindRenderbuffer(
+                    target,
+                    renderbuffer ? (this.renderbuffers[renderbuffer] ?? null) : null,
+                );
             },
             BlendColor: (red, green, blue, alpha) => {
                 this.ctx.blendColor(red, green, blue, alpha);
@@ -460,25 +658,36 @@ class WebGLInterface {
                 this.ctx.blendFunc(sfactor, dfactor);
             },
             BlendFuncSeparate: (srcRGB, dstRGB, srcAlpha, dstAlpha) => {
-                this.ctx.blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+                this.ctx.blendFuncSeparate(
+                    srcRGB,
+                    dstRGB,
+                    srcAlpha,
+                    dstAlpha,
+                );
             },
-
 
             BufferData: (target, size, data, usage) => {
                 if (data) {
-                    this.ctx.bufferData(target, this.mem.loadBytes(data, size), usage);
+                    this.ctx.bufferData(
+                        target,
+                        this.mem.loadBytes(data, size),
+                        usage,
+                    );
                 } else {
                     this.ctx.bufferData(target, size, usage);
                 }
             },
             BufferSubData: (target, offset, size, data) => {
                 if (data) {
-                    this.ctx.bufferSubData(target, offset, this.mem.loadBytes(data, size));
+                    this.ctx.bufferSubData(
+                        target,
+                        offset,
+                        this.mem.loadBytes(data, size),
+                    );
                 } else {
                     this.ctx.bufferSubData(target, offset, null);
                 }
             },
-
 
             Clear: (x) => {
                 this.ctx.clear(x);
@@ -499,29 +708,116 @@ class WebGLInterface {
                 this.ctx.compileShader(this.shaders[shader]);
             },
 
-
-            CompressedTexImage2D: (target, level, internalformat, width, height, border, imageSize, data) => {
+            CompressedTexImage2D: (
+                target,
+                level,
+                internalformat,
+                width,
+                height,
+                border,
+                imageSize,
+                data,
+            ) => {
                 if (data) {
-                    this.ctx.compressedTexImage2D(target, level, internalformat, width, height, border, this.mem.loadBytes(data, imageSize));
+                    this.ctx.compressedTexImage2D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        border,
+                        this.mem.loadBytes(data, imageSize),
+                    );
                 } else {
-                    this.ctx.compressedTexImage2D(target, level, internalformat, width, height, border, null);
+                    this.ctx.compressedTexImage2D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        border,
+                        null,
+                    );
                 }
             },
-            CompressedTexSubImage2D: (target, level, xoffset, yoffset, width, height, format, imageSize, data) => {
+            CompressedTexSubImage2D: (
+                target,
+                level,
+                xoffset,
+                yoffset,
+                width,
+                height,
+                format,
+                imageSize,
+                data,
+            ) => {
                 if (data) {
-                    this.ctx.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, this.mem.loadBytes(data, imageSize));
+                    this.ctx.compressedTexSubImage2D(
+                        target,
+                        level,
+                        xoffset,
+                        yoffset,
+                        width,
+                        height,
+                        format,
+                        this.mem.loadBytes(data, imageSize),
+                    );
                 } else {
-                    this.ctx.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, null);
+                    this.ctx.compressedTexSubImage2D(
+                        target,
+                        level,
+                        xoffset,
+                        yoffset,
+                        width,
+                        height,
+                        format,
+                        null,
+                    );
                 }
             },
 
-            CopyTexImage2D: (target, level, internalformat, x, y, width, height, border) => {
-                this.ctx.copyTexImage2D(target, level, internalformat, x, y, width, height, border);
+            CopyTexImage2D: (
+                target,
+                level,
+                internalformat,
+                x,
+                y,
+                width,
+                height,
+                border,
+            ) => {
+                this.ctx.copyTexImage2D(
+                    target,
+                    level,
+                    internalformat,
+                    x,
+                    y,
+                    width,
+                    height,
+                    border,
+                );
             },
-            CopyTexSubImage2D: (target, level, xoffset, yoffset, x, y, width, height) => {
-                this.ctx.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+            CopyTexSubImage2D: (
+                target,
+                level,
+                xoffset,
+                yoffset,
+                x,
+                y,
+                width,
+                height,
+            ) => {
+                this.ctx.copyTexSubImage2D(
+                    target,
+                    level,
+                    xoffset,
+                    yoffset,
+                    x,
+                    y,
+                    width,
+                    height,
+                );
             },
-
 
             CreateBuffer: () => {
                 let buffer = this.ctx.createBuffer();
@@ -530,14 +826,14 @@ class WebGLInterface {
                     return 0;
                 }
                 let id = this.getNewId(this.buffers);
-                buffer.name = id
+                buffer.name = id;
                 this.buffers[id] = buffer;
                 return id;
             },
             CreateFramebuffer: () => {
                 let buffer = this.ctx.createFramebuffer();
                 let id = this.getNewId(this.framebuffers);
-                buffer.name = id
+                buffer.name = id;
                 this.framebuffers[id] = buffer;
                 return id;
             },
@@ -565,7 +861,7 @@ class WebGLInterface {
             CreateTexture: () => {
                 let texture = this.ctx.createTexture();
                 if (!texture) {
-                    this.recordError(1282)
+                    this.recordError(1282);
                     return 0;
                 }
                 let id = this.getNewId(this.textures);
@@ -574,11 +870,9 @@ class WebGLInterface {
                 return id;
             },
 
-
             CullFace: (mode) => {
                 this.ctx.cullFace(mode);
             },
-
 
             DeleteBuffer: (id) => {
                 let obj = this.buffers[id];
@@ -623,7 +917,6 @@ class WebGLInterface {
                 }
             },
 
-
             DepthFunc: (func) => {
                 this.ctx.depthFunc(func);
             },
@@ -634,7 +927,10 @@ class WebGLInterface {
                 this.ctx.depthRange(zNear, zFar);
             },
             DetachShader: (program, shader) => {
-                this.ctx.detachShader(this.programs[program], this.shaders[shader]);
+                this.ctx.detachShader(
+                    this.programs[program],
+                    this.shaders[shader],
+                );
             },
             Disable: (cap) => {
                 this.ctx.disable(cap);
@@ -649,7 +945,6 @@ class WebGLInterface {
                 this.ctx.drawElements(mode, count, type, indices);
             },
 
-
             Enable: (cap) => {
                 this.ctx.enable(cap);
             },
@@ -662,19 +957,40 @@ class WebGLInterface {
             Flush: () => {
                 this.ctx.flush();
             },
-            FramebufferRenderbuffer: (target, attachment, renderbuffertarget, renderbuffer) => {
-                this.ctx.framebufferRenderbuffer(target, attachment, renderbuffertarget, this.renderbuffers[renderbuffer]);
+            FramebufferRenderbuffer: (
+                target,
+                attachment,
+                renderbuffertarget,
+                renderbuffer,
+            ) => {
+                this.ctx.framebufferRenderbuffer(
+                    target,
+                    attachment,
+                    renderbuffertarget,
+                    renderbuffer ? (this.renderbuffers[renderbuffer] ?? null) : null,
+                );
             },
-            FramebufferTexture2D: (target, attachment, textarget, texture, level) => {
-                this.ctx.framebufferTexture2D(target, attachment, textarget, this.textures[texture], level);
+            FramebufferTexture2D: (
+                target,
+                attachment,
+                textarget,
+                texture,
+                level,
+            ) => {
+                this.ctx.framebufferTexture2D(
+                    target,
+                    attachment,
+                    textarget,
+                    texture ? (this.textures[texture] ?? null) : null,
+                    level,
+                );
             },
             CheckFramebufferStatus: (target) => {
-                return this.ctx.checkFramebufferStatus(target)
+                return this.ctx.checkFramebufferStatus(target);
             },
             FrontFace: (mode) => {
                 this.ctx.frontFace(mode);
             },
-
 
             GenerateMipmap: (target) => {
                 this.ctx.generateMipmap(target);
@@ -684,10 +1000,20 @@ class WebGLInterface {
                 return this.ctx.getBufferParameter(target, pname);
             },
 
+            GetActiveAttrib: (
+                program,
+                index,
+                size_ptr,
+                type_ptr,
+                name_buf_ptr,
+                name_buf_len,
+                name_len_ptr,
+            ) => {
+                const info = this.ctx.getActiveAttrib(
+                    this.programs[program],
+                    index,
+                );
 
-            GetActiveAttrib: (program, index, size_ptr, type_ptr, name_buf_ptr, name_buf_len, name_len_ptr) => {
-                const info = this.ctx.getActiveAttrib(this.programs[program], index);
-                
                 if (size_ptr) {
                     this.mem.storeInt(size_ptr, info.size);
                 }
@@ -696,19 +1022,32 @@ class WebGLInterface {
                     this.mem.storeI32(type_ptr, info.type);
                 }
 
+                const encoded = new TextEncoder().encode(info.name);
                 if (name_buf_ptr && name_buf_len > 0) {
-                    let n = Math.min(name_buf_len, info.name.length);
-                    let name = info.name.substring(0, n);
-                    this.mem.loadBytes(name_buf_ptr, name_buf_len).set(new TextEncoder().encode(name));
-                    this.mem.storeInt(name_len_ptr, n);
+                    const n = Math.min(name_buf_len, encoded.length);
+                    this.mem
+                        .loadBytes(name_buf_ptr, name_buf_len)
+                        .set(encoded.subarray(0, n));
+                    if (name_len_ptr) this.mem.storeInt(name_len_ptr, n);
                 } else if (name_len_ptr) {
-                    this.mem.storeInt(name_len_ptr, info.name.length);
+                    this.mem.storeInt(name_len_ptr, encoded.length);
                 }
             },
 
-            GetActiveUniform: (program, index, size_ptr, type_ptr, name_buf_ptr, name_buf_len, name_len_ptr) => {
-                let info = this.ctx.getActiveUniform(this.programs[program], index);
-                
+            GetActiveUniform: (
+                program,
+                index,
+                size_ptr,
+                type_ptr,
+                name_buf_ptr,
+                name_buf_len,
+                name_len_ptr,
+            ) => {
+                let info = this.ctx.getActiveUniform(
+                    this.programs[program],
+                    index,
+                );
+
                 if (size_ptr) {
                     this.mem.storeInt(size_ptr, info.size);
                 }
@@ -717,24 +1056,31 @@ class WebGLInterface {
                     this.mem.storeI32(type_ptr, info.type);
                 }
 
+                const encoded = new TextEncoder().encode(info.name);
                 if (name_buf_ptr && name_buf_len > 0) {
-                    let n = Math.min(name_buf_len, info.name.length);
-                    let name = info.name.substring(0, n);
-                    this.mem.loadBytes(name_buf_ptr, name_buf_len).set(new TextEncoder().encode(name));
-                    this.mem.storeInt(name_len_ptr, n);
+                    const n = Math.min(name_buf_len, encoded.length);
+                    this.mem
+                        .loadBytes(name_buf_ptr, name_buf_len)
+                        .set(encoded.subarray(0, n));
+                    if (name_len_ptr) this.mem.storeInt(name_len_ptr, n);
                 } else if (name_len_ptr) {
-                    this.mem.storeInt(name_len_ptr, info.name.length);
+                    this.mem.storeInt(name_len_ptr, encoded.length);
                 }
             },
 
             GetAttribLocation: (program, name_ptr, name_len) => {
                 let name = this.mem.loadString(name_ptr, name_len);
-                return this.ctx.getAttribLocation(this.programs[program], name);
+                return this.ctx.getAttribLocation(
+                    this.programs[program],
+                    name,
+                );
             },
 
-
             GetParameter: (pname) => {
-                return this.ctx.getParameter(pname);
+                const v = this.ctx.getParameter(pname);
+                if (typeof v === 'number') return v;
+                if (typeof v === 'boolean') return v ? 1 : 0;
+                return 0;
             },
             GetParameter4i: (pname, v0, v1, v2, v3) => {
                 const i4 = this.ctx.getParameter(pname);
@@ -744,19 +1090,34 @@ class WebGLInterface {
                 this.mem.storeI32(v3, i4[3]);
             },
             GetProgramParameter: (program, pname) => {
-                return this.ctx.getProgramParameter(this.programs[program], pname)
+                if (pname == 0x91B1) { // COMPLETION_STATUS_KHR
+                    const ext = this.ctx.getExtension("KHR_parallel_shader_compile");
+                    if (!ext) return 1;
+                }
+                let v = this.ctx.getProgramParameter(
+                    this.programs[program],
+                    pname,
+                );
+                if (v === true) return 1;
+                if (v === false) return 0;
+                return typeof v === 'number' ? v : 0;
             },
             GetProgramInfoLog: (program, buf_ptr, buf_len, length_ptr) => {
-                let log = this.ctx.getProgramInfoLog(this.programs[program]);
+                let log = this.ctx.getProgramInfoLog(
+                    this.programs[program],
+                );
                 if (log === null) {
                     log = "(unknown error)";
                 }
+                const bytes = new TextEncoder().encode(log);
                 if (buf_len > 0 && buf_ptr) {
-                    let n = Math.min(buf_len, log.length);
-                    log = log.substring(0, n);
-                    this.mem.loadBytes(buf_ptr, buf_len).set(new TextEncoder().encode(log))
-
-                    this.mem.storeInt(length_ptr, n);
+                    const n = Math.min(buf_len, bytes.length);
+                    this.mem
+                        .loadBytes(buf_ptr, buf_len)
+                        .set(bytes.subarray(0, n));
+                    if (length_ptr) this.mem.storeInt(length_ptr, n);
+                } else if (length_ptr) {
+                    this.mem.storeInt(length_ptr, 0);
                 }
             },
             GetShaderInfoLog: (shader, buf_ptr, buf_len, length_ptr) => {
@@ -764,73 +1125,103 @@ class WebGLInterface {
                 if (log === null) {
                     log = "(unknown error)";
                 }
+                const bytes = new TextEncoder().encode(log);
                 if (buf_len > 0 && buf_ptr) {
-                    let n = Math.min(buf_len, log.length);
-                    log = log.substring(0, n);
-                    this.mem.loadBytes(buf_ptr, buf_len).set(new TextEncoder().encode(log))
-
-                    this.mem.storeInt(length_ptr, n);
+                    const n = Math.min(buf_len, bytes.length);
+                    this.mem
+                        .loadBytes(buf_ptr, buf_len)
+                        .set(bytes.subarray(0, n));
+                    if (length_ptr) this.mem.storeInt(length_ptr, n);
+                } else if (length_ptr) {
+                    this.mem.storeInt(length_ptr, 0);
                 }
             },
             GetShaderiv: (shader, pname, p) => {
                 if (p) {
                     if (pname == 35716) {
-                        let log = this.ctx.getShaderInfoLog(this.shaders[shader]);
+                        let log = this.ctx.getShaderInfoLog(
+                            this.shaders[shader],
+                        );
                         if (log === null) {
                             log = "(unknown error)";
                         }
-                        this.mem.storeInt(p, log.length+1);
+                        this.mem.storeInt(p, log.length + 1);
                     } else if (pname == 35720) {
-                        let source = this.ctx.getShaderSource(this.shaders[shader]);
-                        let sourceLength = (source === null || source.length == 0) ? 0 : source.length+1;
+                        let source = this.ctx.getShaderSource(
+                            this.shaders[shader],
+                        );
+                        let sourceLength =
+                            source === null || source.length == 0
+                                ? 0
+                                : source.length + 1;
                         this.mem.storeInt(p, sourceLength);
-                    } else {
-                        let param = this.ctx.getShaderParameter(this.shaders[shader], pname);
+                    } else if (pname == 0x91B1) { // COMPLETION_STATUS_KHR
+                        const ext = this.ctx.getExtension("KHR_parallel_shader_compile");
+                        let param = 1;
+                        if (ext) {
+                            param = this.ctx.getShaderParameter(
+                                this.shaders[shader],
+                                pname,
+                            ) ? 1 : 0;
+                        }
                         this.mem.storeI32(p, param);
+                    } else {
+                        let param = this.ctx.getShaderParameter(
+                            this.shaders[shader],
+                            pname,
+                        );
+                        if (param === true) param = 1;
+                        else if (param === false) param = 0;
+                        this.mem.storeI32(p, Number(param ?? 0));
                     }
                 } else {
                     this.recordError(1281);
                 }
             },
 
-
             GetUniformLocation: (program, name_ptr, name_len) => {
                 let name = this.mem.loadString(name_ptr, name_len);
                 let arrayOffset = 0;
                 if (name.indexOf("]", name.length - 1) !== -1) {
                     let ls = name.lastIndexOf("["),
-                    arrayIndex = name.slice(ls + 1, -1);
-                    if (arrayIndex.length > 0 && (arrayOffset = parseInt(arrayIndex)) < 0) {
+                        arrayIndex = name.slice(ls + 1, -1);
+                    if (
+                        arrayIndex.length > 0 &&
+                        (arrayOffset = parseInt(arrayIndex)) < 0
+                    ) {
                         return -1;
                     }
-                    name = name.slice(0, ls)
+                    name = name.slice(0, ls);
                 }
                 var ptable = this.programInfos[program];
                 if (!ptable) {
                     return -1;
                 }
                 var uniformInfo = ptable.uniforms[name];
-                return (uniformInfo && arrayOffset < uniformInfo[0]) ? uniformInfo[1] + arrayOffset : -1
+                return uniformInfo && arrayOffset < uniformInfo[0]
+                    ? uniformInfo[1] + arrayOffset
+                    : -1;
             },
-
 
             GetVertexAttribOffset: (index, pname) => {
                 return this.ctx.getVertexAttribOffset(index, pname);
             },
 
-
             Hint: (target, mode) => {
                 this.ctx.hint(target, mode);
             },
 
-
-            IsBuffer:       (buffer)       => this.ctx.isBuffer(this.buffers[buffer]),
-            IsEnabled:      (cap)          => this.ctx.isEnabled(cap),
-            IsFramebuffer:  (framebuffer)  => this.ctx.isFramebuffer(this.framebuffers[framebuffer]),
-            IsProgram:      (program)      => this.ctx.isProgram(this.programs[program]),
-            IsRenderbuffer: (renderbuffer) => this.ctx.isRenderbuffer(this.renderbuffers[renderbuffer]),
-            IsShader:       (shader)       => this.ctx.isShader(this.shaders[shader]),
-            IsTexture:      (texture)      => this.ctx.isTexture(this.textures[texture]),
+            IsBuffer: (buffer) => this.ctx.isBuffer(this.buffers[buffer]),
+            IsEnabled: (cap) => this.ctx.isEnabled(cap),
+            IsFramebuffer: (framebuffer) =>
+                this.ctx.isFramebuffer(this.framebuffers[framebuffer]),
+            IsProgram: (program) =>
+                this.ctx.isProgram(this.programs[program]),
+            IsRenderbuffer: (renderbuffer) =>
+                this.ctx.isRenderbuffer(this.renderbuffers[renderbuffer]),
+            IsShader: (shader) => this.ctx.isShader(this.shaders[shader]),
+            IsTexture: (texture) =>
+                this.ctx.isTexture(this.textures[texture]),
 
             LineWidth: (width) => {
                 this.ctx.lineWidth(width);
@@ -847,12 +1238,38 @@ class WebGLInterface {
                 this.ctx.polygonOffset(factor, units);
             },
 
-
-            ReadnPixels: (x, y, width, height, format, type, bufSize, data) => {
-                this.ctx.readPixels(x, y, width, height, format, type, this.mem.loadBytes(data, bufSize));
+            ReadnPixels: (
+                x,
+                y,
+                width,
+                height,
+                format,
+                type,
+                bufSize,
+                data,
+            ) => {
+                this.ctx.readPixels(
+                    x,
+                    y,
+                    width,
+                    height,
+                    format,
+                    type,
+                    this.mem.loadBytes(data, bufSize),
+                );
             },
-            RenderbufferStorage: (target, internalformat, width, height) => {
-                this.ctx.renderbufferStorage(target, internalformat, width, height);
+            RenderbufferStorage: (
+                target,
+                internalformat,
+                width,
+                height,
+            ) => {
+                this.ctx.renderbufferStorage(
+                    target,
+                    internalformat,
+                    width,
+                    height,
+                );
             },
             SampleCoverage: (value, invert) => {
                 this.ctx.sampleCoverage(value, !!invert);
@@ -861,7 +1278,11 @@ class WebGLInterface {
                 this.ctx.scissor(x, y, width, height);
             },
             ShaderSource: (shader, strings_ptr, strings_length) => {
-                let source = this.getSource(shader, strings_ptr, strings_length);
+                let source = this.getSource(
+                    shader,
+                    strings_ptr,
+                    strings_length,
+                );
                 this.ctx.shaderSource(this.shaders[shader], source);
             },
 
@@ -884,13 +1305,47 @@ class WebGLInterface {
                 this.ctx.stencilOpSeparate(face, fail, zfail, zpass);
             },
 
-
-            TexImage2D: (target, level, internalformat, width, height, border, format, type, size, data) => {
+            TexImage2D: (
+                target,
+                level,
+                internalformat,
+                width,
+                height,
+                border,
+                format,
+                type,
+                size,
+                data,
+            ) => {
                 if (data) {
-                    const texelData = this.loadTypedArrayFromTexelType(type, size, data);
-                    this.ctx.texImage2D(target, level, internalformat, width, height, border, format, type, texelData);
+                    const texelData = this.loadTypedArrayFromTexelType(
+                        type,
+                        size,
+                        data,
+                    );
+                    this.ctx.texImage2D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        border,
+                        format,
+                        type,
+                        texelData,
+                    );
                 } else {
-                    this.ctx.texImage2D(target, level, internalformat, width, height, border, format, type, null);
+                    this.ctx.texImage2D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        border,
+                        format,
+                        type,
+                        null,
+                    );
                 }
             },
             TexParameterf: (target, pname, param) => {
@@ -899,76 +1354,174 @@ class WebGLInterface {
             TexParameteri: (target, pname, param) => {
                 this.ctx.texParameteri(target, pname, param);
             },
-            TexSubImage2D: (target, level, xoffset, yoffset, width, height, format, type, size, data) => {
-                const texelData = this.loadTypedArrayFromTexelType(type, size, data);
-                this.ctx.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, texelData);
+            TexSubImage2D: (
+                target,
+                level,
+                xoffset,
+                yoffset,
+                width,
+                height,
+                format,
+                type,
+                size,
+                data,
+            ) => {
+                const texelData = this.loadTypedArrayFromTexelType(
+                    type,
+                    size,
+                    data,
+                );
+                this.ctx.texSubImage2D(
+                    target,
+                    level,
+                    xoffset,
+                    yoffset,
+                    width,
+                    height,
+                    format,
+                    type,
+                    texelData,
+                );
             },
 
+            Uniform1f: (location, v0) => {
+                this.ctx.uniform1f(this.uniforms[location], v0);
+            },
+            Uniform2f: (location, v0, v1) => {
+                this.ctx.uniform2f(this.uniforms[location], v0, v1);
+            },
+            Uniform3f: (location, v0, v1, v2) => {
+                this.ctx.uniform3f(this.uniforms[location], v0, v1, v2);
+            },
+            Uniform4f: (location, v0, v1, v2, v3) => {
+                this.ctx.uniform4f(this.uniforms[location], v0, v1, v2, v3);
+            },
 
-            Uniform1f: (location, v0)             => { this.ctx.uniform1f(this.uniforms[location], v0);             },
-            Uniform2f: (location, v0, v1)         => { this.ctx.uniform2f(this.uniforms[location], v0, v1);         },
-            Uniform3f: (location, v0, v1, v2)     => { this.ctx.uniform3f(this.uniforms[location], v0, v1, v2);     },
-            Uniform4f: (location, v0, v1, v2, v3) => { this.ctx.uniform4f(this.uniforms[location], v0, v1, v2, v3); },
-
-            Uniform1i: (location, v0)             => { this.ctx.uniform1i(this.uniforms[location], v0);             },
-            Uniform2i: (location, v0, v1)         => { this.ctx.uniform2i(this.uniforms[location], v0, v1);         },
-            Uniform3i: (location, v0, v1, v2)     => { this.ctx.uniform3i(this.uniforms[location], v0, v1, v2);     },
-            Uniform4i: (location, v0, v1, v2, v3) => { this.ctx.uniform4i(this.uniforms[location], v0, v1, v2, v3); },
+            Uniform1i: (location, v0) => {
+                this.ctx.uniform1i(this.uniforms[location], v0);
+            },
+            Uniform2i: (location, v0, v1) => {
+                this.ctx.uniform2i(this.uniforms[location], v0, v1);
+            },
+            Uniform3i: (location, v0, v1, v2) => {
+                this.ctx.uniform3i(this.uniforms[location], v0, v1, v2);
+            },
+            Uniform4i: (location, v0, v1, v2, v3) => {
+                this.ctx.uniform4i(this.uniforms[location], v0, v1, v2, v3);
+            },
 
             Uniform1fv: (location, count, addr) => {
-                let array = this.mem.loadF32Array(addr, 1*count);
+                let array = this.mem.loadF32Array(addr, 1 * count);
                 this.ctx.uniform1fv(this.uniforms[location], array);
             },
             Uniform2fv: (location, count, addr) => {
-                let array = this.mem.loadF32Array(addr, 2*count);
+                let array = this.mem.loadF32Array(addr, 2 * count);
                 this.ctx.uniform2fv(this.uniforms[location], array);
             },
             Uniform3fv: (location, count, addr) => {
-                let array = this.mem.loadF32Array(addr, 3*count);
+                let array = this.mem.loadF32Array(addr, 3 * count);
                 this.ctx.uniform3fv(this.uniforms[location], array);
             },
             Uniform4fv: (location, count, addr) => {
-                let array = this.mem.loadF32Array(addr, 4*count);
+                let array = this.mem.loadF32Array(addr, 4 * count);
                 this.ctx.uniform4fv(this.uniforms[location], array);
             },
 
             Uniform1iv: (location, count, addr) => {
-                let array = this.mem.loadI32Array(addr, 1*count);
+                let array = this.mem.loadI32Array(addr, 1 * count);
                 this.ctx.uniform1iv(this.uniforms[location], array);
             },
             Uniform2iv: (location, count, addr) => {
-                let array = this.mem.loadI32Array(addr, 2*count);
+                let array = this.mem.loadI32Array(addr, 2 * count);
                 this.ctx.uniform2iv(this.uniforms[location], array);
             },
             Uniform3iv: (location, count, addr) => {
-                let array = this.mem.loadI32Array(addr, 3*count);
+                let array = this.mem.loadI32Array(addr, 3 * count);
                 this.ctx.uniform3iv(this.uniforms[location], array);
             },
             Uniform4iv: (location, count, addr) => {
-                let array = this.mem.loadI32Array(addr, 4*count);
+                let array = this.mem.loadI32Array(addr, 4 * count);
+                this.ctx.uniform4iv(this.uniforms[location], array);
+            },
+
+            Uniform1fvSlice: (location, count, addr) => {
+                const array = this.mem.loadF32Array(addr, count);
+                this.ctx.uniform1fv(this.uniforms[location], array);
+            },
+            Uniform2fvSlice: (location, count, addr) => {
+                const array = this.mem.loadF32Array(addr, 2 * count);
+                this.ctx.uniform2fv(this.uniforms[location], array);
+            },
+            Uniform3fvSlice: (location, count, addr) => {
+                const array = this.mem.loadF32Array(addr, 3 * count);
+                this.ctx.uniform3fv(this.uniforms[location], array);
+            },
+            Uniform4fvSlice: (location, count, addr) => {
+                const array = this.mem.loadF32Array(addr, 4 * count);
+                this.ctx.uniform4fv(this.uniforms[location], array);
+            },
+            Uniform1ivSlice: (location, count, addr) => {
+                const array = this.mem.loadI32Array(addr, count);
+                this.ctx.uniform1iv(this.uniforms[location], array);
+            },
+            Uniform2ivSlice: (location, count, addr) => {
+                const array = this.mem.loadI32Array(addr, 2 * count);
+                this.ctx.uniform2iv(this.uniforms[location], array);
+            },
+            Uniform3ivSlice: (location, count, addr) => {
+                const array = this.mem.loadI32Array(addr, 3 * count);
+                this.ctx.uniform3iv(this.uniforms[location], array);
+            },
+            Uniform4ivSlice: (location, count, addr) => {
+                const array = this.mem.loadI32Array(addr, 4 * count);
                 this.ctx.uniform4iv(this.uniforms[location], array);
             },
 
             UniformMatrix2fv: (location, addr) => {
-                let array = this.mem.loadF32Array(addr, 2*2);
-                this.ctx.uniformMatrix2fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 2 * 2);
+                this.ctx.uniformMatrix2fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix3fv: (location, addr) => {
-                let array = this.mem.loadF32Array(addr, 3*3);
-                this.ctx.uniformMatrix3fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 3 * 3);
+                this.ctx.uniformMatrix3fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix4fv: (location, addr) => {
-                let array = this.mem.loadF32Array(addr, 4*4);
-                this.ctx.uniformMatrix4fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 4 * 4);
+                this.ctx.uniformMatrix4fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
+            },
+
+            UniformMatrix2fvSlice: (location, transpose, addr, count) => {
+                const array = this.mem.loadF32Array(addr, 2 * 2 * count);
+                this.ctx.uniformMatrix2fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix3fvSlice: (location, transpose, addr, count) => {
+                const array = this.mem.loadF32Array(addr, 3 * 3 * count);
+                this.ctx.uniformMatrix3fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix4fvSlice: (location, transpose, addr, count) => {
+                const array = this.mem.loadF32Array(addr, 4 * 4 * count);
+                this.ctx.uniformMatrix4fv(this.uniforms[location], !!transpose, array);
             },
 
             UseProgram: (program) => {
-                if (program) this.ctx.useProgram(this.programs[program]);
+                this.ctx.useProgram(program ? this.programs[program] : null);
             },
             ValidateProgram: (program) => {
-                if (program) this.ctx.validateProgram(this.programs[program]);
+                if (program)
+                    this.ctx.validateProgram(this.programs[program]);
             },
-
 
             VertexAttrib1f: (index, x) => {
                 this.ctx.vertexAttrib1f(index, x);
@@ -982,12 +1535,210 @@ class WebGLInterface {
             VertexAttrib4f: (index, x, y, z, w) => {
                 this.ctx.vertexAttrib4f(index, x, y, z, w);
             },
-            VertexAttribPointer: (index, size, type, normalized, stride, ptr) => {
-                this.ctx.vertexAttribPointer(index, size, type, !!normalized, stride, ptr);
+            VertexAttribPointer: (
+                index,
+                size,
+                type,
+                normalized,
+                stride,
+                ptr,
+            ) => {
+                this.ctx.vertexAttribPointer(
+                    index,
+                    size,
+                    type,
+                    !!normalized,
+                    stride,
+                    ptr,
+                );
             },
 
             Viewport: (x, y, w, h) => {
                 this.ctx.viewport(x, y, w, h);
+            },
+
+            /* Extended parameter / uniform / texture queries */
+            GetParameterBool: (pname) => !!this.ctx.getParameter(pname),
+            GetParameterBoolArray: (pname, out_ptr, out_len) => {
+                const v = this.ctx.getParameter(pname);
+                if (out_len <= 0) return;
+                if (v && typeof v !== 'number' && typeof v !== 'boolean' && typeof v !== 'string') {
+                    const arr = Array.from(v);
+                    const n = Math.min(out_len, arr.length);
+                    for (let i = 0; i < n; i++) this.mem.storeU8(out_ptr + i, arr[i] ? 1 : 0);
+                } else {
+                    this.mem.storeU8(out_ptr, v ? 1 : 0);
+                }
+            },
+            GetParameterF32: (pname) => {
+                const v = this.ctx.getParameter(pname);
+                if (typeof v === 'number') return v;
+                if (typeof v === 'boolean') return v ? 1 : 0;
+                return 0;
+            },
+            GetParameterF32Array: (pname, out_ptr, out_len) => {
+                const v = this.ctx.getParameter(pname);
+                if (out_len <= 0) return;
+                if (typeof v === 'number' || typeof v === 'boolean') {
+                    this.mem.storeF32(out_ptr, Number(v));
+                } else if (v) {
+                    const arr = Array.from(v);
+                    const n = Math.min(out_len, arr.length);
+                    for (let i = 0; i < n; i++) this.mem.storeF32(out_ptr + i * 4, Number(arr[i]));
+                }
+            },
+            GetParameterF64: (pname) => {
+                const v = this.ctx.getParameter(pname);
+                if (typeof v === 'number') return v;
+                if (typeof v === 'boolean') return v ? 1 : 0;
+                return 0;
+            },
+            GetParameterI64Array: (pname, out_ptr, out_len) => {
+                const v = this.ctx.getParameter(pname);
+                if (out_len <= 0) return;
+                if (typeof v === 'number' || typeof v === 'boolean') {
+                    this.mem.storeI64(out_ptr, Number(v));
+                } else if (v) {
+                    const arr = Array.from(v);
+                    const n = Math.min(out_len, arr.length);
+                    for (let i = 0; i < n; i++) this.mem.storeI64(out_ptr + i * 8, Number(arr[i]));
+                }
+            },
+            GetUniformI32: (program, location, out_ptr, out_len) => {
+                const v = this.ctx.getUniform(this.programs[program], this.uniforms[location]);
+                if (v === null || v === undefined || out_len <= 0) return;
+                if (typeof v === 'number') {
+                    this.mem.storeI32(out_ptr, v | 0);
+                } else {
+                    const n = Math.min(out_len, v.length);
+                    for (let i = 0; i < n; i++) this.mem.storeI32(out_ptr + i * 4, v[i] | 0);
+                }
+            },
+            GetUniformU32: (program, location, out_ptr, out_len) => {
+                const v = this.ctx.getUniform(this.programs[program], this.uniforms[location]);
+                if (v === null || v === undefined || out_len <= 0) return;
+                if (typeof v === 'number') {
+                    this.mem.storeU32(out_ptr, v >>> 0);
+                } else {
+                    const n = Math.min(out_len, v.length);
+                    for (let i = 0; i < n; i++) this.mem.storeU32(out_ptr + i * 4, v[i] >>> 0);
+                }
+            },
+            GetUniformF32: (program, location, out_ptr, out_len) => {
+                const v = this.ctx.getUniform(this.programs[program], this.uniforms[location]);
+                if (v === null || v === undefined || out_len <= 0) return;
+                if (typeof v === 'number') {
+                    this.mem.storeF32(out_ptr, v);
+                } else {
+                    const n = Math.min(out_len, v.length);
+                    for (let i = 0; i < n; i++) this.mem.storeF32(out_ptr + i * 4, v[i]);
+                }
+            },
+            GetTexParameterI32: (target, pname) => {
+                const v = this.ctx.getTexParameter(target, pname);
+                return typeof v === 'number' ? v : 0;
+            },
+            GetTexParameterF32: (target, pname) => {
+                const v = this.ctx.getTexParameter(target, pname);
+                return typeof v === 'number' ? v : 0;
+            },
+            TexParameterfv: (target, pname, values_ptr, values_len) => {
+                this.ctx.texParameterfv(target, pname, this.mem.loadF32Array(values_ptr, values_len));
+            },
+            TexParameteriv: (target, pname, values_ptr, values_len) => {
+                this.ctx.texParameteriv(target, pname, this.mem.loadI32Array(values_ptr, values_len));
+            },
+            GetVertexAttribF32: (index, pname, out_ptr, out_len) => {
+                const v = this.ctx.getVertexAttrib(index, pname);
+                if (out_len <= 0) return;
+                if (typeof v === 'number') {
+                    this.mem.storeF32(out_ptr, v);
+                } else if (v) {
+                    const n = Math.min(out_len, v.length);
+                    for (let i = 0; i < n; i++) this.mem.storeF32(out_ptr + i * 4, Number(v[i]));
+                }
+            },
+            GetFramebufferAttachmentParameterI32: (target, attachment, pname) => {
+                const v = this.ctx.getFramebufferAttachmentParameter(target, attachment, pname);
+                if (typeof v === 'number') return v;
+                if (typeof v === 'boolean') return v ? 1 : 0;
+                return this.findAnyId(v);
+            },
+            GetRenderbufferParameterI32: (target, pname) => {
+                const v = this.ctx.getRenderbufferParameter(target, pname);
+                return typeof v === 'number' ? v : 0;
+            },
+            GetParameterI32Array: (pname, out_ptr, out_len) => {
+                const v = this.ctx.getParameter(pname);
+                if (out_len <= 0) return;
+                if (typeof v === 'number' || typeof v === 'boolean') {
+                    this.mem.storeI32(out_ptr, Number(v));
+                } else if (v) {
+                    const arr = Array.from(v);
+                    const n = Math.min(out_len, arr.length);
+                    for (let i = 0; i < n; i++) this.mem.storeI32(out_ptr + i * 4, Number(arr[i]) | 0);
+                }
+            },
+            GetParameterBuffer: (pname) => this.findId(this.buffers, this.ctx.getParameter(pname)),
+            GetParameterFramebuffer: (pname) => this.findId(this.framebuffers, this.ctx.getParameter(pname)),
+            GetParameterProgram: (pname) => this.findId(this.programs, this.ctx.getParameter(pname)),
+            GetParameterRenderbuffer: (pname) => this.findId(this.renderbuffers, this.ctx.getParameter(pname)),
+            GetParameterSampler: (pname) => this.findId(this.samplers, this.ctx.getParameter(pname)),
+            GetParameterTexture: (pname) => this.findId(this.textures, this.ctx.getParameter(pname)),
+            GetParameterTransformFeedback: (pname) => this.findId(this.transformFeedbacks, this.ctx.getParameter(pname)),
+            GetParameterVertexArray: (pname) => this.findId(this.vaos, this.ctx.getParameter(pname)),
+
+            // -----------------------------------------------------------------------------
+            // Missing functions
+            // -----------------------------------------------------------------------------
+
+            GetParameterIndexedString: (pname, index, buf_ptr, buf_len, length_ptr) => {
+                let value = this.ctx.getIndexedParameter(pname, index);
+                if (value === null || value === undefined || value === 0) {
+                    if (length_ptr) this.mem.storeInt(length_ptr, 0);
+                    return;
+                }
+                const bytes = new TextEncoder().encode(String(value));
+                if (buf_len > 0 && buf_ptr) {
+                    const n = Math.min(buf_len, bytes.length);
+                    this.mem.loadBytes(buf_ptr, buf_len).set(bytes.subarray(0, n));
+                    if (length_ptr) this.mem.storeInt(length_ptr, n);
+                }
+            },
+
+            GetParameterString: (pname, buf_ptr, buf_len, length_ptr) => {
+                let value = this.ctx.getParameter(pname);
+                if (value === null || value === undefined) {
+                    if (length_ptr) this.mem.storeInt(length_ptr, 0);
+                    return;
+                }
+                const bytes = new TextEncoder().encode(String(value));
+                if (buf_len > 0 && buf_ptr) {
+                    const n = Math.min(buf_len, bytes.length);
+                    this.mem.loadBytes(buf_ptr, buf_len).set(bytes.subarray(0, n));
+                    if (length_ptr) this.mem.storeInt(length_ptr, n);
+                }
+            },
+
+            GetShaderPrecisionFormat: (shaderType, precisionType, rangeMin, rangeMax, precision) => {
+                const res = this.ctx.getShaderPrecisionFormat(shaderType, precisionType);
+                this.mem.storeU32(rangeMin, res?.rangeMin ?? 0);
+                this.mem.storeU32(rangeMax, res?.rangeMax ?? 0);
+                this.mem.storeU32(precision, res?.precision ?? 0);
+            },
+
+            ASTCSupportLDRProfile: () => {
+                const ext = this.ctx.getExtension("WEBGL_compressed_texture_astc");
+                if (!ext) return false;
+                const profiles = ext.getSupportedProfiles() ?? [];
+                return profiles.includes("ldr");
+            },
+
+            ASTCSupportHDRProfile: () => {
+                const ext = this.ctx.getExtension("WEBGL_compressed_texture_astc");
+                if (!ext) return false;
+                const profiles = ext.getSupportedProfiles() ?? [];
+                return profiles.includes("hdr");
             },
         };
     }
@@ -995,33 +1746,118 @@ class WebGLInterface {
     getWebGL2Interface() {
         return {
             /* Buffer objects */
-            CopyBufferSubData: (readTarget, writeTarget, readOffset, writeOffset, size) => {
+            CopyBufferSubData: (
+                readTarget,
+                writeTarget,
+                readOffset,
+                writeOffset,
+                size,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.copyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size);
+                this.ctx.copyBufferSubData(
+                    readTarget,
+                    writeTarget,
+                    readOffset,
+                    writeOffset,
+                    size,
+                );
             },
-            GetBufferSubData: (target, srcByteOffset, dst_buffer_ptr, dst_buffer_len, dstOffset, length) => {
+            GetBufferSubData: (
+                target,
+                srcByteOffset,
+                dst_buffer_ptr,
+                dst_buffer_len,
+                dstOffset,
+                length,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.getBufferSubData(target, srcByteOffset, this.mem.loadBytes(dst_buffer_ptr, dst_buffer_len), dstOffset, length);
+                const len = length > 0 ? length : dst_buffer_len;
+                this.ctx.getBufferSubData(
+                    target,
+                    srcByteOffset,
+                    this.mem.loadBytes(dst_buffer_ptr, dst_buffer_len),
+                    dstOffset,
+                    len,
+                );
             },
 
             /* Framebuffer objects */
-            BlitFramebuffer: (srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter) => {
+            BlitFramebuffer: (
+                srcX0,
+                srcY0,
+                srcX1,
+                srcY1,
+                dstX0,
+                dstY0,
+                dstX1,
+                dstY1,
+                mask,
+                filter,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+                this.ctx.blitFramebuffer(
+                    srcX0,
+                    srcY0,
+                    srcX1,
+                    srcY1,
+                    dstX0,
+                    dstY0,
+                    dstX1,
+                    dstY1,
+                    mask,
+                    filter,
+                );
             },
-            FramebufferTextureLayer: (target, attachment, texture, level, layer) => {
+            FramebufferTextureLayer: (
+                target,
+                attachment,
+                texture,
+                level,
+                layer,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.framebufferTextureLayer(target, attachment, this.textures[texture], level, layer);
+                this.ctx.framebufferTextureLayer(
+                    target,
+                    attachment,
+                    texture ? (this.textures[texture] ?? null) : null,
+                    level,
+                    layer,
+                );
             },
-            InvalidateFramebuffer: (target, attachments_ptr, attachments_len) => {
+            InvalidateFramebuffer: (
+                target,
+                attachments_ptr,
+                attachments_len,
+            ) => {
                 this.assertWebGL2();
-                let attachments = this.mem.loadU32Array(attachments_ptr, attachments_len);
+                let attachments = this.mem.loadU32Array(
+                    attachments_ptr,
+                    attachments_len,
+                );
                 this.ctx.invalidateFramebuffer(target, attachments);
             },
-            InvalidateSubFramebuffer: (target, attachments_ptr, attachments_len, x, y, width, height) => {
+            InvalidateSubFramebuffer: (
+                target,
+                attachments_ptr,
+                attachments_len,
+                x,
+                y,
+                width,
+                height,
+            ) => {
                 this.assertWebGL2();
-                let attachments = this.mem.loadU32Array(attachments_ptr, attachments_len);
-                this.ctx.invalidateSubFramebuffer(target, attachments, x, y, width, height);
+                let attachments = this.mem.loadU32Array(
+                    attachments_ptr,
+                    attachments_len,
+                );
+                this.ctx.invalidateSubFramebuffer(
+                    target,
+                    attachments,
+                    x,
+                    y,
+                    width,
+                    height,
+                );
             },
             ReadBuffer: (src) => {
                 this.assertWebGL2();
@@ -1029,60 +1865,250 @@ class WebGLInterface {
             },
 
             /* Renderbuffer objects */
-            RenderbufferStorageMultisample: (target, samples, internalformat, width, height) => {
+            RenderbufferStorageMultisample: (
+                target,
+                samples,
+                internalformat,
+                width,
+                height,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+                this.ctx.renderbufferStorageMultisample(
+                    target,
+                    samples,
+                    internalformat,
+                    width,
+                    height,
+                );
             },
 
             /* Texture objects */
-            TexStorage2D: (target, levels, internalformat, width, height) => {
+            TexStorage2D: (
+                target,
+                levels,
+                internalformat,
+                width,
+                height,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.texStorage2D(target, levels, internalformat, width, height);
+                this.ctx.texStorage2D(
+                    target,
+                    levels,
+                    internalformat,
+                    width,
+                    height,
+                );
             },
-            TexStorage3D: (target, levels, internalformat, width, height, depth) => {
+            TexStorage3D: (
+                target,
+                levels,
+                internalformat,
+                width,
+                height,
+                depth,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.texStorage3D(target, levels, internalformat, width, height, depth);
+                this.ctx.texStorage3D(
+                    target,
+                    levels,
+                    internalformat,
+                    width,
+                    height,
+                    depth,
+                );
             },
-            TexImage3D: (target, level, internalformat, width, height, depth, border, format, type, size, data) => {
+            TexImage3D: (
+                target,
+                level,
+                internalformat,
+                width,
+                height,
+                depth,
+                border,
+                format,
+                type,
+                size,
+                data,
+            ) => {
                 this.assertWebGL2();
                 if (data) {
-                    const texelData = this.loadTypedArrayFromTexelType(type, size, data);
-                    this.ctx.texImage3D(target, level, internalformat, width, height, depth, border, format, type, texelData);
+                    const texelData = this.loadTypedArrayFromTexelType(
+                        type,
+                        size,
+                        data,
+                    );
+                    this.ctx.texImage3D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        depth,
+                        border,
+                        format,
+                        type,
+                        texelData,
+                    );
                 } else {
-                    this.ctx.texImage3D(target, level, internalformat, width, height, depth, border, format, type, null);
+                    this.ctx.texImage3D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        depth,
+                        border,
+                        format,
+                        type,
+                        null,
+                    );
                 }
             },
-            TexSubImage3D: (target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, size, data) => {
+            TexSubImage3D: (
+                target,
+                level,
+                xoffset,
+                yoffset,
+                zoffset,
+                width,
+                height,
+                depth,
+                format,
+                type,
+                size,
+                data,
+            ) => {
                 this.assertWebGL2();
-                const texelData = this.loadTypedArrayFromTexelType(type, size, data);
-                this.ctx.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, texelData);
+                const texelData = this.loadTypedArrayFromTexelType(
+                    type,
+                    size,
+                    data,
+                );
+                this.ctx.texSubImage3D(
+                    target,
+                    level,
+                    xoffset,
+                    yoffset,
+                    zoffset,
+                    width,
+                    height,
+                    depth,
+                    format,
+                    type,
+                    texelData,
+                );
             },
-            CompressedTexImage3D: (target, level, internalformat, width, height, depth, border, imageSize, data) => {
+            CompressedTexImage3D: (
+                target,
+                level,
+                internalformat,
+                width,
+                height,
+                depth,
+                border,
+                imageSize,
+                data,
+            ) => {
                 this.assertWebGL2();
                 if (data) {
-                    this.ctx.compressedTexImage3D(target, level, internalformat, width, height, depth, border, this.mem.loadBytes(data, imageSize));
+                    this.ctx.compressedTexImage3D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        depth,
+                        border,
+                        this.mem.loadBytes(data, imageSize),
+                    );
                 } else {
-                    this.ctx.compressedTexImage3D(target, level, internalformat, width, height, depth, border, null);
+                    this.ctx.compressedTexImage3D(
+                        target,
+                        level,
+                        internalformat,
+                        width,
+                        height,
+                        depth,
+                        border,
+                        null,
+                    );
                 }
             },
-            CompressedTexSubImage3D: (target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data) => {
+            CompressedTexSubImage3D: (
+                target,
+                level,
+                xoffset,
+                yoffset,
+                zoffset,
+                width,
+                height,
+                depth,
+                format,
+                imageSize,
+                data,
+            ) => {
                 this.assertWebGL2();
                 if (data) {
-                    this.ctx.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, this.mem.loadBytes(data, imageSize));
+                    this.ctx.compressedTexSubImage3D(
+                        target,
+                        level,
+                        xoffset,
+                        yoffset,
+                        zoffset,
+                        width,
+                        height,
+                        depth,
+                        format,
+                        this.mem.loadBytes(data, imageSize),
+                    );
                 } else {
-                    this.ctx.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, null);
+                    this.ctx.compressedTexSubImage3D(
+                        target,
+                        level,
+                        xoffset,
+                        yoffset,
+                        zoffset,
+                        width,
+                        height,
+                        depth,
+                        format,
+                        null,
+                    );
                 }
             },
 
-            CopyTexSubImage3D: (target, level, xoffset, yoffset, zoffset, x, y, width, height) => {
+            CopyTexSubImage3D: (
+                target,
+                level,
+                xoffset,
+                yoffset,
+                zoffset,
+                x,
+                y,
+                width,
+                height,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
+                this.ctx.copyTexSubImage3D(
+                    target,
+                    level,
+                    xoffset,
+                    yoffset,
+                    zoffset,
+                    x,
+                    y,
+                    width,
+                    height,
+                );
             },
 
             /* Programs and shaders */
             GetFragDataLocation: (program, name_ptr, name_len) => {
                 this.assertWebGL2();
-                return this.ctx.getFragDataLocation(this.programs[program], this.mem.loadString(name_ptr, name_len));
+                return this.ctx.getFragDataLocation(
+                    this.programs[program],
+                    this.mem.loadString(name_ptr, name_len),
+                );
             },
 
             /* Uniforms */
@@ -1100,38 +2126,120 @@ class WebGLInterface {
             },
             Uniform4ui: (location, v0, v1, v2, v3) => {
                 this.assertWebGL2();
-                this.ctx.uniform4ui(this.uniforms[location], v0, v1, v2, v3);
+                this.ctx.uniform4ui(
+                    this.uniforms[location],
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                );
             },
 
             UniformMatrix3x2fv: (location, addr) => {
                 this.assertWebGL2();
-                let array = this.mem.loadF32Array(addr, 3*2);
-                this.ctx.uniformMatrix3x2fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 3 * 2);
+                this.ctx.uniformMatrix3x2fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix4x2fv: (location, addr) => {
                 this.assertWebGL2();
-                let array = this.mem.loadF32Array(addr, 4*2);
-                this.ctx.uniformMatrix4x2fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 4 * 2);
+                this.ctx.uniformMatrix4x2fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix2x3fv: (location, addr) => {
                 this.assertWebGL2();
-                let array = this.mem.loadF32Array(addr, 2*3);
-                this.ctx.uniformMatrix2x3fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 2 * 3);
+                this.ctx.uniformMatrix2x3fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix4x3fv: (location, addr) => {
                 this.assertWebGL2();
-                let array = this.mem.loadF32Array(addr, 4*3);
-                this.ctx.uniformMatrix4x3fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 4 * 3);
+                this.ctx.uniformMatrix4x3fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix2x4fv: (location, addr) => {
                 this.assertWebGL2();
-                let array = this.mem.loadF32Array(addr, 2*4);
-                this.ctx.uniformMatrix2x4fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 2 * 4);
+                this.ctx.uniformMatrix2x4fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
             },
             UniformMatrix3x4fv: (location, addr) => {
                 this.assertWebGL2();
-                let array = this.mem.loadF32Array(addr, 3*4);
-                this.ctx.uniformMatrix3x4fv(this.uniforms[location], false, array);
+                let array = this.mem.loadF32Array(addr, 3 * 4);
+                this.ctx.uniformMatrix3x4fv(
+                    this.uniforms[location],
+                    false,
+                    array,
+                );
+            },
+
+            Uniform1uivSlice: (location, count, addr) => {
+                this.assertWebGL2();
+                const array = this.mem.loadU32Array(addr, count);
+                this.ctx.uniform1uiv(this.uniforms[location], array);
+            },
+            Uniform2uivSlice: (location, count, addr) => {
+                this.assertWebGL2();
+                const array = this.mem.loadU32Array(addr, 2 * count);
+                this.ctx.uniform2uiv(this.uniforms[location], array);
+            },
+            Uniform3uivSlice: (location, count, addr) => {
+                this.assertWebGL2();
+                const array = this.mem.loadU32Array(addr, 3 * count);
+                this.ctx.uniform3uiv(this.uniforms[location], array);
+            },
+            Uniform4uivSlice: (location, count, addr) => {
+                this.assertWebGL2();
+                const array = this.mem.loadU32Array(addr, 4 * count);
+                this.ctx.uniform4uiv(this.uniforms[location], array);
+            },
+
+            UniformMatrix3x2fvSlice: (location, transpose, addr, count) => {
+                this.assertWebGL2();
+                const array = this.mem.loadF32Array(addr, 3 * 2 * count);
+                this.ctx.uniformMatrix3x2fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix4x2fvSlice: (location, transpose, addr, count) => {
+                this.assertWebGL2();
+                const array = this.mem.loadF32Array(addr, 4 * 2 * count);
+                this.ctx.uniformMatrix4x2fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix2x3fvSlice: (location, transpose, addr, count) => {
+                this.assertWebGL2();
+                const array = this.mem.loadF32Array(addr, 2 * 3 * count);
+                this.ctx.uniformMatrix2x3fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix4x3fvSlice: (location, transpose, addr, count) => {
+                this.assertWebGL2();
+                const array = this.mem.loadF32Array(addr, 4 * 3 * count);
+                this.ctx.uniformMatrix4x3fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix2x4fvSlice: (location, transpose, addr, count) => {
+                this.assertWebGL2();
+                const array = this.mem.loadF32Array(addr, 2 * 4 * count);
+                this.ctx.uniformMatrix2x4fv(this.uniforms[location], !!transpose, array);
+            },
+            UniformMatrix3x4fvSlice: (location, transpose, addr, count) => {
+                this.assertWebGL2();
+                const array = this.mem.loadF32Array(addr, 3 * 4 * count);
+                this.ctx.uniformMatrix3x4fv(this.uniforms[location], !!transpose, array);
             },
 
             /* Vertex attribs */
@@ -1145,7 +2253,13 @@ class WebGLInterface {
             },
             VertexAttribIPointer: (index, size, type, stride, offset) => {
                 this.assertWebGL2();
-                this.ctx.vertexAttribIPointer(index, size, type, stride, offset);
+                this.ctx.vertexAttribIPointer(
+                    index,
+                    size,
+                    type,
+                    stride,
+                    offset,
+                );
             },
 
             /* Writing to the drawing buffer */
@@ -1155,15 +2269,39 @@ class WebGLInterface {
             },
             DrawArraysInstanced: (mode, first, count, instanceCount) => {
                 this.assertWebGL2();
-                this.ctx.drawArraysInstanced(mode, first, count, instanceCount);
+                this.ctx.drawArraysInstanced(
+                    mode,
+                    first,
+                    count,
+                    instanceCount,
+                );
             },
-            DrawElementsInstanced: (mode, count, type, offset, instanceCount) => {
+            DrawElementsInstanced: (
+                mode,
+                count,
+                type,
+                offset,
+                instanceCount,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.drawElementsInstanced(mode, count, type, offset, instanceCount);
+                this.ctx.drawElementsInstanced(
+                    mode,
+                    count,
+                    type,
+                    offset,
+                    instanceCount,
+                );
             },
             DrawRangeElements: (mode, start, end, count, type, offset) => {
                 this.assertWebGL2();
-                this.ctx.drawRangeElements(mode, start, end, count, type, offset);
+                this.ctx.drawRangeElements(
+                    mode,
+                    start,
+                    end,
+                    count,
+                    type,
+                    offset,
+                );
             },
 
             /* Multiple Render Targets */
@@ -1182,7 +2320,12 @@ class WebGLInterface {
                 let array = this.mem.loadI32Array(values_ptr, values_len);
                 this.ctx.clearBufferiv(buffer, drawbuffer, array);
             },
-            ClearBufferuiv: (buffer, drawbuffer, values_ptr, values_len) => {
+            ClearBufferuiv: (
+                buffer,
+                drawbuffer,
+                values_ptr,
+                values_len,
+            ) => {
                 this.assertWebGL2();
                 let array = this.mem.loadU32Array(values_ptr, values_len);
                 this.ctx.clearBufferuiv(buffer, drawbuffer, array);
@@ -1215,7 +2358,7 @@ class WebGLInterface {
             },
             BeginQuery: (target, query) => {
                 this.assertWebGL2();
-                this.ctx.beginQuery(target, this.queries[query])
+                this.ctx.beginQuery(target, this.queries[query]);
             },
             EndQuery: (target) => {
                 this.assertWebGL2();
@@ -1224,6 +2367,9 @@ class WebGLInterface {
             GetQuery: (target, pname) => {
                 this.assertWebGL2();
                 let query = this.ctx.getQuery(target, pname);
+                if (typeof query === "number") {
+                    return query;
+                }
                 if (!query) {
                     return 0;
                 }
@@ -1259,15 +2405,23 @@ class WebGLInterface {
             },
             BindSampler: (unit, sampler) => {
                 this.assertWebGL2();
-                this.ctx.bindSampler(unit, this.samplers[sampler]);
+                this.ctx.bindSampler(unit, sampler ? (this.samplers[sampler] ?? null) : null);
             },
             SamplerParameteri: (sampler, pname, param) => {
                 this.assertWebGL2();
-                this.ctx.samplerParameteri(this.samplers[sampler], pname, param);
+                this.ctx.samplerParameteri(
+                    this.samplers[sampler],
+                    pname,
+                    param,
+                );
             },
             SamplerParameterf: (sampler, pname, param) => {
                 this.assertWebGL2();
-                this.ctx.samplerParameterf(this.samplers[sampler], pname, param);
+                this.ctx.samplerParameterf(
+                    this.samplers[sampler],
+                    pname,
+                    param,
+                );
             },
 
             /* Sync objects */
@@ -1287,19 +2441,22 @@ class WebGLInterface {
                 this.assertWebGL2();
                 let obj = this.syncs[id];
                 if (obj && id != 0) {
-                    this.ctx.deleteSampler(obj);
+                    this.ctx.deleteSync(obj);
                     this.syncs[id] = null;
                 }
             },
             ClientWaitSync: (sync, flags, timeout) => {
                 this.assertWebGL2();
-                return this.ctx.clientWaitSync(this.syncs[sync], flags, timeout);
+                return this.ctx.clientWaitSync(
+                    this.syncs[sync],
+                    flags,
+                    Number(timeout),
+                );
             },
             WaitSync: (sync, flags, timeout) => {
                 this.assertWebGL2();
-                this.ctx.waitSync(this.syncs[sync], flags, timeout) ;
+                this.ctx.waitSync(this.syncs[sync], flags, Number(timeout));
             },
-
 
             /* Transform Feedback */
             CreateTransformFeedback: () => {
@@ -1310,7 +2467,7 @@ class WebGLInterface {
                 this.transformFeedbacks[id] = transformFeedback;
                 return id;
             },
-            DeleteTransformFeedback: (id)  => {
+            DeleteTransformFeedback: (id) => {
                 this.assertWebGL2();
                 let obj = this.transformFeedbacks[id];
                 if (obj && id != 0) {
@@ -1320,11 +2477,16 @@ class WebGLInterface {
             },
             IsTransformFeedback: (tf) => {
                 this.assertWebGL2();
-                return this.ctx.isTransformFeedback(this.transformFeedbacks[tf]);
+                return this.ctx.isTransformFeedback(
+                    this.transformFeedbacks[tf],
+                );
             },
             BindTransformFeedback: (target, tf) => {
                 this.assertWebGL2();
-                this.ctx.bindTransformFeedback(target, this.transformFeedbacks[tf]);
+                this.ctx.bindTransformFeedback(
+                    target,
+                    tf ? (this.transformFeedbacks[tf] ?? null) : null,
+                );
             },
             BeginTransformFeedback: (primitiveMode) => {
                 this.assertWebGL2();
@@ -1334,16 +2496,29 @@ class WebGLInterface {
                 this.assertWebGL2();
                 this.ctx.endTransformFeedback();
             },
-            TransformFeedbackVaryings: (program, varyings_ptr, varyings_len, bufferMode) => {
+            TransformFeedbackVaryings: (
+                program,
+                varyings_ptr,
+                varyings_len,
+                bufferMode,
+            ) => {
                 this.assertWebGL2();
-                const stringSize = this.mem.intSize*2;
+                const stringSize = this.mem.intSize * 2;
                 let varyings = [];
                 for (let i = 0; i < varyings_len; i++) {
-                    let ptr = this.mem.loadPtr(varyings_ptr + i*stringSize + 0*4);
-                    let len = this.mem.loadPtr(varyings_ptr + i*stringSize + 1*4);
+                    let ptr = this.mem.loadPtr(
+                        varyings_ptr + i * stringSize + 0 * 4,
+                    );
+                    let len = this.mem.loadPtr(
+                        varyings_ptr + i * stringSize + 1 * 4,
+                    );
                     varyings.push(this.mem.loadString(ptr, len));
                 }
-                this.ctx.transformFeedbackVaryings(this.programs[program], varyings, bufferMode);
+                this.ctx.transformFeedbackVaryings(
+                    this.programs[program],
+                    varyings,
+                    bufferMode,
+                );
             },
             PauseTransformFeedback: () => {
                 this.assertWebGL2();
@@ -1354,52 +2529,122 @@ class WebGLInterface {
                 this.ctx.resumeTransformFeedback();
             },
 
-
             /* Uniform Buffer Objects and Transform Feedback Buffers */
             BindBufferBase: (target, index, buffer) => {
                 this.assertWebGL2();
-                this.ctx.bindBufferBase(target, index, this.buffers[buffer]);
+                this.ctx.bindBufferBase(
+                    target,
+                    index,
+                    buffer ? (this.buffers[buffer] ?? null) : null,
+                );
             },
             BindBufferRange: (target, index, buffer, offset, size) => {
                 this.assertWebGL2();
-                this.ctx.bindBufferRange(target, index, this.buffers[buffer], offset, size);
+                this.ctx.bindBufferRange(
+                    target,
+                    index,
+                    buffer ? (this.buffers[buffer] ?? null) : null,
+                    offset,
+                    size,
+                );
             },
-            GetUniformBlockIndex: (program, uniformBlockName_ptr, uniformBlockName_len) => {
+            GetUniformBlockIndex: (
+                program,
+                uniformBlockName_ptr,
+                uniformBlockName_len,
+            ) => {
                 this.assertWebGL2();
-                return this.ctx.getUniformBlockIndex(this.programs[program], this.mem.loadString(uniformBlockName_ptr, uniformBlockName_len));
+                return this.ctx.getUniformBlockIndex(
+                    this.programs[program],
+                    this.mem.loadString(
+                        uniformBlockName_ptr,
+                        uniformBlockName_len,
+                    ),
+                );
             },
-            GetActiveUniformBlockName: (program, uniformBlockIndex, name_buf_ptr, name_buf_len, name_length_ptr) => {
+            GetActiveUniformBlockName: (
+                program,
+                uniformBlockIndex,
+                name_buf_ptr,
+                name_buf_len,
+                name_length_ptr,
+            ) => {
                 this.assertWebGL2();
-                let name = this.ctx.getActiveUniformBlockName(this.programs[program], uniformBlockIndex);
+                let name = this.ctx.getActiveUniformBlockName(
+                    this.programs[program],
+                    uniformBlockIndex,
+                );
 
+                const encoded = new TextEncoder().encode(name);
                 if (name_buf_ptr && name_buf_len > 0) {
-                    let n = Math.min(name_buf_len, name.length);
-                    name = name.substring(0, n);
-                    this.mem.loadBytes(name_buf_ptr, name_buf_len).set(new TextEncoder().encode(name));
-                    this.mem.storeInt(name_length_ptr, n);
+                    const n = Math.min(name_buf_len, encoded.length);
+                    this.mem
+                        .loadBytes(name_buf_ptr, name_buf_len)
+                        .set(encoded.subarray(0, n));
+                    if (name_length_ptr) this.mem.storeInt(name_length_ptr, n);
                 } else if (name_length_ptr) {
-                    this.mem.storeInt(name_length_ptr, name.length);
+                    this.mem.storeInt(name_length_ptr, encoded.length);
                 }
             },
-            GetActiveUniforms: (program, uniformIndices_ptr, uniformIndices_len, pname, res_ptr) => {
+            GetActiveUniforms: (
+                program,
+                uniformIndices_ptr,
+                uniformIndices_len,
+                pname,
+                res_ptr,
+                res_len,
+            ) => {
                 this.assertWebGL2();
-                let indices = this.mem.loadU32Array(uniformIndices_ptr, uniformIndices_len);
-                this.ctx.getActiveUniforms(this.programs[program], indices, pname)
-                this.mem.loadI32Array(res_ptr, indices.length).set(indices)
+                let indices = this.mem.loadU32Array(
+                    uniformIndices_ptr,
+                    uniformIndices_len,
+                );
+                const res = this.ctx.getActiveUniforms(
+                    this.programs[program],
+                    indices,
+                    pname,
+                ) || [];
+                const n = Math.min(uniformIndices_len, res_len, res.length);
+                for (let i = 0; i < n; i++) {
+                    this.mem.storeI32(res_ptr + i * 4, Number(res[i]) | 0);
+                }
             },
-            GetActiveUniformBlockParameter: (program, uniformBlockIndex, pname, params_ptr) => {
+            GetActiveUniformBlockParameter: (
+                program,
+                uniformBlockIndex,
+                pname,
+                params_ptr,
+                params_len,
+            ) => {
                 this.assertWebGL2();
-                let res = this.ctx.getActiveUniformBlockParameter(this.programs[program], uniformBlockIndex, pname);
+                if (params_len <= 0) return;
+                let res = this.ctx.getActiveUniformBlockParameter(
+                    this.programs[program],
+                    uniformBlockIndex,
+                    pname,
+                );
 
-                if (res instanceof Uint32Array) { // for pname GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES 
-                    this.mem.loadU32Array(params_ptr, res.length).set(res)
+                if (res && typeof res !== 'number' && typeof res !== 'boolean') {
+                    const arr = Array.from(res);
+                    const n = Math.min(params_len, arr.length);
+                    for (let i = 0; i < n; i++) {
+                        this.mem.storeI32(params_ptr + i * 4, Number(arr[i]) | 0);
+                    }
                 } else {
-                    this.mem.storeI32(params_ptr, res)
+                    this.mem.storeI32(params_ptr, res === true ? 1 : (res === false ? 0 : Number(res ?? 0)));
                 }
             },
-            UniformBlockBinding: (program, uniformBlockIndex, uniformBlockBinding) => {
+            UniformBlockBinding: (
+                program,
+                uniformBlockIndex,
+                uniformBlockBinding,
+            ) => {
                 this.assertWebGL2();
-                this.ctx.uniformBlockBinding(this.programs[program], uniformBlockIndex, uniformBlockBinding);
+                this.ctx.uniformBlockBinding(
+                    this.programs[program],
+                    uniformBlockIndex,
+                    uniformBlockBinding,
+                );
             },
 
             /* Vertex Array Objects */
@@ -1425,12 +2670,338 @@ class WebGLInterface {
             },
             BindVertexArray: (vertexArray) => {
                 this.assertWebGL2();
-                this.ctx.bindVertexArray(this.vaos[vertexArray]);
+                this.ctx.bindVertexArray(vertexArray ? (this.vaos[vertexArray] ?? null) : null);
+            },
+
+            // -----------------------------------------------------------------------------
+            // Missing functions
+            // -----------------------------------------------------------------------------
+
+            GetIndexedParameter: (target, index, data) => {
+                this.assertWebGL2();
+                const res = this.ctx.getIndexedParameter(target, index);
+                if (res === null || res === undefined || typeof res === 'object') {
+                    this.mem.storeI32(data, 0);
+                    return;
+                }
+                this.mem.storeI32(data, Number(res));
+            },
+            GetIndexedParameterF64: (target, index) => {
+                this.assertWebGL2();
+                const res = this.ctx.getIndexedParameter(target, index);
+                if (typeof res === 'number') return res;
+                if (typeof res === 'boolean') return res ? 1 : 0;
+                return 0;
+            },
+
+            GetQueryParameter: (query, name) => {
+                this.assertWebGL2();
+                const res = this.ctx.getQueryParameter(this.queries[query], name);
+                if (typeof res === 'number') return res;
+                if (typeof res === 'boolean') return res ? 1 : 0;
+                return 0;
+            },
+
+            QueryCounter: (query, target) => {
+                this.assertWebGL2();
+                const ext = this.ctx.getExtension("EXT_disjoint_timer_query_webgl2");
+                if (!ext) return false;
+                ext.queryCounterEXT(this.queries[query], target);
+                return true;
+            },
+
+            GetSamplerParameterI32: (sampler, pname) => {
+                this.assertWebGL2();
+                const v = this.ctx.getSamplerParameter(this.samplers[sampler], pname);
+                return typeof v === 'number' ? v : 0;
+            },
+            GetSamplerParameterF32: (sampler, pname) => {
+                this.assertWebGL2();
+                const v = this.ctx.getSamplerParameter(this.samplers[sampler], pname);
+                return typeof v === 'number' ? v : 0;
+            },
+            GetSamplerParameterF32Array: (sampler, pname, out_ptr, out_len) => {
+                this.assertWebGL2();
+                const v = this.ctx.getSamplerParameter(this.samplers[sampler], pname);
+                if (out_len <= 0) return;
+                if (typeof v === 'number') {
+                    this.mem.storeF32(out_ptr, v);
+                } else if (v) {
+                    const arr = Array.from(v);
+                    const n = Math.min(out_len, arr.length);
+                    for (let i = 0; i < n; i++) this.mem.storeF32(out_ptr + i * 4, Number(arr[i]));
+                }
+            },
+            SamplerParameterfv: (sampler, pname, values_ptr, values_len) => {
+                this.assertWebGL2();
+                this.ctx.samplerParameterfv(
+                    this.samplers[sampler],
+                    pname,
+                    this.mem.loadF32Array(values_ptr, values_len),
+                );
+            },
+            SamplerParameteriv: (sampler, pname, values_ptr, values_len) => {
+                this.assertWebGL2();
+                this.ctx.samplerParameteriv(
+                    this.samplers[sampler],
+                    pname,
+                    this.mem.loadI32Array(values_ptr, values_len),
+                );
+            },
+
+            GetSyncParameterI32: (sync, pname) => {
+                this.assertWebGL2();
+                const v = this.ctx.getSyncParameter(this.syncs[sync], pname);
+                return typeof v === 'number' ? v : 0;
+            },
+
+            GetUniformIndices: (program, names_ptr, names_len, out_ptr, out_len) => {
+                this.assertWebGL2();
+                const stringSize = this.mem.intSize * 2;
+                const names = [];
+                for (let i = 0; i < names_len; i++) {
+                    const ptr = this.mem.loadPtr(names_ptr + i * stringSize);
+                    const len = this.mem.loadPtr(names_ptr + i * stringSize + this.mem.intSize);
+                    names.push(this.mem.loadString(ptr, len));
+                }
+                const res = this.ctx.getUniformIndices(this.programs[program], names) || [];
+                const n = Math.min(out_len, res.length);
+                for (let i = 0; i < n; i++) this.mem.storeU32(out_ptr + i * 4, Number(res[i]) >>> 0);
+            },
+
+            GetInternalFormatParameter: (target, internalformat, pname, out_ptr, out_len) => {
+                this.assertWebGL2();
+                const res = this.ctx.getInternalformatParameter(target, internalformat, pname);
+                if (out_len <= 0) return;
+                if (res && typeof res !== 'number') {
+                    const arr = Array.from(res);
+                    const n = Math.min(out_len, arr.length);
+                    for (let i = 0; i < n; i++) this.mem.storeI32(out_ptr + i * 4, Number(arr[i]) | 0);
+                } else {
+                    this.mem.storeI32(out_ptr, Number(res ?? 0) | 0);
+                }
+            },
+
+            GetTransformFeedbackVarying: (program, index, size_ptr, type_ptr, name_buf_ptr, name_buf_len, name_len_ptr) => {
+                this.assertWebGL2();
+                const info = this.ctx.getTransformFeedbackVarying(this.programs[program], index);
+                if (!info) {
+                    if (size_ptr) this.mem.storeI32(size_ptr, 0);
+                    if (type_ptr) this.mem.storeI32(type_ptr, 0);
+                    if (name_len_ptr) this.mem.storeInt(name_len_ptr, 0);
+                    return;
+                }
+                if (size_ptr) this.mem.storeI32(size_ptr, info.size);
+                if (type_ptr) this.mem.storeI32(type_ptr, info.type);
+                const encoded = new TextEncoder().encode(info.name);
+                if (name_buf_ptr && name_buf_len > 0) {
+                    const n = Math.min(name_buf_len, encoded.length);
+                    this.mem.loadBytes(name_buf_ptr, name_buf_len).set(encoded.subarray(0, n));
+                    if (name_len_ptr) this.mem.storeInt(name_len_ptr, n);
+                } else if (name_len_ptr) {
+                    this.mem.storeInt(name_len_ptr, encoded.length);
+                }
+            },
+
+            ColorMaski: (index, r, g, b, a) => {
+                this.assertWebGL2();
+                this.ctx.colorMaski(index, !!r, !!g, !!b, !!a);
+            },
+            Enablei: (cap, index) => {
+                this.assertWebGL2();
+                this.ctx.enablei(cap, index);
+            },
+            Disablei: (cap, index) => {
+                this.assertWebGL2();
+                this.ctx.disablei(cap, index);
+            },
+            BlendFunci: (draw_buffer, src, dst) => {
+                this.assertWebGL2();
+                this.ctx.blendFunci(draw_buffer, src, dst);
+            },
+            BlendEquationi: (draw_buffer, mode) => {
+                this.assertWebGL2();
+                this.ctx.blendEquationi(draw_buffer, mode);
+            },
+            BlendEquationSeparatei: (draw_buffer, modeRGB, modeAlpha) => {
+                this.assertWebGL2();
+                this.ctx.blendEquationSeparatei(draw_buffer, modeRGB, modeAlpha);
+            },
+            BlendFuncSeparatei: (draw_buffer, srcRGB, dstRGB, srcAlpha, dstAlpha) => {
+                this.assertWebGL2();
+                this.ctx.blendFuncSeparatei(draw_buffer, srcRGB, dstRGB, srcAlpha, dstAlpha);
+            },
+            PolygonOffsetClampEXT: (factor, units, clamp) => {
+                this.assertWebGL2();
+                const ext = this.ctx.getExtension("EXT_polygon_offset_clamp");
+                if (!ext) {
+                    this.recordError(this.ctx.INVALID_OPERATION);
+                    return;
+                }
+                ext.polygonOffsetClampEXT(factor, units, clamp);
+            },
+            FramebufferTextureMultiviewOVR: (
+                target,
+                attachment,
+                texture,
+                level,
+                baseViewIndex,
+                numViews,
+            ) => {
+                this.assertWebGL2();
+                const ext = this.ctx.getExtension("OVR_multiview2");
+                if (!ext) {
+                    this.recordError(this.ctx.INVALID_OPERATION);
+                    return;
+                }
+                ext.framebufferTextureMultiviewOVR(
+                    target,
+                    attachment,
+                    texture ? (this.textures[texture] ?? null) : null,
+                    level,
+                    baseViewIndex,
+                    numViews,
+                );
+            },
+            ProvokingVertexWEBGL: (mode) => {
+                this.assertWebGL2();
+                const ext = this.ctx.getExtension("WEBGL_provoking_vertex");
+                if (!ext) {
+                    this.recordError(this.ctx.INVALID_OPERATION);
+                    return;
+                }
+                ext.provokingVertexWEBGL(mode);
+            },
+
+            /* Named (DSA) emulation via save/bind/restore */
+            NamedBufferData: (buffer, size, data, usage) => {
+                this.assertWebGL2();
+                const target = this.ctx.ARRAY_BUFFER;
+                const prev = this.ctx.getParameter(this.ctx.ARRAY_BUFFER_BINDING);
+                this.ctx.bindBuffer(target, this.buffers[buffer] ?? null);
+                if (data) this.ctx.bufferData(target, this.mem.loadBytes(data, size), usage);
+                else this.ctx.bufferData(target, size, usage);
+                this.ctx.bindBuffer(target, prev);
+            },
+            NamedBufferSubData: (buffer, offset, size, data) => {
+                this.assertWebGL2();
+                const target = this.ctx.ARRAY_BUFFER;
+                const prev = this.ctx.getParameter(this.ctx.ARRAY_BUFFER_BINDING);
+                this.ctx.bindBuffer(target, this.buffers[buffer] ?? null);
+                if (data) this.ctx.bufferSubData(target, offset, this.mem.loadBytes(data, size));
+                else this.ctx.bufferSubData(target, offset, null);
+                this.ctx.bindBuffer(target, prev);
+            },
+            BlitNamedFramebuffer: (readFb, drawFb, sX0, sY0, sX1, sY1, dX0, dY0, dX1, dY1, mask, filter) => {
+                this.assertWebGL2();
+                const prevRead = this.ctx.getParameter(this.ctx.READ_FRAMEBUFFER_BINDING);
+                const prevDraw = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.READ_FRAMEBUFFER, readFb ? (this.framebuffers[readFb] ?? null) : null);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, drawFb ? (this.framebuffers[drawFb] ?? null) : null);
+                this.ctx.blitFramebuffer(sX0, sY0, sX1, sY1, dX0, dY0, dX1, dY1, mask, filter);
+                this.ctx.bindFramebuffer(this.ctx.READ_FRAMEBUFFER, prevRead);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prevDraw);
+            },
+            NamedFramebufferRenderbuffer: (framebuffer, attachment, rbTarget, rb) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.framebufferRenderbuffer(this.ctx.DRAW_FRAMEBUFFER, attachment, rbTarget, rb ? (this.renderbuffers[rb] ?? null) : null);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            NamedFramebufferTexture: (framebuffer, attachment, texture, level) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.framebufferTexture2D(this.ctx.DRAW_FRAMEBUFFER, attachment, this.ctx.TEXTURE_2D, texture ? (this.textures[texture] ?? null) : null, level);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            NamedFramebufferTextureLayer: (framebuffer, attachment, texture, level, layer) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.framebufferTextureLayer(this.ctx.DRAW_FRAMEBUFFER, attachment, texture ? (this.textures[texture] ?? null) : null, level, layer);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            NamedFramebufferDrawBuffer: (framebuffer, drawBuffer) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.drawBuffers([drawBuffer]);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            NamedFramebufferDrawBuffers: (framebuffer, buffers_ptr, buffers_len) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.drawBuffers(this.mem.loadU32Array(buffers_ptr, buffers_len));
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            NamedFramebufferReadBuffer: (framebuffer, src) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.READ_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.READ_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.readBuffer(src);
+                this.ctx.bindFramebuffer(this.ctx.READ_FRAMEBUFFER, prev);
+            },
+            CheckNamedFramebufferStatus: (framebuffer, target) => {
+                this.assertWebGL2();
+                const isRead = target === this.ctx.READ_FRAMEBUFFER;
+                const bindTarget = isRead ? this.ctx.READ_FRAMEBUFFER : this.ctx.DRAW_FRAMEBUFFER;
+                const prev = this.ctx.getParameter(isRead ? this.ctx.READ_FRAMEBUFFER_BINDING : this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(bindTarget, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                const status = this.ctx.checkFramebufferStatus(bindTarget);
+                this.ctx.bindFramebuffer(bindTarget, prev);
+                return status;
+            },
+            ClearNamedFramebufferiv: (framebuffer, target, drawBuffer, values_ptr, values_len) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.clearBufferiv(target, drawBuffer, this.mem.loadI32Array(values_ptr, values_len));
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            ClearNamedFramebufferuiv: (framebuffer, target, drawBuffer, values_ptr, values_len) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.clearBufferuiv(target, drawBuffer, this.mem.loadU32Array(values_ptr, values_len));
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            ClearNamedFramebufferfv: (framebuffer, target, drawBuffer, values_ptr, values_len) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.clearBufferfv(target, drawBuffer, this.mem.loadF32Array(values_ptr, values_len));
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            ClearNamedFramebufferfi: (framebuffer, target, drawBuffer, depth, stencil) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                this.ctx.clearBufferfi(target, drawBuffer, depth, stencil);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+            },
+            GetNamedFramebufferAttachmentParameterI32: (framebuffer, attachment, pname) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.DRAW_FRAMEBUFFER_BINDING);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, framebuffer ? (this.framebuffers[framebuffer] ?? null) : null);
+                const v = this.ctx.getFramebufferAttachmentParameter(this.ctx.DRAW_FRAMEBUFFER, attachment, pname);
+                this.ctx.bindFramebuffer(this.ctx.DRAW_FRAMEBUFFER, prev);
+                if (typeof v === 'number') return v;
+                if (typeof v === 'boolean') return v ? 1 : 0;
+                return this.findAnyId(v);
+            },
+            EnableVertexArrayAttrib: (vao, index) => {
+                this.assertWebGL2();
+                const prev = this.ctx.getParameter(this.ctx.VERTEX_ARRAY_BINDING);
+                this.ctx.bindVertexArray(vao ? (this.vaos[vao] ?? null) : null);
+                this.ctx.enableVertexAttribArray(index);
+                this.ctx.bindVertexArray(prev);
             },
         };
     }
 };
-
 
 function odinSetupDefaultImports(wasmMemoryInterface, consoleElement, memory) {
     const MAX_INFO_CONSOLE_LINES = 512;

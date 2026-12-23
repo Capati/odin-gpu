@@ -245,7 +245,7 @@
     SamplerBindingType: [null, undefined, 'filtering', 'non-filtering', 'comparison'],
     TextureSampleType: [null, undefined, 'float', 'unfilterable-float', 'depth', 'sint', 'uint'],
     StorageTextureAccess: [null, undefined, 'write-only', 'read-only', 'read-write', 'atomic'],
-    QueryType: ['occlusion', 'timestamp', undefined], // Odin adds Pipeline_Statistics (no WebGPU type)
+    QueryType: ['occlusion', 'timestamp', undefined, undefined], // Odin adds Pipeline_Statistics and Acceleration_Structure_Compacted_Size (no WebGPU types)
     TextureDimension: [undefined, '1d', '2d', '3d'],
     // `gpu.Error_Type` starts at `No_Error` (0), so there is no sentinel here.
     ErrorType: ['no-error', 'validation', 'out-of-memory', 'internal', 'unknown'],
@@ -264,6 +264,24 @@
       'linear_indexing',
       'immediate_address_space',
       'buffer_view',
+      'f16',
+      'subgroups',
+      'clip_distances',
+      'primitive_index',
+      'dual_source_blending',
+      'per_vertex',
+      'debug_printf',
+      'binding_array',
+      'cooperative_matrix',
+      'ray_query',
+      'mesh_shader',
+      'ray_tracing_pipeline',
+      'ray_tracing_invocation_reorder',
+      'fragment_depth',
+      'swizzle_assignment',
+      'unrestricted_aliasing',
+      'subgroup_size_control',
+      'atomic_vec2u_min_max',
     ],
     // `gpu.Power_Preference.None` (0) means "no preference", which WebGPU spells
     // by omitting the field, so the sentinel is intentional.
@@ -362,14 +380,36 @@
     ['maxBindingArrayElementsPerShaderStage', 4],
     ['maxBindingArraySamplerElementsPerShaderStage', 4],
     ['maxMultiviewViewCount', 4],
+    // Native extension limits: WebGPU has no equivalent names, so the shim
+    // advances the layout and reports zero.
+    [null, 4], // max_task_workgroup_total_count
+    [null, 4], // max_task_workgroups_per_dimension
+    [null, 4], // max_mesh_workgroup_total_count
+    [null, 4], // max_mesh_workgroups_per_dimension
+    [null, 4], // max_task_invocations_per_workgroup
+    [null, 4], // max_task_invocations_per_dimension
+    [null, 4], // max_mesh_invocations_per_workgroup
+    [null, 4], // max_mesh_invocations_per_dimension
+    [null, 4], // max_task_payload_size
+    [null, 4], // max_mesh_output_vertices
+    [null, 4], // max_mesh_output_primitives
+    [null, 4], // max_mesh_output_layers
+    [null, 4], // max_mesh_multiview_view_count
+    [null, 4], // max_blas_primitive_count
+    [null, 4], // max_blas_geometry_count
+    [null, 4], // max_tlas_instance_count
+    [null, 4], // max_acceleration_structures_per_shader_stage
+    [null, 4], // max_buffers_and_acceleration_structures_per_shader_stage
+    [null, 4], // max_ray_dispatch_count
+    [null, 4], // max_ray_recursion_depth
   ];
 
   /**
-   * `gpu.Shader_Source` is a union: a 20-byte payload followed by the tag byte
-   * (24 bytes total, 4-byte aligned). Odin tags union variants 1-based in
+   * `gpu.Shader_Source` is a union: a 28-byte payload followed by the tag byte
+   * (32 bytes total, 4-byte aligned). Odin tags union variants 1-based in
    * declaration order, so these follow the order in `gpu/shader_module.odin`.
    */
-  const SHADER_SOURCE_TAG_OFFSET = 20;
+  const SHADER_SOURCE_TAG_OFFSET = 28;
   const SHADER_SOURCE_WGSL_TAG = 2;
 
   /**
@@ -793,7 +833,7 @@
       const off = this.struct(supportedLimitsPtr);
 
       for (const [name, size] of LIMIT_FIELDS) {
-        const value = limits[name];
+        const value = name === null ? 0 : limits[name];
         if (size === 8) {
           this.mem.storeU64(off(8), value ?? 0);
         } else {
@@ -903,6 +943,10 @@
 
       const out = {};
       for (const [name, size] of LIMIT_FIELDS) {
+        if (name === null) {
+          off(size);
+          continue;
+        }
         out[name] = size === 8 ? limitU64(off(8)) : limitU32(off(4));
       }
       return out;
@@ -3125,8 +3169,8 @@
           const device = this.devices.get(deviceIdx);
           this.assert(descriptorPtr != 0);
 
-          /** `gpu.Shader_Module_Descriptor` (32 bytes, align 4):
-           *   label @0 (string, 8), source @8 (`gpu.Shader_Source`, 24) */
+          /** `gpu.Shader_Module_Descriptor` (40 bytes, align 4):
+           *   label @0 (string, 8), source @8 (`gpu.Shader_Source`, 32) */
           const off = this.struct(descriptorPtr);
 
           const label = this.StringView(off(this.sizes.StringView));

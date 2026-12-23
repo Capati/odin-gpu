@@ -29,7 +29,11 @@ package gpu
 #assert(offset_of(Limits, max_binding_array_elements_per_shader_stage) == 148)
 #assert(offset_of(Limits, max_binding_array_sampler_elements_per_shader_stage) == 152)
 #assert(offset_of(Limits, max_multiview_view_count) == 156)
-#assert(size_of(Limits) == 160)
+// Native extension limits, appended after the WebGPU limits. The JS shim
+// advances past them and leaves them zero because WebGPU has no equivalent.
+#assert(offset_of(Limits, max_task_workgroup_total_count) == 160)
+#assert(offset_of(Limits, max_ray_recursion_depth) == 236)
+#assert(size_of(Limits) == 240)
 
 // -----------------------------------------------------------------------------
 // genericGetFeatures (`sizes.Features`)
@@ -74,10 +78,10 @@ package gpu
 #assert(offset_of(Device_Descriptor, label) == 0)
 #assert(offset_of(Device_Descriptor, required_features) == 8)
 #assert(offset_of(Device_Descriptor, required_limits) == 16)
-#assert(offset_of(Device_Descriptor, default_queue) == 176)
-#assert(offset_of(Device_Descriptor, lost_callback_info) == 184)
-#assert(offset_of(Device_Descriptor, uncaptured_error_callback_info) == 196)
-#assert(size_of(Device_Descriptor) == 240)
+#assert(offset_of(Device_Descriptor, default_queue) == 256)
+#assert(offset_of(Device_Descriptor, lost_callback_info) == 264)
+#assert(offset_of(Device_Descriptor, uncaptured_error_callback_info) == 276)
+#assert(size_of(Device_Descriptor) == 320)
 
 // -----------------------------------------------------------------------------
 // genericGetAdapterInfo / webgpuAdapterInfoFreeMembers
@@ -99,17 +103,20 @@ package gpu
 // webgpuDeviceCreateShaderModule (`Shader_Module_Descriptor`)
 // -----------------------------------------------------------------------------
 
-#assert(size_of(Shader_Module_Descriptor) == 32)
+#assert(size_of(Shader_Module_Descriptor) == 40)
 #assert(offset_of(Shader_Module_Descriptor, label) == 0)
 #assert(offset_of(Shader_Module_Descriptor, source) == 8)
 
-// `gpu.Shader_Source` is a union: the 20-byte payload (its largest variant)
-// followed by the tag byte, rounded to 24 with 4-byte alignment. The shim reads
-// the WGSL string at the payload start and the tag at payload_size (`+20`), and
-// expects the WGSL variant to be tag 2 (variants are tagged 1-based in
-// declaration order: SPIRV=1, WGSL=2, ...).
-#assert(size_of(Shader_Source) == 24)
+// `gpu.Shader_Source` is a union: the 28-byte payload (its largest variant is
+// `Shader_Source_GLSL` with the GLSL ES binding sidecar string) followed by the
+// tag byte, rounded to 32 with 4-byte alignment. The shim reads the WGSL string
+// at the payload start and the tag at payload_size (`+28`), and expects the
+// WGSL variant to be tag 2 (variants are tagged 1-based in declaration order:
+// SPIRV=1, WGSL=2, ...).
+#assert(size_of(Shader_Source) == 32)
 #assert(align_of(Shader_Source) == 4)
+#assert(size_of(Shader_Source_GLSL) == 28)
+#assert(offset_of(Shader_Source_GLSL, bindings) == 20)
 #assert(size_of(Shader_Source_SLANG) == 20)
 #assert(size_of(Shader_Source_MSL) == 20)
 #assert(size_of(Shader_Source_Metallib) == 20)

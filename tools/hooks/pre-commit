@@ -1,0 +1,13 @@
+#!/bin/sh
+# Refuses a commit while a changed Odin file is not odinfmt-clean.
+# Install once with: git config core.hooksPath tools/hooks
+if command -v python3 >/dev/null 2>&1; then
+    PY=python3
+else
+    PY=python
+fi
+"$PY" tools/format.py --check
+if [ $? -ne 0 ]; then
+    echo "commit blocked: run tools/format.py, then stage the result"
+    exit 1
+fi

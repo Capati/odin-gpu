@@ -5,8 +5,9 @@
 ### Added
 
 - `tests/cts/`: Conformance suite covering the public API rules.
-- `tests/bench/`: Headless benchmark suite, reporting draw and submit costs.
-- `tools/`: Benchmark and allocation harnesses, plus the backend performance checklist.
+- `tests/bench/`: Headless benchmark suite, reporting draw and submit costs, plus
+  the timing and allocation harnesses.
+- `tools/`: Backend performance checklist.
 - `tests/harness/`: Paced harness for running the examples and checking they keep advancing frames.
 
 ### Changed

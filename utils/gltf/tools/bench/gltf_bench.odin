@@ -2,7 +2,7 @@ package main
 
 // Initial-load benchmark: vendor:cgltf vs utils/gltf.
 //
-// Build (release, optimized - see utils\gltf\tools\bench\gltf_bench.ps1):
+// Build (release, optimized - see utils/gltf/tools/bench/gltf_bench.py):
 //   odin build utils/gltf/tools/bench -o:size -disable-assert -no-bounds-check -out:tests/build/gltf_bench.exe
 //
 // Run:

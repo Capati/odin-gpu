@@ -9,8 +9,8 @@
 #   1. node tools/prep_examples.mjs stages the Next.js site source in site/
 #      (examples.json manifest from each README.md, screenshots, shared JS,
 #      assets submodule).
-#   2. tools/build_web_all.sh builds each example with examples/build.sh
-#      ("web release", same flags as local `build.sh <name> web release`) and
+#   2. tools/build_web_all.py builds each example with examples/build.py
+#      ("web release", same flags as local `build.py <name> web release`) and
 #      stages app.wasm into site/public/e/<name>/.
 #   3. Next.js static export renders the gallery homepage + one page per
 #      example into site/out/; public/ files pass through untouched.
@@ -79,7 +79,7 @@ jobs:
         run: node site/tools/prep_examples.mjs
 
       - name: Build all examples for web
-        run: bash site/tools/build_web_all.sh release --out site
+        run: python3 site/tools/build_web_all.py release --out site
 
       - name: Render site (Next.js static export)
         run: npm run build

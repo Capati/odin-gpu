@@ -12,35 +12,31 @@ import mtl "vendor:darwin/Metal"
 foreign import "system:QuartzCore.framework"
 
 when ODIN_OS == .Darwin {
-	when ODIN_ARCH == .amd64 {
-		@export
-		foreign import imguilib "../../libimgui_macosx_x86_64.a"
-	} else {
-		@export
-		foreign import imguilib "../../libimgui_macosx_arm64.a"
-	}
+    when ODIN_ARCH == .amd64 {
+        @(export)
+        foreign import imguilib "../../libimgui_macosx_x86_64.a"
+    } else {
+        @(export)
+        foreign import imguilib "../../libimgui_macosx_arm64.a"
+    }
 } else {
-	#panic("Unsupported platform")
+    #panic("Unsupported platform")
 }
 
 @(default_calling_convention = "c", link_prefix = "ImGui_ImplMetal_")
 foreign imguilib {
-	// Follow "Getting Started" link and check examples/ folder to learn about using backends!
-	Init :: proc(device: ^mtl.Device) -> bool ---
-	Shutdown :: proc() ---
-	NewFrame :: proc(renderPassDescriptor: ^mtl.RenderPassDescriptor) ---
-	RenderDrawData :: proc(
-		drawData: ^im.DrawData,
-		commandBuffer: ^mtl.CommandBuffer,
-		commandEncoder: ^mtl.RenderCommandEncoder) ---
+    // Follow "Getting Started" link and check examples/ folder to learn about using backends!
+    Init           :: proc(device: ^mtl.Device) -> bool ---
+    Shutdown       :: proc() ---
+    NewFrame       :: proc(renderPassDescriptor: ^mtl.RenderPassDescriptor) ---
+    RenderDrawData :: proc(drawData: ^im.DrawData, commandBuffer: ^mtl.CommandBuffer, commandEncoder: ^mtl.RenderCommandEncoder) ---
 
-	// Called by Init/NewFrame/Shutdown
-	CreateDeviceObjects :: proc(device: ^mtl.Device) -> bool ---
-	DestroyDeviceObjects :: proc() ---
+    // Called by Init/NewFrame/Shutdown
+    CreateDeviceObjects  :: proc(device: ^mtl.Device) -> bool ---
+    DestroyDeviceObjects :: proc() ---
 
-	// (Advanced) Use e.g. if you need to precisely control the timing of texture
-	// updates (e.g. for staged rendering), by setting ImDrawData::Textures = nullptr
-	// to handle this manually.
-	UpdateTexture :: proc(
-		tex: ^im.TextureData) ---
+    // (Advanced) Use e.g. if you need to precisely control the timing of texture
+    // updates (e.g. for staged rendering), by setting ImDrawData::Textures = nullptr
+    // to handle this manually.
+    UpdateTexture :: proc(tex: ^im.TextureData) ---
 }

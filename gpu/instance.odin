@@ -610,6 +610,16 @@ create_instance :: proc(
             unimplemented()
         }
         return nil
+    } else when ODIN_OS == .Windows {
+        if .Vulkan in backends {
+            if instance := vk_create_instance(allocator, descriptor, loc); instance != nil {
+                return instance
+            }
+        }
+        if .DX11 in backends {
+            return d3d11_create_instance(allocator, descriptor, loc)
+        }
+        return nil
     } else {
         if .Vulkan in backends {
             return vk_create_instance(allocator, descriptor, loc)

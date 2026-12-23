@@ -38,24 +38,31 @@ DEFAULT_CONTEXT_SETTINGS :: Application_Settings {
 }
 
 Application_Descriptor :: struct {
-    width:             u32,
-    height:            u32,
-    sample_count:      u32,
-    no_depth_buffer:   bool,
-    title:             string,
-    init_cb:           App_Init_Proc,
-    iterate_cb:        App_Iterate_Proc,
-    quit_cb:           App_Quit_Proc,
-    event_cb:          App_Event_Proc,
-    required_features: []gpu.Feature_Name,
-    required_limits:   gpu.Limits,
+    width:              u32,
+    height:             u32,
+    sample_count:       u32,
+    no_depth_buffer:    bool,
+    title:              string,
+    init_cb:            App_Init_Proc,
+    iterate_cb:         App_Iterate_Proc,
+    quit_cb:            App_Quit_Proc,
+    event_cb:           App_Event_Proc,
+    required_features:  []gpu.Feature_Name,
+    required_limits:    gpu.Limits,
+    // Explicit backends for the instance. Empty leaves backend selection to
+    // the library (`GPU_DEFAULT_BACKEND` config or all supported backends).
+    backends:           gpu.Backends,
+    // When true and `required_limits` is empty, request the adapter's full
+    // limits instead of the downlevel defaults. Required by native-only
+    // features whose extension limits are zero in the portable defaults.
+    use_adapter_limits: bool,
     // Target frame rate for CPU frame pacing. 0 (default) means uncapped.
-    target_fps:        u32,
+    target_fps:         u32,
     // Requested present mode. Fifo is guaranteed.
-    present_mode:      gpu.Present_Mode,
+    present_mode:       gpu.Present_Mode,
     // Desired maximum number of frames in flight, always clamped by the
     // backend.
-    max_frame_latency: u32,
+    max_frame_latency:  u32,
 }
 
 Application :: struct {
@@ -152,6 +159,7 @@ run :: proc(
         instance_descriptor.flags = {.Debug, .Validation}
     }
 
+    instance_descriptor.backends = g_ctx.desc.backends
     when ODIN_OS == .JS {
         instance_descriptor.display = gpu.HTML_Canvas_Handle {
             selector = DEFAULT_CANVAS_ID,

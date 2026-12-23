@@ -51,14 +51,14 @@ Shader_Source_DXIL :: struct {
     code: []u8,
 }
 
-Shader_Source_HLSL :: struct {
-    shader: string,
-    stage:  Shader_Stage,
-}
-
+// Precompiled Direct3D 11 DXBC bytecode and its binding metadata.
+//
+// `bindings` is the contents of the matching v2 `.dxbc.bindings` sidecar
+// (binding map plus reflection metadata).
 Shader_Source_DXBC :: struct {
     bytecode: []u8,
     stage:    Shader_Stage,
+    bindings: string,
 }
 
 // Metal Shading Language source.
@@ -82,7 +82,6 @@ Shader_Source :: union {
     Shader_Source_GLSL,
     Shader_Source_SLANG,
     Shader_Source_DXIL,
-    Shader_Source_HLSL,
     Shader_Source_DXBC,
     Shader_Source_MSL,
     Shader_Source_Metallib,
@@ -218,6 +217,25 @@ device_create_shader_module_spirv: proc(
     descriptor: Shader_Module_Descriptor_SpirV,
     loc := #caller_location,
 ) -> Shader_Module
+
+// Creates a shader module from precompiled Direct3D 11 DXBC bytecode and its
+// binding metadata sidecar.
+//
+// Other backends report a validation error for the DXBC shader source kind.
+device_create_shader_module_dxbc :: proc(
+    device: Device,
+    descriptor: Shader_Module_Descriptor_DXBC,
+    loc := #caller_location,
+) -> Shader_Module {
+    return device_create_shader_module(device, {
+            label = descriptor.label,
+            source = Shader_Source_DXBC {
+                bytecode = descriptor.bytecode,
+                stage    = descriptor.stage,
+                bindings = descriptor.bindings,
+            },
+        }, loc)
+}
 
 // Creates a shader module from source already trusted by the caller.
 //

@@ -1,0 +1,636 @@
+#+build windows
+package gpu
+
+import intr "base:intrinsics"
+import hm "core:container/handle_map"
+import "core:strings"
+
+D3D11_Compute_Pass_Handle :: distinct hm.Handle64
+D3D11_DHM_Compute_Passes  :: DHM_Resource(D3D11_Compute_Pass_Impl, D3D11_Compute_Pass_Handle)
+
+D3D11_Compute_Pass_Impl :: struct {
+    using base:           _Compute_Pass_Impl,
+    handle:               D3D11_Compute_Pass_Handle,
+    label:                string,
+    is_computing:         bool,
+    is_invalid:           bool,
+    debug_group_depth:    u32,
+    active_pipeline:      Compute_Pipeline,
+    active_layout:        ^D3D11_Pipeline_Layout_Impl,
+    bound_groups:         [MAX_BIND_GROUPS]Bind_Group,
+    cmdbuf:               ^D3D11_Command_Buffer_Impl,
+    timestamp_writes:     Render_Pass_Timestamp_Writes,
+    has_timestamp_writes: bool,
+}
+
+d3d11_compute_pass_get_impl :: #force_inline proc "contextless" (
+    compute_pass: Compute_Pass,
+    loc := #caller_location,
+) -> ^D3D11_Compute_Pass_Impl {
+    device_impl := d3d11_device_get_impl(compute_pass.device, loc)
+    return get_handle_impl(&device_impl.compute_passes, compute_pass.handle, loc)
+}
+
+@(require_results)
+d3d11_validate_bind_group_set :: proc(
+    device: Device,
+    device_impl: ^D3D11_Device_Impl,
+    group: Bind_Group,
+    group_index: u32,
+    offsets: []u32,
+    loc := #caller_location,
+) -> (
+    group_impl: ^D3D11_Bind_Group_Impl,
+    ok: bool,
+) {
+    limits := device_impl.limits
+    if group_index >= MAX_BIND_GROUPS || group_index >= limits.max_bind_groups {
+        gpu_report_validation_error(device, "bind group index exceeds max_bind_groups", loc)
+        return nil, false
+    }
+    if group == {} {
+        if len(offsets) != 0 {
+            gpu_report_validation_error(
+                device,
+                "a null bind group cannot have dynamic offsets",
+                loc,
+            )
+            return nil, false
+        }
+        return nil, true
+    }
+    group_device := d3d11_device_get_impl(group.device, loc)
+    group_impl = dhm_get_if_valid(
+        &group_device.bind_groups,
+        unpack_handle(D3D11_Bind_Group_Handle, group.handle),
+    )
+    if group_impl == nil {
+        gpu_report_validation_error(device, "bind group is not a live bind group", loc)
+        return nil, false
+    }
+    if group_impl.device != device {
+        gpu_report_validation_error(device, "bind group belongs to another device", loc)
+        return nil, false
+    }
+    if len(offsets) != len(group_impl.dynamic_bindings) {
+        gpu_report_validation_error(
+            device,
+            "dynamic offset count does not match the bind group",
+            loc,
+        )
+        return nil, false
+    }
+    for _, entry in group_impl.entries {
+        if entry.kind == .Buffer && entry.buffer_impl.destroyed {
+            gpu_report_validation_error(device, "bind group references a destroyed buffer", loc)
+            return nil, false
+        }
+        if entry.kind == .Texture_View &&
+           d3d11_texture_get_impl(entry.texture_view_impl.texture, loc).destroyed {
+            gpu_report_validation_error(device, "bind group references a destroyed texture", loc)
+            return nil, false
+        }
+        if entry.kind == .External_Texture && entry.external_impl != nil {
+            for plane in 0 ..< int(entry.external_impl.num_planes) {
+                view_impl := entry.external_impl.plane_impls[plane]
+                if d3d11_texture_get_impl(view_impl.texture, loc).destroyed {
+                    gpu_report_validation_error(
+                        device,
+                        "bind group references a destroyed texture",
+                        loc,
+                    )
+                    return nil, false
+                }
+            }
+        }
+    }
+    for binding, i in group_impl.dynamic_bindings {
+        buffer_impl := d3d11_buffer_get_impl(binding.buffer, loc)
+        alignment := u64(limits.min_uniform_buffer_offset_alignment)
+        if !binding.is_uniform {
+            alignment = u64(limits.min_storage_buffer_offset_alignment)
+        }
+        if alignment > 0 && u64(offsets[i]) % alignment != 0 {
+            gpu_report_validation_error(device, "dynamic offset is not aligned", loc)
+            return nil, false
+        }
+        visible := buffer_impl.visible_size
+        bound_size := visible - min(binding.buffer_offset, visible)
+        if binding.buffer_size != WHOLE_SIZE {
+            bound_size = binding.buffer_size
+        }
+        end := u128(binding.buffer_offset) + u128(offsets[i]) + u128(bound_size)
+        if end > u128(visible) {
+            gpu_report_validation_error(
+                device,
+                "dynamic offset pushes the binding past the buffer",
+                loc,
+            )
+            return nil, false
+        }
+    }
+    return group_impl, true
+}
+
+d3d11_compute_pass_begin_impl :: proc(
+    encoder_impl: ^D3D11_Command_Encoder_Impl,
+    command_encoder: Command_Encoder,
+    descriptor: Compute_Pass_Descriptor,
+    loc := #caller_location,
+) -> Compute_Pass {
+    device_impl := d3d11_device_get_impl(encoder_impl.device, loc)
+    pass_impl, pass_handle := add_impl(&device_impl.compute_passes, D3D11_Compute_Pass_Impl {
+            base = _Compute_Pass_Impl{device = encoder_impl.device, encoder = command_encoder},
+            is_computing = true,
+            cmdbuf = encoder_impl.cmdbuf,
+        })
+    pass_impl.label = strings.clone(descriptor.label, device_impl.allocator)
+    if descriptor.timestamp_writes != nil {
+        tw := descriptor.timestamp_writes^
+        pass_impl.timestamp_writes = tw
+        pass_impl.has_timestamp_writes = true
+        if tw.beginning_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED {
+            cmd := command_allocator_allocate(&pass_impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
+            cmd.query_set = tw.query_set
+            cmd.query_index = tw.beginning_of_pass_write_index
+        }
+    }
+    encoder_impl.is_computing = true
+    return new_handle(Compute_Pass, encoder_impl.device, pass_handle)
+}
+
+@(require_results)
+d3d11_command_encoder_fail_compute_pass :: proc(
+    impl: ^D3D11_Command_Encoder_Impl,
+    command_encoder: Command_Encoder,
+    loc := #caller_location,
+) -> Compute_Pass {
+    impl.invalid = true
+    device_impl := d3d11_device_get_impl(impl.device, loc)
+    pass_impl, pass_handle := add_impl(&device_impl.compute_passes, D3D11_Compute_Pass_Impl {
+        base = _Compute_Pass_Impl{device = impl.device, encoder = command_encoder},
+        is_invalid = true,
+        cmdbuf = impl.cmdbuf,
+    })
+    _ = pass_impl
+    return new_handle(Compute_Pass, impl.device, pass_handle)
+}
+
+@(require_results)
+d3d11_compute_pass_merge_usage :: proc(
+    impl: ^D3D11_Compute_Pass_Impl,
+    extra_buffer: Buffer = {},
+    extra_uses: Buffer_Uses = {},
+    loc := #caller_location,
+) -> bool {
+    scope := &impl.cmdbuf.pass_scope
+    usage_scope_clear(scope)
+    device_impl := d3d11_device_get_impl(impl.device, loc)
+    if impl.active_layout != nil {
+        for i in 0 ..< impl.active_layout.bind_group_layout_count {
+            if i >= MAX_BIND_GROUPS {
+                continue
+            }
+            group := impl.bound_groups[i]
+            if group == {} {
+                continue
+            }
+            group_impl := dhm_get_if_valid(
+                &device_impl.bind_groups,
+                unpack_handle(D3D11_Bind_Group_Handle, group.handle),
+            )
+            if group_impl == nil {
+                continue
+            }
+            conflict: Usage_Conflict
+            if !usage_scope_merge_bind_group(scope, &group_impl.used, &conflict) {
+                gpu_report_validation_error(
+                    impl.device,
+                    "conflicting buffer or texture usages in one dispatch",
+                    loc,
+                )
+                usage_scope_clear(scope)
+                return false
+            }
+        }
+    }
+    if extra_buffer != {} {
+        buffer_impl, ok := d3d11_lookup_buffer(impl.device, extra_buffer, loc)
+        if ok {
+            conflict: Usage_Conflict
+            if !usage_scope_add_buffer(
+                scope,
+                buffer_impl.tracker_index,
+                extra_buffer,
+                extra_uses,
+                &conflict,
+            ) {
+                gpu_report_validation_error(
+                    impl.device,
+                    "conflicting buffer or texture usages in one dispatch",
+                    loc,
+                )
+                usage_scope_clear(scope)
+                return false
+            }
+        }
+    }
+    d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, scope, loc)
+    return true
+}
+
+d3d11_compute_pass_dispatch_workgroups :: proc(
+    compute_pass: Compute_Pass,
+    workgroup_count_x: u32,
+    workgroup_count_y: u32,
+    workgroup_count_z: u32,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "no compute pipeline is set", loc)
+        return
+    }
+    if !d3d11_pipeline_bind_groups_validate(
+        impl.device,
+        impl.active_layout,
+        impl.bound_groups,
+        loc,
+    ) {
+        return
+    }
+    if !d3d11_compute_pass_merge_usage(impl, {}, {}, loc) {
+        return
+    }
+    limits := _device_get_internal_impl(impl.device, loc).limits
+    if workgroup_count_x > limits.max_compute_workgroups_per_dimension ||
+       workgroup_count_y > limits.max_compute_workgroups_per_dimension ||
+       workgroup_count_z > limits.max_compute_workgroups_per_dimension {
+        gpu_report_validation_error(
+            impl.device,
+            "dispatch workgroup count exceeds the device limit",
+            loc,
+        )
+        return
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Dispatch_Workgroups_Cmd, loc)
+    cmd.workgroup_count_x = workgroup_count_x
+    cmd.workgroup_count_y = workgroup_count_y
+    cmd.workgroup_count_z = workgroup_count_z
+}
+
+d3d11_compute_pass_dispatch_workgroups_indirect :: proc(
+    compute_pass: Compute_Pass,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "no compute pipeline is set", loc)
+        return
+    }
+    if !d3d11_pipeline_bind_groups_validate(
+        impl.device,
+        impl.active_layout,
+        impl.bound_groups,
+        loc,
+    ) {
+        return
+    }
+    buffer_impl, ok := d3d11_lookup_buffer(impl.device, indirect_buffer, loc)
+    if !ok {
+        return
+    }
+    if .Indirect not_in buffer_impl.public_usage {
+        gpu_report_validation_error(
+            impl.device,
+            "indirect buffer is missing the [Indirect] usage",
+            loc,
+        )
+        return
+    }
+    if indirect_offset % 4 != 0 {
+        gpu_report_validation_error(impl.device, "indirect offset must be a multiple of 4", loc)
+        return
+    }
+    if indirect_offset > buffer_impl.visible_size ||
+       12 > buffer_impl.visible_size - indirect_offset {
+        gpu_report_validation_error(
+            impl.device,
+            "indirect buffer range exceeds the buffer size",
+            loc,
+        )
+        return
+    }
+    if !d3d11_compute_pass_merge_usage(impl, indirect_buffer, Buffer_Uses{.Indirect}, loc) {
+        return
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Dispatch_Workgroups_Indirect_Cmd, loc)
+    cmd.indirect_buffer = indirect_buffer
+    cmd.indirect_offset = indirect_offset
+}
+
+d3d11_compute_pass_set_bind_group :: proc(
+    compute_pass: Compute_Pass,
+    group_index: u32,
+    group: Bind_Group,
+    dynamic_offsets: []u32 = {},
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    device_impl := d3d11_device_get_impl(impl.device, loc)
+    if _, ok := d3d11_validate_bind_group_set(
+        impl.device,
+        device_impl,
+        group,
+        group_index,
+        dynamic_offsets,
+        loc,
+    ); !ok {
+        return
+    }
+    if group != {} {
+        d3d11_bind_group_add_ref(group, loc)
+    }
+    if group_index < MAX_BIND_GROUPS {
+        impl.bound_groups[group_index] = group
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Bind_Group_Cmd, loc)
+    cmd.index = group_index
+    cmd.bind_group = group
+    cmd.dynamic_offsets = d3d11_cmdbuf_dup_u32(impl.cmdbuf, dynamic_offsets)
+}
+
+d3d11_compute_pass_set_immediates :: proc(
+    compute_pass: Compute_Pass,
+    offset: u32,
+    data: rawptr,
+    size: uint,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if impl.active_pipeline == {} || impl.active_layout == nil {
+        gpu_report_validation_error(impl.device, "no compute pipeline is set", loc)
+        return
+    }
+    if offset % 4 != 0 || size % 4 != 0 {
+        gpu_report_validation_error(impl.device, "immediate data must be 4-byte aligned", loc)
+        return
+    }
+    if u64(offset) + u64(size) > u64(impl.active_layout.immediate_size) {
+        gpu_report_validation_error(
+            impl.device,
+            "immediate data exceeds the pipeline layout size",
+            loc,
+        )
+        return
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Immediate_Cmd, loc)
+    cmd.offset = offset
+    if size > 0 && data != nil {
+        src := cast([^]u8)data
+        cmd.data = d3d11_cmdbuf_dup_bytes(impl.cmdbuf, src[:size])
+    }
+}
+
+d3d11_compute_pass_set_pipeline :: proc(
+    compute_pass: Compute_Pass,
+    pipeline: Compute_Pipeline,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if pipeline == {} {
+        gpu_report_validation_error(impl.device, "compute pipeline is not live", loc)
+        return
+    }
+    pipeline_impl := dhm_get_if_valid(
+        &d3d11_device_get_impl(pipeline.device, loc).compute_pipelines,
+        unpack_handle(D3D11_Compute_Pipeline_Handle, pipeline.handle),
+    )
+    if pipeline_impl == nil {
+        gpu_report_validation_error(impl.device, "compute pipeline is not live", loc)
+        return
+    }
+    if pipeline_impl.device != impl.device {
+        gpu_report_validation_error(impl.device, "compute pipeline belongs to another device", loc)
+        return
+    }
+    d3d11_compute_pipeline_add_ref(pipeline, loc)
+    impl.active_pipeline = pipeline
+    impl.active_layout = pipeline_impl.layout_impl
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Compute_Pipeline_Cmd, loc)
+    cmd.pipeline = pipeline
+}
+
+d3d11_compute_pass_write_timestamp :: proc(
+    compute_pass: Compute_Pass,
+    query_set: Query_Set,
+    query_index: u32,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    set_impl, ok := d3d11_lookup_query_set(impl.device, query_set, .Timestamp, loc)
+    if !ok {
+        return
+    }
+    if query_index >= set_impl.count {
+        gpu_report_validation_error(impl.device, "timestamp query index is out of range", loc)
+        return
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
+    cmd.query_set = query_set
+    cmd.query_index = query_index
+}
+
+d3d11_compute_pass_begin_pipeline_statistics_query :: proc(
+    compute_pass: Compute_Pass,
+    query_set: Query_Set,
+    query_index: u32,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    set_impl, ok := d3d11_lookup_query_set(impl.device, query_set, .Pipeline_Statistics, loc)
+    if !ok {
+        return
+    }
+    if query_index >= set_impl.count {
+        gpu_report_validation_error(impl.device, "query index is out of range", loc)
+        return
+    }
+    cmd := command_allocator_allocate(
+        &impl.cmdbuf.commands,
+        Begin_Pipeline_Statistics_Query_Cmd,
+        loc,
+    )
+    cmd.query_set = query_set
+    cmd.query_index = query_index
+}
+
+d3d11_compute_pass_end_pipeline_statistics_query :: proc(
+    compute_pass: Compute_Pass,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    _ = command_allocator_allocate(&impl.cmdbuf.commands, End_Pipeline_Statistics_Query_Cmd, loc)
+}
+
+d3d11_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if impl.debug_group_depth != 0 {
+        gpu_report_validation_error(
+            impl.device,
+            "debug group stack was not popped before the pass ended",
+            loc,
+        )
+        impl.debug_group_depth = 0
+        impl.is_invalid = true
+    }
+    if impl.has_timestamp_writes &&
+       impl.timestamp_writes.end_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED {
+        cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
+        cmd.query_set = impl.timestamp_writes.query_set
+        cmd.query_index = impl.timestamp_writes.end_of_pass_write_index
+    }
+    _ = command_allocator_allocate(&impl.cmdbuf.commands, End_Compute_Pass_Cmd, loc)
+    encoder_impl := d3d11_command_encoder_get_impl(impl.encoder, loc)
+    impl.is_computing = false
+    encoder_impl.is_computing = false
+    d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.pass_scope, loc)
+}
+
+d3d11_compute_pass_insert_debug_marker :: proc(
+    compute_pass: Compute_Pass,
+    marker_label: string,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Insert_Debug_Marker_Cmd, loc)
+    cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, marker_label)
+}
+
+d3d11_compute_pass_push_debug_group :: proc(
+    compute_pass: Compute_Pass,
+    group_label: string,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    impl.debug_group_depth += 1
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
+    cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, group_label)
+}
+
+d3d11_compute_pass_pop_debug_group :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    if !impl.is_computing || impl.is_invalid {
+        gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        return
+    }
+    if impl.debug_group_depth == 0 {
+        gpu_report_validation_error(impl.device, "debug group stack underflow", loc)
+        impl.is_invalid = true
+        return
+    }
+    impl.debug_group_depth -= 1
+    _ = command_allocator_allocate(&impl.cmdbuf.commands, Pop_Debug_Group_Cmd, loc)
+}
+
+d3d11_compute_pass_get_label :: proc(
+    compute_pass: Compute_Pass,
+    loc := #caller_location,
+) -> string {
+    return d3d11_compute_pass_get_impl(compute_pass, loc).label
+}
+
+d3d11_compute_pass_set_label :: proc(
+    compute_pass: Compute_Pass,
+    label: string,
+    loc := #caller_location,
+) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    device_impl := d3d11_device_get_impl(impl.device, loc)
+    new_label := strings.clone(label, device_impl.allocator)
+    delete(impl.label, device_impl.allocator)
+    impl.label = new_label
+}
+
+d3d11_compute_pass_add_ref :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
+    impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    add_ref(impl, loc)
+}
+
+d3d11_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
+    if compute_pass == {} {
+        return
+    }
+    _impl_dev := d3d11_device_get_impl(compute_pass.device, loc)
+    impl := dhm_get_if_valid(
+        &_impl_dev.compute_passes,
+        unpack_handle(D3D11_Compute_Pass_Handle, compute_pass.handle),
+    )
+    if impl == nil {
+        return
+    }
+    if release_ref(impl, loc) {
+        if impl.is_computing {
+            encoder_impl := d3d11_command_encoder_get_impl(impl.encoder, loc)
+            impl.is_computing = false
+            encoder_impl.is_computing = false
+        }
+        device_impl := d3d11_device_get_impl(impl.device, loc)
+        delete(impl.label, device_impl.allocator)
+        remove_handle_impl(&device_impl.compute_passes, impl.handle)
+    }
+}
+
+@(require_results)
+d3d11_compute_pass_get_internal_impl :: proc "contextless" (
+    compute_pass: Compute_Pass,
+    loc := #caller_location,
+) -> ^_Compute_Pass_Impl {
+    return &d3d11_compute_pass_get_impl(compute_pass, loc).base
+}

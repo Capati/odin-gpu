@@ -10,6 +10,9 @@ import "core:unicode/utf8"
 // Vendor
 import "vendor:glfw"
 
+// Local packages
+import gpu "../../gpu"
+
 OS :: struct {
     window: glfw.WindowHandle,
 }
@@ -65,6 +68,10 @@ os_run :: proc() {
 
         frame_start := time.tick_now()
 
+        // Wait for the swapchain's frame-latency gate (if any) before sampling
+        // input and updating, matching Microsoft's waitable-swapchain pattern.
+        gpu.surface_wait_frame(g_ctx.surface)
+
         glfw.PollEvents()
 
         delta := f32(time.duration_seconds(time.tick_since(last_tick)))
@@ -99,15 +106,15 @@ hide_window :: proc() {
     glfw.HideWindow(g_ctx.os.window)
 }
 
-@(private="file")
+@(private = "file")
 size_callback :: proc "c" (window: glfw.WindowHandle, width, height: i32) {
     context = g_ctx.custom_ctx
     g_ctx.width = u32(width)
     g_ctx.height = u32(height)
-    dispatch_event(Resize_Event{ g_ctx.width, g_ctx.height })
+    dispatch_event(Resize_Event{g_ctx.width, g_ctx.height})
 }
 
-@(private="file")
+@(private = "file")
 key_callback :: proc "c" (handle: glfw.WindowHandle, key, scancode, action, mods: i32) {
     context = g_ctx.custom_ctx
 
@@ -123,7 +130,7 @@ key_callback :: proc "c" (handle: glfw.WindowHandle, key, scancode, action, mods
     dispatch_event(event)
 }
 
-@(private="file")
+@(private = "file")
 mouse_button_callback :: proc "c" (handle: glfw.WindowHandle, button, action, mods: i32) {
     context = g_ctx.custom_ctx
 
@@ -132,56 +139,61 @@ mouse_button_callback :: proc "c" (handle: glfw.WindowHandle, button, action, mo
     event := Mouse_Button_Event {
         button = to_mouse_button(button),
         pos    = {f32(xpos), f32(ypos)},
-        action   = to_input_action(action),
+        action = to_input_action(action),
     }
 
     dispatch_event(event)
 }
 
-@(private="file")
+@(private = "file")
 to_mouse_button :: proc(button: i32) -> Mouse_Button {
     switch button {
-    case glfw.MOUSE_BUTTON_LEFT:   return .Left
-    case glfw.MOUSE_BUTTON_MIDDLE: return .Middle
-    case glfw.MOUSE_BUTTON_RIGHT:  return .Right
-    case glfw.MOUSE_BUTTON_4:      return .Four
-    case glfw.MOUSE_BUTTON_5:      return .Five
+    case glfw.MOUSE_BUTTON_LEFT:
+        return .Left
+    case glfw.MOUSE_BUTTON_MIDDLE:
+        return .Middle
+    case glfw.MOUSE_BUTTON_RIGHT:
+        return .Right
+    case glfw.MOUSE_BUTTON_4:
+        return .Four
+    case glfw.MOUSE_BUTTON_5:
+        return .Five
     case:
         return .Unknown
     }
 }
 
-@(private="file")
+@(private = "file")
 cursor_pos_callback :: proc "c" (handle: glfw.WindowHandle, xpos, ypos: f64) {
     context = g_ctx.custom_ctx
 
-    dispatch_event(Mouse_Motion_Event{
+    dispatch_event(Mouse_Motion_Event {
         pos = {f32(xpos), f32(ypos)},
     })
 }
 
-@(private="file")
+@(private = "file")
 scroll_callback :: proc "c" (handle: glfw.WindowHandle, xoffset, yoffset: f64) {
     context = g_ctx.custom_ctx
-    event := Mouse_Wheel_Event{ f32(xoffset), f32(yoffset) }
+    event := Mouse_Wheel_Event{f32(xoffset), f32(yoffset)}
     dispatch_event(event)
 }
 
-@(private="file")
+@(private = "file")
 char_callback :: proc "c" (window: glfw.WindowHandle, ch: rune) {
     context = g_ctx.custom_ctx
     bytes, size := utf8.encode_rune(ch)
-    dispatch_event(Char_Event{ bytes, size })
+    dispatch_event(Char_Event{bytes, size})
 }
 
-@(private="file")
+@(private = "file")
 minimized_callback :: proc "c" (handle: glfw.WindowHandle, iconified: i32) {
     context = g_ctx.custom_ctx
     g_ctx.is_minimized = bool(iconified)
-    dispatch_event(Minimized_Event{ g_ctx.is_minimized })
+    dispatch_event(Minimized_Event{g_ctx.is_minimized})
 }
 
-@(private="file")
+@(private = "file")
 focus_callback :: proc "c" (handle: glfw.WindowHandle, focused: i32) {
     context = g_ctx.custom_ctx
     dispatch_event(Restored_Event{bool(focused)})

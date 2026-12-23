@@ -3,10 +3,10 @@ package application
 
 // Core
 import "base:runtime"
-import "core:mem"
 import "core:log"
+import "core:mem"
 
-LOAD_FILE_BUFFER_SIZE :: #config(RL_LOAD_FILE_BUFFER_SIZE, 8 * mem.Megabyte)
+LOAD_FILE_BUFFER_SIZE :: #config(LOAD_FILE_BUFFER_SIZE, 8 * mem.Megabyte)
 
 foreign import "js_utils"
 

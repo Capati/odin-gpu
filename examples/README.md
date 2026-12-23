@@ -5,7 +5,7 @@ Live WebGPU demos of every example: <https://capati.github.io/odin-gpu/>
 Small examples ordered by complexity. Run any of them natively with:
 
 ```shell
-build.bat|sh <name> run
+python build.py <name> run
 ```
 
 ## Table of Contents
@@ -36,6 +36,8 @@ build.bat|sh <name> run
 - [Timestamp Query](#timestamp-query)
 - [Occlusion Query](#occlusion-query)
 - [Render Bundles](#render-bundles)
+- [Mesh Shader](#mesh-shader)
+- [Ray Traced Triangle](#ray-traced-triangle)
 - [MicroUI](#microui)
 - [ImGui Example](#imgui-example)
 - [Threaded Upload](#threaded-upload)
@@ -239,6 +241,19 @@ merges the bundle's record-time usage tally into the pass once and replays witho
 re-checking bindings while still validating draws against the pipeline. Bundles
 went from 2x slower to ~1.2-1.4x faster, measured as a rolling average rather than
 per frame.
+
+### Mesh Shader
+
+Renders a triangle with a task + mesh shader pipeline, showcasing task
+payloads, per-primitive data, primitive culling output and a fragment stage.
+Requires Vulkan with mesh shader support. Native Vulkan-only example.
+
+### Ray Traced Triangle
+
+Renders three instances of a triangle with hardware ray tracing. A compute
+shader traces one ray per pixel through a BLAS/TLAS using ray queries into a
+storage texture, then a render pass blits it to the swapchain. Requires Vulkan
+with ray query support. Native Vulkan-only example.
 
 ### MicroUI
 

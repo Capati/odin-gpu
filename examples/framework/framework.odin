@@ -478,7 +478,7 @@ get_current_frame :: proc(loc := #caller_location) -> (frame: Frame_Texture) {
 
     #partial switch frame.status {
     case .Success:
-        // All good
+    // All good
 
     case .Suboptimal, .Timeout, .Outdated, .Lost:
         // Skip this frame, and re-configure surface.

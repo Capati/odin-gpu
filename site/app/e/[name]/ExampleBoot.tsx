@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 const NO_GPU_MSG =
   "WebGPU is not available in this browser. Open this page in Chrome or Edge (desktop) with hardware acceleration enabled.";
 const MISSING_WASM_MSG =
-  "app.wasm is missing for this example. Build it first: site/tools/build_web_all.[bat|sh] <name>, or wait for the Pages CI deploy.";
+  "app.wasm is missing for this example. Build it first: python site/tools/build_web_all.py <name>, or wait for the Pages CI deploy.";
 
 function boot(onFirstFrame: () => void) {
   const odin = window.odin;

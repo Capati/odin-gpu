@@ -12,15 +12,15 @@
 //
 // An example is native-only (web: false, no live demo) when it cannot compile
 // for js_wasm32, detected via #+build !js on its main file (e.g. imgui).
-// The per-example app.wasm files are NOT built here, see build_web_all.*.
+// The per-example app.wasm files are NOT built here, see build_web_all.py.
 //
 // Usage (from repo root):
 //   node site/tools/prep_examples.mjs [--list] [--assets copy|link|skip]
-//   --list prints web-buildable example names only (used by build_web_all.*).
+//   --list prints web-buildable example names only (used by build_web_all.py).
 //
 // Local preview:
 //   node site/tools/prep_examples.mjs [--assets skip]
-//   site/tools/build_web_all.bat release [only <name>...]
+//   python site/tools/build_web_all.py release [only <name>...]
 //   npm --prefix site run build; serve site/out.
 
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

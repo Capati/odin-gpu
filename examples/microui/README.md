@@ -5,7 +5,7 @@ Renders a MicroUI user interface using the utils/microui renderer.
 ## Running
 
 ```shell
-build.bat|sh microui run
+python build.py microui run
 ```
 
 ## Screenshot

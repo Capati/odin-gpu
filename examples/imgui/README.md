@@ -5,7 +5,7 @@ This example demonstrates how to use Dear ImGui to create graphical user interfa
 ## Running
 
 ```shell
-build.bat|sh imgui run
+python build.py imgui run
 ```
 
 ## Screenshot

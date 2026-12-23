@@ -7,7 +7,7 @@ to orbit, wheel to zoom.
 ## Running
 
 ```shell
-build.bat|sh obj_model run
+python build.py obj_model run
 ```
 
 ## Screenshot

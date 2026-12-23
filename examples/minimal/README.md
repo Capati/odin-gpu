@@ -10,7 +10,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh minimal run
+python build.py minimal run
 ```
 
 ## Screenshot

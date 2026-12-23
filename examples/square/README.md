@@ -11,7 +11,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh square run
+python build.py square run
 ```
 
 ## Screenshot

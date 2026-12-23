@@ -42,7 +42,7 @@ example the shader driver only understood `.vert.slang` and `.frag.slang`.
 ## Running
 
 ```shell
-build.bat|sh compute_shader run
+python build.py compute_shader run
 ```
 
 ## Screenshot

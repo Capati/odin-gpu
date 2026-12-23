@@ -13,7 +13,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh out_of_bounds_viewport run
+python build.py out_of_bounds_viewport run
 ```
 
 ## Screenshot

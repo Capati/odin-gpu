@@ -15,7 +15,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh stencil_triangles run
+python build.py stencil_triangles run
 ```
 
 ## Screenshot

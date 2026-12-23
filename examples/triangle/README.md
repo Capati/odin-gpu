@@ -10,7 +10,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh triangle run
+python build.py triangle run
 ```
 
 ## Screenshot

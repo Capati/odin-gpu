@@ -5,7 +5,7 @@ This example demonstrates how to render a colored cube.
 ## Running
 
 ```shell
-build.bat|sh cube run
+python build.py cube run
 ```
 
 ## Screenshot

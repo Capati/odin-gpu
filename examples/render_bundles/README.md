@@ -17,7 +17,7 @@ draw list changes every frame, like culling, gains nothing for the same reason.
 ## Running
 
 ```shell
-build.bat|sh render_bundles run
+python build.py render_bundles run
 ```
 
 ## Screenshot

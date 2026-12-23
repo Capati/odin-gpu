@@ -10,7 +10,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh instanced_cube run
+python build.py instanced_cube run
 ```
 
 ## Screenshot

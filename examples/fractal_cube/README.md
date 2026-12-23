@@ -6,7 +6,7 @@ feedback effect.
 ## Running
 
 ```shell
-build.bat|sh fractal_cube run
+python build.py fractal_cube run
 ```
 
 ## Screenshot

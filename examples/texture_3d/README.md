@@ -23,7 +23,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh texture_3d run
+python build.py texture_3d run
 ```
 
 ## Screenshot

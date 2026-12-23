@@ -65,7 +65,7 @@ set (also absent upstream):
 ## Running
 
 ```shell
-build.bat|sh timestamp_query run
+python build.py timestamp_query run
 ```
 
 ## Screenshot

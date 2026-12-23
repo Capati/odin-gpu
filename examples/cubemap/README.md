@@ -20,7 +20,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh cubemap run
+python build.py cubemap run
 ```
 
 ## Screenshot

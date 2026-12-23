@@ -53,7 +53,7 @@ depth-based, so the wider angle does not change which cubes occlude each other.
 ## Running
 
 ```shell
-build.bat|sh occlusion_query run
+python build.py occlusion_query run
 ```
 
 ## Screenshot

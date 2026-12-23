@@ -11,7 +11,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh rotating_cube run
+python build.py rotating_cube run
 ```
 
 ## Screenshot

@@ -13,7 +13,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh pristine_grid run
+python build.py pristine_grid run
 ```
 
 ## Screenshot

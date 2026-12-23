@@ -7,9 +7,9 @@ import "core:slice"
 
 // Opt-in frame pacing measurement.
 //
-// Enabled by passing `measure` to `build.bat`.
+// Enabled by passing `measure` to `build.py`.
 //
-//     examples\build.bat examples\rotating_cube measure
+//     python examples/build.py rotating_cube measure
 //
 // A pacing regression shows up as a *minority* of frames landing past a vsync
 // deadline, so an average or a total frame count hides it completely. Report

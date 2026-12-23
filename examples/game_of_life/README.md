@@ -48,7 +48,7 @@ lifes, blinkers and beehives within a few seconds.
 ## Running
 
 ```shell
-build.bat|sh game_of_life run
+python build.py game_of_life run
 ```
 
 ## Screenshot

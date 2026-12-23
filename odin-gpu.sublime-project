@@ -12,1628 +12,623 @@
             "variants": [
                 {
                     "name": "Build Clear Screen",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "clear_screen"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "clear_screen"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "clear_screen"]
-                    }
+                    "cmd": ["python", "build.py", "clear_screen"]
                 },
                 {
                     "name": "Build Clear Screen [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "clear_screen", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "clear_screen", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "clear_screen", "release"]
-                    }
+                    "cmd": ["python", "build.py", "clear_screen", "release"]
                 },
                 {
                     "name": "Build Clear Screen (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "clear_screen", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "clear_screen", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "clear_screen", "web"]
-                    }
+                    "cmd": ["python", "build.py", "clear_screen", "web"]
                 },
                 {
                     "name": "Run Clear Screen",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "clear_screen", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "clear_screen", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "clear_screen", "run"]
-                    }
+                    "cmd": ["python", "build.py", "clear_screen", "run"]
                 },
 
                 {
                     "name": "Build Pristine Grid",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "pristine_grid"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "pristine_grid"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "pristine_grid"]
-                    }
+                    "cmd": ["python", "build.py", "pristine_grid"]
                 },
                 {
                     "name": "Build Pristine Grid [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "pristine_grid", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "pristine_grid", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "pristine_grid", "release"]
-                    }
+                    "cmd": ["python", "build.py", "pristine_grid", "release"]
                 },
                 {
                     "name": "Build Pristine Grid (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "pristine_grid", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "pristine_grid", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "pristine_grid", "web"]
-                    }
+                    "cmd": ["python", "build.py", "pristine_grid", "web"]
                 },
                 {
                     "name": "Run Pristine Grid",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "pristine_grid", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "pristine_grid", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "pristine_grid", "run"]
-                    }
+                    "cmd": ["python", "build.py", "pristine_grid", "run"]
                 },
 
                 {
                     "name": "Build Minimal",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "minimal"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "minimal"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "minimal"]
-                    }
+                    "cmd": ["python", "build.py", "minimal"]
                 },
                 {
                     "name": "Build Minimal [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "minimal", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "minimal", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "minimal", "release"]
-                    }
+                    "cmd": ["python", "build.py", "minimal", "release"]
                 },
                 {
                     "name": "Build Minimal (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "minimal", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "minimal", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "minimal", "web"]
-                    }
+                    "cmd": ["python", "build.py", "minimal", "web"]
                 },
                 {
                     "name": "Run Minimal",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "minimal", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "minimal", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "minimal", "run"]
-                    }
+                    "cmd": ["python", "build.py", "minimal", "run"]
                 },
 
                 {
                     "name": "Build Triangle",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "triangle"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "triangle"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "triangle"]
-                    }
+                    "cmd": ["python", "build.py", "triangle"]
                 },
                 {
                     "name": "Build Triangle [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "triangle", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "triangle", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "triangle", "release"]
-                    }
+                    "cmd": ["python", "build.py", "triangle", "release"]
                 },
                 {
                     "name": "Build Triangle (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "triangle", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "triangle", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "triangle", "web"]
-                    }
+                    "cmd": ["python", "build.py", "triangle", "web"]
                 },
                 {
                     "name": "Run Triangle",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "triangle", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "triangle", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "triangle", "run"]
-                    }
+                    "cmd": ["python", "build.py", "triangle", "run"]
                 },
 
                 {
                     "name": "Build Square",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "square"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "square"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "square"]
-                    }
+                    "cmd": ["python", "build.py", "square"]
                 },
                 {
                     "name": "Build Square [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "square", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "square", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "square", "release"]
-                    }
+                    "cmd": ["python", "build.py", "square", "release"]
                 },
                 {
                     "name": "Build Square (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "square", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "square", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "square", "web"]
-                    }
+                    "cmd": ["python", "build.py", "square", "web"]
                 },
                 {
                     "name": "Run Square",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "square", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "square", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "square", "run"]
-                    }
+                    "cmd": ["python", "build.py", "square", "run"]
                 },
 
                 {
                     "name": "Build Blend",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend"]
-                    }
+                    "cmd": ["python", "build.py", "blend"]
                 },
                 {
                     "name": "Build Blend [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend", "release"]
-                    }
+                    "cmd": ["python", "build.py", "blend", "release"]
                 },
                 {
                     "name": "Build Blend (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend", "web"]
-                    }
+                    "cmd": ["python", "build.py", "blend", "web"]
                 },
                 {
                     "name": "Run Blend",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend", "run"]
-                    }
+                    "cmd": ["python", "build.py", "blend", "run"]
                 },
 
                 {
                     "name": "Build Blend sRGB",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend", "USE_SRGB"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend", "USE_SRGB"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend", "USE_SRGB"]
-                    }
+                    "cmd": ["python", "build.py", "blend", "-define:USE_SRGB=true"]
                 },
                 {
                     "name": "Build Blend sRGB (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend", "web", "USE_SRGB"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend", "web", "USE_SRGB"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend", "web", "USE_SRGB"]
-                    }
+                    "cmd": ["python", "build.py", "blend", "web", "-define:USE_SRGB=true"]
                 },
                 {
                     "name": "Run Blend sRGB",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "blend", "run", "USE_SRGB"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "blend", "run", "USE_SRGB"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "blend", "run", "USE_SRGB"]
-                    }
+                    "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true"]
                 },
 
                 {
                     "name": "Build Vertex Buffer",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "vertex_buffer"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "vertex_buffer"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "vertex_buffer"]
-                    }
+                    "cmd": ["python", "build.py", "vertex_buffer"]
                 },
                 {
                     "name": "Build Vertex Buffer [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "vertex_buffer", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "vertex_buffer", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "vertex_buffer", "release"]
-                    }
+                    "cmd": ["python", "build.py", "vertex_buffer", "release"]
                 },
                 {
                     "name": "Build Vertex Buffer (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "vertex_buffer", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "vertex_buffer", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "vertex_buffer", "web"]
-                    }
+                    "cmd": ["python", "build.py", "vertex_buffer", "web"]
                 },
                 {
                     "name": "Run Vertex Buffer",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "vertex_buffer", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "vertex_buffer", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "vertex_buffer", "run"]
-                    }
+                    "cmd": ["python", "build.py", "vertex_buffer", "run"]
                 },
 
                 {
                     "name": "Build Coordinate System",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "coordinate_system"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "coordinate_system"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "coordinate_system"]
-                    }
+                    "cmd": ["python", "build.py", "coordinate_system"]
                 },
                 {
                     "name": "Build Coordinate System [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "coordinate_system", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "coordinate_system", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "coordinate_system", "release"]
-                    }
+                    "cmd": ["python", "build.py", "coordinate_system", "release"]
                 },
                 {
                     "name": "Build Coordinate System (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "coordinate_system", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "coordinate_system", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "coordinate_system", "web"]
-                    }
+                    "cmd": ["python", "build.py", "coordinate_system", "web"]
                 },
                 {
                     "name": "Run Coordinate System",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "coordinate_system", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "coordinate_system", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "coordinate_system", "run"]
-                    }
+                    "cmd": ["python", "build.py", "coordinate_system", "run"]
                 },
 
                 {
                     "name": "Build Out-of-bounds Viewport",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "out_of_bounds_viewport"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport"]
-                    }
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport"]
                 },
                 {
                     "name": "Build Out-of-bounds Viewport [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "out_of_bounds_viewport", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport", "release"]
-                    }
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "release"]
                 },
                 {
                     "name": "Build Out-of-bounds Viewport (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "out_of_bounds_viewport", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport", "web"]
-                    }
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "web"]
                 },
                 {
                     "name": "Run Out-of-bounds Viewport",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "out_of_bounds_viewport", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "out_of_bounds_viewport", "run"]
-                    }
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "run"]
                 },
 
                 {
                     "name": "Build Pseudorandom Number Generation",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "prng"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "prng"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "prng"]
-                    }
+                    "cmd": ["python", "build.py", "prng"]
                 },
                 {
                     "name": "Build Pseudorandom Number Generation [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "prng", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "prng", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "prng", "release"]
-                    }
+                    "cmd": ["python", "build.py", "prng", "release"]
                 },
                 {
                     "name": "Build Pseudorandom Number Generation (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "prng", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "prng", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "prng", "web"]
-                    }
+                    "cmd": ["python", "build.py", "prng", "web"]
                 },
                 {
                     "name": "Run Pseudorandom Number Generation",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "prng", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "prng", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "prng", "run"]
-                    }
+                    "cmd": ["python", "build.py", "prng", "run"]
                 },
 
                 {
                     "name": "Build Textured Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "textured_cube"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "textured_cube"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "textured_cube"]
-                    }
+                    "cmd": ["python", "build.py", "textured_cube"]
                 },
                 {
                     "name": "Build Textured Cube [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "textured_cube", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "textured_cube", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "textured_cube", "release"]
-                    }
+                    "cmd": ["python", "build.py", "textured_cube", "release"]
                 },
                 {
                     "name": "Build Textured Cube (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "textured_cube", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "textured_cube", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "textured_cube", "web"]
-                    }
+                    "cmd": ["python", "build.py", "textured_cube", "web"]
                 },
                 {
                     "name": "Run Textured Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "textured_cube", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "textured_cube", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "textured_cube", "run"]
-                    }
+                    "cmd": ["python", "build.py", "textured_cube", "run"]
                 },
 
                 {
                     "name": "Build Rotating Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "rotating_cube"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "rotating_cube"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "rotating_cube"]
-                    }
+                    "cmd": ["python", "build.py", "rotating_cube"]
                 },
                 {
                     "name": "Build Rotating Cube [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "rotating_cube", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "rotating_cube", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "rotating_cube", "release"]
-                    }
+                    "cmd": ["python", "build.py", "rotating_cube", "release"]
                 },
                 {
                     "name": "Build Rotating Cube (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "rotating_cube", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "rotating_cube", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "rotating_cube", "web"]
-                    }
+                    "cmd": ["python", "build.py", "rotating_cube", "web"]
                 },
                 {
                     "name": "Run Rotating Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "rotating_cube", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "rotating_cube", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "rotating_cube", "run"]
-                    }
+                    "cmd": ["python", "build.py", "rotating_cube", "run"]
                 },
 
                 {
                     "name": "Build Two Cubes",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "two_cubes"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "two_cubes"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "two_cubes"]
-                    }
+                    "cmd": ["python", "build.py", "two_cubes"]
                 },
                 {
                     "name": "Build Two Cubes [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "two_cubes", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "two_cubes", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "two_cubes", "release"]
-                    }
+                    "cmd": ["python", "build.py", "two_cubes", "release"]
                 },
                 {
                     "name": "Build Two Cubes (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "two_cubes", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "two_cubes", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "two_cubes", "web"]
-                    }
+                    "cmd": ["python", "build.py", "two_cubes", "web"]
                 },
                 {
                     "name": "Run Two Cubes",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "two_cubes", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "two_cubes", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "two_cubes", "run"]
-                    }
+                    "cmd": ["python", "build.py", "two_cubes", "run"]
                 },
 
                 {
                     "name": "Build Instanced Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "instanced_cube"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "instanced_cube"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "instanced_cube"]
-                    }
+                    "cmd": ["python", "build.py", "instanced_cube"]
                 },
                 {
                     "name": "Build Instanced Cube [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "instanced_cube", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "instanced_cube", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "instanced_cube", "release"]
-                    }
+                    "cmd": ["python", "build.py", "instanced_cube", "release"]
                 },
                 {
                     "name": "Build Instanced Cube (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "instanced_cube", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "instanced_cube", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "instanced_cube", "web"]
-                    }
+                    "cmd": ["python", "build.py", "instanced_cube", "web"]
                 },
                 {
                     "name": "Run Instanced Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "instanced_cube", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "instanced_cube", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "instanced_cube", "run"]
-                    }
+                    "cmd": ["python", "build.py", "instanced_cube", "run"]
                 },
 
                 {
                     "name": "Build Cubemap",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cubemap"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cubemap"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cubemap"]
-                    }
+                    "cmd": ["python", "build.py", "cubemap"]
                 },
                 {
                     "name": "Build Cubemap [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cubemap", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cubemap", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cubemap", "release"]
-                    }
+                    "cmd": ["python", "build.py", "cubemap", "release"]
                 },
                 {
                     "name": "Build Cubemap (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cubemap", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cubemap", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cubemap", "web"]
-                    }
+                    "cmd": ["python", "build.py", "cubemap", "web"]
                 },
                 {
                     "name": "Run Cubemap",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cubemap", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cubemap", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cubemap", "run"]
-                    }
+                    "cmd": ["python", "build.py", "cubemap", "run"]
                 },
 
                 {
                     "name": "Build 3D Texture",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "texture_3d"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "texture_3d"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "texture_3d"]
-                    }
+                    "cmd": ["python", "build.py", "texture_3d"]
                 },
                 {
                     "name": "Build 3D Texture [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "texture_3d", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "texture_3d", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "texture_3d", "release"]
-                    }
+                    "cmd": ["python", "build.py", "texture_3d", "release"]
                 },
                 {
                     "name": "Build 3D Texture (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "texture_3d", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "texture_3d", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "texture_3d", "web"]
-                    }
+                    "cmd": ["python", "build.py", "texture_3d", "web"]
                 },
                 {
                     "name": "Run 3D Texture",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "texture_3d", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "texture_3d", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "texture_3d", "run"]
-                    }
+                    "cmd": ["python", "build.py", "texture_3d", "run"]
                 },
 
                 {
                     "name": "Build Points",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "points"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "points"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "points"]
-                    }
+                    "cmd": ["python", "build.py", "points"]
                 },
                 {
                     "name": "Build Points [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "points", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "points", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "points", "release"]
-                    }
+                    "cmd": ["python", "build.py", "points", "release"]
                 },
                 {
                     "name": "Build Points (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "points", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "points", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "points", "web"]
-                    }
+                    "cmd": ["python", "build.py", "points", "web"]
                 },
                 {
                     "name": "Run Points",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "points", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "points", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "points", "run"]
-                    }
+                    "cmd": ["python", "build.py", "points", "run"]
                 },
 
                 {
                     "name": "Build GLTF Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_cube"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_cube"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_cube"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_cube"]
                 },
                 {
                     "name": "Build GLTF Cube [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_cube", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_cube", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_cube", "release"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_cube", "release"]
                 },
                 {
                     "name": "Build GLTF Cube (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_cube", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_cube", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_cube", "web"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_cube", "web"]
                 },
                 {
                     "name": "Run GLTF Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_cube", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_cube", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_cube", "run"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_cube", "run"]
                 },
 
                 {
                     "name": "Build GLTF Viewer",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_viewer"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_viewer"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_viewer"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_viewer"]
                 },
                 {
                     "name": "Build GLTF Viewer [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_viewer", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_viewer", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_viewer", "release"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_viewer", "release"]
                 },
                 {
                     "name": "Build GLTF Viewer (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_viewer", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_viewer", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_viewer", "web"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_viewer", "web"]
                 },
                 {
                     "name": "Run GLTF Viewer",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "gltf_viewer", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "gltf_viewer", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "gltf_viewer", "run"]
-                    }
+                    "cmd": ["python", "build.py", "gltf_viewer", "run"]
                 },
 
                 {
                     "name": "Build Stencil Triangles",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "stencil_triangles"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "stencil_triangles"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "stencil_triangles"]
-                    }
+                    "cmd": ["python", "build.py", "stencil_triangles"]
                 },
                 {
                     "name": "Build Stencil Triangles [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "stencil_triangles", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "stencil_triangles", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "stencil_triangles", "release"]
-                    }
+                    "cmd": ["python", "build.py", "stencil_triangles", "release"]
                 },
                 {
                     "name": "Build Stencil Triangles (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "stencil_triangles", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "stencil_triangles", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "stencil_triangles", "web"]
-                    }
+                    "cmd": ["python", "build.py", "stencil_triangles", "web"]
                 },
                 {
                     "name": "Run Stencil Triangles",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "stencil_triangles", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "stencil_triangles", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "stencil_triangles", "run"]
-                    }
+                    "cmd": ["python", "build.py", "stencil_triangles", "run"]
                 },
 
                 {
                     "name": "Build Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cube"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cube"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cube"]
-                    }
+                    "cmd": ["python", "build.py", "cube"]
                 },
                 {
                     "name": "Build Cube [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cube", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cube", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cube", "release"]
-                    }
+                    "cmd": ["python", "build.py", "cube", "release"]
                 },
                 {
                     "name": "Build Cube (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cube", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cube", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cube", "web"]
-                    }
+                    "cmd": ["python", "build.py", "cube", "web"]
                 },
                 {
                     "name": "Run Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "cube", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "cube", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "cube", "run"]
-                    }
+                    "cmd": ["python", "build.py", "cube", "run"]
                 },
 
                 {
                     "name": "Build MicroUI",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "microui"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "microui"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "microui"]
-                    }
+                    "cmd": ["python", "build.py", "microui"]
                 },
                 {
                     "name": "Build MicroUI [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "microui", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "microui", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "microui", "release"]
-                    }
+                    "cmd": ["python", "build.py", "microui", "release"]
                 },
                 {
                     "name": "Build MicroUI (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "microui", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "microui", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "microui", "web"]
-                    }
+                    "cmd": ["python", "build.py", "microui", "web"]
                 },
                 {
                     "name": "Run MicroUI",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "microui", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "microui", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "microui", "run"]
-                    }
+                    "cmd": ["python", "build.py", "microui", "run"]
                 },
 
                 {
                     "name": "Build ImGui",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "imgui"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "imgui"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "imgui"]
-                    }
+                    "cmd": ["python", "build.py", "imgui"]
                 },
                 {
                     "name": "Build ImGui [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "imgui", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "imgui", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "imgui", "release"]
-                    }
+                    "cmd": ["python", "build.py", "imgui", "release"]
                 },
                 {
                     "name": "Build ImGui (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "imgui", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "imgui", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "imgui", "web"]
-                    }
+                    "cmd": ["python", "build.py", "imgui", "web"]
                 },
                 {
                     "name": "Run ImGui",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "imgui", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "imgui", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "imgui", "run"]
-                    }
+                    "cmd": ["python", "build.py", "imgui", "run"]
                 },
                 {
                     "name": "Build Probe",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "probe"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "probe"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "probe"]
-                    }
+                    "cmd": ["python", "build.py", "probe"]
                 },
                 {
                     "name": "Build Probe [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "probe", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "probe", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "probe", "release"]
-                    }
+                    "cmd": ["python", "build.py", "probe", "release"]
                 },
                 {
                     "name": "Run Probe",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "probe", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "probe", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "probe", "run"]
-                    }
+                    "cmd": ["python", "build.py", "probe", "run"]
                 },
                 {
                     "name": "Build OBJ Model",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "obj_model"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "obj_model"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "obj_model"]
-                    }
+                    "cmd": ["python", "build.py", "obj_model"]
                 },
                 {
                     "name": "Build OBJ Model [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "obj_model", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "obj_model", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "obj_model", "release"]
-                    }
+                    "cmd": ["python", "build.py", "obj_model", "release"]
                 },
                 {
                     "name": "Build OBJ Model (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "obj_model", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "obj_model", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "obj_model", "web"]
-                    }
+                    "cmd": ["python", "build.py", "obj_model", "web"]
                 },
                 {
                     "name": "Run OBJ Model",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "obj_model", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "obj_model", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "obj_model", "run"]
-                    }
+                    "cmd": ["python", "build.py", "obj_model", "run"]
                 },
                 {
                     "name": "Build Info",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "info"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "info"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "info"]
-                    }
+                    "cmd": ["python", "build.py", "info"]
                 },
                 {
                     "name": "Build Info [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "info", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "info", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "info", "release"]
-                    }
+                    "cmd": ["python", "build.py", "info", "release"]
                 },
                 {
                     "name": "Build Info (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "info", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "info", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "info", "web"]
-                    }
+                    "cmd": ["python", "build.py", "info", "web"]
                 },
                 {
                     "name": "Run Info",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "info", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "info", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "info", "run"]
-                    }
+                    "cmd": ["python", "build.py", "info", "run"]
                 },
                 {
                     "name": "Build Fractal Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "fractal_cube"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "fractal_cube"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "fractal_cube"]
-                    }
+                    "cmd": ["python", "build.py", "fractal_cube"]
                 },
                 {
                     "name": "Build Fractal Cube [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "fractal_cube", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "fractal_cube", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "fractal_cube", "release"]
-                    }
+                    "cmd": ["python", "build.py", "fractal_cube", "release"]
                 },
                 {
                     "name": "Build Fractal Cube (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "fractal_cube", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "fractal_cube", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "fractal_cube", "web"]
-                    }
+                    "cmd": ["python", "build.py", "fractal_cube", "web"]
                 },
                 {
                     "name": "Run Fractal Cube",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "fractal_cube", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "fractal_cube", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "fractal_cube", "run"]
-                    }
+                    "cmd": ["python", "build.py", "fractal_cube", "run"]
                 },
 
                 {
                     "name": "Build Compute Shader",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "compute_shader"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "compute_shader"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "compute_shader"]
-                    }
+                    "cmd": ["python", "build.py", "compute_shader"]
                 },
                 {
                     "name": "Build Compute Shader [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "compute_shader", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "compute_shader", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "compute_shader", "release"]
-                    }
+                    "cmd": ["python", "build.py", "compute_shader", "release"]
                 },
                 {
                     "name": "Build Compute Shader (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "compute_shader", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "compute_shader", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "compute_shader", "web"]
-                    }
+                    "cmd": ["python", "build.py", "compute_shader", "web"]
                 },
                 {
                     "name": "Run Compute Shader",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "compute_shader", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "compute_shader", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "compute_shader", "run"]
-                    }
+                    "cmd": ["python", "build.py", "compute_shader", "run"]
                 },
 
                 {
                     "name": "Build Game of Life",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "game_of_life"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "game_of_life"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "game_of_life"]
-                    }
+                    "cmd": ["python", "build.py", "game_of_life"]
                 },
                 {
                     "name": "Build Game of Life [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "game_of_life", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "game_of_life", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "game_of_life", "release"]
-                    }
+                    "cmd": ["python", "build.py", "game_of_life", "release"]
                 },
                 {
                     "name": "Build Game of Life (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "game_of_life", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "game_of_life", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "game_of_life", "web"]
-                    }
+                    "cmd": ["python", "build.py", "game_of_life", "web"]
                 },
                 {
                     "name": "Run Game of Life",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "game_of_life", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "game_of_life", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "game_of_life", "run"]
-                    }
+                    "cmd": ["python", "build.py", "game_of_life", "run"]
                 },
 
                 {
                     "name": "Build Timestamp Query",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "timestamp_query"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "timestamp_query"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "timestamp_query"]
-                    }
+                    "cmd": ["python", "build.py", "timestamp_query"]
                 },
                 {
                     "name": "Build Timestamp Query [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "timestamp_query", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "timestamp_query", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "timestamp_query", "release"]
-                    }
+                    "cmd": ["python", "build.py", "timestamp_query", "release"]
                 },
                 {
                     "name": "Build Timestamp Query (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "timestamp_query", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "timestamp_query", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "timestamp_query", "web"]
-                    }
+                    "cmd": ["python", "build.py", "timestamp_query", "web"]
                 },
                 {
                     "name": "Run Timestamp Query",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "timestamp_query", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "timestamp_query", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "timestamp_query", "run"]
-                    }
+                    "cmd": ["python", "build.py", "timestamp_query", "run"]
                 },
 
                 {
                     "name": "Build Occlusion Query",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "occlusion_query"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "occlusion_query"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "occlusion_query"]
-                    }
+                    "cmd": ["python", "build.py", "occlusion_query"]
                 },
                 {
                     "name": "Build Occlusion Query [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "occlusion_query", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "occlusion_query", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "occlusion_query", "release"]
-                    }
+                    "cmd": ["python", "build.py", "occlusion_query", "release"]
                 },
                 {
                     "name": "Build Occlusion Query (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "occlusion_query", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "occlusion_query", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "occlusion_query", "web"]
-                    }
+                    "cmd": ["python", "build.py", "occlusion_query", "web"]
                 },
                 {
                     "name": "Run Occlusion Query",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "occlusion_query", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "occlusion_query", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "occlusion_query", "run"]
-                    }
+                    "cmd": ["python", "build.py", "occlusion_query", "run"]
                 },
 
                 {
                     "name": "Build Render Bundles",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "render_bundles"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "render_bundles"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "render_bundles"]
-                    }
+                    "cmd": ["python", "build.py", "render_bundles"]
                 },
                 {
                     "name": "Build Render Bundles [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "render_bundles", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "render_bundles", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "render_bundles", "release"]
-                    }
+                    "cmd": ["python", "build.py", "render_bundles", "release"]
                 },
                 {
                     "name": "Build Render Bundles (Web)",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "render_bundles", "web"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "render_bundles", "web"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "render_bundles", "web"]
-                    }
+                    "cmd": ["python", "build.py", "render_bundles", "web"]
                 },
                 {
                     "name": "Run Render Bundles",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "render_bundles", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "render_bundles", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "render_bundles", "run"]
-                    }
+                    "cmd": ["python", "build.py", "render_bundles", "run"]
+                },
+
+                {
+                    "name": "Build Mesh Shader",
+                    "cmd": ["python", "build.py", "mesh_shader"]
+                },
+                {
+                    "name": "Build Mesh Shader [release]",
+                    "cmd": ["python", "build.py", "mesh_shader", "release"]
+                },
+                {
+                    "name": "Run Mesh Shader",
+                    "cmd": ["python", "build.py", "mesh_shader", "run"]
+                },
+
+                {
+                    "name": "Build Ray Traced Triangle",
+                    "cmd": ["python", "build.py", "ray_traced_triangle"]
+                },
+                {
+                    "name": "Build Ray Traced Triangle [release]",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "release"]
+                },
+                {
+                    "name": "Run Ray Traced Triangle",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "run"]
                 },
 
                 {
                     "name": "Build Threaded Upload",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "threaded_upload"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "threaded_upload"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "threaded_upload"]
-                    }
+                    "cmd": ["python", "build.py", "threaded_upload"]
                 },
                 {
                     "name": "Build Threaded Upload [release]",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "threaded_upload", "release"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "threaded_upload", "release"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "threaded_upload", "release"]
-                    }
+                    "cmd": ["python", "build.py", "threaded_upload", "release"]
                 },
                 {
                     "name": "Run Threaded Upload",
-                    "windows": {
-                        "cmd": ["cmd", "/c", "build.bat", "threaded_upload", "run"]
-                    },
-                    "linux": {
-                        "cmd": ["./build.sh", "threaded_upload", "run"]
-                    },
-                    "osx": {
-                        "cmd": ["./build.sh", "threaded_upload", "run"]
-                    }
+                    "cmd": ["python", "build.py", "threaded_upload", "run"]
+                },
+
+                {
+                    "name": "Build Summit",
+                    "cmd": ["python", "build.py", "games/summit"]
+                },
+                {
+                    "name": "Build Summit [release]",
+                    "cmd": ["python", "build.py", "games/summit", "release"]
+                },
+                {
+                    "name": "Build Summit (Web)",
+                    "cmd": ["python", "build.py", "games/summit", "web"]
+                },
+                {
+                    "name": "Run Summit",
+                    "cmd": ["python", "build.py", "games/summit", "run"]
+                },
+                {
+                    "name": "Build Tappy Plane",
+                    "cmd": ["python", "build.py", "games/flappy_bird"]
+                },
+                {
+                    "name": "Build Tappy Plane [release]",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "release"]
+                },
+                {
+                    "name": "Build Tappy Plane (Web)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "web"]
+                },
+                {
+                    "name": "Run Tappy Plane",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "run"]
                 }
             ]
         }

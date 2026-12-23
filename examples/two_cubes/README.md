@@ -12,7 +12,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh two_cubes run
+python build.py two_cubes run
 ```
 
 ## Screenshot

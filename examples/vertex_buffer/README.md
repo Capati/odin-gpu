@@ -6,7 +6,7 @@ a vertex buffer. Shows how to create and upload vertex data to the GPU.
 ## Running
 
 ```shell
-build.bat|sh vertex_buffer run
+python build.py vertex_buffer run
 ```
 
 ## Screenshot

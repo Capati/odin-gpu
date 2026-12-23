@@ -11,7 +11,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh textured_cube run
+python build.py textured_cube run
 ```
 
 ## Screenshot

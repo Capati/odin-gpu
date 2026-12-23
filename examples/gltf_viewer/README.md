@@ -15,7 +15,7 @@ TODO:
 ## Running
 
 ```shell
-build.bat|sh gltf_viewer run
+python build.py gltf_viewer run
 ```
 
 ## Screenshot

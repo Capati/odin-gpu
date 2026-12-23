@@ -8,7 +8,7 @@ of this first loader example.
 ## Running
 
 ```shell
-build.bat|sh gltf_cube run
+python build.py gltf_cube run
 ```
 
 ## Screenshot

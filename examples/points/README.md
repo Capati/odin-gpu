@@ -12,7 +12,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh points run
+python build.py points run
 ```
 
 ## Screenshot

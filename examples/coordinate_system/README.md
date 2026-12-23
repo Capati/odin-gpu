@@ -17,7 +17,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh coordinate_system run
+python build.py coordinate_system run
 ```
 
 ## Screenshot

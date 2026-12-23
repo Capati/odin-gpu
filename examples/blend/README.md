@@ -5,7 +5,7 @@ This example shows blending in sRGB or linear space.
 ## Running
 
 ```shell
-build.bat|sh blend run
+python build.py blend run
 ```
 
 ## Screenshot

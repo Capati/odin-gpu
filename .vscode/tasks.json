@@ -4,15 +4,7 @@
         {
             "label": "Run",
             "type": "shell",
-            "windows": {
-                "command": "cmd /c build.bat ${input:exampleName} run"
-            },
-            "linux": {
-                "command": ".//build.sh /${input:exampleName} run"
-            },
-            "osx": {
-                "command": ".//build.sh /${input:exampleName} run"
-            },
+            "command": "python build.py ${input:exampleName} run",
             "options": {
                 "cwd": "${workspaceFolder}/examples"
             },
@@ -29,15 +21,7 @@
         {
             "label": "Build",
             "type": "shell",
-            "windows": {
-                "command": "cmd /c build.bat ${input:exampleName}"
-            },
-            "linux": {
-                "command": ".//build.sh /${input:exampleName}"
-            },
-            "osx": {
-                "command": ".//build.sh /${input:exampleName}"
-            },
+            "command": "python build.py ${input:exampleName}",
             "options": {
                 "cwd": "${workspaceFolder}/examples"
             },
@@ -53,15 +37,7 @@
         {
             "label": "Build (release)",
             "type": "shell",
-            "windows": {
-                "command": "cmd /c build.bat ${input:exampleName} release"
-            },
-            "linux": {
-                "command": ".//build.sh /${input:exampleName} release"
-            },
-            "osx": {
-                "command": ".//build.sh /${input:exampleName} release"
-            },
+            "command": "python build.py ${input:exampleName} release",
             "options": {
                 "cwd": "${workspaceFolder}/examples"
             },

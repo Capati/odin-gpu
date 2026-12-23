@@ -18,7 +18,7 @@ Ref:
 ## Running
 
 ```shell
-build.bat|sh prng run
+python build.py prng run
 ```
 
 ## Screenshot

@@ -2300,8 +2300,106 @@ test_vk_adapter_label_roundtrip :: proc(t: ^testing.T) {
     gpu.adapter_set_label(fixture.adapter, "renamed")
     testing.expect_value(t, gpu.adapter_get_label(fixture.adapter), "renamed")
 
+    // Passing the current label back must clone before freeing the old value.
+    gpu.adapter_set_label(fixture.adapter, gpu.adapter_get_label(fixture.adapter))
+    testing.expect_value(t, gpu.adapter_get_label(fixture.adapter), "renamed")
+
     gpu.adapter_set_label(fixture.adapter, "")
     testing.expect_value(t, gpu.adapter_get_label(fixture.adapter), "")
+}
+
+@(test)
+test_vk_adapter_info_subgroup_range :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    info := gpu.adapter_get_info(fixture.adapter)
+    defer gpu.adapter_info_free_members(info)
+
+    testing.expect(t, len(info.name) > 0, "adapter name should not be empty")
+    testing.expect_value(t, info.backend, gpu.Backend_Type.Vulkan)
+    testing.expect(t, info.subgroup_min_size > 0, "subgroup minimum must be reported")
+    testing.expect(
+        t,
+        info.subgroup_max_size >= info.subgroup_min_size,
+        "subgroup maximum is smaller than its minimum",
+    )
+
+    adapter_impl := gpu.vk_adapter_get_impl(fixture.adapter)
+    testing.expect(
+        t,
+        adapter_impl.alignments.uniform_bounds_check_alignment > 0,
+        "uniform bounds alignment must stay non-zero",
+    )
+}
+
+@(test)
+test_vk_adapter_format_capabilities_gating :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    nv12_caps := gpu.vk_adapter_texture_format_capabilities(fixture.adapter, .NV12)
+    if .Color_Attachment not_in nv12_caps {
+        testing.expect(
+            t,
+            .Multisample_Resolve not_in nv12_caps,
+            "non-renderable formats must not claim multisample resolve",
+        )
+    }
+
+    rgba_caps := gpu.vk_adapter_texture_format_capabilities(fixture.adapter, .RGBA8_Unorm)
+    if .Storage_Read_Write in rgba_caps {
+        testing.expect(
+            t,
+            .Storage_Atomic not_in rgba_caps,
+            "RGBA8_Unorm must not claim storage atomics",
+        )
+    }
+}
+
+@(test)
+test_vk_format_capabilities_sample_counts :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    adapter_impl := gpu.vk_adapter_get_impl(fixture.adapter)
+    fake: gpu.VK_Adapter_Impl
+    fake.vk_physical_device = adapter_impl.vk_physical_device
+    fake.vk_properties.properties = adapter_impl.vk_properties.properties
+    fake.caps = adapter_impl.caps
+
+    // Combined depth/stencil formats need a sample count supported by both
+    // aspects and by both attachment and sampling limits.
+    limits := adapter_impl.vk_properties.properties.limits
+    limits.framebufferDepthSampleCounts = {._2, ._4}
+    limits.sampledImageDepthSampleCounts = {._2, ._4}
+    limits.framebufferStencilSampleCounts = {._2}
+    limits.sampledImageStencilSampleCounts = {._2, ._4}
+    fake.vk_properties.properties.limits = limits
+
+    ds_caps := gpu.vk_adapter_compute_format_capabilities(&fake, .Depth24Plus_Stencil8)
+    testing.expect(t, .Multisample_X2 in ds_caps)
+    testing.expect(
+        t,
+        .Multisample_X4 not_in ds_caps,
+        "combined depth/stencil must intersect aspect sample counts",
+    )
+
+    bc_caps := gpu.vk_adapter_compute_format_capabilities(&fake, .BC1RGBA_Unorm)
+    testing.expect(
+        t,
+        bc_caps & {.Multisample_X2, .Multisample_X4, .Multisample_Resolve} == {},
+        "compressed formats cannot be multisampled",
+    )
 }
 
 @(test)

@@ -2303,23 +2303,41 @@ Each of the four output channels converts independently: `.Undefined` becomes
 matching Vulkan component swizzle. The result is assigned to
 `VkImageViewCreateInfo::components`.
 
+For depth/stencil formats, `VK_COMPONENT_SWIZZLE_ONE` only has defined results
+when `VK_KHR_maintenance5`'s `depthStencilSwizzleOneSupport` property is true.
+Without it, `.One` is mapped to `.A`, which samples as 1.0 for depth/stencil
+views.
+
 Inputs:
 
 - `swizzle`: Per-channel public texture view swizzle.
+- `is_depth_stencil`: Whether the view format has a depth or stencil aspect.
+- `supports_swizzle_one`: Whether the device supports swizzle one on
+  depth/stencil views.
 
 Returns:
 
 - The Vulkan component mapping for the view.
 */
-vk_conv_component_swizzle :: proc(swizzle: Texture_Component_Swizzle) -> vk.ComponentMapping {
-    map_component :: proc(component: Component_Swizzle) -> vk.ComponentSwizzle {
+vk_conv_component_swizzle :: proc(
+    swizzle: Texture_Component_Swizzle,
+    is_depth_stencil := false,
+    supports_swizzle_one := true,
+) -> vk.ComponentMapping {
+    map_component :: proc(
+        component: Component_Swizzle,
+        is_depth_stencil: bool,
+        supports_swizzle_one: bool,
+    ) -> vk.ComponentSwizzle {
         switch component {
         case .Undefined:
             return .IDENTITY
         case .Zero:
             return .ZERO
         case .One:
-            return .ONE
+            // Depth/stencil views fall back to `.A` (samples as 1.0) when
+            // maintenance5 swizzle-one support is unavailable.
+            return is_depth_stencil && !supports_swizzle_one ? .A : .ONE
         case .R:
             return .R
         case .G:
@@ -2332,9 +2350,9 @@ vk_conv_component_swizzle :: proc(swizzle: Texture_Component_Swizzle) -> vk.Comp
         return .IDENTITY
     }
     return {
-        r = map_component(swizzle.r),
-        g = map_component(swizzle.g),
-        b = map_component(swizzle.b),
-        a = map_component(swizzle.a),
+        r = map_component(swizzle.r, is_depth_stencil, supports_swizzle_one),
+        g = map_component(swizzle.g, is_depth_stencil, supports_swizzle_one),
+        b = map_component(swizzle.b, is_depth_stencil, supports_swizzle_one),
+        a = map_component(swizzle.a, is_depth_stencil, supports_swizzle_one),
     }
 }

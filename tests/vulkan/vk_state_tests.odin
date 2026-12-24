@@ -2,6 +2,7 @@
 package vulkan_tests
 
 // Core
+import "core:slice"
 import "core:testing"
 
 // Vendor
@@ -1014,6 +1015,11 @@ test_vk_fill_device_features_cooperative_matrix_robustness :: proc(t: ^testing.T
         cooperativeMatrix                   = true,
         cooperativeMatrixRobustBufferAccess = true,
     }
+    probe.vulkan_memory_model = vk.PhysicalDeviceVulkanMemoryModelFeaturesKHR {
+        sType                        = .PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES,
+        vulkanMemoryModel            = true,
+        vulkanMemoryModelDeviceScope = true,
+    }
     requested := []gpu.Feature_Name{.Cooperative_Matrix}
 
     out: gpu.VK_Physical_Device_Features
@@ -1023,6 +1029,12 @@ test_vk_fill_device_features_cooperative_matrix_robustness :: proc(t: ^testing.T
     if ok {
         testing.expect(t, bool(feature.cooperativeMatrix))
         testing.expect(t, bool(feature.cooperativeMatrixRobustBufferAccess))
+    }
+    memory_model, memory_model_ok := out.vulkan_memory_model.?
+    testing.expect(t, memory_model_ok, "cooperative matrix needs the Vulkan memory model")
+    if memory_model_ok {
+        testing.expect(t, bool(memory_model.vulkanMemoryModel))
+        testing.expect(t, bool(memory_model.vulkanMemoryModelDeviceScope))
     }
 
     out = {}
@@ -1052,6 +1064,228 @@ test_vk_fill_device_features_cooperative_matrix_robustness :: proc(t: ^testing.T
             "robust buffer access must stay off when the driver does not support it",
         )
     }
+
+    out = {}
+    gpu.vk_fill_device_features(&out, nil, &probe, robust_buffer_access = true)
+    _, unused_model := out.vulkan_memory_model.?
+    testing.expect(t, !unused_model, "the memory model is only enabled for cooperative matrix")
+}
+
+@(test)
+test_vk_fill_device_features_robustness_and_portability :: proc(t: ^testing.T) {
+    probe := gpu.VK_Physical_Device_Features {
+        image_robustness                 = vk.PhysicalDeviceImageRobustnessFeaturesEXT {
+            sType             = .PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES,
+            robustImageAccess = true,
+        },
+        robustness2                      = vk.PhysicalDeviceRobustness2FeaturesEXT {
+            sType               = .PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+            robustBufferAccess2 = true,
+            robustImageAccess2  = true,
+        },
+        shader_integer_dot_product       = vk.PhysicalDeviceShaderIntegerDotProductFeatures {
+            sType                   = .PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
+            shaderIntegerDotProduct = true,
+        },
+        zero_initialize_workgroup_memory =
+            vk.PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures {
+                sType                               =
+                    .PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES,
+                shaderZeroInitializeWorkgroupMemory = true,
+            },
+        portability_subset               = vk.PhysicalDevicePortabilitySubsetFeaturesKHR {
+            sType                  = .PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR,
+            imageViewFormatSwizzle = true,
+            multisampleArrayImage  = true,
+        },
+    }
+
+    out: gpu.VK_Physical_Device_Features
+    gpu.vk_fill_device_features(&out, nil, &probe, robust_buffer_access = true)
+
+    image_robustness, image_ok := out.image_robustness.?
+    testing.expect(t, image_ok, "image robustness should be enabled when supported")
+    if image_ok {
+        testing.expect(t, bool(image_robustness.robustImageAccess))
+    }
+
+    robustness2, robustness_ok := out.robustness2.?
+    testing.expect(t, robustness_ok, "robustness2 should be enabled when supported")
+    if robustness_ok {
+        testing.expect(t, bool(robustness2.robustBufferAccess2))
+        testing.expect(t, bool(robustness2.robustImageAccess2))
+    }
+
+    dot_product, dot_ok := out.shader_integer_dot_product.?
+    testing.expect(t, dot_ok)
+    if dot_ok {
+        testing.expect(t, bool(dot_product.shaderIntegerDotProduct))
+    }
+
+    zero_init, zero_ok := out.zero_initialize_workgroup_memory.?
+    testing.expect(t, zero_ok)
+    if zero_ok {
+        testing.expect(t, bool(zero_init.shaderZeroInitializeWorkgroupMemory))
+    }
+
+    portability, portability_ok := out.portability_subset.?
+    testing.expect(t, portability_ok)
+    if portability_ok {
+        testing.expect(t, bool(portability.imageViewFormatSwizzle))
+        testing.expect(t, bool(portability.multisampleArrayImage))
+    }
+
+    // Robustness2 buffer guarantees need core robust buffer access enabled.
+    out = {}
+    gpu.vk_fill_device_features(&out, nil, &probe, robust_buffer_access = false)
+    robustness2, robustness_ok = out.robustness2.?
+    testing.expect(t, robustness_ok)
+    if robustness_ok {
+        testing.expect(t, !bool(robustness2.robustBufferAccess2))
+        testing.expect(t, bool(robustness2.robustImageAccess2))
+    }
+}
+
+@(test)
+test_vk_fill_device_features_acceleration_binding_array :: proc(t: ^testing.T) {
+    probe := gpu.VK_Physical_Device_Features {
+        acceleration_structure = vk.PhysicalDeviceAccelerationStructureFeaturesKHR {
+            sType                                                 =
+                .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+            accelerationStructure                                 = true,
+            descriptorBindingAccelerationStructureUpdateAfterBind = true,
+        },
+        buffer_device_address = vk.PhysicalDeviceBufferDeviceAddressFeaturesKHR {
+            sType               = .PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
+            bufferDeviceAddress = true,
+        },
+    }
+
+    requested := []gpu.Feature_Name{.Acceleration_Structure_Binding_Array}
+    out: gpu.VK_Physical_Device_Features
+    gpu.vk_fill_device_features(&out, requested, &probe)
+
+    acceleration, acceleration_ok := out.acceleration_structure.?
+    testing.expect(t, acceleration_ok)
+    if acceleration_ok {
+        testing.expect(t, bool(acceleration.accelerationStructure))
+        testing.expect(
+            t,
+            bool(acceleration.descriptorBindingAccelerationStructureUpdateAfterBind),
+        )
+    }
+    _, buffer_address_ok := out.buffer_device_address.?
+    testing.expect(t, buffer_address_ok, "ray tracing stack should enable buffer addresses")
+
+    requested = []gpu.Feature_Name{.Ray_Query}
+    out = {}
+    gpu.vk_fill_device_features(&out, requested, &probe)
+    acceleration, acceleration_ok = out.acceleration_structure.?
+    testing.expect(t, acceleration_ok)
+    if acceleration_ok {
+        testing.expect(
+            t,
+            !bool(acceleration.descriptorBindingAccelerationStructureUpdateAfterBind),
+            "acceleration structure arrays must be requested explicitly",
+        )
+    }
+}
+
+@(test)
+test_vk_fill_device_features_ycbcr_and_per_vertex :: proc(t: ^testing.T) {
+    probe := gpu.VK_Physical_Device_Features {
+        core = {
+            fillModeNonSolid               = true,
+            depthClamp                     = true,
+            vertexPipelineStoresAndAtomics = true,
+        },
+        shader_barycentrics = vk.PhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
+            sType                     = .PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+            fragmentShaderBarycentric = true,
+        },
+        sampler_ycbcr_conversion = vk.PhysicalDeviceSamplerYcbcrConversionFeatures {
+            sType                   = .PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
+            samplerYcbcrConversion = true,
+        },
+    }
+
+    // `vk_fill_device_features` expects the requested list sorted, like device
+    // creation does.
+    requested := []gpu.Feature_Name{
+        .Texture_Format_P010,
+        .Shader_Per_Vertex,
+        .Polygon_Mode_Line,
+        .Depth_Clip_Control,
+        .Vertex_Writable_Storage,
+    }
+    slice.sort(requested)
+
+    out: gpu.VK_Physical_Device_Features
+    gpu.vk_fill_device_features(&out, requested, &probe)
+
+    barycentrics, barycentrics_ok := out.shader_barycentrics.?
+    testing.expect(t, barycentrics_ok, "per-vertex request should enable barycentrics")
+    if barycentrics_ok {
+        testing.expect(t, bool(barycentrics.fragmentShaderBarycentric))
+    }
+
+    ycbcr, ycbcr_ok := out.sampler_ycbcr_conversion.?
+    testing.expect(t, ycbcr_ok, "P010 request should enable sampler YCbCr conversion")
+    if ycbcr_ok {
+        testing.expect(t, bool(ycbcr.samplerYcbcrConversion))
+    }
+
+    testing.expect(
+        t,
+        bool(out.core.fillModeNonSolid),
+        "line polygon mode should enable fillModeNonSolid",
+    )
+    testing.expect(t, bool(out.core.depthClamp), "depth clip control should enable depthClamp")
+    testing.expect(
+        t,
+        bool(out.core.vertexPipelineStoresAndAtomics),
+        "vertex storage should enable vertexPipelineStoresAndAtomics",
+    )
+}
+
+@(test)
+test_vk_conv_component_swizzle_depth_stencil_one :: proc(t: ^testing.T) {
+    swizzle := gpu.Texture_Component_Swizzle {
+        r = .One,
+        g = .One,
+        b = .One,
+        a = .One,
+    }
+
+    fallback := gpu.vk_conv_component_swizzle(
+        swizzle,
+        is_depth_stencil = true,
+        supports_swizzle_one = false,
+    )
+    testing.expect_value(t, fallback.r, vk.ComponentSwizzle.A)
+    testing.expect_value(t, fallback.g, vk.ComponentSwizzle.A)
+    testing.expect_value(t, fallback.b, vk.ComponentSwizzle.A)
+    testing.expect_value(t, fallback.a, vk.ComponentSwizzle.A)
+
+    supported := gpu.vk_conv_component_swizzle(
+        swizzle,
+        is_depth_stencil = true,
+        supports_swizzle_one = true,
+    )
+    testing.expect_value(t, supported.r, vk.ComponentSwizzle.ONE)
+    testing.expect_value(t, supported.g, vk.ComponentSwizzle.ONE)
+    testing.expect_value(t, supported.b, vk.ComponentSwizzle.ONE)
+    testing.expect_value(t, supported.a, vk.ComponentSwizzle.ONE)
+
+    color := gpu.vk_conv_component_swizzle(
+        swizzle,
+        is_depth_stencil = false,
+        supports_swizzle_one = false,
+    )
+    testing.expect_value(t, color.r, vk.ComponentSwizzle.ONE)
+    testing.expect_value(t, color.g, vk.ComponentSwizzle.ONE)
+    testing.expect_value(t, color.b, vk.ComponentSwizzle.ONE)
+    testing.expect_value(t, color.a, vk.ComponentSwizzle.ONE)
 }
 
 @(test)

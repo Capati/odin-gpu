@@ -151,7 +151,11 @@ vk_texture_create_view :: proc(
             num_levels = desc.range.mip_level_count,
             base_layer = desc.range.base_array_layer,
             num_layers = desc.range.array_layer_count,
-            components = vk_conv_component_swizzle(desc.swizzle),
+            components = vk_conv_component_swizzle(
+                swizzle              = desc.swizzle,
+                is_depth_stencil     = texture_format_is_depth_stencil_format(desc.format),
+                supports_swizzle_one = adapter_impl.caps.depth_stencil_swizzle_one,
+            ),
             debug_name = desc.label,
         )
         _, texture_view_handle := add_impl(&device_impl.texture_views, VK_Texture_View_Impl {
@@ -203,7 +207,11 @@ vk_texture_create_view :: proc(
             num_levels = desc.range.mip_level_count,
             base_layer = desc.range.base_array_layer,
             num_layers = desc.range.array_layer_count,
-            components = vk_conv_component_swizzle(desc.swizzle),
+            components = vk_conv_component_swizzle(
+                swizzle              = desc.swizzle,
+                is_depth_stencil     = texture_format_is_depth_stencil_format(desc.format),
+                supports_swizzle_one = adapter_impl.caps.depth_stencil_swizzle_one,
+            ),
             debug_name = desc.label,
         )
 

@@ -1024,4 +1024,5 @@ INDEXING_FEATURES :: []Feature_Name {
     .Storage_Texture_Array_Non_Uniform_Indexing,
     .Uniform_Buffer_Binding_Arrays,
     .Partially_Bound_Binding_Array,
+    .Acceleration_Structure_Binding_Array,
 }

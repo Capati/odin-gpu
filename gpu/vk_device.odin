@@ -342,7 +342,7 @@ vk_create_device :: proc(
         }
 
         // Required VK_KHR_sampler_ycbcr_conversion (if requested)
-        if has_features(required_features, {.Texture_Format_Nv12}) {
+        if has_any_features(required_features, {.Texture_Format_Nv12, .Texture_Format_P010}) {
             append(&extensions_to_enable, vk.KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)
         }
 
@@ -419,10 +419,22 @@ vk_create_device :: proc(
             append(&extensions_to_enable, vk.EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME)
         }
 
-        // Require VK_EXT_subgroup_size_control if the associated feature was requested
+        // Optional VK_EXT_subgroup_size_control
         if has_features(required_features, {.Subgroup}) ||
            has_features(required_features, {.Subgroup_Size_Control}) {
             append(&extensions_to_enable, vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)
+        }
+
+        // Optional VK_KHR_zero_initialize_workgroup_memory
+        if instance_impl.has_properties2 &&
+           vk_has_extension(
+               available_extensions,
+               vk.KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY_EXTENSION_NAME,
+           ) {
+            append(
+                &extensions_to_enable,
+                vk.KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY_EXTENSION_NAME,
+            )
         }
 
         // Optional VK_KHR_shader_integer_dot_product
@@ -456,6 +468,14 @@ vk_create_device :: proc(
         }
     }
 
+    // Optional VK_KHR_maintenance5 (requires Vulkan 1.2 through 1.3 with
+    // dynamic rendering; core in Vulkan 1.4).
+    if api_version >= vk.API_VERSION_1_2 &&
+       api_version < vk.API_VERSION_1_4 &&
+       vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_5_EXTENSION_NAME) {
+        append(&extensions_to_enable, vk.KHR_MAINTENANCE_5_EXTENSION_NAME)
+    }
+
     // Optional VK_KHR_swapchain_mutable_format
     if vk_has_extension(available_extensions, vk.KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME)
@@ -463,7 +483,6 @@ vk_create_device :: proc(
 
     // Optional VK_EXT_robustness2
     if instance_impl.has_properties2 &&
-       api_version >= vk.API_VERSION_1_1 &&
        vk_has_extension(available_extensions, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_ROBUSTNESS_2_EXTENSION_NAME)
     }
@@ -530,7 +549,8 @@ vk_create_device :: proc(
     if has_features(required_features, {.Ray_Query}) ||
        has_features(required_features, {.Ray_Tracing_Pipelines}) ||
        has_features(required_features, {.Ray_Hit_Vertex_Return}) ||
-       has_features(required_features, {.Extended_Acceleration_Structure_Vertex_Formats}) {
+       has_features(required_features, {.Extended_Acceleration_Structure_Vertex_Formats}) ||
+       has_features(required_features, {.Acceleration_Structure_Binding_Array}) {
         if vk_has_extension(available_extensions, vk.KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) {
             append(&extensions_to_enable, vk.KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)
         }
@@ -636,7 +656,6 @@ vk_create_device :: proc(
         required_features,
         &adapter_impl.vk_features,
         adapter_impl.caps.robust_buffer_access,
-        loc,
     )
 
     features2 := vk.PhysicalDeviceFeatures2 {
@@ -649,9 +668,11 @@ vk_create_device :: proc(
         needs_partially_bound := has_features(required_features, {.Partially_Bound_Binding_Array})
         features_to_enable.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingFeaturesEXT {
             sType                                         = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+            shaderUniformBufferArrayNonUniformIndexing    = true,
             shaderSampledImageArrayNonUniformIndexing     = true,
             shaderStorageImageArrayNonUniformIndexing     = true,
             shaderStorageBufferArrayNonUniformIndexing    = true,
+            descriptorBindingUniformBufferUpdateAfterBind = true,
             descriptorBindingSampledImageUpdateAfterBind  = true,
             descriptorBindingStorageImageUpdateAfterBind  = true,
             descriptorBindingStorageBufferUpdateAfterBind = true,
@@ -705,6 +726,9 @@ vk_create_device :: proc(
     if feature, feature_ok := &features_to_enable.multiview.?; feature_ok {
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
+    if feature, feature_ok := &features_to_enable.sampler_ycbcr_conversion.?; feature_ok {
+        append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
+    }
     if feature, feature_ok := &features_to_enable.astc_hdr.?; feature_ok {
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
@@ -745,6 +769,9 @@ vk_create_device :: proc(
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
     if feature, feature_ok := &features_to_enable.maintenance4.?; feature_ok {
+        append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
+    }
+    if feature, feature_ok := &features_to_enable.maintenance5.?; feature_ok {
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
     if feature, feature_ok := &features_to_enable.mesh_shader.?; feature_ok {

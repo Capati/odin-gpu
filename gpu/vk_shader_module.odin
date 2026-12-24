@@ -282,7 +282,18 @@ vk_create_shader_module_internal :: proc(
         if !gpu_validate(device, len(source.code) > 0, "shader code is empty", loc) {
             return {}
         }
-        compiled = compile_wgsl_module(source.code, {device = device})
+        compiled = compile_wgsl_module(
+            source.code,
+            {
+                device = device,
+                spirv  = {
+                    integer_dot_product              =
+                        impl.caps.shader_integer_dot_product,
+                    zero_initialize_workgroup_memory =
+                        impl.caps.zero_initialize_workgroup_memory,
+                },
+            },
+        )
         if !wgsl_compile_result_ok(&compiled) {
             err := wgsl_compile_format_errors(
                 source.code,

@@ -1433,7 +1433,6 @@ vk_command_encoder_begin_render_pass :: proc(
        effective_multiview != 0 {
         desc.multiview_mask = effective_multiview
     }
-    clear(&cmdbuf_impl.pass_occlusion_used)
 
     // Merge one view's use into the pass scope and report a conflicting use
     // right away. All views were validated as live on this device.

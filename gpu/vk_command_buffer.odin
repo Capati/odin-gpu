@@ -129,8 +129,6 @@ VK_Command_Buffer_Impl :: struct {
     pass_texture_transitions: [dynamic]Texture_State_Transition,
     init_texture_ranges:      [dynamic]Texture_Init_Range,
     init_buffer_ranges:       [dynamic]Buffer_Init_Range,
-    // Occlusion query slots already begun in the current render pass.
-    pass_occlusion_used:      [dynamic]u32,
     // Dynamic offsets gathered for one multi-set `CmdBindDescriptorSets`.
     bind_offsets_scratch:     [dynamic]u32,
     // Structures with `Allow_Update` built or updated by this recording. If
@@ -205,7 +203,6 @@ vk_command_buffer_init :: proc(
     buf.pass_texture_transitions.allocator = allocator
     buf.init_texture_ranges.allocator = allocator
     buf.init_buffer_ranges.allocator = allocator
-    buf.pass_occlusion_used.allocator = allocator
     buf.bind_offsets_scratch.allocator = allocator
     buf.accel_builds.allocator = allocator
     reserve(&buf.command_buffers, 4)
@@ -222,7 +219,6 @@ vk_command_buffer_init :: proc(
     reserve(&buf.pass_texture_transitions, 16)
     reserve(&buf.init_texture_ranges, 16)
     reserve(&buf.init_buffer_ranges, 16)
-    reserve(&buf.pass_occlusion_used, 8)
     reserve(&buf.bind_offsets_scratch, 16)
     reserve(&buf.accel_builds, 4)
 
@@ -329,7 +325,6 @@ vk_command_buffer_uninit :: proc(buf: ^VK_Command_Buffer_Impl, loc := #caller_lo
     delete(buf.pass_texture_transitions)
     delete(buf.init_texture_ranges)
     delete(buf.init_buffer_ranges)
-    delete(buf.pass_occlusion_used)
     delete(buf.bind_offsets_scratch)
     command_allocator_destroy(&buf.commands)
     tracker_free(&buf.tracker)
@@ -557,6 +552,7 @@ vk_command_buffer_reset :: proc(buf: ^VK_Command_Buffer_Impl, loc := #caller_loc
     }
     clear(&buf.command_buffers)
     buf.current_cmdbuf = {}
+    buf.isolated_cmdbuf = {}
     clear(&buf.scan_query_uses)
     clear(&buf.initial_buffers)
     clear(&buf.initial_textures)

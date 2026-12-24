@@ -1,5 +1,69 @@
 # Changelog
 
+## [23/12/2026]
+
+### Added
+
+- `gpu/shader/`: in-tree WGSL compiler written in Odin, including the frontend,
+  IR, validation, reflection and SPIR-V/HLSL/GLSL ES backends, plus the `wgslc`
+  CLI for offline compilation with binding metadata sidecars.
+- `gpu/d3d11_*.odin`: DirectX 11 backend with runtime WGSL to HLSL lowering via
+  `D3DCompile`, precompiled DXBC loading, compute, queries, render bundles,
+  external textures and downlevel feature gating.
+- `gpu/gles_*.odin`: GLES/WebGL2 backend with in-tree WGSL to GLSL ES lowering,
+  explicit extension/capability probes, multiview, MSAA and downlevel limits.
+- Vulkan acceleration structures and advanced features: BLAS/TLAS builds,
+  copy/clone/compaction and size queries, ray queries, ray tracing pipelines
+  with an internal shader binding table, task/mesh render pipelines,
+  descriptor-indexing binding arrays, multiview, subgroup controls,
+  cooperative matrices and external textures.
+- `tests/testdata` submodule for the WGSL compiler regression corpus, and
+  `tests/vulkan` coverage for acceleration structures, bindless resources, mesh
+  and ray tracing pipelines, memory initialization, state and framebuffer cache.
+- `tests/d3d11/` backend, capability, pipeline, parity, replay and WGSL/HLSL
+  tests, plus `tests/d3d11_bench/`.
+- `tests/alloc_tracker/` shared allocation instrumentation for benchmarks.
+- `examples/mesh_shader/` and `examples/ray_traced_triangle/`, with READMEs and
+  captured screenshots.
+- `site/` landing page, documentation and getting-started pages, plus the
+  `/examples/<name>/` showcase routes with category filters, search, browser
+  capability checks and SEO metadata.
+
+### Changed
+
+- WGSL is now the primary shader language across examples, utils and tests; no
+  precompiled shader artifacts are checked in. Vulkan compiles WGSL to SPIR-V,
+  DirectX 11 lowers it to HLSL, WebGL2/GLES translates it to GLSL ES, and
+  WebGPU consumes the same source directly.
+- Shader modules expose DXBC through `Shader_Source_DXBC` and
+  `device_create_shader_module_dxbc`/`device_create_shader_module_dxbc_from_file`;
+  the old `Shader_Source_HLSL` API was removed.
+- Vulkan pipeline creation consumes WGSL reflection metadata for validation,
+  inferred bind group layouts and specialization overrides.
+- `gpu/webgpu.odin`, `gpu/webgpu_abi.odin`, `wasm/odin.js` and
+  `wasm/webgpu.js` were updated for the expanded limits, WGSL features, shader
+  source layout, GLES/WebGL2 runtime and new validation stubs.
+- Updated EGL, GL/WebGL and VMA bindings; updated ImGui bindings and platform
+  backend wrappers; migrated the ImGui and Microui renderers to WGSL.
+- `examples/framework` was cleaned up for backend selection, adapter limits and
+  surface frame waiting.
+- Build, test, benchmark and site tooling moved to Python (`examples/build.py`,
+  `tests/tests.py`, `tests/harness/harness.py`, benchmark/capture scripts,
+  `site/tools/build_web_all.py`), and the GitHub Pages workflow was updated.
+- The showcase migrated from Next.js to an Astro static build with React
+  islands, a Shiki-backed code block component and Astro's built-in sitemap
+  integration.
+- Expanded CTS coverage for execute bundles, limits, pipeline/layout validation,
+  render passes, attachment compatibility, bind groups, resource usages and
+  error scopes.
+
+### Removed
+
+- obsolete `gpu/stash/` prototypes.
+- old batch/shell build scripts and `tests/tests.bat`, replaced by the Python
+  tooling.
+- precompiled shader artifacts from examples and utils.
+
 ## [18/11/2026]
 
 ### Added

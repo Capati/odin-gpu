@@ -2004,7 +2004,8 @@ vk_conv_to_image_view_type :: proc(dim: Texture_View_Dimension) -> vk.ImageViewT
 Builds the Vulkan image aspect mask for a texture aspect and format.
 
 For `.All`, the result contains `.DEPTH` and/or `.STENCIL` when `format` has
-those aspects, and `.COLOR` otherwise. `.Depth_Only`, `.Stencil_Only`,
+those aspects, both planes for multi-planar formats, and `.COLOR` otherwise.
+`.Depth_Only`, `.Stencil_Only`,
 `.Plane0`, `.Plane1` and `.Plane2` return their single matching Vulkan aspect
 bit without checking whether `format` actually supports that aspect; callers
 validate the requested aspect before creating views or copy regions.
@@ -2034,6 +2035,8 @@ vk_conv_to_image_aspect_flags :: proc(
             return {.DEPTH}
         case stencil:
             return {.STENCIL}
+        case texture_format_is_multi_planar(format):
+            return {.PLANE_0, .PLANE_1}
         case:
             return {.COLOR}
         }

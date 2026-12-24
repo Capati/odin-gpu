@@ -516,12 +516,15 @@ vk_texture_release_impl :: proc(
 
     // See `vk_buffer_release_impl`: a public release that leaves only deferred
     // holds is logically destroyed while the handle survives until the flush.
-    if !have_wait_on &&
-       !impl.destroyed &&
-       intr.atomic_load_explicit(&impl.ref, .Acquire) ==
-           intr.atomic_load_explicit(&impl.deferred_holds, .Acquire) {
-        impl.destroyed = true
-        intr.atomic_add(&device_impl.destroyed_resources, 1)
+    // A plain last release ends with both counters at zero and is not a logical
+    // destroy.
+    if !have_wait_on && !impl.destroyed {
+        remaining_holds := intr.atomic_load_explicit(&impl.deferred_holds, .Acquire)
+        if remaining_holds > 0 &&
+           intr.atomic_load_explicit(&impl.ref, .Acquire) == remaining_holds {
+            impl.destroyed = true
+            intr.atomic_add(&device_impl.destroyed_resources, 1)
+        }
     }
 
     if last {

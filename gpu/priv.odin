@@ -88,46 +88,6 @@ map_buffer_usage :: #force_inline proc "contextless" (usage: Buffer_Usages) -> (
     return u
 }
 
-unmap_buffer_usage :: proc(usage: Buffer_Uses) -> (u: Buffer_Usages) {
-    if .Map_Read in usage {
-        u += {.Map_Read}
-    }
-    if .Map_Write in usage {
-        u += {.Map_Write}
-    }
-    if .Copy_Src in usage {
-        u += {.Copy_Src}
-    }
-    if .Copy_Dst in usage {
-        u += {.Copy_Dst}
-    }
-    if .Index in usage {
-        u += {.Index}
-    }
-    if .Vertex in usage {
-        u += {.Vertex}
-    }
-    if .Uniform in usage {
-        u += {.Uniform}
-    }
-    if usage & {.Storage_Read_Only, .Storage_Read_Write} != {} {
-        u += {.Storage}
-    }
-    if .Indirect in usage {
-        u += {.Indirect}
-    }
-    if .Query_Resolve in usage {
-        u += {.Query_Resolve}
-    }
-    if .Bottom_Level_Acceleration_Structure_Input in usage {
-        u += {.Blas_Input}
-    }
-    if .Top_Level_Acceleration_Structure_Input in usage {
-        u += {.Tlas_Input}
-    }
-    return
-}
-
 Memory_Flags :: bit_set[Memory_Flag;u32]
 Memory_Flag  :: enum {
     Transient,

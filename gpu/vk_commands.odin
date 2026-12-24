@@ -58,7 +58,10 @@ vk_render_pass_begin_record :: proc(
     vk_clear_values: [dynamic; MAX_ATTACHMENT_COUNT]vk.ClearValue
     present_textures: [dynamic; MAX_ATTACHMENT_COUNT]Texture
 
-    for &color, i in rpass.color_attachments {
+    // Iterate over a slice to avoid the dynamic-array range snapshot path,
+    // which records the disabled `assert` call with `-disable-assert`
+    // (odin-lang/Odin#8798).
+    for &color, i in rpass.color_attachments[:] {
         assert(color.view != {}, "Invalid color attachment view", rpass.loc)
 
         view_impl := vk_texture_view_get_impl(color.view, rpass.loc)

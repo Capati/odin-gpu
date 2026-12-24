@@ -281,7 +281,10 @@ vk_descriptor_allocator_unregister_layout :: proc(
         device_impl := vk_device_get_impl(self.device, loc)
         // Remove the bucket and destroy any remaining pools.
         delete_key(&self.buckets, key)
-        for pool in bucket.pools {
+        // Iterate over a slice to avoid the dynamic-array range snapshot path,
+        // which records the disabled `assert` call with `-disable-assert`
+        // (odin-lang/Odin#8798).
+        for pool in bucket.pools[:] {
             assert(
                 pool.available == pool.capacity,
                 "pool is not empty, at least one DescriptorSet has not been freed",

@@ -1023,7 +1023,8 @@ vk_pipeline_layout_infer :: proc(
 
     if max_group < 0 {
         return vk_create_pipeline_layout(device, {
-                label = label,
+                label          = label,
+                immediate_size = immediate_size,
             }, loc)
     }
 

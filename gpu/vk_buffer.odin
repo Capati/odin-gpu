@@ -569,7 +569,6 @@ vk_buffer_record_host_read_barrier :: proc(
         {.Map_Read},
         0,
         vk.DeviceSize(vk.WHOLE_SIZE),
-        loc,
     )
     command_buffer := vk_command_encoder_finish(encoder, loc = loc)
     cmdbuf_impl := vk_command_buffer_get_impl(command_buffer, loc)

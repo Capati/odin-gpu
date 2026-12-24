@@ -316,7 +316,6 @@ Inputs:
 - `state_from`: Tracker state the image is currently in.
 - `state_to`: Tracker state the image is moving to.
 - `subresource_range`: Mip levels, array layers and aspect mask to transition.
-- `loc`: Caller location kept for the helper signature.
 
 Note:
 
@@ -331,7 +330,6 @@ vk_texture_transition_layout :: proc(
     state_from: Texture_Uses,
     state_to: Texture_Uses,
     subresource_range: vk.ImageSubresourceRange,
-    loc := #caller_location,
 ) {
     // Both layouts come from the tracker states, so they are always specific
     // (`.ATTACHMENT_OPTIMAL` never appears) and never need normalizing.
@@ -419,7 +417,6 @@ Inputs:
 - `layout`: Layout both sides are already in, or `.ATTACHMENT_OPTIMAL` to
   resolve from the image's usage flags.
 - `subresource_range`: Mip levels, array layers and aspect mask covered.
-- `loc`: Caller location kept for the helper signature.
 
 Note:
 
@@ -433,7 +430,6 @@ vk_texture_barrier :: proc "contextless" (
     vk_command_buffer: vk.CommandBuffer,
     layout: vk.ImageLayout,
     subresource_range: vk.ImageSubresourceRange,
-    loc := #caller_location,
 ) {
     // Depth resolve attachments need color-attachment ordering; the same flag
     // also decides how `.ATTACHMENT_OPTIMAL` resolves below.
@@ -555,6 +551,11 @@ vk_encode_barriers :: proc(
         .ACCELERATION_STRUCTURE_WRITE_KHR,
     }
 
+    // Device features are fixed for the device's lifetime; resolve the
+    // optional shader-stage flags once for every transition below.
+    ray_tracing := vk_state_has_ray_tracing_pipelines(device_impl)
+    mesh_shader := vk_state_has_mesh_shader(device_impl)
+
     // Barriers that carry acceleration-structure access must not share a
     // `vkCmdPipelineBarrier` call with shader-stage barriers unless rayQuery
     // is enabled: the call's single dstStageMask is the union of every barrier
@@ -580,9 +581,6 @@ vk_encode_barriers :: proc(
 
             // Resolve the public handle to the Vulkan buffer and its metadata.
             buffer_impl := vk_buffer_get_impl(tr.buffer, loc)
-            // Optional shader stages depend on enabled device features.
-            ray_tracing := vk_state_has_ray_tracing_pipelines(device_impl)
-            mesh_shader := vk_state_has_mesh_shader(device_impl)
             // Translate source and destination uses into stage/access parts.
             src_part, src_access :=
                 vk_conv_buffer_uses_to_barrier(
@@ -668,8 +666,6 @@ vk_encode_barriers :: proc(
                 // (storage writes in GENERAL, consecutive color-target passes, clear
                 // then copy in TRANSFER_DST, ...). The tracker already filtered ordered
                 // read-only transitions, so every transition here is a real dependency.
-                ray_tracing := vk_state_has_ray_tracing_pipelines(device_impl)
-                mesh_shader := vk_state_has_mesh_shader(device_impl)
                 tr_src_stage :=
                     vk_stage_for_texture_uses(
                         from_state, device_impl.queue_flags, ray_tracing, mesh_shader)
@@ -787,7 +783,6 @@ Inputs:
 - `state_to`: Uses on the destination side.
 - `offset`: Range start in bytes; defaults to `0`.
 - `size`: Range length in bytes; defaults to `WHOLE_SIZE`.
-- `loc`: Caller location kept for the helper signature.
 
 Note:
 
@@ -803,7 +798,6 @@ vk_command_buffer_barrier :: proc "contextless" (
     state_to: Buffer_Uses,
     offset: vk.DeviceSize = 0,
     size: vk.DeviceSize = vk.DeviceSize(WHOLE_SIZE),
-    loc := #caller_location,
 ) {
     // Optional shader stages depend on enabled device features.
     ray_tracing := vk_state_has_ray_tracing_pipelines(device)

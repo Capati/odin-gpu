@@ -24,7 +24,6 @@ vk_record_transition_buffer :: proc(
         state_to,
         0,
         vk.DeviceSize(vk.WHOLE_SIZE),
-        loc,
     )
 }
 
@@ -70,7 +69,6 @@ vk_record_transition_texture :: proc(
             state_from,
             state_to,
             subresource_range,
-            loc,
         )
     } else if force_barrier {
         // Same layout on both sides, but the caller still needs the barrier for
@@ -81,7 +79,6 @@ vk_record_transition_texture :: proc(
             vk_cmdbuf,
             new_layout,
             subresource_range,
-            loc,
         )
     }
 }

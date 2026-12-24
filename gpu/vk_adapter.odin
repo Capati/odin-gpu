@@ -360,6 +360,24 @@ vk_cooperative_matrix_scalar_supported :: proc(
 }
 
 /*
+Reports whether every scalar type in `config` is usable by Odin shaders.
+
+`FLOAT32` is always accepted, `FLOAT16` requires `supports_f16`, and the
+remaining Vulkan component types are rejected because the lowering does not
+emit them.
+*/
+@(private = "file")
+vk_cooperative_matrix_config_supported :: proc(
+    config: vk.CooperativeMatrixPropertiesKHR,
+    supports_f16: bool,
+) -> bool {
+    return vk_cooperative_matrix_scalar_supported(config.AType, supports_f16) &&
+        vk_cooperative_matrix_scalar_supported(config.BType, supports_f16) &&
+        vk_cooperative_matrix_scalar_supported(config.CType, supports_f16) &&
+        vk_cooperative_matrix_scalar_supported(config.ResultType, supports_f16)
+}
+
+/*
 Checks whether the adapter can run Odin cooperative matrix compute shaders.
 
 The shaders we emit target Vulkan 1.3, so lower API versions are rejected. The
@@ -400,10 +418,7 @@ vk_cooperative_matrix_compute_is_supported :: proc(
         if bool(config.saturatingAccumulation) {
             continue
         }
-        if vk_cooperative_matrix_scalar_supported(config.AType, supports_f16) &&
-           vk_cooperative_matrix_scalar_supported(config.BType, supports_f16) &&
-           vk_cooperative_matrix_scalar_supported(config.CType, supports_f16) &&
-           vk_cooperative_matrix_scalar_supported(config.ResultType, supports_f16) {
+        if vk_cooperative_matrix_config_supported(config, supports_f16) {
             return true
         }
     }
@@ -500,9 +515,11 @@ Filters the driver's cooperative matrix configurations down to what the adapter
 should expose.
 
 Configurations are only exposed once `Cooperative_Matrix` is in
-`available_features`. When `Shader_F16` is missing, any configuration that uses
-f16 for an operand or result is dropped because shaders cannot declare those
-types; f32-only configurations remain useful for raw SPIR-V passthrough.
+`available_features`. A configuration is kept only when every component type is
+usable by Odin shaders: `FLOAT32` is always accepted, `FLOAT16` requires
+`Shader_F16`, and integer or other Vulkan component types are dropped because
+the lowering does not emit them. Configurations avoiding f16 remain useful for
+raw SPIR-V passthrough when `Shader_F16` is missing.
 
 Inputs:
 
@@ -525,22 +542,14 @@ vk_exposed_cooperative_matrix_properties :: proc(
         return nil
     }
 
-    // With Shader_F16 enabled every queried configuration is usable as-is, so
-    // just copy the list.
-    if vk_feature_list_has(available_features, .Shader_F16) {
-        result := make([]vk.CooperativeMatrixPropertiesKHR, len(properties), allocator)
-        copy(result, properties)
-        return result
-    }
+    supports_f16 := vk_feature_list_has(available_features, .Shader_F16)
 
-    // Without Shader_F16, count the configurations that avoid FLOAT16 on all
-    // four component types.
+    // Count the configurations whose component types the shader compiler can
+    // use. F16 entries depend on Shader_F16; integer component types are never
+    // usable by the current lowering.
     count := 0
     for property in properties {
-        if property.AType != .FLOAT16 &&
-           property.BType != .FLOAT16 &&
-           property.CType != .FLOAT16 &&
-           property.ResultType != .FLOAT16 {
+        if vk_cooperative_matrix_config_supported(property, supports_f16) {
             count += 1
         }
     }
@@ -552,10 +561,7 @@ vk_exposed_cooperative_matrix_properties :: proc(
     result := make([]vk.CooperativeMatrixPropertiesKHR, count, allocator)
     index := 0
     for property in properties {
-        if property.AType != .FLOAT16 &&
-           property.BType != .FLOAT16 &&
-           property.CType != .FLOAT16 &&
-           property.ResultType != .FLOAT16 {
+        if vk_cooperative_matrix_config_supported(property, supports_f16) {
             result[index] = property
             index += 1
         }

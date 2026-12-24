@@ -986,11 +986,10 @@ test_vk_exposed_cooperative_matrix_properties_filters :: proc(t: ^testing.T) {
         context.allocator,
     )
     defer delete(without_f16, context.allocator)
-    testing.expect_value(t, len(without_f16), 3)
-    if len(without_f16) == 3 {
+    testing.expect_value(t, len(without_f16), 2)
+    if len(without_f16) == 2 {
         testing.expect_value(t, without_f16[0], base)
         testing.expect_value(t, without_f16[1], f32_sat)
-        testing.expect_value(t, without_f16[2], int_entry)
     }
 
     with_f16 := gpu.vk_exposed_cooperative_matrix_properties(
@@ -999,11 +998,12 @@ test_vk_exposed_cooperative_matrix_properties_filters :: proc(t: ^testing.T) {
         context.allocator,
     )
     defer delete(with_f16, context.allocator)
-    testing.expect_value(t, len(with_f16), 5)
-    if len(with_f16) == 5 {
-        for expected, i in all {
-            testing.expect_value(t, with_f16[i], expected)
-        }
+    testing.expect_value(t, len(with_f16), 4)
+    if len(with_f16) == 4 {
+        testing.expect_value(t, with_f16[0], base)
+        testing.expect_value(t, with_f16[1], f32_sat)
+        testing.expect_value(t, with_f16[2], f16_ab)
+        testing.expect_value(t, with_f16[3], f16_cr)
     }
 }
 

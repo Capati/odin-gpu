@@ -13,8 +13,11 @@ MAX_ATTACHMENT_COUNT :: MAX_COLOR_ATTACHMENTS * 2 + 1
 
 // Allow to use the Vulkan Memory Allocator library for the Vulkan backend.
 //
-// Default is `false`.
-when ODIN_OS != .JS {
+// Default is `true` on Windows, Linux and macOS, where prebuilt libraries are
+// shipped. Pass `-define:GPU_USE_VMA=false` to use the internal allocator.
+when ODIN_OS == .Windows || ODIN_OS == .Linux || ODIN_OS == .Darwin {
+    USE_VMA :: #config(GPU_USE_VMA, true)
+} else when ODIN_OS != .JS {
     USE_VMA :: #config(GPU_USE_VMA, false)
 } else {
     USE_VMA :: false

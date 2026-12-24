@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Headless Vulkan backend benchmark runner with optional paired interleaved A/B comparison.
 
-Builds `tests/bench` in release mode (`-o:speed -disable-assert -no-bounds-check`)
-and runs either a full suite of Vulkan backend benchmarks or a specific benchmark
+Builds `tests/bench` in release mode (`-o:speed -no-bounds-check`) and runs
+either a full suite of Vulkan backend benchmarks or a specific benchmark
 workload (`draw_overhead`, `dynamic_uniforms`, `multipass`, `compute`,
-`parallel_encode`), reporting median-of-medians, spread, and paired A/B speedup
-when `--baseline-exe` is supplied.
+`parallel_encode`, `state`, `churn`, `memory`), reporting median-of-medians,
+spread, and paired A/B speedup when `--baseline-exe` is supplied. The `memory`
+workload also prints `MEASURE-GPU-MEM` phase lines with allocator block,
+allocation and fragmentation counters.
 """
 
 import argparse
@@ -26,6 +28,7 @@ DEFAULT_SUITES = [
 
 MEASURE_LINE = re.compile(r"MEASURE-GPU (\S+) (\d+) ([0-9.,]+) ([0-9.,]+) (\d+)")
 QUARTERS_LINE = re.compile(r"MEASURE-GPU-QUARTERS[^\r\n]*?(\S+)\s*$", re.MULTILINE)
+MEM_LINE = re.compile(r"^MEASURE-GPU-MEM [^\r\n]*", re.MULTILINE)
 
 
 def die(message, code=1):
@@ -45,7 +48,7 @@ def parse_suites(values):
     return suites
 
 
-def build_workloads(count, frames, passes, threads):
+def build_workloads(count, frames, passes, threads, churn_count, memory_count):
     return {
         "bundle": {
             "args": ["--bench", "draw_overhead", "--count", str(count), "--bundle", "1", "--shared", "0", "--frames", str(frames)],
@@ -83,6 +86,31 @@ def build_workloads(count, frames, passes, threads):
             "args": ["--bench", "parallel_encode", "--threads", str(threads), "--count", "4000", "--frames", str(frames)],
             "label": f"parallel_encode [threads={threads}, n=4000]",
         },
+        "churn_buffer": {
+            "args": [
+                "--bench", "churn", "--op", "buffer",
+                "--count", str(churn_count), "--frames", str(frames),
+            ],
+            "label": f"churn [buffer, n={churn_count}]",
+        },
+        "churn_texture": {
+            "args": [
+                "--bench", "churn", "--op", "texture",
+                "--count", str(churn_count), "--frames", str(frames),
+            ],
+            "label": f"churn [texture, n={churn_count}]",
+        },
+        "churn_mixed": {
+            "args": [
+                "--bench", "churn", "--op", "mixed",
+                "--count", str(churn_count), "--frames", str(frames),
+            ],
+            "label": f"churn [mixed, n={churn_count}]",
+        },
+        "memory": {
+            "args": ["--bench", "memory", "--count", str(memory_count)],
+            "label": f"memory [n={memory_count}]",
+        },
     }
 
 
@@ -108,7 +136,12 @@ def invoke_bench_once(binary, run_args, repo_root):
     p95 = float(match.group(4).replace(",", "."))
     quarters = QUARTERS_LINE.search(output)
     settled = bool(quarters and quarters.group(1) == "settled")
-    return {"median": median, "p95": p95, "settled": settled}
+    return {
+        "median": median,
+        "p95": p95,
+        "settled": settled,
+        "mem": MEM_LINE.findall(output),
+    }
 
 
 def stats_summary(run_list):
@@ -129,7 +162,14 @@ def main():
     parser.add_argument("--count", type=int, default=5000)
     parser.add_argument("--passes", type=int, default=8)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--churn-count", type=int, default=64)
+    parser.add_argument("--memory-count", type=int, default=32)
     parser.add_argument("--baseline-exe", default="")
+    parser.add_argument("--candidate-exe", default="")
+    parser.add_argument("--define", action="append", default=[], metavar="NAME=VALUE",
+                        help="Pass -define:NAME=VALUE to the candidate build; repeatable.")
+    parser.add_argument("--disable-assert", action="store_true",
+                        help="Add -disable-assert to the release build flags.")
     parser.add_argument("--save-baseline", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args()
@@ -140,15 +180,22 @@ def main():
     out_dir = repo_root / "tests" / "build"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    exe = out_dir / ("vk_bench.exe" if os.name == "nt" else "vk_bench")
+    default_exe = out_dir / ("vk_bench.exe" if os.name == "nt" else "vk_bench")
+    exe = Path(args.candidate_exe) if args.candidate_exe else default_exe
+    if not exe.is_absolute():
+        exe = repo_root / exe
     baseline_default = out_dir / ("vk_bench_baseline.exe" if os.name == "nt" else "vk_bench_baseline")
 
     if not args.skip_build:
         print("=== Build vk_bench (release) ===")
         flags = [
             "build", str(repo_root / "tests" / "bench"), f"-out:{exe}",
-            "-o:speed", "-disable-assert", "-no-bounds-check",
+            "-o:speed", "-no-bounds-check",
         ]
+        if args.disable_assert:
+            flags.append("-disable-assert")
+        for define in args.define:
+            flags.append(f"-define:{define}")
         try:
             build = subprocess.run(
                 ["odin", *flags],
@@ -168,7 +215,17 @@ def main():
             print(f"  saved baseline -> {baseline_default}")
         print("")
 
-    workloads = build_workloads(args.count, args.frames, args.passes, args.threads)
+    if not exe.exists():
+        die(f"missing candidate executable: {exe}")
+
+    workloads = build_workloads(
+        args.count,
+        args.frames,
+        args.passes,
+        args.threads,
+        args.churn_count,
+        args.memory_count,
+    )
 
     baseline_path = None
     if args.baseline_exe:
@@ -220,11 +277,17 @@ def main():
                 f"  SUMMARY: base={base_sum['median']:>8.1f} us (spread {base_sum['spread']:.1f}%) -> "
                 f"curr={cur_sum['median']:>8.1f} us (spread {cur_sum['spread']:.1f}%)  [{pct:>6.2f}%]"
             )
+            for line in base_samples[0]["mem"]:
+                print(f"  base {line}")
+            for line in cur_samples[0]["mem"]:
+                print(f"  curr {line}")
         else:
             print(
                 f"  SUMMARY: median={cur_sum['median']:>8.1f} us  min={cur_sum['min']:>8.1f}  "
                 f"max={cur_sum['max']:>8.1f}  spread={cur_sum['spread']:.1f}%"
             )
+            for line in cur_samples[0]["mem"]:
+                print(f"  curr {line}")
         print("")
 
     return 0

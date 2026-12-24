@@ -13,7 +13,9 @@ import "core:thread"
 import "core:time"
 
 // Local
+import gpua "../../gpu/allocator"
 import gpu "../../gpu"
+import vma "../../gpu/lib/vma"
 import at "../alloc_tracker"
 
 VERT_WGSL :: #load("../../examples/render_bundles/render_bundles.wgsl", string)
@@ -1444,13 +1446,70 @@ run_state :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
 // Nothing here is per-frame work in this benchmark's other suites — they create
 // their resources once. This suite exists to measure what an application pays
 // per call when it *does* recreate resources: bind groups, texture views, render
-// bundles, texture uploads and readback mappings. Run it with `--track-allocs 1`
-// to attribute the cost to call sites.
+// bundles, texture uploads, readback mappings, and raw buffer/texture allocation
+// churn. The `buffer`, `texture` and `mixed` ops isolate the memory allocator
+// paths. Run it with `--track-allocs 1` to attribute the cost to call sites.
 // -----------------------------------------------------------------------------
 
+churn_buffer_usage :: proc(index: int) -> (
+    usage:              gpu.Buffer_Usages,
+    mapped_at_creation: bool,
+) {
+    switch index % 4 {
+    case 0:
+        return {.Uniform, .Copy_Dst}, false
+    case 1:
+        return {.Storage}, false
+    case 2:
+        return {.Map_Write, .Copy_Src}, true
+    case 3:
+        return {.Map_Read, .Copy_Dst}, false
+    }
+    unreachable()
+}
+
+churn_create_buffer :: proc(ctx: ^Bench_Context, index: int) -> gpu.Buffer {
+    sizes := [5]u64{256, 4 * 1024, 64 * 1024, 512 * 1024, 4 * 1024 * 1024}
+    size := sizes[index % len(sizes)]
+    usage, mapped := churn_buffer_usage(index)
+    return gpu.device_create_buffer(ctx.device, {
+        label              = "churn buffer",
+        usage              = usage,
+        size               = size,
+        mapped_at_creation = mapped,
+    })
+}
+
+churn_create_texture :: proc(ctx: ^Bench_Context, index: int) -> gpu.Texture {
+    sizes := [4]u32{64, 128, 256, 512}
+    extent := sizes[index % len(sizes)]
+    format: gpu.Texture_Format = COLOR_FORMAT
+    usage: gpu.Texture_Usages = {.Texture_Binding, .Copy_Dst}
+    if index % 5 == 4 {
+        format = DEPTH_FORMAT
+        usage = {.Render_Attachment}
+    }
+    return gpu.device_create_texture(ctx.device, {
+        label           = "churn texture",
+        size            = {extent, extent, 1},
+        mip_level_count = 1,
+        sample_count    = 1,
+        dimension       = .D2,
+        format          = format,
+        usage           = usage,
+    })
+}
+
 run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
-    res := init_scene_resources(ctx, max(cfg.count, 2))
-    defer destroy_scene_resources(ctx, &res)
+    op_name := cfg.op
+    needs_scene := op_name != "buffer" && op_name != "texture" && op_name != "mixed"
+    res: Scene_Resources
+    if needs_scene {
+        res = init_scene_resources(ctx, max(cfg.count, 2))
+    }
+    defer if needs_scene {
+        destroy_scene_resources(ctx, &res)
+    }
 
     readback := gpu.device_create_buffer(ctx.device, {
         size  = 256,
@@ -1458,7 +1517,25 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     })
     defer gpu.buffer_release(readback)
 
-    op_name := cfg.op
+    guard_buffers: [4]gpu.Buffer
+    guard_textures: [2]gpu.Texture
+    if op_name == "mixed" {
+        for i in 0 ..< len(guard_buffers) {
+            guard_buffers[i] = churn_create_buffer(ctx, i + 1)
+        }
+        for i in 0 ..< len(guard_textures) {
+            guard_textures[i] = churn_create_texture(ctx, i + 1)
+        }
+    }
+    defer if op_name == "mixed" {
+        for i in 0 ..< len(guard_textures) {
+            gpu.texture_release(guard_textures[i])
+        }
+        for i in 0 ..< len(guard_buffers) {
+            gpu.buffer_release(guard_buffers[i])
+        }
+    }
+
     pixel: [4 * 4 * 4]u8
 
     warmup := cfg.frames / 4
@@ -1541,6 +1618,29 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
                 gpu.buffer_unmap(readback)
             }
 
+        case "buffer":
+            for i in 0 ..< cfg.count {
+                buffer := churn_create_buffer(ctx, i)
+                gpu.buffer_release(buffer)
+            }
+
+        case "texture":
+            for i in 0 ..< cfg.count {
+                texture := churn_create_texture(ctx, i)
+                gpu.texture_release(texture)
+            }
+
+        case "mixed":
+            for i in 0 ..< cfg.count {
+                if i % 2 == 0 {
+                    buffer := churn_create_buffer(ctx, i)
+                    gpu.buffer_release(buffer)
+                } else {
+                    texture := churn_create_texture(ctx, i)
+                    gpu.texture_release(texture)
+                }
+            }
+
         case:
             fmt.eprintfln("unknown churn op '%s'", op_name)
             os.exit(1)
@@ -1555,6 +1655,181 @@ run_churn :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
     }
 
     report_samples(ctx, fmt.tprintf("churn/%s", op_name), cfg.count, samples[:])
+}
+
+// -----------------------------------------------------------------------------
+// Benchmark 8: Allocator memory footprint and fragmentation
+// -----------------------------------------------------------------------------
+
+Memory_Entry :: struct {
+    buffer:  gpu.Buffer,
+    texture: gpu.Texture,
+}
+
+Allocator_Memory_Stats :: struct {
+    blocks:             u64,
+    allocations:        u64,
+    capacity_bytes:     u64,
+    allocated_bytes:    u64,
+    unused_range_count: u64,
+}
+
+memory_create_buffer :: proc(device: gpu.Device, index: int, scale: u64) -> gpu.Buffer {
+    sizes := [4]u64{1 * 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024}
+    size := sizes[(index / 2) % len(sizes)] * scale
+    host_visible := index % 4 == 0
+    usage: gpu.Buffer_Usages = host_visible ? {.Map_Write, .Copy_Src} : {.Storage}
+    return gpu.device_create_buffer(device, {
+        label = "memory churn buffer",
+        usage = usage,
+        size  = size,
+    })
+}
+
+memory_create_texture :: proc(device: gpu.Device, index: int, scale: u32) -> gpu.Texture {
+    sizes := [4]u32{128, 256, 512, 1024}
+    extent := sizes[(index / 2) % len(sizes)] * scale
+    format: gpu.Texture_Format = COLOR_FORMAT
+    usage: gpu.Texture_Usages = {.Texture_Binding, .Copy_Dst}
+    if (index / 2) % 4 == 3 {
+        format = DEPTH_FORMAT
+        usage = {.Render_Attachment}
+    }
+    return gpu.device_create_texture(device, {
+        label           = "memory churn texture",
+        size            = {extent, extent, 1},
+        mip_level_count = 1,
+        sample_count    = 1,
+        dimension       = .D2,
+        format          = format,
+        usage           = usage,
+    })
+}
+
+memory_release_entry :: proc(entry: ^Memory_Entry) {
+    if entry.buffer != {} {
+        gpu.buffer_release(entry.buffer)
+        entry.buffer = {}
+    }
+    if entry.texture != {} {
+        gpu.texture_release(entry.texture)
+        entry.texture = {}
+    }
+}
+
+allocator_memory_stats :: proc(device: gpu.Device) -> Allocator_Memory_Stats {
+    device_impl := gpu.vk_device_get_impl(device)
+    when gpu.USE_VMA {
+        stats: vma.TotalStatistics
+        vma.CalculateStatistics(device_impl.vma_allocator, &stats)
+        return {
+            blocks             = u64(stats.total.statistics.blockCount),
+            allocations        = u64(stats.total.statistics.allocationCount),
+            capacity_bytes     = u64(stats.total.statistics.blockBytes),
+            allocated_bytes    = u64(stats.total.statistics.allocationBytes),
+            unused_range_count = u64(stats.total.unusedRangeCount),
+        }
+    } else {
+        report := gpua.vk_allocator_generate_report(
+            &device_impl.gpu_allocator,
+            context.allocator,
+        )
+        defer gpua.allocator_report_destroy(&report)
+
+        unused_ranges: u64
+        for &mt in device_impl.gpu_allocator.memory_types {
+            sync.shared_guard(&mt.mtx)
+            for &maybe_block in mt.memory_blocks {
+                block, ok := &maybe_block.?
+                if !ok {
+                    continue
+                }
+                switch &sub in block.sub_allocator {
+                case gpua.Free_List_Allocator:
+                    unused_ranges += u64(len(sub.free_chunks))
+                case gpua.Dedicated_Block_Allocator:
+                }
+            }
+        }
+
+        return {
+            blocks             = u64(len(report.blocks)),
+            allocations        = u64(len(report.allocations)),
+            capacity_bytes     = report.total_capacity_bytes,
+            allocated_bytes    = report.total_allocated_bytes,
+            unused_range_count = unused_ranges,
+        }
+    }
+}
+
+memory_stats_print :: proc(ctx: ^Bench_Context, phase: string, elapsed_us: f64) {
+    stats := allocator_memory_stats(ctx.device)
+    unused := stats.capacity_bytes - stats.allocated_bytes
+    fmt.printfln(
+        "MEASURE-GPU-MEM phase=%s blocks=%d allocs=%d capacity=%d allocated=%d " +
+        "unused=%d ranges=%d time_us=%.1f",
+        phase,
+        stats.blocks,
+        stats.allocations,
+        stats.capacity_bytes,
+        stats.allocated_bytes,
+        unused,
+        stats.unused_range_count,
+        elapsed_us,
+    )
+}
+
+run_memory :: proc(ctx: ^Bench_Context, cfg: Bench_Config) {
+    count := max(cfg.count, 2)
+    entries := make([dynamic]Memory_Entry, 0, count)
+    defer delete(entries)
+
+    phase_us: [4]f64
+    memory_stats_print(ctx, "start", 0)
+
+    t0 := time.tick_now()
+    for i in 0 ..< count {
+        entry: Memory_Entry
+        if i % 2 == 0 {
+            entry.buffer = memory_create_buffer(ctx.device, i, 1)
+        } else {
+            entry.texture = memory_create_texture(ctx.device, i, 1)
+        }
+        append(&entries, entry)
+    }
+    phase_us[0] = f64(time.duration_nanoseconds(time.tick_since(t0))) / 1000.0
+    memory_stats_print(ctx, "live", phase_us[0])
+
+    t0 = time.tick_now()
+    for i in 0 ..< len(entries) {
+        if i % 3 == 0 {
+            memory_release_entry(&entries[i])
+        }
+    }
+    phase_us[1] = f64(time.duration_nanoseconds(time.tick_since(t0))) / 1000.0
+    memory_stats_print(ctx, "holes", phase_us[1])
+
+    t0 = time.tick_now()
+    for i in 0 ..< len(entries) {
+        if entries[i].buffer == {} && entries[i].texture == {} {
+            if i % 2 == 0 {
+                entries[i].buffer = memory_create_buffer(ctx.device, i, 2)
+            } else {
+                entries[i].texture = memory_create_texture(ctx.device, i, 2)
+            }
+        }
+    }
+    phase_us[2] = f64(time.duration_nanoseconds(time.tick_since(t0))) / 1000.0
+    memory_stats_print(ctx, "fragmented", phase_us[2])
+
+    t0 = time.tick_now()
+    for &entry in entries {
+        memory_release_entry(&entry)
+    }
+    phase_us[3] = f64(time.duration_nanoseconds(time.tick_since(t0))) / 1000.0
+    memory_stats_print(ctx, "drained", phase_us[3])
+
+    report_samples(ctx, "memory", count, phase_us[:])
 }
 
 main :: proc() {
@@ -1584,6 +1859,8 @@ main :: proc() {
         run_state(&ctx, cfg)
     case "churn":
         run_churn(&ctx, cfg)
+    case "memory":
+        run_memory(&ctx, cfg)
     case:
         fmt.eprintfln("unknown benchmark '%s'", cfg.bench)
         os.exit(1)

@@ -262,8 +262,8 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
         <code>ODIN_DEBUG</code> also enables debug flags.
       </li>
       <li>
-        <code>GPU_USE_VMA</code>, <code>GPU_USE_D3D12MA</code> — optional allocator integrations
-        for Vulkan and DirectX 12.
+        <code>GPU_USE_VMA</code>, <code>GPU_USE_D3D12MA</code> — allocator integrations;
+        VMA is on by default for Vulkan and can be disabled, D3D12MA is off by default.
       </li>
       <li>
         <code>GPU_MAX_COMMAND_BUFFERS</code>, <code>GPU_MAX_COLOR_ATTACHMENTS</code> — core

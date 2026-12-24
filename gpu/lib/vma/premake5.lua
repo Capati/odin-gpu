@@ -18,8 +18,8 @@ if _PREMAKE_VERSION < "5.0" then
 end
 
 -- Constants and options
-VMA_VERSION = "v3.3.0"
-VULKAN_HEADERS_VERSION = "v1.4.337"
+VMA_VERSION = "v3.5.0"
+VULKAN_HEADERS_VERSION = "v1.4.355"
 
 -- Utility functions
 local redirectNul = (os.host() == "windows") and ">nul 2>&1" or ">/dev/null 2>&1"
@@ -106,6 +106,7 @@ cl /c /EHsc /std:c++17 ^
     /MT ^
     /O2 ^
     /DNDEBUG ^
+    /DVK_USE_PLATFORM_WIN32_KHR ^
     /I "]] .. include_vma .. [[" ^
     /I "]] .. include_vulkan .. [[" ^
     /Fo:vk_mem_alloc.obj ^
@@ -195,6 +196,7 @@ project "vma"
     }
 
     filter "system:windows"
+        defines { "VK_USE_PLATFORM_WIN32_KHR" }
         buildoptions { "/MT", "/O2" }
     filter { "system:windows", "configurations:Debug" }
         buildoptions { "/MTd" }

@@ -1,0 +1,76 @@
+name: GPU CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: dev-2026-12
+          branch: dev-2026-12
+          build-type: release
+
+      - name: Verify VMA native libraries
+        run: python3 tools/verify_vma_libs.py
+
+      - name: Repository checks
+        run: python3 tools/check.py
+
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: windows-amd64
+            os: windows-latest
+          - name: macos-arm64
+            os: macos-15
+          - name: macos-x86_64
+            os: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: dev-2026-12
+          branch: dev-2026-12
+          build-type: release
+
+      - name: Build benchmark with default VMA allocator
+        shell: bash
+        run: odin build tests/bench -out:tests/build/vk_bench_vma -o:speed -no-bounds-check
+
+      - name: Build benchmark with internal allocator
+        shell: bash
+        run: odin build tests/bench -out:tests/build/vk_bench_internal -o:speed -no-bounds-check -define:GPU_USE_VMA=false
+
+      - name: Test Vulkan backend with VMA
+        shell: bash
+        run: odin test tests/vulkan -define:GPU_USE_VMA=true
+
+      - name: Test Vulkan backend with internal allocator
+        shell: bash
+        run: odin test tests/vulkan -define:GPU_USE_VMA=false

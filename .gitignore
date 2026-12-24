@@ -41,8 +41,11 @@ __pycache__
 gpu/lib/vma/build
 gpu/lib/vma/*.h
 !/gpu/lib/vma/vma_windows_x86_64.lib
+!/gpu/lib/vma/vma_windows_ARM64.lib
 !/gpu/lib/vma/libvma_linux_x86_64.a
+!/gpu/lib/vma/libvma_linux_ARM64.a
 !/gpu/lib/vma/libvma_macosx_x86_64.a
+!/gpu/lib/vma/libvma_macosx_ARM64.a
 
 utils/imgui/build
 !/utils/imgui/imgui_windows_x86_64.lib

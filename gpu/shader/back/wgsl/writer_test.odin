@@ -486,6 +486,7 @@ test_wgsl_writer_roundtrip_naga_corpus_core :: proc(t: ^testing.T) {
     defer delete(root)
     infos, err := os.read_all_directory_by_path(root, context.allocator)
     if err != nil {
+        testing.expectf(t, false, "failed to read Naga corpus directory %s: %v", root, err)
         return
     }
     defer os.file_info_slice_delete(infos, context.allocator)

@@ -2130,6 +2130,35 @@ vk_conv_to_sampler_address_mode :: proc "contextless" (
     unreachable()
 }
 
+/*
+Maps a public `Sampler_Border_Color` to `vk.BorderColor`.
+
+`.Undefined`, `.Transparent_Black` and `.Zero` all become
+`.FLOAT_TRANSPARENT_BLACK`; Vulkan has no distinct zero border color, and the
+transparent-black constant is all zeroes. The opaque variants map directly.
+
+Inputs:
+
+- `border`: Public border color choice.
+
+Returns:
+
+- The Vulkan border color enum.
+*/
+vk_conv_to_border_color :: proc(border: Sampler_Border_Color) -> vk.BorderColor {
+    switch border {
+    case .Undefined, .Transparent_Black, .Zero:
+        // No separate Vulkan value exists for undefined or zero borders.
+        return .FLOAT_TRANSPARENT_BLACK
+    case .Opaque_Black:
+        return .FLOAT_OPAQUE_BLACK
+    case .Opaque_White:
+        return .FLOAT_OPAQUE_WHITE
+    }
+    // Unreachable for valid enum values; keep a safe fallback.
+    return .FLOAT_TRANSPARENT_BLACK
+}
+
 // -----------------------------------------------------------------------------
 // Buffer memory selection
 // -----------------------------------------------------------------------------

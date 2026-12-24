@@ -101,15 +101,26 @@ Returns the shared `_Pipeline_Layout_Impl` portion of a pipeline layout.
 
 This is the hook wired into the generic instance dispatch, giving core code
 access to the device and reference count without exposing Vulkan-specific
-fields.
+fields. Returns `nil` for empty, stale, or publicly released handles so generic
+validation can reject them without panicking.
 */
 @(require_results)
 vk_pipeline_layout_get_internal_impl :: proc "contextless" (
     pipeline_layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> ^_Pipeline_Layout_Impl {
-    // The embedded base is the first field, so the pointer converts directly.
-    return &vk_pipeline_layout_get_impl(pipeline_layout, loc).base
+    if pipeline_layout == {} || pipeline_layout.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(pipeline_layout.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.pipeline_layouts,
+        unpack_handle(VK_Pipeline_Layout_Handle, pipeline_layout.handle),
+    )
+    if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
 }
 
 /*

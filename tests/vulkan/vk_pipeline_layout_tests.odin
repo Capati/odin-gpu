@@ -226,6 +226,33 @@ test_vk_pipeline_layout_failed_create_releases_borrows :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_pipeline_layout_internal_impl_rejects_stale_handles :: proc(t: ^testing.T) {
+    testing.expect(
+        t,
+        gpu.vk_pipeline_layout_get_internal_impl({}) == nil,
+        "an empty layout handle must resolve to nil",
+    )
+
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    layout := gpu.device_create_pipeline_layout(fixture.device, {})
+    testing.expect(t, layout != {}, "failed to create the pipeline layout")
+    if layout == {} {
+        return
+    }
+    gpu.pipeline_layout_release(layout)
+    testing.expect(
+        t,
+        gpu.vk_pipeline_layout_get_internal_impl(layout) == nil,
+        "a released layout handle must resolve to nil",
+    )
+}
+
+@(test)
 test_vk_pipeline_layout_label_roundtrip :: proc(t: ^testing.T) {
     fixture, ok := vk_test_fixture()
     if !ok {

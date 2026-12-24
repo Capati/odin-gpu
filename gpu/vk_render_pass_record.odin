@@ -2,15 +2,23 @@
 package gpu
 
 // Core
+import "core:slice"
 
 // Vendor
 import vk "vendor:vulkan"
 
-// Direct render pass recording: every call issues its Vulkan command immediately
-// into the isolated pass buffer. The transit buffer (query resets, pre-pass
-// barriers, beginning timestamp) is assembled at end and submitted immediately
-// before the pass.
+/*
+Direct render pass recording: every call issues its Vulkan command immediately
+into the isolated pass buffer. The transit buffer (query resets, pre-pass
+barriers, beginning timestamp) is assembled at end and submitted immediately
+before the pass.
+*/
 
+/*
+Binds any dirty bind group slots against the pass's active pipeline layout.
+The flush waits until a draw needs the bindings so consecutive
+`set_bind_group` calls collapse into a single `vkCmdBindDescriptorSets` call.
+*/
 vk_render_pass_flush_bind_groups :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -18,19 +26,21 @@ vk_render_pass_flush_bind_groups :: proc(
 ) {
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_flush_bind_groups(
-        device_impl,
-        encoder_impl.cmdbuf,
-        &impl.bind_group_slots,
-        impl.active_layout,
-        impl.active_layout_impl,
-        .GRAPHICS,
-        loc,
+        device_impl = device_impl,
+        cmdbuf      = encoder_impl.cmdbuf,
+        slots       = &impl.bind_group_slots,
+        layout      = impl.active_layout,
+        layout_impl = impl.active_layout_impl,
+        bind_point  = .GRAPHICS,
+        loc         = loc,
     )
 }
 
-// Emits the vertex bindings queued since the last draw, grouped into
-// contiguous slot runs so N `set_vertex_buffer` calls become one driver call
-// when the slots are adjacent (the common case).
+/*
+Emits the vertex bindings queued since the last draw, grouped into contiguous
+slot runs so N `set_vertex_buffer` calls become one driver call when the slots
+are adjacent (the common case).
+*/
 vk_render_pass_flush_vertex_buffers :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -47,6 +57,7 @@ vk_render_pass_flush_vertex_buffers :: proc(
     offsets: [MAX_VERTEX_BUFFERS]vk.DeviceSize
 
     slot: u32
+    // Walk dirty slots in order; each contiguous run becomes one driver call.
     for slot < MAX_VERTEX_BUFFERS {
         if (mask & (u32(1) << slot)) == 0 {
             slot += 1
@@ -55,6 +66,7 @@ vk_render_pass_flush_vertex_buffers :: proc(
 
         first := slot
         count: u32
+        // Collect the run's handles, offsets and starting slot.
         for slot < MAX_VERTEX_BUFFERS && (mask & (u32(1) << slot)) != 0 {
             buffers[count] = impl.vertex_buffers[slot]
             offsets[count] = vk.DeviceSize(impl.vertex_offsets[slot])
@@ -74,6 +86,10 @@ vk_render_pass_flush_vertex_buffers :: proc(
     impl.vertex_dirty_mask = 0
 }
 
+/*
+Flushes deferred pipeline state before a draw consumes it: bind groups first,
+then the dirty vertex-buffer runs.
+*/
 vk_render_pass_flush_state :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -83,6 +99,58 @@ vk_render_pass_flush_state :: proc(
     vk_render_pass_flush_vertex_buffers(impl, encoder_impl, loc)
 }
 
+/*
+Checks that `query_index` of `query_set` has not been used yet in this pass and
+that the fixed reset list still has room. Reports the validation error itself
+so every query recorder enforces the same rules.
+
+The pass keeps at most `VK_RENDER_PASS_MAX_QUERY_USES` distinct slots so its
+transit buffer can reset them all; exceeding that cap is reported instead of
+overflowing the list.
+*/
+@(private = "file")
+@(require_results)
+vk_render_pass_query_slot_available :: proc(
+    impl: ^VK_Render_Pass_Impl,
+    query_set: Query_Set,
+    query_index: u32,
+    loc := #caller_location,
+) -> bool {
+    // Empty or undefined slots need no tracking or reset.
+    if query_set == {} || query_index == QUERY_SET_INDEX_UNDEFINED {
+        return true
+    }
+    entry := Query_Set_Write {
+        query_set = query_set,
+        index     = query_index,
+    }
+    if slice.contains(impl.used_queries[:impl.used_query_count], entry) {
+        gpu_report_validation_error(
+            impl.device,
+            "a query slot can only be used once per render pass",
+            loc,
+        )
+        return false
+    }
+    // The transit reset list has a fixed cap; report overflow up front.
+    if impl.used_query_count >= VK_RENDER_PASS_MAX_QUERY_USES {
+        gpu_report_validation_error(
+            impl.device,
+            "too many query uses in one render pass",
+            loc,
+        )
+        return false
+    }
+    return true
+}
+
+/*
+Writes a timestamp inside an open pass. The write needs the
+`Timestamp_Query_Inside_Passes` feature and a valid timestamp slot that has not
+already been claimed by another timestamp or the pass descriptor. The slot is
+reset in the pass's transit buffer, because `vkCmdResetQueryPool` is illegal
+inside a render pass.
+*/
 vk_render_pass_write_timestamp :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
@@ -109,6 +177,25 @@ vk_render_pass_write_timestamp :: proc(
         return
     }
 
+    // A slot can only be written once per render pass, including a slot the
+    // pass descriptor already claims for its beginning or ending timestamp.
+    writes := impl.timestamp_writes
+    claims_pass_timestamp :=
+        writes.query_set == query_set &&
+        (writes.beginning_of_pass_write_index == query_index ||
+            writes.end_of_pass_write_index == query_index)
+    if claims_pass_timestamp {
+        gpu_report_validation_error(
+            impl.device,
+            "a query slot can only be used once per render pass",
+            loc,
+        )
+        return
+    }
+    if !vk_render_pass_query_slot_available(impl, query_set, query_index, loc) {
+        return
+    }
+
     // `vkCmdResetQueryPool` is illegal inside a render pass, so the pass's
     // transit buffer resets this slot before the pass begins. Only record the
     // timestamp here.
@@ -122,6 +209,13 @@ vk_render_pass_write_timestamp :: proc(
     vk_render_pass_track_query_use(impl, query_set, query_index, loc)
 }
 
+/*
+Starts an occlusion query at `query_index` using the pass's configured
+`occlusion_query_set`. The set must be live and on this device, the slot must
+be inside the set and unused in this pass, and no other query may be active.
+The pass supports only one active query at a time, shared with pipeline
+statistics queries.
+*/
 vk_render_pass_begin_occlusion_query :: proc(
     render_pass: Render_Pass,
     query_index: u32,
@@ -143,18 +237,36 @@ vk_render_pass_begin_occlusion_query :: proc(
         gpu_report_validation_error(impl.device, "render pass has no occlusion query set", loc)
         return
     }
-
-    set_live := dhm_is_valid(
-        &device_impl.query_sets,
-        unpack_handle(VK_Query_Set_Handle, impl.occlusion_query_set.handle),
-    )
-    if !gpu_validate(impl.device, set_live, "occlusion query set is not a live set", loc) {
+    // Check the handle's device field before probing this device's table: the
+    // handle-map key is not device-qualified, so a foreign handle might alias a
+    // live local slot.
+    if impl.occlusion_query_set.device != impl.device {
+        gpu_report_validation_error(
+            impl.device,
+            "occlusion query set belongs to another device",
+            loc,
+        )
         return
     }
 
-    set_impl := vk_query_set_get_impl(impl.occlusion_query_set, loc)
+    // Probe once and reject a stale handle or a set from another device before
+    // reading the pool or type.
+    set_impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(VK_Query_Set_Handle, impl.occlusion_query_set.handle),
+    )
+    if set_impl == nil {
+        gpu_report_validation_error(impl.device, "occlusion query set is not a live set", loc)
+        return
+    }
 
     valid := gpu_validate(
+        impl.device,
+        set_impl.device == impl.device,
+        "occlusion query set belongs to another device",
+        loc,
+    )
+    valid &= gpu_validate(
         impl.device,
         set_impl.type == .Occlusion,
         "occlusion queries require an OCCLUSION query set",
@@ -172,24 +284,12 @@ vk_render_pass_begin_occlusion_query :: proc(
         "cannot begin an occlusion query inside another",
         loc,
     )
-    reused := false
-    for used in encoder_impl.cmdbuf.pass_occlusion_used {
-        if used == query_index {
-            reused = true
-            break
-        }
-    }
-    valid &= gpu_validate(
-        impl.device,
-        !reused,
-        "a query slot can only be used once per render pass",
-        loc,
-    )
     if !valid {
         return
     }
-
-    append(&encoder_impl.cmdbuf.pass_occlusion_used, query_index)
+    if !vk_render_pass_query_slot_available(impl, impl.occlusion_query_set, query_index, loc) {
+        return
+    }
 
     device_impl.fp.CmdBeginQuery(
         encoder_impl.cmdbuf.current_cmdbuf,
@@ -203,6 +303,10 @@ vk_render_pass_begin_occlusion_query :: proc(
     vk_render_pass_track_query_use(impl, impl.occlusion_query_set, query_index, loc)
 }
 
+/*
+Ends the open occlusion query and records its slot as written. Reports an error
+when no query is open or the active query is not an occlusion query.
+*/
 vk_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #caller_location) {
     if render_pass == {} {
         return
@@ -220,6 +324,21 @@ vk_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #cal
         gpu_report_validation_error(impl.device, "no occlusion query is open", loc)
         return
     }
+    // Resolve the active set safely; clear stale state if it no longer exists.
+    active_set := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(VK_Query_Set_Handle, impl.active_query_set.handle),
+    )
+    if active_set == nil {
+        gpu_report_validation_error(impl.device, "occlusion query set is not a live set", loc)
+        impl.active_query_set = {}
+        impl.active_query_index = 0
+        return
+    }
+    if active_set.type != .Occlusion {
+        gpu_report_validation_error(impl.device, "no occlusion query is open", loc)
+        return
+    }
 
     vk_record_end_query(
         device_impl,
@@ -229,8 +348,14 @@ vk_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #cal
         loc,
     )
     impl.active_query_set = {}
+    impl.active_query_index = 0
 }
 
+/*
+Starts a pipeline statistics query at `query_index` of `query_set`. The set
+must be a live pipeline-statistics set on this device with an in-range unused
+slot, and no other query may be active.
+*/
 vk_render_pass_begin_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
@@ -246,6 +371,7 @@ vk_render_pass_begin_pipeline_statistics_query :: proc(
         return
     }
 
+    // Validate the set, slot and exclusivity before changing query state.
     if !vk_query_set_validate_for_pass(
         device        = impl.device,
         device_impl   = device_impl,
@@ -258,16 +384,19 @@ vk_render_pass_begin_pipeline_statistics_query :: proc(
     }
 
     if impl.active_query_set != {} {
-        vk_record_end_query(
-            device_impl,
-            encoder_impl.cmdbuf,
-            impl.active_query_set,
-            impl.active_query_index,
+        gpu_report_validation_error(
+            impl.device,
+            "cannot begin a pipeline statistics query inside another query",
             loc,
         )
+        return
+    }
+    if !vk_render_pass_query_slot_available(impl, query_set, query_index, loc) {
+        return
     }
 
     set_impl := vk_query_set_get_impl(query_set, loc)
+    // Record the begin, then track the slot for the pass-end reset.
     device_impl.fp.CmdBeginQuery(
         encoder_impl.cmdbuf.current_cmdbuf,
         set_impl.vk_query_pool,
@@ -280,6 +409,11 @@ vk_render_pass_begin_pipeline_statistics_query :: proc(
     vk_render_pass_track_query_use(impl, query_set, query_index, loc)
 }
 
+/*
+Ends the open pipeline statistics query and records its slot as written.
+Reports an error when no query is open or the active query is not a pipeline
+statistics query.
+*/
 vk_render_pass_end_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     loc := #caller_location,
@@ -293,21 +427,45 @@ vk_render_pass_end_pipeline_statistics_query :: proc(
         return
     }
 
-    if impl.active_query_set != {} {
-        vk_record_end_query(
-            device_impl,
-            encoder_impl.cmdbuf,
-            impl.active_query_set,
-            impl.active_query_index,
+    if impl.active_query_set == {} {
+        gpu_report_validation_error(impl.device, "no pipeline statistics query is open", loc)
+        return
+    }
+    // Resolve the active set safely; clear stale state if it no longer exists.
+    active_set := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(VK_Query_Set_Handle, impl.active_query_set.handle),
+    )
+    if active_set == nil {
+        gpu_report_validation_error(
+            impl.device,
+            "pipeline statistics query set is not a live set",
             loc,
         )
         impl.active_query_set = {}
+        impl.active_query_index = 0
+        return
     }
+    if active_set.type != .Pipeline_Statistics {
+        gpu_report_validation_error(impl.device, "no pipeline statistics query is open", loc)
+        return
+    }
+    vk_record_end_query(
+        device_impl,
+        encoder_impl.cmdbuf,
+        impl.active_query_set,
+        impl.active_query_index,
+        loc,
+    )
+    impl.active_query_set = {}
+    impl.active_query_index = 0
 }
 
-// Validate a vertex-buffer binding: slot budget, live buffer, same device,
-// `Vertex` usage, 4-byte offset alignment, and a range inside the buffer.
-// Returns the effective bound size (the rest of the buffer for `WHOLE_SIZE`).
+/*
+Validates a vertex-buffer binding: slot budget, live buffer on this device,
+`Vertex` usage, 4-byte offset alignment, and a range inside the buffer. Returns
+the effective bound size, where `WHOLE_SIZE` means the rest of the buffer.
+*/
 vk_vertex_binding_validate :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
@@ -332,7 +490,7 @@ vk_vertex_binding_validate :: proc(
         return 0, false
     }
     limits := _device_get_internal_impl(device, loc).limits
-    if slot >= limits.max_vertex_buffers {
+    if slot >= limits.max_vertex_buffers || slot >= MAX_VERTEX_BUFFERS {
         gpu_report_validation_error(device, "vertex buffer slot exceeds the limit", loc)
         return 0, false
     }
@@ -376,9 +534,12 @@ vk_vertex_binding_validate :: proc(
     return size, true
 }
 
-// The byte span a draw reaches for one vertex slot: `stride * (count - 1) +
-// lastAttributeEnd`, where `count` includes the first index. An empty range reads
-// nothing.
+/*
+Returns whether one vertex slot's byte span fits in `bound_size`. The last
+vertex starts at `stride * (count - 1)` and its attributes extend `last` bytes;
+`count` includes the first index, and zero vertices read nothing. Arithmetic
+uses 128-bit math so large counts cannot wrap.
+*/
 @(require_results)
 vk_vertex_range_fits :: proc "contextless" (
     stride, last: u64,
@@ -388,11 +549,14 @@ vk_vertex_range_fits :: proc "contextless" (
     if count == 0 {
         return true
     }
-    return stride * (count - 1) + last <= bound_size
+    span := u128(stride) * u128(count - 1) + u128(last)
+    return span <= u128(bound_size)
 }
 
-// Check the vertex-rate range (host `draw` only) and the instance-rate range
-// (host `draw` and `drawIndexed`) of every slot the pipeline reads.
+/*
+Checks the vertex-rate range (host `draw` only) and the instance-rate range
+(host `draw` and `drawIndexed`) of every slot the pipeline reads.
+*/
 @(require_results)
 vk_render_pass_vertex_ranges_ok :: proc(
     impl: ^VK_Render_Pass_Impl,
@@ -401,11 +565,13 @@ vk_render_pass_vertex_ranges_ok :: proc(
     check_vertex: bool,
     loc := #caller_location,
 ) -> bool {
+    // Check only slots the pipeline consumes, using the count for each step rate.
     for slot in 0 ..< MAX_VERTEX_BUFFERS {
         if (pipeline_impl.vertex_mask & (u32(1) << u32(slot))) == 0 {
             continue
         }
         count := u64(0)
+        // Vertex-step slots use the vertex range; instance-step slots use the instance range.
         if pipeline_impl.vertex_step[slot] == .Vertex {
             if !check_vertex {
                 continue
@@ -431,6 +597,82 @@ vk_render_pass_vertex_ranges_ok :: proc(
     return true
 }
 
+/*
+Checks the state every non-mesh draw shares: the pipeline's bind groups are
+valid, each vertex slot it declares is bound, and indexed draws have a
+compatible strip index format. Direct indexed draws also require an index
+buffer; indirect indexed draws only check the format when one is bound.
+Bundle replay runs these checks too because the pass can change bindings
+between replays.
+*/
+@(private = "file")
+@(require_results)
+vk_render_pass_draw_state_ready :: proc(
+    impl: ^VK_Render_Pass_Impl,
+    pipeline_impl: ^VK_Render_Pipeline_Impl,
+    indexed: bool,
+    require_index: bool,
+    loc := #caller_location,
+) -> bool {
+    if impl.bind_groups_dirty {
+        // The pipeline layout decides which groups must be present; validate
+        // lazily so state changes between draws cost at most one check.
+        if !vk_pipeline_bind_groups_validate(
+            impl.device,
+            pipeline_impl.layout,
+            impl.active_layout_impl,
+            impl.bind_group_slots[:],
+            loc,
+        ) {
+            return false
+        }
+        impl.bind_groups_dirty = false
+    }
+    // Every vertex slot the pipeline reads must be bound before the draw.
+    for i in 0 ..< MAX_VERTEX_BUFFERS {
+        if (pipeline_impl.vertex_mask & (u32(1) << u32(i))) != 0 && !impl.vertex_slots[i] {
+            gpu_report_validation_error(
+                impl.device,
+                "draw requires every vertex slot the pipeline declares",
+                loc,
+            )
+            return false
+        }
+    }
+    if indexed {
+        // Direct indexed draws need a bound index buffer. Indirect indexed
+        // draws only compare the format when a buffer is bound, matching the
+        // other backends.
+        if require_index && !impl.has_index_buffer {
+            gpu_report_validation_error(impl.device, "drawIndexed requires an index buffer", loc)
+            return false
+        }
+        // When an index buffer is bound, strip pipelines need their primitive
+        // restart format to match the buffer's format.
+        if impl.has_index_buffer {
+            is_strip :=
+                pipeline_impl.topology == .Triangle_Strip ||
+                pipeline_impl.topology == .Line_Strip
+            if is_strip &&
+               (pipeline_impl.strip_index_format == .Undefined ||
+                   pipeline_impl.strip_index_format != impl.index_format) {
+                gpu_report_validation_error(
+                    impl.device,
+                    "index format does not match the pipeline's strip index format",
+                    loc,
+                )
+                return false
+            }
+        }
+    }
+    return true
+}
+
+/*
+Records a non-indexed `draw`: validates the bound pipeline, bind groups, vertex
+slots, and ranges, flushes deferred state, and issues `CmdDraw`. A zero vertex
+or instance count is validated and flushed but emits no Vulkan command.
+*/
 vk_render_pass_draw :: proc(
     render_pass: Render_Pass,
     vertex_count: u32,
@@ -451,9 +693,11 @@ vk_render_pass_draw :: proc(
     )
 }
 
-// Shared by the public call and bundle replay. The replay loop resolves the
-// pass impl once for the whole walk, so the draw must not re-resolve the handle
-// per command; everything below the entry is identical for both callers.
+/*
+Shared by the public draw call and bundle replay. The replay loop resolves the
+pass impl once for the whole walk, so the draw must not re-resolve the handle
+per command; everything below the entry is identical for both callers.
+*/
 vk_render_pass_draw_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -482,27 +726,8 @@ vk_render_pass_draw_impl :: proc(
     // commands are static, but the pass can disturb its slots between bundles,
     // so the state a replayed draw actually runs under is only known here. The
     // CTS mismatch/equivalence tests fail when this is skipped.
-    if impl.bind_groups_dirty {
-        if !vk_pipeline_bind_groups_validate(
-            impl.device,
-            pipeline_impl.layout,
-            impl.active_layout_impl,
-            impl.bind_group_slots[:],
-            loc,
-        ) {
-            return
-        }
-        impl.bind_groups_dirty = false
-    }
-    for i in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(i))) != 0 && !impl.vertex_slots[i] {
-            gpu_report_validation_error(
-                impl.device,
-                "draw requires every vertex slot the pipeline declares",
-                loc,
-            )
-            return
-        }
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
+        return
     }
     if !vk_render_pass_vertex_ranges_ok(
         impl,
@@ -518,6 +743,10 @@ vk_render_pass_draw_impl :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
+    // A zero-sized draw is a no-op, but some drivers still dislike the command.
+    if vertex_count == 0 || instance_count == 0 {
+        return
+    }
     device_impl.fp.CmdDraw(
         encoder_impl.cmdbuf.current_cmdbuf,
         vertex_count,
@@ -527,6 +756,12 @@ vk_render_pass_draw_impl :: proc(
     )
 }
 
+/*
+Records an indexed `draw`: requires a bound index buffer and a compatible strip
+index format, checks instance-rate vertex ranges and the index range, flushes
+deferred state, and issues `CmdDrawIndexed`. A zero index or instance count
+emits no Vulkan command after validation.
+*/
 vk_render_pass_draw_indexed :: proc(
     render_pass: Render_Pass,
     index_count: u32,
@@ -549,6 +784,11 @@ vk_render_pass_draw_indexed :: proc(
     )
 }
 
+/*
+Shared implementation for the public indexed draw and bundle replay. The
+caller's state is already resolved to `impl`, so replay does not pay another
+handle lookup per command.
+*/
 vk_render_pass_draw_indexed_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -569,11 +809,6 @@ vk_render_pass_draw_indexed_impl :: proc(
         gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
         return
     }
-
-    if !impl.has_index_buffer {
-        gpu_report_validation_error(impl.device, "drawIndexed requires an index buffer", loc)
-        return
-    }
     pipeline_impl := impl.active_pipeline_impl
     if pipeline_impl.is_mesh {
         gpu_report_validation_error(
@@ -584,27 +819,8 @@ vk_render_pass_draw_indexed_impl :: proc(
         return
     }
     // Not skipped during a bundle replay; see `vk_render_pass_draw`.
-    if impl.bind_groups_dirty {
-        if !vk_pipeline_bind_groups_validate(
-            impl.device,
-            pipeline_impl.layout,
-            impl.active_layout_impl,
-            impl.bind_group_slots[:],
-            loc,
-        ) {
-            return
-        }
-        impl.bind_groups_dirty = false
-    }
-    for i in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(i))) != 0 && !impl.vertex_slots[i] {
-            gpu_report_validation_error(
-                impl.device,
-                "drawIndexed requires every vertex slot the pipeline declares",
-                loc,
-            )
-            return
-        }
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, true, true, loc) {
+        return
     }
     if !vk_render_pass_vertex_ranges_ok(
         impl,
@@ -619,17 +835,6 @@ vk_render_pass_draw_indexed_impl :: proc(
         return
     }
     index_size := u64(impl.index_format == .Uint16 ? 2 : 4)
-    is_strip := pipeline_impl.topology == .Triangle_Strip || pipeline_impl.topology == .Line_Strip
-    if is_strip &&
-       (pipeline_impl.strip_index_format == .Undefined ||
-               pipeline_impl.strip_index_format != impl.index_format) {
-        gpu_report_validation_error(
-            impl.device,
-            "index format does not match the pipeline's strip index format",
-            loc,
-        )
-        return
-    }
     available := impl.index_buffer_size / index_size
     if u64(index_count) + u64(first_index) > available {
         gpu_report_validation_error(impl.device, "drawIndexed index range is out of bounds", loc)
@@ -637,6 +842,10 @@ vk_render_pass_draw_indexed_impl :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
+    // Zero-sized draws still validate state and ranges; skip the driver call.
+    if index_count == 0 || instance_count == 0 {
+        return
+    }
     device_impl.fp.CmdDrawIndexed(
         encoder_impl.cmdbuf.current_cmdbuf,
         index_count,
@@ -647,6 +856,12 @@ vk_render_pass_draw_indexed_impl :: proc(
     )
 }
 
+/*
+Records a single non-indexed indirect draw. The arguments are a
+`vk.DrawIndirectCommand` in `indirect_buffer`; the buffer must be live, on this
+device, carry `Indirect` usage, and hold the aligned argument struct. The
+argument buffer read is recorded in the pass scope and tracker.
+*/
 vk_render_pass_draw_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
@@ -663,6 +878,11 @@ vk_render_pass_draw_indirect :: proc(
     )
 }
 
+/*
+Shared implementation for the public indirect draw and bundle replay. The
+indirect argument buffer is validated and its usage recorded before the state
+flush and command.
+*/
 vk_render_pass_draw_indirect_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -689,19 +909,11 @@ vk_render_pass_draw_indirect_impl :: proc(
         )
         return
     }
-    if impl.bind_groups_dirty {
-        if !vk_pipeline_bind_groups_validate(
-            impl.device,
-            pipeline_impl.layout,
-            impl.active_layout_impl,
-            impl.bind_group_slots[:],
-            loc,
-        ) {
-            return
-        }
-        impl.bind_groups_dirty = false
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
+        return
     }
 
+    // Validate the pipeline and indirect range before recording buffer usage.
     if !vk_indirect_binding_validate(
         impl.device,
         device_impl,
@@ -726,6 +938,7 @@ vk_render_pass_draw_indirect_impl :: proc(
         return
     }
 
+    // Flush deferred state only after every validation step succeeds.
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     device_impl.fp.CmdDrawIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
@@ -736,6 +949,11 @@ vk_render_pass_draw_indirect_impl :: proc(
     )
 }
 
+/*
+Records a single indexed indirect draw. In addition to the indirect buffer
+rules, a bound index buffer must match the pipeline's strip format when the
+topology is a strip. Leaving the index buffer unset is not rejected here.
+*/
 vk_render_pass_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
@@ -752,6 +970,11 @@ vk_render_pass_draw_indexed_indirect :: proc(
     )
 }
 
+/*
+Shared implementation for the public indexed indirect draw and bundle replay.
+Draw state is checked before the indirect buffer so an invalid pipeline or
+index binding reports its own error first.
+*/
 vk_render_pass_draw_indexed_indirect_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -778,19 +1001,11 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
         )
         return
     }
-    if impl.bind_groups_dirty {
-        if !vk_pipeline_bind_groups_validate(
-            impl.device,
-            pipeline_impl.layout,
-            impl.active_layout_impl,
-            impl.bind_group_slots[:],
-            loc,
-        ) {
-            return
-        }
-        impl.bind_groups_dirty = false
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, true, false, loc) {
+        return
     }
 
+    // Validate pipeline and index state before validating the indirect range.
     if !vk_indirect_binding_validate(
         impl.device,
         device_impl,
@@ -814,18 +1029,8 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
     ) {
         return
     }
-    is_strip := pipeline_impl.topology == .Triangle_Strip || pipeline_impl.topology == .Line_Strip
-    if is_strip &&
-       (pipeline_impl.strip_index_format == .Undefined ||
-               (impl.has_index_buffer && pipeline_impl.strip_index_format != impl.index_format)) {
-        gpu_report_validation_error(
-            impl.device,
-            "index format does not match the pipeline's strip index format",
-            loc,
-        )
-        return
-    }
 
+    // Flush deferred state only after every validation step succeeds.
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     device_impl.fp.CmdDrawIndexedIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
@@ -836,6 +1041,13 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
     )
 }
 
+/*
+Records a mesh-shader draw of `group_count_x` by `group_count_y` by
+`group_count_z` workgroups. Requires a mesh render pipeline and the
+`EXT_mesh_shader` entry point, and checks both the per-dimension and total
+workgroup limits. The total uses 128-bit math so large counts cannot wrap. A
+zero total flushes state but emits no command.
+*/
 vk_render_pass_draw_mesh_tasks :: proc(
     render_pass: Render_Pass,
     group_count_x: u32,
@@ -864,17 +1076,8 @@ vk_render_pass_draw_mesh_tasks :: proc(
         )
         return
     }
-    if impl.bind_groups_dirty {
-        if !vk_pipeline_bind_groups_validate(
-            impl.device,
-            pipeline_impl.layout,
-            impl.active_layout_impl,
-            impl.bind_group_slots[:],
-            loc,
-        ) {
-            return
-        }
-        impl.bind_groups_dirty = false
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
+        return
     }
     limits := _device_get_internal_impl(impl.device, loc).limits
     per_dimension: u32
@@ -896,8 +1099,8 @@ vk_render_pass_draw_mesh_tasks :: proc(
         )
         return
     }
-    total := u64(group_count_x) * u64(group_count_y) * u64(group_count_z)
-    if total > u64(total_limit) {
+    total := u128(group_count_x) * u128(group_count_y) * u128(group_count_z)
+    if total > u128(total_limit) {
         gpu_report_validation_error(
             impl.device,
             "draw_mesh_tasks total group count exceeds the device limit",
@@ -911,6 +1114,10 @@ vk_render_pass_draw_mesh_tasks :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
+    // A zero total is valid but still skips the dispatch command.
+    if total == 0 {
+        return
+    }
     device_impl.fp.CmdDrawMeshTasksEXT(
         encoder_impl.cmdbuf.current_cmdbuf,
         group_count_x,
@@ -919,6 +1126,12 @@ vk_render_pass_draw_mesh_tasks :: proc(
     )
 }
 
+/*
+Records one indirect mesh-shader draw. The argument is a
+`vk.DrawMeshTasksIndirectCommandEXT` in `indirect_buffer`; requires a mesh
+render pipeline and the indirect mesh-tasks entry point, and records the buffer
+usage before issuing the command.
+*/
 vk_render_pass_draw_mesh_tasks_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
@@ -946,18 +1159,10 @@ vk_render_pass_draw_mesh_tasks_indirect :: proc(
         )
         return
     }
-    if impl.bind_groups_dirty {
-        if !vk_pipeline_bind_groups_validate(
-            impl.device,
-            pipeline_impl.layout,
-            impl.active_layout_impl,
-            impl.bind_group_slots[:],
-            loc,
-        ) {
-            return
-        }
-        impl.bind_groups_dirty = false
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
+        return
     }
+    // Require the indirect mesh-tasks entry point before touching the buffer.
     if device_impl.fp.CmdDrawMeshTasksIndirectEXT == nil {
         gpu_report_validation_error(
             impl.device,
@@ -990,6 +1195,7 @@ vk_render_pass_draw_mesh_tasks_indirect :: proc(
         return
     }
 
+    // Flush deferred state only after the indirect range is validated.
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     device_impl.fp.CmdDrawMeshTasksIndirectEXT(
         encoder_impl.cmdbuf.current_cmdbuf,
@@ -1000,6 +1206,12 @@ vk_render_pass_draw_mesh_tasks_indirect :: proc(
     )
 }
 
+/*
+Records `count` non-indexed indirect draws from one argument buffer. Every
+argument must fit in the buffer, so the checked size is `count` structures even
+when `count` is zero; zero still validates the buffer and pipeline state, then
+skips the Vulkan call.
+*/
 vk_render_pass_multi_draw_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1015,8 +1227,12 @@ vk_render_pass_multi_draw_indirect :: proc(
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
-    assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
-    if impl.active_pipeline_impl.is_mesh {
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
+        return
+    }
+    pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
         gpu_report_validation_error(
             impl.device,
             "multi-draw requires a non-mesh render pipeline",
@@ -1024,15 +1240,16 @@ vk_render_pass_multi_draw_indirect :: proc(
         )
         return
     }
-    if count == 0 {
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
         return
     }
+    argument_bytes := u64(count) * size_of(vk.DrawIndirectCommand)
     if !vk_indirect_binding_validate(
         impl.device,
         device_impl,
         buffer,
         offset,
-        u64(count) * size_of(vk.DrawIndirectCommand),
+        argument_bytes,
         loc,
     ) {
         return
@@ -1044,7 +1261,7 @@ vk_render_pass_multi_draw_indirect :: proc(
         buffer,
         buffer_impl,
         offset,
-        u64(count) * size_of(vk.DrawIndirectCommand),
+        argument_bytes,
         !impl.replaying_bundle,
         loc,
     ) {
@@ -1052,6 +1269,10 @@ vk_render_pass_multi_draw_indirect :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
+    // State and argument buffers were still validated for a zero count.
+    if count == 0 {
+        return
+    }
     device_impl.fp.CmdDrawIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -1061,6 +1282,12 @@ vk_render_pass_multi_draw_indirect :: proc(
     )
 }
 
+/*
+Records `count` indexed indirect draws from one argument buffer. Like the
+non-indexed variant it validates the full argument span even for zero draws.
+When an index buffer is bound, a strip pipeline also requires its format to
+match before issuing `CmdDrawIndexedIndirect`.
+*/
 vk_render_pass_multi_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1076,8 +1303,12 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
-    assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
-    if impl.active_pipeline_impl.is_mesh {
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
+        return
+    }
+    pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
         gpu_report_validation_error(
             impl.device,
             "multi-draw requires a non-mesh render pipeline",
@@ -1085,15 +1316,16 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
         )
         return
     }
-    if count == 0 {
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, true, false, loc) {
         return
     }
+    argument_bytes := u64(count) * size_of(vk.DrawIndexedIndirectCommand)
     if !vk_indirect_binding_validate(
         impl.device,
         device_impl,
         buffer,
         offset,
-        u64(count) * size_of(vk.DrawIndexedIndirectCommand),
+        argument_bytes,
         loc,
     ) {
         return
@@ -1105,7 +1337,7 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
         buffer,
         buffer_impl,
         offset,
-        u64(count) * size_of(vk.DrawIndexedIndirectCommand),
+        argument_bytes,
         !impl.replaying_bundle,
         loc,
     ) {
@@ -1113,6 +1345,10 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
+    // State and argument buffers were still validated for a zero count.
+    if count == 0 {
+        return
+    }
     device_impl.fp.CmdDrawIndexedIndirect(
         encoder_impl.cmdbuf.current_cmdbuf,
         buffer_impl.vk_buffer,
@@ -1122,6 +1358,13 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
     )
 }
 
+/*
+Records an indirect-count multi-draw: `max_count` is the capacity of the
+argument array, while the actual draw count comes from `count_buffer`. Requires
+the `Multi_Draw_Indirect_Count` device feature and a supported entry point.
+Both buffers are validated and their `Indirect` usage recorded even when
+`max_count` is zero; zero then skips the Vulkan command.
+*/
 vk_render_pass_multi_draw_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1139,8 +1382,29 @@ vk_render_pass_multi_draw_indirect_count :: proc(
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
-    assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
-    if impl.active_pipeline_impl.is_mesh {
+    if !device_has_feature(impl.device, .Multi_Draw_Indirect_Count) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect count requires the [Multi_Draw_Indirect_Count] feature",
+            loc,
+        )
+        return
+    }
+    if device_impl.fp.CmdDrawIndirectCount == nil &&
+       device_impl.fp.CmdDrawIndirectCountKHR == nil {
+        gpu_report_validation_error(
+            impl.device,
+            "Vulkan multi-draw indirect count is unavailable",
+            loc,
+        )
+        return
+    }
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
+        return
+    }
+    pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
         gpu_report_validation_error(
             impl.device,
             "multi-draw requires a non-mesh render pipeline",
@@ -1148,7 +1412,7 @@ vk_render_pass_multi_draw_indirect_count :: proc(
         )
         return
     }
-    if max_count == 0 {
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
         return
     }
     argument_bytes := u64(max_count) * size_of(vk.DrawIndirectCommand)
@@ -1200,17 +1464,40 @@ vk_render_pass_multi_draw_indirect_count :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    device_impl.fp.CmdDrawIndirectCount(
-        encoder_impl.cmdbuf.current_cmdbuf,
-        buffer_impl.vk_buffer,
-        vk.DeviceSize(offset),
-        count_impl.vk_buffer,
-        vk.DeviceSize(count_buffer_offset),
-        max_count,
-        u32(size_of(vk.DrawIndirectCommand)),
-    )
+    // Both buffers were validated even when the capacity is zero.
+    if max_count == 0 {
+        return
+    }
+    if device_impl.fp.CmdDrawIndirectCount != nil {
+        device_impl.fp.CmdDrawIndirectCount(
+            encoder_impl.cmdbuf.current_cmdbuf,
+            buffer_impl.vk_buffer,
+            vk.DeviceSize(offset),
+            count_impl.vk_buffer,
+            vk.DeviceSize(count_buffer_offset),
+            max_count,
+            u32(size_of(vk.DrawIndirectCommand)),
+        )
+    } else {
+        device_impl.fp.CmdDrawIndirectCountKHR(
+            encoder_impl.cmdbuf.current_cmdbuf,
+            buffer_impl.vk_buffer,
+            vk.DeviceSize(offset),
+            count_impl.vk_buffer,
+            vk.DeviceSize(count_buffer_offset),
+            max_count,
+            u32(size_of(vk.DrawIndirectCommand)),
+        )
+    }
 }
 
+/*
+Indexed indirect-count multi-draw. Requires the
+`Multi_Draw_Indirect_Count` feature and both the argument and count buffers; a
+bound index buffer must match a strip pipeline's format. `max_count` may be
+zero without skipping those validations. Uses the core or KHR count command
+whichever the device provides.
+*/
 vk_render_pass_multi_draw_indexed_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1228,8 +1515,29 @@ vk_render_pass_multi_draw_indexed_indirect_count :: proc(
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
-    assert(impl.active_pipeline != {}, "No render pipeline bound", loc)
-    if impl.active_pipeline_impl.is_mesh {
+    if !device_has_feature(impl.device, .Multi_Draw_Indirect_Count) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect count requires the [Multi_Draw_Indirect_Count] feature",
+            loc,
+        )
+        return
+    }
+    if device_impl.fp.CmdDrawIndexedIndirectCount == nil &&
+       device_impl.fp.CmdDrawIndexedIndirectCountKHR == nil {
+        gpu_report_validation_error(
+            impl.device,
+            "Vulkan multi-draw indexed indirect count is unavailable",
+            loc,
+        )
+        return
+    }
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "No render pipeline bound", loc)
+        return
+    }
+    pipeline_impl := impl.active_pipeline_impl
+    if pipeline_impl.is_mesh {
         gpu_report_validation_error(
             impl.device,
             "multi-draw requires a non-mesh render pipeline",
@@ -1237,7 +1545,7 @@ vk_render_pass_multi_draw_indexed_indirect_count :: proc(
         )
         return
     }
-    if max_count == 0 {
+    if !vk_render_pass_draw_state_ready(impl, pipeline_impl, true, false, loc) {
         return
     }
     argument_bytes := u64(max_count) * size_of(vk.DrawIndexedIndirectCommand)
@@ -1289,21 +1597,39 @@ vk_render_pass_multi_draw_indexed_indirect_count :: proc(
     }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
-    device_impl.fp.CmdDrawIndexedIndirectCount(
-        encoder_impl.cmdbuf.current_cmdbuf,
-        buffer_impl.vk_buffer,
-        vk.DeviceSize(offset),
-        count_impl.vk_buffer,
-        vk.DeviceSize(count_buffer_offset),
-        max_count,
-        u32(size_of(vk.DrawIndexedIndirectCommand)),
-    )
+    // Both buffers were validated even when the capacity is zero.
+    if max_count == 0 {
+        return
+    }
+    if device_impl.fp.CmdDrawIndexedIndirectCount != nil {
+        device_impl.fp.CmdDrawIndexedIndirectCount(
+            encoder_impl.cmdbuf.current_cmdbuf,
+            buffer_impl.vk_buffer,
+            vk.DeviceSize(offset),
+            count_impl.vk_buffer,
+            vk.DeviceSize(count_buffer_offset),
+            max_count,
+            u32(size_of(vk.DrawIndexedIndirectCommand)),
+        )
+    } else {
+        device_impl.fp.CmdDrawIndexedIndirectCountKHR(
+            encoder_impl.cmdbuf.current_cmdbuf,
+            buffer_impl.vk_buffer,
+            vk.DeviceSize(offset),
+            count_impl.vk_buffer,
+            vk.DeviceSize(count_buffer_offset),
+            max_count,
+            u32(size_of(vk.DrawIndexedIndirectCommand)),
+        )
+    }
 }
 
-// Replay entry point for a bundle's `setBindGroup`. Usage, refs and pair
-// validation were settled at encode/finish; what remains is the slot assignment
-// and the flush caches. Takes the impl directly; the public setter would probe
-// the pass handle per command.
+/*
+Replay entry point for a bundle's `setBindGroup`. Usage, refs and pair
+validation were settled at encode/finish; what remains is the slot assignment
+and the flush caches. Takes the impl directly; the public setter would probe
+the pass handle per command.
+*/
 vk_replay_bind_group :: #force_inline proc(
     impl: ^VK_Render_Pass_Impl,
     group_index: u32,
@@ -1339,6 +1665,13 @@ vk_replay_bind_group :: #force_inline proc(
     impl.bind_groups_dirty = true
 }
 
+/*
+Binds `group` to slot `group_index` for subsequent draws. A non-null group must
+be live on this device with dynamic offsets matching its dynamic bindings; its
+usage is merged into the pass scope and its resources are referenced once. The
+slot stores a command-buffer copy of `dynamic_offsets` so the caller's slice
+does not need to outlive the call.
+*/
 vk_render_pass_set_bind_group :: proc(
     render_pass: Render_Pass,
     group_index: u32,
@@ -1449,7 +1782,18 @@ vk_render_pass_set_bind_group :: proc(
 
     slot := &impl.bind_group_slots[group_index]
     slot.group = group
-    slot.dynamic_offsets = dynamic_offsets
+    // The caller owns `dynamic_offsets` only for this call; keep a copy in the
+    // command buffer's arena so a deferred bind flush still reads live values.
+    slot.dynamic_offsets = nil
+    if len(dynamic_offsets) > 0 {
+        offsets := make(
+            []u32,
+            len(dynamic_offsets),
+            vk_command_buffer_arena_allocator(encoder_impl.command_buffer, loc),
+        )
+        copy(offsets, dynamic_offsets)
+        slot.dynamic_offsets = offsets
+    }
     slot.assigned = true
     slot.bound_layout = {}
     // Cache here too: `bind_group_impl` is already resolved above for the usage
@@ -1462,6 +1806,11 @@ vk_render_pass_set_bind_group :: proc(
     impl.bind_groups_dirty = true
 }
 
+/*
+Sets the blend constants used by the current pipeline's blend state. The color
+is converted to the four `f32` channels Vulkan expects and applied through
+dynamic state; an ended pass reports an error instead.
+*/
 vk_render_pass_set_blend_constant :: proc(
     render_pass: Render_Pass,
     color: Color,
@@ -1480,6 +1829,10 @@ vk_render_pass_set_blend_constant :: proc(
     device_impl.fp.CmdSetBlendConstants(encoder_impl.cmdbuf.current_cmdbuf, &color)
 }
 
+/*
+Pushes immediate data (Vulkan push constants) for the current pipeline through
+the pass's cached command encoder.
+*/
 vk_render_pass_set_immediates :: proc(
     render_pass: Render_Pass,
     offset: u32,
@@ -1491,6 +1844,13 @@ vk_render_pass_set_immediates :: proc(
     vk_render_pass_set_immediates_impl(impl, impl.cached_encoder, offset, data, size, loc)
 }
 
+/*
+Shared immediate-data implementation for direct recording and bundle replay.
+Requires an active render pipeline and layout, a 4-byte-aligned offset and size,
+a range inside the layout's `immediate_size`, and a non-null payload for a
+non-empty write. The layout declares one range covering all stages, so the
+command passes `vk.ShaderStageFlags_ALL`.
+*/
 vk_render_pass_set_immediates_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -1499,30 +1859,57 @@ vk_render_pass_set_immediates_impl :: proc(
     size: uint,
     loc := #caller_location,
 ) {
-    device_impl := vk_device_get_impl(impl.device, loc)
-
     if !impl.is_rendering {
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
-    if impl.active_pipeline == {} || size == 0 {
+    if impl.active_pipeline == {} || impl.active_pipeline_impl == nil {
+        gpu_report_validation_error(impl.device, "no render pipeline is set", loc)
+        return
+    }
+    if impl.active_layout_impl == nil {
+        gpu_report_validation_error(impl.device, "render pipeline has no pipeline layout", loc)
+        return
+    }
+    if offset % IMMEDIATE_DATA_ALIGNMENT != 0 || size % IMMEDIATE_DATA_ALIGNMENT != 0 {
+        gpu_report_validation_error(impl.device, "immediate data must be 4-byte aligned", loc)
+        return
+    }
+    if u64(offset) + u64(size) > u64(impl.active_layout_impl.immediate_size) {
+        gpu_report_validation_error(
+            impl.device,
+            "immediate data exceeds the pipeline layout size",
+            loc,
+        )
+        return
+    }
+    if size == 0 {
+        return
+    }
+    if data == nil {
+        gpu_report_validation_error(impl.device, "immediate data is null", loc)
         return
     }
 
-    pipeline_impl := impl.active_pipeline_impl
-    layout_impl := vk_pipeline_layout_get_impl(pipeline_impl.layout, loc)
+    device_impl := vk_device_get_impl(impl.device, loc)
+    // The layout declares one push-constant range covering every shader stage,
+    // so the command has to name the same stage mask.
     device_impl.fp.CmdPushConstants(
         encoder_impl.cmdbuf.current_cmdbuf,
-        layout_impl.raw,
-        {.VERTEX, .FRAGMENT},
+        impl.active_layout_impl.raw,
+        vk.ShaderStageFlags_ALL,
         offset,
         u32(size),
         data,
     )
 }
 
-// Validate an indirect-argument buffer: live, same device, `Indirect` usage, a
-// 4-byte-aligned offset, and enough room for the 16- or 20-byte argument struct.
+/*
+Validates an indirect-argument buffer: live, on this device, carrying
+`Indirect` usage, with a 4-byte-aligned offset and enough room for
+`arguments_size` bytes. The handle's device field is checked before the table
+probe because handle-map keys are not device-qualified.
+*/
 vk_indirect_binding_validate :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
@@ -1531,6 +1918,16 @@ vk_indirect_binding_validate :: proc(
     arguments_size: u64,
     loc := #caller_location,
 ) -> bool {
+    if buffer == {} {
+        gpu_report_validation_error(device, "indirect buffer is not a live buffer", loc)
+        return false
+    }
+    // As with vertex buffers, reject a handle from another device before the
+    // table probe: the handle map key is not device-qualified.
+    if buffer.device != device {
+        gpu_report_validation_error(device, "indirect buffer belongs to another device", loc)
+        return false
+    }
     buffer_impl := dhm_get_if_valid(
         &device_impl.buffers,
         unpack_handle(VK_Buffer_Handle, buffer.handle),
@@ -1563,8 +1960,12 @@ vk_indirect_binding_validate :: proc(
     return true
 }
 
-// Record the `Indirect` usage and the memory initialization read of an indirect
-// draw argument buffer (and, for indirect-count draws, the count buffer).
+/*
+Records the `Indirect` usage and the memory-initialization read of an indirect
+draw argument buffer, and of the count buffer for indirect-count draws. When
+`merge_usage` is false (bundle replay), the usage was already folded into the
+pass scope and only the tracker read range is added.
+*/
 @(require_results)
 vk_render_pass_record_indirect_use :: proc(
     impl: ^VK_Render_Pass_Impl,
@@ -1599,9 +2000,12 @@ vk_render_pass_record_indirect_use :: proc(
     return true
 }
 
-// Validate an index-buffer binding: live buffer, same device, `Index` usage,
-// offset aligned to the index size, and a range inside the buffer (an absent
-// size means the rest of the buffer). Returns the effective bound size.
+/*
+Validates an index-buffer binding: `format` must be `Uint16` or `Uint32`, the
+buffer must be live on this device with `Index` usage, the offset aligned to the
+index size, and the range inside the buffer (`WHOLE_SIZE` means the rest).
+Returns the effective bound size.
+*/
 @(require_results)
 vk_index_binding_validate :: proc(
     device: Device,
@@ -1615,6 +2019,22 @@ vk_index_binding_validate :: proc(
     effective_size: u64,
     ok: bool,
 ) {
+    // Only the two WebGPU index formats map to Vulkan index types.
+    if format != .Uint16 && format != .Uint32 {
+        gpu_report_validation_error(device, "index format must be Uint16 or Uint32", loc)
+        return 0, false
+    }
+    if buffer == {} {
+        gpu_report_validation_error(device, "index buffer is not a live buffer", loc)
+        return 0, false
+    }
+    // The handle map is keyed only by index/generation, so a handle from
+    // another device can alias a live slot here; check the handle's device
+    // field before probing.
+    if buffer.device != device {
+        gpu_report_validation_error(device, "index buffer belongs to another device", loc)
+        return 0, false
+    }
     buffer_impl := dhm_get_if_valid(
         &device_impl.buffers,
         unpack_handle(VK_Buffer_Handle, buffer.handle),
@@ -1660,8 +2080,12 @@ vk_index_binding_validate :: proc(
     return size, true
 }
 
-// A render pass has one usage scope, and vertex/index bindings contribute to it
-// even when no draw follows.
+/*
+Adds `uses` for `buffer` to the open pass's single usage scope. Reports a
+conflict when the pass already accesses the buffer in an incompatible way, and
+returns whether the merge succeeded. Vertex and index bindings contribute to
+the scope even when no draw follows.
+*/
 @(require_results)
 vk_render_pass_merge_buffer_usage :: proc(
     impl: ^VK_Render_Pass_Impl,
@@ -1689,6 +2113,11 @@ vk_render_pass_merge_buffer_usage :: proc(
     return true
 }
 
+/*
+Binds an index buffer with its format, offset, and byte size for subsequent
+indexed draws. The buffer must carry `Index` usage; `WHOLE_SIZE` binds the rest
+of the buffer. The format must be `Uint16` or `Uint32`.
+*/
 vk_render_pass_set_index_buffer :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1710,8 +2139,12 @@ vk_render_pass_set_index_buffer :: proc(
     )
 }
 
-// `merge_usage` is false during bundle replay: the bundle's tally was merged
-// into the pass scope once, before the walk.
+/*
+Validates the index binding and, when `merge_usage` is true, merges its `Index`
+usage into the pass scope before applying it. `merge_usage` is false during
+bundle replay because the bundle's tally was merged into the pass scope once,
+before the walk.
+*/
 vk_render_pass_set_index_buffer_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -1771,9 +2204,12 @@ vk_render_pass_set_index_buffer_impl :: proc(
     )
 }
 
-// Everything an index-buffer bind still has to do once validation is behind it.
-// Shared by the public path and bundle replay; replay passes the values the
-// encoder validated instead of validating again.
+/*
+Applies an index-buffer binding once validation is behind it: records the read
+range in the tracker, skips the Vulkan call when the binding is unchanged, and
+otherwise issues `CmdBindIndexBuffer`. Shared by direct recording and bundle
+replay, which passes the encoder's validated values.
+*/
 vk_render_pass_apply_index_buffer :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -1819,6 +2255,12 @@ vk_render_pass_apply_index_buffer :: proc(
     }
 }
 
+/*
+Binds `pipeline` as the active render pipeline for subsequent draws. The
+pipeline must be live on this device and, for direct recording, match the
+pass's sample count, attachment formats, multiview mask, and read-only depth or
+stencil aspects.
+*/
 vk_render_pass_set_pipeline :: proc(
     render_pass: Render_Pass,
     pipeline: Render_Pipeline,
@@ -1834,8 +2276,11 @@ vk_render_pass_set_pipeline :: proc(
     )
 }
 
-// `check_attachments` is false during bundle replay: the bundle's pipelines were
-// checked at encode time and the bundle/pass pair was checked before the walk.
+/*
+Resolves and validates a pipeline bind before applying it. `check_attachments`
+is false during bundle replay: the bundle's pipelines were checked at encode
+time and the bundle/pass pair was checked before the walk.
+*/
 vk_render_pass_set_pipeline_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -1929,9 +2374,11 @@ vk_render_pass_set_pipeline_impl :: proc(
     )
 }
 
-// The state update and driver call of a pipeline bind, once the pipeline is
-// resolved and checked. Shared with bundle replay, which resolved both when the
-// bundle was encoded.
+/*
+Updates the pass's pipeline caches and binds the pipeline. Holds one tracker
+reference per pipeline per pass and marks bind groups dirty so the next draw
+revalidates them against the new layout.
+*/
 vk_render_pass_apply_pipeline :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -1964,6 +2411,11 @@ vk_render_pass_apply_pipeline :: proc(
     impl.bind_groups_dirty = true
 }
 
+/*
+Sets the scissor rectangle for the pass. The rectangle must fit inside the
+pass's attachment dimensions; the check uses 64-bit addition so large offsets
+cannot wrap.
+*/
 vk_render_pass_set_scissor_rect :: proc(
     render_pass: Render_Pass,
     x: u32,
@@ -1998,6 +2450,10 @@ vk_render_pass_set_scissor_rect :: proc(
     )
 }
 
+/*
+Sets the stencil reference for both front and back faces using Vulkan's
+front-and-back face mask.
+*/
 vk_render_pass_set_stencil_reference :: proc(
     render_pass: Render_Pass,
     reference: u32,
@@ -2019,6 +2475,11 @@ vk_render_pass_set_stencil_reference :: proc(
     )
 }
 
+/*
+Binds a vertex buffer to `slot` for subsequent draws. The buffer must carry
+`Vertex` usage and satisfy the slot, alignment, and range rules; `WHOLE_SIZE`
+binds the rest of the buffer from `offset`.
+*/
 vk_render_pass_set_vertex_buffer :: proc(
     render_pass: Render_Pass,
     slot: u32,
@@ -2040,8 +2501,11 @@ vk_render_pass_set_vertex_buffer :: proc(
     )
 }
 
-// `merge_usage` is false during bundle replay; see
-// `vk_render_pass_set_index_buffer_impl`.
+/*
+Validates the vertex-buffer binding and, when `merge_usage` is true, merges its
+`Vertex` usage into the pass scope before applying it. `merge_usage` is false
+during bundle replay because the bundle's tally was already merged.
+*/
 vk_render_pass_set_vertex_buffer_impl :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -2099,8 +2563,12 @@ vk_render_pass_set_vertex_buffer_impl :: proc(
     )
 }
 
-// The state update of a vertex-buffer bind, shared with replay. The driver call
-// is deferred to the draw's flush through the dirty mask.
+/*
+Updates the vertex-buffer slot state, records the buffer read range, and marks
+the slot dirty for the next flush. Shared with bundle replay; the driver call is
+deferred to `vk_render_pass_flush_vertex_buffers`. Unchanged bindings are not
+marked dirty so repeated calls do not cost a driver call.
+*/
 vk_render_pass_apply_vertex_buffer :: proc(
     impl: ^VK_Render_Pass_Impl,
     encoder_impl: ^VK_Command_Encoder_Impl,
@@ -2139,6 +2607,12 @@ vk_render_pass_apply_vertex_buffer :: proc(
     }
 }
 
+/*
+Sets the pass viewport and depth range. Width and height must be non-negative,
+depths must lie in `0..1` with `min_depth <= max_depth`, and the rectangle must
+stay within the device's allowed bounds. Vulkan's negative-height convention
+flips Y so the viewport origin matches WebGPU's top-left convention.
+*/
 vk_render_pass_set_viewport :: proc(
     render_pass: Render_Pass,
     x: f32,
@@ -2186,6 +2660,7 @@ vk_render_pass_set_viewport :: proc(
         return
     }
 
+    // Negative height flips Y; shift the origin to match WebGPU's top-left convention.
     device_impl.fp.CmdSetViewport(encoder_impl.cmdbuf.current_cmdbuf, 0, 1, &vk.Viewport {
             x        = x,
             y        = y + height,
@@ -2196,9 +2671,12 @@ vk_render_pass_set_viewport :: proc(
         })
 }
 
-// The bundle's recorded pipeline/group pairs are validated once at finish; the
-// command list and its resources are immutable afterwards, so `execute_bundles`
-// only reads the cached verdict.
+/*
+Walks a finished bundle's command stream once and checks every draw's bind
+groups against the pipeline layout active at that point. Returns whether all
+draws were valid; the encoder stores the verdict for `execute_bundles` to read.
+The iterator is rewound before returning so the caller can walk the commands.
+*/
 vk_render_bundle_bind_groups_validate :: proc(
     device: Device,
     bundle: ^VK_Render_Bundle_Impl,
@@ -2246,8 +2724,10 @@ vk_render_bundle_bind_groups_validate :: proc(
     return valid
 }
 
-// WebGPU clears pipeline, bind group, vertex-buffer and index-buffer state
-// after executing bundles, including an empty bundle list.
+/*
+WebGPU clears pipeline, bind group, vertex-buffer and index-buffer state after
+executing bundles, including an empty bundle list.
+*/
 @(private = "file")
 vk_render_pass_reset_bundle_state :: proc(impl: ^VK_Render_Pass_Impl) {
     impl.active_pipeline = {}
@@ -2268,6 +2748,14 @@ vk_render_pass_reset_bundle_state :: proc(impl: ^VK_Render_Pass_Impl) {
     impl.vertex_dirty_mask = 0
 }
 
+/*
+Executes `bundles` in order inside the pass. Each bundle is checked for
+liveness, device, cached bind-group validity, and attachment compatibility, then
+its usage tally is merged once and its commands replayed with replay flags set
+so per-command usage and offset validation is skipped. After each bundle WebGPU
+clears pipeline, bind group, vertex-buffer, and index-buffer state, including
+for an empty `bundles` slice.
+*/
 vk_render_pass_execute_bundles :: proc(
     render_pass: Render_Pass,
     bundles: []Render_Bundle,
@@ -2523,12 +3011,15 @@ vk_render_pass_execute_bundles :: proc(
     }
 }
 
-// Record the memory-initialisation actions one attachment implies:
-// - load = Load reads existing contents, so an undefined range must be
-//   initialized (even if the store discards afterwards);
-// - load = Clear + store = Store writes the range outright;
-// - store = Discard leaves the range undefined afterwards, regardless of how
-//   the pass started.
+/*
+Records the memory-initialisation actions one attachment implies:
+
+- `Load` reads existing contents, so an undefined range must be initialized
+  even if the store discards afterwards;
+- `Clear` plus `Store` writes the range outright;
+- `Discard` leaves the range undefined afterwards, regardless of how the pass
+  started.
+*/
 @(private = "file")
 vk_record_attachment_init :: proc(
     impl: ^VK_Render_Pass_Impl,
@@ -2541,6 +3032,7 @@ vk_record_attachment_init :: proc(
     store: Store_Op,
     loc := #caller_location,
 ) {
+    // Load needs initialized memory; Clear plus Store writes the range outright.
     if load == .Load {
         vk_render_pass_record_texture_init(
             impl, cmdbuf, texture, range, .Needs_Initialized_Memory, aspect)
@@ -2548,16 +3040,19 @@ vk_record_attachment_init :: proc(
         vk_render_pass_record_texture_init(
             impl, cmdbuf, texture, range, .Implicitly_Initialized, aspect)
     }
+    // Discard always leaves the range undefined, regardless of how the pass began.
     if store == .Discard {
         tracker_record_init(tracker, texture, range, .Discarded, aspect)
     }
 }
 
-// Record the memory-initialisation actions a render pass implies for its
-// attachments. Applied at submit, so a discarded encoder leaves no mark.
-//
-// Swapchain images are skipped: the presentation engine owns their contents, and
-// every other init path special-cases `is_swapchain` the same way.
+/*
+Computes the init-tracking ranges an attachment covers in this pass. Without
+multiview that is the view's full selector; with a multiview mask it splits the
+selected layers into contiguous runs so each run can be tracked separately. At
+most 16 runs are produced for a 32-layer mask, which fits the fixed result
+array.
+*/
 @(private = "file")
 vk_attachment_init_ranges :: proc(
     selector: Texture_Selector,
@@ -2607,6 +3102,14 @@ vk_attachment_init_ranges :: proc(
     return
 }
 
+/*
+Records the memory-initialisation actions the pass implies for its color,
+resolve, and depth/stencil attachments. Attachments are walked per aspect so a
+combined depth/stencil format records both sets of ops. Swapchain images are
+skipped because the presentation engine owns their contents, matching every
+other init path. The actions live on the command-buffer tracker and are applied
+at submit, so a discarded encoder leaves no mark.
+*/
 @(private)
 vk_render_pass_record_init_actions :: proc(
     impl: ^VK_Render_Pass_Impl,
@@ -2678,6 +3181,7 @@ vk_render_pass_record_init_actions :: proc(
         impl.depth_selector,
         impl.multiview_mask,
     )
+    // Combined depth/stencil formats record each aspect with its own load/store ops.
     if texture_format_has_depth_aspect(depth_texture_impl.format) {
         for range in depth_ranges[:depth_range_count] {
             vk_record_attachment_init(
@@ -2710,6 +3214,13 @@ vk_render_pass_record_init_actions :: proc(
     }
 }
 
+/*
+Ends the open render pass. Reports an unclosed query or debug group, closes the
+Vulkan pass, records attachment init actions and swapchain PRESENT transitions,
+finishes the isolated pass buffer, and assembles the transit buffer that runs
+immediately before it with query resets, pre-pass barriers, the beginning
+timestamp, and discard repair clears.
+*/
 vk_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
     if render_pass == {} {
         return
@@ -2735,19 +3246,32 @@ vk_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
 
     // Close a query the pass left open, and report the imbalance.
     if impl.active_query_set != {} {
-        gpu_report_validation_error(
-            impl.device,
-            "occlusion query was not ended before the pass ended",
-            loc,
+        active_set := dhm_get_if_valid(
+            &device_impl.query_sets,
+            unpack_handle(VK_Query_Set_Handle, impl.active_query_set.handle),
         )
-        vk_record_end_query(
-            device_impl,
-            cmdbuf,
-            impl.active_query_set,
-            impl.active_query_index,
-            loc,
-        )
+        message := "a query was not ended before the pass ended"
+        if active_set != nil {
+            if active_set.type == .Pipeline_Statistics {
+                message = "pipeline statistics query was not ended before the pass ended"
+            } else if active_set.type == .Occlusion {
+                message = "occlusion query was not ended before the pass ended"
+            }
+        }
+        gpu_report_validation_error(impl.device, message, loc)
+        // Only end the Vulkan query while its set is still live; a released
+        // handle has no query command left to close.
+        if active_set != nil {
+            vk_record_end_query(
+                device_impl,
+                cmdbuf,
+                impl.active_query_set,
+                impl.active_query_index,
+                loc,
+            )
+        }
         impl.active_query_set = {}
+        impl.active_query_index = 0
     }
 
     device_impl.fp.CmdEndRenderPass(cmdbuf.current_cmdbuf)

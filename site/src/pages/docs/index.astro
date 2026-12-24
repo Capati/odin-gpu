@@ -41,6 +41,36 @@ defer gpu.render_pipeline_release(render_pipeline)
 bind_group_layout := gpu.render_pipeline_get_bind_group_layout(render_pipeline, 0)
 defer gpu.bind_group_layout_release(bind_group_layout)`;
 
+const explicitLayoutExample = `bind_group_layout := gpu.device_create_bind_group_layout(device, {
+    label = "My Bind Group Layout",
+    entries = {
+        {
+            binding = 0,
+            visibility = {.Vertex},
+            type = gpu.Buffer_Binding_Layout {
+                type = .Uniform,
+                has_dynamic_offset = false,
+                min_binding_size = size_of(la.Matrix4f32),
+            },
+        },
+    },
+})
+defer gpu.bind_group_layout_release(bind_group_layout)
+
+pipeline_layout := gpu.device_create_pipeline_layout(device, {
+    label = "My Pipeline Layout",
+    bind_group_layouts = {bind_group_layout},
+})
+defer gpu.pipeline_layout_release(pipeline_layout)
+
+render_pipeline := gpu.device_create_render_pipeline(device, {
+    label = "My Render Pipeline",
+    layout = pipeline_layout,
+    vertex = { /* ... */ },
+    // ... rest of the pipeline descriptor
+})
+defer gpu.render_pipeline_release(render_pipeline)`;
+
 const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
 ---
 
@@ -129,14 +159,26 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
       </li>
     </ul>
     <p>
-      The compiler supports feature-gated extensions such as <code>binding_array</code>, ray
-      queries, mesh/task shaders, ray tracing pipelines, subgroups, cooperative matrices,
-      <code>debugPrintf</code> and dual-source blending. Unsupported extensions are explicitly
-      rejected per backend.
+      The compiler supports feature-gated extensions such as packed 4x8 integer dot products,
+      subgroups, atomic storage textures, cooperative matrices, <code>binding_array</code>, ray
+      queries, mesh/task shaders, ray tracing pipelines, hit objects/invocation reordering,
+      <code>clip_distances</code>, <code>primitive_index</code>, <code>draw_index</code>,{" "}
+      <code>per_vertex</code>, <code>debugPrintf</code> and dual-source blending. SPIR-V generation
+      includes SPIR-V 1.4 and KHR/EXT extensions for mesh and ray features, with WGSL round-trip
+      output. Unsupported extensions, stages, operations and resource types are rejected explicitly
+      per backend.
     </p>
     <p>
-      For offline tools, the <a href={WGSL_CLI_URL}><code>wgslc</code></a> command compiles WGSL to
-      SPIR-V, HLSL or GLSL ES together with the matching binding sidecar.
+      The HLSL emitter also carries D3D12-ready options: per-bind-group register spaces, SM
+      5.1/6.x profiles and FXC/DXC metadata for a future root-signature backend; the D3D12 runtime
+      itself is not implemented yet. The WGSL frontend is regression-tested against the baseline
+      (6,405 cases) and extension (5,048 cases, 63 specs) WebGPU CTS shader-validation corpora.
+    </p>
+    <p>
+      Native backends still accept other source/artifact formats where needed (SPIR-V, DXBC, GLSL,
+      DXIL and MSL), but examples, tests and internal helpers are WGSL-only. For offline tools, the{" "}
+      <a href={WGSL_CLI_URL}><code>wgslc</code></a> command compiles WGSL to SPIR-V, HLSL or GLSL ES
+      together with the matching binding sidecar.
     </p>
   </section>
 
@@ -156,6 +198,27 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
       progress. Unsupported native features are rejected explicitly rather than silently
       ignored.
     </p>
+    <ul>
+      <li>
+        <strong>Vulkan:</strong> storage texture reads/writes and tier-1 formats, uniform buffer
+        standard layout/views, subgroup size control, <code>atomic&lt;vec2u&gt;</code> min/max,
+        descriptor-indexing binding arrays, BLAS/TLAS with ray queries, ray tracing pipelines with
+        an internal shader binding table and task/mesh render pipelines including indirect draws.
+      </li>
+      <li>
+        <strong>DirectX 11:</strong> flat registers, compute, atomics, immediates, storage and
+        external textures (RGBA/NV12/YU12 planes with parameters cbuffer), nested arrays/matCx2,
+        pointer parameters including workgroup pointer atomics, mixed f16 UBO layouts, explicit
+        binding maps and optional scalar widths (DXC for i64/u64/f16).
+      </li>
+      <li>
+        <strong>WebGL2 / GLES:</strong> extension probing/gating for float32 blend/filter,
+        norm16/SNORM, BC/ETC2/ASTC compression, independent blend, depth clamp, polygon offset
+        clamp, <code>OVR_multiview2</code>, stencil texturing, sample variables/interpolation,
+        provoking vertex and limits; no compute, storage, indirect or 1D textures; MSAA 4x via
+        multisampled renderbuffers and <code>blitFramebuffer</code> resolves.
+      </li>
+    </ul>
   </section>
 
   <section id="pipelines">
@@ -170,10 +233,14 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
     <CodeBlock code={inferredLayoutExample} lang="odin" />
     <p>
       Explicit <code>Pipeline_Layout</code> and <code>Bind_Group_Layout</code> objects remain
-      supported and are validated against shader reflection: binding types, access, formats,
-      visibility, array counts, dynamic offsets and immediates. Raw SPIR-V modules have no
-      reflection metadata and require explicit layouts. Direct3D 11 and WebGL2 also require
-      explicit bind group layouts.
+      supported and are validated against shader reflection; an out-of-range inferred layout index
+      reports a validation error and returns <code>{}</code>:
+    </p>
+    <CodeBlock code={explicitLayoutExample} lang="odin" />
+    <p>
+      Reflection validation covers binding types, access, formats, visibility, array counts,
+      dynamic offsets and immediates. Raw SPIR-V modules have no reflection metadata and require
+      explicit layouts. Direct3D 11 and WebGL2 also require explicit bind group layouts.
     </p>
   </section>
 

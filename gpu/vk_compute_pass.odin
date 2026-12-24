@@ -633,6 +633,17 @@ vk_compute_pass_begin_pipeline_statistics_query :: proc(
         return
     }
 
+    if !vk_query_set_validate_for_pass(
+        device        = impl.device,
+        device_impl   = device_impl,
+        query_set     = query_set,
+        expected_type = .Pipeline_Statistics,
+        query_index   = query_index,
+        loc           = loc,
+    ) {
+        return
+    }
+
     if impl.active_query_set != {} {
         vk_record_end_query(
             device_impl,

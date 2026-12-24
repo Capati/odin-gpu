@@ -10,27 +10,84 @@ import "core:sync"
 // Vendor
 import vk "vendor:vulkan"
 
+/*
+Vulkan query-set creation, lifetime and query recording.
+
+A `Query_Set` wraps one Vulkan query pool sized for its descriptor's type and
+slot count. Creation validates the public descriptor, converts pipeline
+statistics into Vulkan flag bits, and gives a zero-count set one hidden pool
+slot because Vulkan rejects empty pools. The backend tracks which slots have
+results, records timestamp, occlusion and pipeline-statistics queries, resets
+slots ahead of passes, and resolves results into buffers with zero-fill for
+slots no command wrote. Labels live in the device label store, and last-release
+teardown parks the pool on the device deferred queue.
+*/
+
+/*
+Handle into the device query-set table.
+
+The generation-tagged handle maps a public `Query_Set` to its
+`VK_Query_Set_Impl`. Stale handles are rejected when an implementation is
+resolved through the table.
+*/
 VK_Query_Set_Handle :: distinct hm.Handle64
 
-// Bytes one query result occupies; the resolve destination stride's unit.
+/*
+Bytes one resolved query result occupies.
+
+This is the unit of a resolve destination stride and the size of one `u64`
+query value. Pipeline-statistics sets scale it by their enabled statistic count.
+*/
 VK_QUERY_RESULT_SIZE :: 8
 
+/*
+Backend state for one live public `Query_Set` handle.
+
+The embedded `base` carries the shared device, query type and reference count.
+The remaining fields keep the Vulkan query pool, the result layout, the tracked
+slot initialization state and the handle-table identity used for release and
+command-buffer tracking.
+*/
 VK_Query_Set_Impl :: struct {
-    // Base
+    // Shared fields plus the reference count and query type.
     using base: _Query_Set_Impl,
 
     // Backend
+    // Handle identifying this entry in the device query-set table.
     handle:            VK_Query_Set_Handle,
+    // Number of query slots the public set exposes.
     count:             u32,
     // Result slots one query occupies; a resolve's destination stride.
     results_per_query: u32,
+    // Vulkan query pool backing the set.
     vk_query_pool:     vk.QueryPool,
     // Which slots hold a result. A slot no command buffer wrote is unavailable in
     // Vulkan, so a resolve answers it with zeros instead of reading it.
     slots:             Memory_Init_Tracker,
+    // Tracker index that keeps the set visible to command-buffer validation.
     tracker_index:     Tracker_Index,
 }
 
+/*
+Creates a query set from a public descriptor.
+
+Unknown query types are refused before the shared resolver runs. The resolver
+checks the count limit, feature requirements and result layout; pipeline
+statistics are then converted to `VkQueryPipelineStatisticFlags`. A zero-count
+set still gets one Vulkan pool slot, while the public count stays zero. After
+the pool is created, the set is registered in the device table, seeded with
+slot tracking, and given its debug label.
+
+Inputs:
+
+- `device`: Device that owns the new query set.
+- `descriptor`: Public query-set description to validate and convert.
+- `loc`: Caller location forwarded to validation and Vulkan helpers.
+
+Returns:
+
+- A new `Query_Set` handle, or `{}` when validation or pool creation fails.
+*/
 @(require_results)
 vk_create_query_set :: proc(
     device: Device,
@@ -39,6 +96,17 @@ vk_create_query_set :: proc(
 ) -> Query_Set {
     impl := vk_device_get_impl(device, loc)
 
+    // Only the four known query types map to a Vulkan query type; reject any
+    // unknown enum value instead of silently treating it as an occlusion set.
+    #partial switch descriptor.type {
+    case .Occlusion, .Timestamp, .Pipeline_Statistics, .Acceleration_Structure_Compacted_Size:
+        // Supported query type.
+    case:
+        gpu_report_validation_error(device, "query set type is invalid", loc)
+        return {}
+    }
+
+    // Resolve the result layout and feature requirements shared by all backends.
     resolved, ok := _resolve_query_set_descriptor(device, descriptor, loc)
     if !ok {
         return {}
@@ -51,11 +119,13 @@ vk_create_query_set :: proc(
         vk_query_count = 1
     }
 
+    // Pipeline-statistics pools enable only the requested statistic bits.
     statistics: vk.QueryPipelineStatisticFlags
     if resolved.type == .Pipeline_Statistics {
         statistics = vk_query_pipeline_statistics(descriptor.pipeline_statistics)
     }
 
+    // Create the Vulkan query pool with the resolved type and slot count.
     create_info := vk.QueryPoolCreateInfo {
         sType              = .QUERY_POOL_CREATE_INFO,
         queryType          = vk_query_type(resolved.type),
@@ -70,6 +140,7 @@ vk_create_query_set :: proc(
         return {}
     }
 
+    // The pool exists, so reserve its tracker index and publish the table entry.
     tracker_index := shared_tracker_index_allocator_alloc(&impl.tracker_indices.query_sets)
 
     query_set_impl, query_set_handle := add_impl(&impl.query_sets, VK_Query_Set_Impl {
@@ -81,6 +152,7 @@ vk_create_query_set :: proc(
         tracker_index     = tracker_index,
     })
 
+    // Seed slot availability and store the initial borrowed label.
     memory_init_tracker_init(&query_set_impl.slots, impl.allocator, resolved.count)
 
     vk_label_set(&impl.labels, .Query_Set, pack_handle(query_set_handle), descriptor.label)
@@ -88,82 +160,157 @@ vk_create_query_set :: proc(
     return new_handle(Query_Set, device, query_set_handle)
 }
 
+/*
+Resolves a public `Query_Set` to its backend implementation.
+
+Panics with `loc` for an unknown or released handle, so callers must hold a live
+reference to the set while using the returned pointer.
+*/
 @(require_results)
 vk_query_set_get_impl :: #force_inline proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^VK_Query_Set_Impl {
+    // Resolve the owning device table, then probe the set handle in it.
     device_impl := vk_device_get_impl(query_set.device, loc)
     return get_handle_impl(&device_impl.query_sets, query_set.handle, loc)
 }
 
+/*
+Returns the shared `_Query_Set_Impl` fields for `query_set`.
+
+This is the backend hook behind the generic query-set API, so callers can read
+the common device, type and reference count without knowing the Vulkan
+implementation type.
+*/
 @(require_results)
 vk_query_set_get_internal_impl :: #force_inline proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^_Query_Set_Impl {
+    // The embedded base is the shared portion returned to generic code.
     return vk_query_set_get_impl(query_set, loc)
 }
 
+/*
+Marks a query set destroyed and drops one reference.
+
+The handle stays valid until `query_set_release`, as WebGPU requires, but the
+set is recorded in the device destroyed-set table so a recorded command buffer
+that still names it is refused at submit. Destroying twice is harmless and only
+counts once in `destroyed_resources`. The call finishes through
+`vk_query_set_release` to drop the caller's reference.
+*/
 vk_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
+    // A zero handle has nothing to retire.
     if query_set == {} {
         return
     }
     device_impl := vk_device_get_impl(query_set.device, loc)
-    if dhm_is_valid(
+    impl := dhm_get_if_valid(
         &device_impl.query_sets,
         unpack_handle(VK_Query_Set_Handle, query_set.handle),
-    ) {
+    )
+    if impl != nil {
+        // Remember the destroyed set so validation refuses pending command
+        // buffers, and count only the first destroy of this handle.
         sync.guard(&device_impl.trackers_mtx)
-        device_impl.destroyed_query_sets[query_set] = true
-        intr.atomic_add(&device_impl.destroyed_resources, 1)
+        if _, already_destroyed := device_impl.destroyed_query_sets[query_set];
+           !already_destroyed {
+            device_impl.destroyed_query_sets[query_set] = true
+            intr.atomic_add(&device_impl.destroyed_resources, 1)
+        }
     }
+    // Destroying the public object also drops the caller's reference.
     vk_query_set_release(query_set, loc)
 }
 
+/*
+Returns the number of query slots the set exposes.
+
+This is the WebGPU count, so a zero-count set reports zero even though the
+Vulkan pool behind it has one hidden unused slot.
+*/
 vk_query_set_get_count :: proc(query_set: Query_Set, loc := #caller_location) -> u32 {
+    // Read the public count from the live backend entry.
     return vk_query_set_get_impl(query_set, loc).count
 }
 
+/*
+Returns the kind of query stored in the set.
+*/
 vk_query_set_get_type :: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type {
+    // The shared base carries the validated query type.
     return vk_query_set_get_impl(query_set, loc).type
 }
 
+/*
+Returns the set's current debug label.
+
+The label lives in the device label store keyed by the table handle, so the
+returned string is borrowed and stays valid until the next
+`vk_query_set_set_label` or until the set is released.
+*/
 vk_query_set_get_label :: proc(query_set: Query_Set, loc := #caller_location) -> string {
     impl := vk_query_set_get_impl(query_set, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
+    // Read the borrowed label stored for this query-set table handle.
     return vk_label_get(&device_impl.labels, .Query_Set, pack_handle(impl.handle))
 }
 
+/*
+Replaces the set's debug label.
+
+The label store clones the new text, and the same string is mirrored onto the
+Vulkan query pool through debug utils when available.
+*/
 vk_query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #caller_location) {
     impl := vk_query_set_get_impl(query_set, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
+    // Update the host-side label store, then name the Vulkan query pool.
     vk_label_set(&device_impl.labels, .Query_Set, pack_handle(impl.handle), label)
     vk_utils_set_debug_object_name(&device_impl.fp, .QUERY_POOL, impl.vk_query_pool, label, loc)
 }
 
+/*
+Increments the query set's shared reference count.
+*/
 vk_query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {
     impl := vk_query_set_get_impl(query_set, loc)
+    // The embedded reference count keeps the handle-table entry alive.
     add_ref(impl, loc)
 }
 
+/*
+Drops one reference and tears the query set down at zero.
+
+When the last reference goes away the Vulkan pool is parked on the deferred
+queue so in-flight work can finish using it. The slot tracker, tracker index,
+label and handle-table entry are released immediately. A zero or already
+released handle is ignored, which makes a duplicate release safe.
+*/
 vk_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
+    // A zero handle names no live query set.
     if query_set == {} {
         return
     }
     device_impl := vk_device_get_impl(query_set.device, loc)
-    if !dhm_is_valid(
+    impl := dhm_get_if_valid(
         &device_impl.query_sets,
         unpack_handle(VK_Query_Set_Handle, query_set.handle),
-    ) {
+    )
+    // A released or unknown handle has no entry left to drop.
+    if impl == nil {
         return
     }
-    impl := vk_query_set_get_impl(query_set, loc)
     if release_ref(impl) {
+        // Park the query pool on the deferred queue before dropping bookkeeping.
         resource: VK_Deferred_Resource = VK_Deferred_Query_Set {
             pool = impl.vk_query_pool,
         }
         vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
+
+        // Remove the label and retire the tracker state with the handle entry.
         vk_label_remove(&device_impl.labels, .Query_Set, pack_handle(impl.handle))
         memory_init_tracker_free(&impl.slots)
         shared_tracker_index_allocator_free(
@@ -178,8 +325,85 @@ vk_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
 // Recording
 // -----------------------------------------------------------------------------
 
-// Validate a timestamp write issued through a pass or encoder: the set must be
-// live on this device, be a timestamp set, and the slot must be in range.
+/*
+Validates a query set and slot named by a pass query.
+
+Pipeline-statistics begin calls use this before emitting Vulkan commands. The
+set must be present, belong to `device`, resolve to a live entry on that device,
+have `expected_type`, and `query_index` must be below its public count.
+
+Inputs:
+
+- `device`: Device recording the pass query.
+- `device_impl`: Vulkan implementation for `device`.
+- `query_set`: Query set handle named by the caller.
+- `expected_type`: Query kind the pass operation requires.
+- `query_index`: Slot index to validate against the set count.
+- `loc`: Caller location reported when validation fails.
+
+Returns:
+
+- `true` when the set and slot are valid, or `false` after reporting an error.
+*/
+vk_query_set_validate_for_pass :: proc(
+    device: Device,
+    device_impl: ^VK_Device_Impl,
+    query_set: Query_Set,
+    expected_type: Query_Type,
+    query_index: u32,
+    loc := #caller_location,
+) -> bool {
+    // A missing handle cannot be looked up.
+    if query_set == {} {
+        gpu_report_validation_error(device, "pass query requires a query set", loc)
+        return false
+    }
+    // Check the handle's device field before probing this device's table.
+    if query_set.device != device {
+        gpu_report_validation_error(device, "query set belongs to another device", loc)
+        return false
+    }
+    // Probe once without panicking on stale or recycled handles.
+    set_impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(VK_Query_Set_Handle, query_set.handle),
+    )
+    if set_impl == nil || set_impl.device != device {
+        gpu_report_validation_error(device, "query set is not a live set", loc)
+        return false
+    }
+    // The pass operation only accepts its own query kind.
+    if set_impl.type != expected_type {
+        gpu_report_validation_error(device, "query set has the wrong type for the pass", loc)
+        return false
+    }
+    // Zero-count sets reject every slot here.
+    if query_index >= set_impl.count {
+        gpu_report_validation_error(device, "query index is out of bounds", loc)
+        return false
+    }
+    return true
+}
+
+/*
+Validates a timestamp write issued through a pass or encoder.
+
+The set must be present, belong to `device`, resolve to a live set, have type
+`Timestamp`, and `query_index` must be in range. Feature checks stay with the
+callers because encoder and pass writes require different timestamp features.
+
+Inputs:
+
+- `device`: Device recording the timestamp write.
+- `device_impl`: Vulkan implementation for `device`.
+- `query_set`: Timestamp query set named by the caller.
+- `query_index`: Slot index to validate against the set count.
+- `loc`: Caller location reported when validation fails.
+
+Returns:
+
+- `true` when the set and slot are valid, or `false` after reporting an error.
+*/
 vk_timestamp_write_validate :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
@@ -187,14 +411,17 @@ vk_timestamp_write_validate :: proc(
     query_index: u32,
     loc := #caller_location,
 ) -> bool {
+    // A missing handle cannot be looked up.
     if query_set == {} {
         gpu_report_validation_error(device, "timestamp write requires a query set", loc)
         return false
     }
+    // Check the handle's device field before probing this device's table.
     if query_set.device != device {
         gpu_report_validation_error(device, "timestamp query set belongs to another device", loc)
         return false
     }
+    // Probe once without panicking on stale or recycled handles.
     set_impl := dhm_get_if_valid(
         &device_impl.query_sets,
         unpack_handle(VK_Query_Set_Handle, query_set.handle),
@@ -203,6 +430,7 @@ vk_timestamp_write_validate :: proc(
         gpu_report_validation_error(device, "timestamp query set is not a live set", loc)
         return false
     }
+    // Timestamps require a timestamp-typed set, not just any live pool.
     if set_impl.type != .Timestamp {
         gpu_report_validation_error(device, "timestamp writes require a timestamp query set", loc)
         return false
@@ -214,9 +442,23 @@ vk_timestamp_write_validate :: proc(
     return true
 }
 
-// Record a timestamp without resetting its slot. Used inside a render pass,
-// where `vkCmdResetQueryPool` is illegal: the pass resets its timestamp slots in
-// the pre-pass transit buffer instead.
+/*
+Records a timestamp without resetting its slot.
+
+Used inside a render pass, where `vkCmdResetQueryPool` is illegal: the pass
+resets its timestamp slots in the pre-pass transit buffer instead. The write is
+also recorded in the command-buffer tracker so a later resolve copies the result
+instead of zero-filling the slot. An undefined slot sentinel is ignored.
+
+Inputs:
+
+- `device_impl`: Vulkan implementation recording the command.
+- `cmdbuf`: Command buffer receiving the timestamp command.
+- `query_set`: Timestamp query set to write.
+- `query_index`: Slot to write; `QUERY_SET_INDEX_UNDEFINED` means skip.
+- `stage`: Pipeline stage at which the timestamp is captured.
+- `loc`: Caller location forwarded to handle lookup.
+*/
 vk_record_write_timestamp_only :: proc(
     device_impl: ^VK_Device_Impl,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -225,8 +467,14 @@ vk_record_write_timestamp_only :: proc(
     stage: vk.PipelineStageFlags = {.BOTTOM_OF_PIPE},
     loc := #caller_location,
 ) {
+    // The undefined index sentinel means the pass descriptor skipped this
+    // timestamp write, so do not emit a Vulkan command for it.
+    if query_set == {} || query_index == QUERY_SET_INDEX_UNDEFINED {
+        return
+    }
     set_impl := vk_query_set_get_impl(query_set, loc)
 
+    // Emit the timestamp without resetting the pool slot inside the pass.
     device_impl.fp.CmdWriteTimestamp(
         cmdbuf.current_cmdbuf,
         stage,
@@ -234,15 +482,29 @@ vk_record_write_timestamp_only :: proc(
         query_index,
     )
 
+    // Track both the set and the written slot for validation and resolve.
     query_set_tracker_insert_single(&cmdbuf.tracker.query_sets, set_impl.tracker_index, query_set)
     tracker_record_query_write(&cmdbuf.tracker, query_set, query_index)
 }
 
-// Record a timestamp and count it as a write, so a later resolve in the same
-// buffer copies a result rather than zero. Reset the slot immediately before the
-// write, outside any pass (`vkCmdResetQueryPool` is illegal inside one): the
-// beginning stamp goes into the transit buffer, the ending stamp after
-// `vkCmdEndRenderPass`. Resetting a run ahead of a pass wipes earlier writes.
+/*
+Records a timestamp and counts it as a write.
+
+Resets the slot immediately before writing it outside any pass, because
+`vkCmdResetQueryPool` is illegal inside a render pass. The beginning stamp goes
+into the transit buffer and the ending stamp after `vkCmdEndRenderPass`; resetting
+a run ahead of a pass would wipe earlier writes. Descriptor timestamp writes use
+`QUERY_SET_INDEX_UNDEFINED` to skip a stamp, which this helper ignores entirely.
+
+Inputs:
+
+- `device_impl`: Vulkan implementation recording the commands.
+- `cmdbuf`: Command buffer receiving the reset and timestamp commands.
+- `query_set`: Timestamp query set to write.
+- `query_index`: Slot to reset and write; `QUERY_SET_INDEX_UNDEFINED` means skip.
+- `stage`: Pipeline stage at which the timestamp is captured.
+- `loc`: Caller location forwarded to handle lookup.
+*/
 vk_record_write_timestamp :: proc(
     device_impl: ^VK_Device_Impl,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -251,14 +513,34 @@ vk_record_write_timestamp :: proc(
     stage: vk.PipelineStageFlags = {.BOTTOM_OF_PIPE},
     loc := #caller_location,
 ) {
+    // Descriptor timestamp writes leave a slot undefined to skip that stamp;
+    // never reset or write an out-of-range sentinel index.
+    if query_set == {} || query_index == QUERY_SET_INDEX_UNDEFINED {
+        return
+    }
     set_impl := vk_query_set_get_impl(query_set, loc)
 
+    // Reset the single slot before writing it so stale results cannot survive.
     device_impl.fp.CmdResetQueryPool(cmdbuf.current_cmdbuf, set_impl.vk_query_pool, query_index, 1)
     vk_record_write_timestamp_only(device_impl, cmdbuf, query_set, query_index, stage, loc)
 }
 
-// Begin a query the pass ends later. Occlusion and pipeline statistics share the
-// command; what the pool counts is the set's type.
+/*
+Begins an occlusion or pipeline-statistics query in `cmdbuf`.
+
+The query is ended later with `vk_record_end_query`. Both query types share the
+same Vulkan command; the pool type selected at creation decides what is
+measured. The flags argument stays empty, which is required for occlusion and
+pipeline-statistics queries.
+
+Inputs:
+
+- `device_impl`: Vulkan implementation recording the command.
+- `cmdbuf`: Command buffer receiving the begin command.
+- `query_set`: Query set owning the slot.
+- `query_index`: Slot to begin.
+- `loc`: Caller location forwarded to handle lookup.
+*/
 vk_record_begin_query :: proc(
     device_impl: ^VK_Device_Impl,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -267,10 +549,25 @@ vk_record_begin_query :: proc(
     loc := #caller_location,
 ) {
     set_impl := vk_query_set_get_impl(query_set, loc)
+    // Start the query without occlusion-precise flag semantics.
     device_impl.fp.CmdBeginQuery(cmdbuf.current_cmdbuf, set_impl.vk_query_pool, query_index, {})
 }
 
-// End an open query and count its result as written.
+/*
+Ends the open query and records its result as written.
+
+The tracker entry keeps the set visible to command-buffer validation, while the
+write record tells a later resolve in the same command buffer that the slot has
+a result to copy.
+
+Inputs:
+
+- `device_impl`: Vulkan implementation recording the command.
+- `cmdbuf`: Command buffer receiving the end command.
+- `query_set`: Query set owning the slot.
+- `query_index`: Slot to end.
+- `loc`: Caller location forwarded to handle lookup.
+*/
 vk_record_end_query :: proc(
     device_impl: ^VK_Device_Impl,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -281,29 +578,66 @@ vk_record_end_query :: proc(
     set_impl := vk_query_set_get_impl(query_set, loc)
     device_impl.fp.CmdEndQuery(cmdbuf.current_cmdbuf, set_impl.vk_query_pool, query_index)
 
+    // Track the set and count this slot as written.
     query_set_tracker_insert_single(&cmdbuf.tracker.query_sets, set_impl.tracker_index, query_set)
     tracker_record_query_write(&cmdbuf.tracker, query_set, query_index)
 }
 
-// Whether `query_set`'s slot `index` is already in the use list. A pass may name
-// a slot once, and a reset only has to happen once per slot anyway.
+/*
+Appends a query slot to a pass's use list unless it is already present.
+
+Returns `true` when a new use was appended and `false` for duplicates, an empty
+set, or `QUERY_SET_INDEX_UNDEFINED`. A pass only has to reset a slot once, so
+deduplicating here keeps the reset list small. Duplicate lookup uses
+`core:slice.contains`.
+
+Inputs:
+
+- `uses`: Dynamic list collecting the pass's query uses.
+- `query_set`: Query set named by the pass command.
+- `index`: Query slot named by the pass command.
+
+Returns:
+
+- `true` when `uses` gained an entry.
+*/
 vk_query_use_append :: proc(
     uses: ^[dynamic]Query_Set_Write,
     query_set: Query_Set,
     index: u32,
 ) -> bool {
-    for use in uses {
-        if use.query_set == query_set && use.index == index {
-            return false
-        }
+    // A null set or undefined slot names no query to reset.
+    if query_set == {} || index == QUERY_SET_INDEX_UNDEFINED {
+        return false
     }
-    append(uses, Query_Set_Write{query_set = query_set, index = index})
+    entry := Query_Set_Write {
+        query_set = query_set,
+        index     = index,
+    }
+    // Skip slots the pass already named.
+    if slice.contains(uses^[:], entry) {
+        return false
+    }
+    append(uses, entry)
     return true
 }
 
-// Encode the resets a pass's uses need, one `vkCmdResetQueryPool` per run of
-// adjacent slots, just before the pass (resets are illegal inside a Vulkan
-// render pass). This includes timestamp slots written inside the pass.
+/*
+Encodes the query-pool resets a pass needs before it begins.
+
+Sorts `uses` in place by set handle and slot index, then emits one
+`vkCmdResetQueryPool` per contiguous run of slots. Callers only keep these lists
+for resetting, so sorting in place stays allocation-free and has no fixed-size
+cap. Render passes need this because resets are illegal inside a Vulkan render
+pass; compute passes submit the reset buffer before the pass too.
+
+Inputs:
+
+- `device_impl`: Vulkan implementation recording the commands.
+- `vk_cmdbuf`: Command buffer receiving the reset commands.
+- `uses`: Query slots the pass touches; reordered in place.
+- `loc`: Caller location forwarded to handle lookup.
+*/
 vk_encode_query_resets :: proc(
     device_impl: ^VK_Device_Impl,
     vk_cmdbuf: vk.CommandBuffer,
@@ -314,39 +648,54 @@ vk_encode_query_resets :: proc(
         return
     }
 
-    // Bounded, stack-resident: query uses per pass are small, and this must not
-    // allocate during a frame. Sort once by (set, index) so every reset run is
-    // found by a single linear scan instead of repeated pair searches.
-    ensure(len(uses) <= 64, "too many query uses in one pass", loc)
-    sorted := [64]Query_Set_Write{}
-    count := len(uses)
-    copy(sorted[:count], uses)
-    slice.sort_by(sorted[:count], proc(a, b: Query_Set_Write) -> bool {
+    // Sort in place by (set, index) so every reset run is found by a single
+    // linear scan. Callers only keep these lists for resetting, so mutating
+    // them here keeps the path allocation-free with no fixed-size cap.
+    slice.sort_by(uses, proc(a, b: Query_Set_Write) -> bool {
         if a.query_set.handle != b.query_set.handle {
             return a.query_set.handle < b.query_set.handle
         }
         return a.index < b.index
     })
 
+    // Walk each contiguous run of adjacent slots and reset it in one command.
     i := 0
-    for i < count {
-        set := sorted[i].query_set
-        first := sorted[i].index
+    for i < len(uses) {
+        set := uses[i].query_set
+        first := uses[i].index
         run := u32(1)
         i += 1
-        for i < count && sorted[i].query_set == set && sorted[i].index == first + run {
+        for i < len(uses) && uses[i].query_set == set && uses[i].index == first + run {
             run += 1
             i += 1
         }
 
+        // Ignore an undefined sentinel even if a caller put one in the list.
+        if set == {} || first == QUERY_SET_INDEX_UNDEFINED {
+            continue
+        }
         set_impl := vk_query_set_get_impl(set, loc)
         device_impl.fp.CmdResetQueryPool(vk_cmdbuf, set_impl.vk_query_pool, first, run)
     }
 }
 
-// Copy a run of queries into the destination buffer, splitting it into runs of
-// written and unwritten slots: written runs are copied from the pool, unwritten
-// ones are zero-filled, which is what WebGPU resolves them to.
+/*
+Copies a run of queries into `cmd.destination`, zero-filling unwritten slots.
+
+The requested slots are split into contiguous runs of available and unavailable
+results. A slot is available when an earlier submission wrote it, tracked in the
+set's slot tracker, or when this command buffer already wrote it. Available runs
+use `vkCmdCopyQueryPoolResults` with 64-bit results and the wait flag; unavailable
+runs are filled with zeros by `vkCmdFillBuffer`, matching WebGPU's zero default
+for queries no command wrote.
+
+Inputs:
+
+- `device_impl`: Vulkan implementation recording the commands.
+- `cmdbuf`: Command buffer receiving resolve and fill commands.
+- `cmd`: Resolve command naming the set, range, destination and offset.
+- `loc`: Caller location forwarded to handle lookups.
+*/
 vk_record_resolve_query_set :: proc(
     device_impl: ^VK_Device_Impl,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -356,17 +705,20 @@ vk_record_resolve_query_set :: proc(
     set_impl := vk_query_set_get_impl(cmd.query_set, loc)
     buffer_impl := vk_buffer_get_impl(cmd.destination, loc)
 
+    // Stride is bytes per query result row in the destination buffer.
     stride := u64(set_impl.results_per_query) * VK_QUERY_RESULT_SIZE
     if cmd.query_count == 0 || stride == 0 {
         return
     }
 
+    // Keep the set visible to command-buffer validation for this resolve.
     query_set_tracker_insert_single(
         &cmdbuf.tracker.query_sets,
         set_impl.tracker_index,
         cmd.query_set,
     )
 
+    // Split the requested range into written and unwritten runs.
     end := cmd.start_query + cmd.query_count
     first := cmd.start_query
     for first < end {
@@ -385,6 +737,7 @@ vk_record_resolve_query_set :: proc(
             run_end += 1
         }
 
+        // Destination offset advances by one stride per query in the run.
         offset := cmd.destination_offset + u64(first - cmd.start_query) * stride
         if initialized {
             device_impl.fp.CmdCopyQueryPoolResults(
@@ -398,6 +751,7 @@ vk_record_resolve_query_set :: proc(
                 {._64, .WAIT},
             )
         } else {
+            // Unwritten results resolve to zeros instead of leaking pool memory.
             device_impl.fp.CmdFillBuffer(
                 cmdbuf.current_cmdbuf,
                 buffer_impl.vk_buffer,
@@ -411,11 +765,16 @@ vk_record_resolve_query_set :: proc(
     }
 }
 
-// Fold this command buffer's query writes into its sets' slot state, so a later
-// submission resolving the same slots sees them as initialized.
+/*
+Marks query slots written by `cmdbuf` as initialized at submit.
+
+Runs in submission order once the command buffer is queued, so later
+submissions resolving the same slots see them as having results.
+*/
 vk_commit_query_writes :: proc(cmdbuf: ^VK_Command_Buffer_Impl, loc := #caller_location) {
     for write in cmdbuf.tracker.query_set_writes {
         set_impl := vk_query_set_get_impl(write.query_set, loc)
+        // Mark the single slot permanently available for later resolves.
         memory_init_tracker_mark(&set_impl.slots, write.index, write.index + 1, true)
     }
 }
@@ -424,6 +783,12 @@ vk_commit_query_writes :: proc(cmdbuf: ^VK_Command_Buffer_Impl, loc := #caller_l
 // Conversions
 // -----------------------------------------------------------------------------
 
+/*
+Maps a public `Query_Type` to the matching `vk.QueryType`.
+
+Every public query type has a Vulkan equivalent. Unknown cast values fall back
+to occlusion here; creation rejects unknown types before this converter runs.
+*/
 vk_query_type :: proc(query_type: Query_Type) -> vk.QueryType {
     switch query_type {
     case .Occlusion:
@@ -435,25 +800,41 @@ vk_query_type :: proc(query_type: Query_Type) -> vk.QueryType {
     case .Acceleration_Structure_Compacted_Size:
         return .ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR
     }
+    // Keep the fallback deterministic for callers that skip create validation.
     return .OCCLUSION
 }
 
+/*
+Converts a list of selected pipeline statistics into Vulkan flag bits.
+
+Vulkan expects a bitmask rather than the public enum list; each entry turns on
+its matching statistic bit so pool queries record the requested counters.
+
+Inputs:
+
+- `statistics`: Public pipeline-statistics names to enable.
+
+Returns:
+
+- The Vulkan bitmask for the named statistics.
+*/
 vk_query_pipeline_statistics :: proc(
     statistics: []Pipeline_Statistics_Types,
 ) -> vk.QueryPipelineStatisticFlags {
     flags: vk.QueryPipelineStatisticFlags
     for statistic in statistics {
+        // Map each public statistic name to its Vulkan flag bit.
         switch statistic {
         case .Vertex_Shader_Invocations:
-            flags += {.VERTEX_SHADER_INVOCATIONS}
+            flags |= {.VERTEX_SHADER_INVOCATIONS}
         case .Clipper_Invocations:
-            flags += {.CLIPPING_INVOCATIONS}
+            flags |= {.CLIPPING_INVOCATIONS}
         case .Clipper_Primitives_Out:
-            flags += {.CLIPPING_PRIMITIVES}
+            flags |= {.CLIPPING_PRIMITIVES}
         case .Fragment_Shader_Invocations:
-            flags += {.FRAGMENT_SHADER_INVOCATIONS}
+            flags |= {.FRAGMENT_SHADER_INVOCATIONS}
         case .Compute_Shader_Invocations:
-            flags += {.COMPUTE_SHADER_INVOCATIONS}
+            flags |= {.COMPUTE_SHADER_INVOCATIONS}
         }
     }
     return flags

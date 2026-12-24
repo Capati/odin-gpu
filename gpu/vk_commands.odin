@@ -277,19 +277,9 @@ vk_render_pass_begin_record :: proc(
         }
     }
 
-    if timestamp_writes, has_timestamps := rpass.timestamp_writes.?; has_timestamps {
-        vk_query_use_append(
-            query_uses,
-            timestamp_writes.query_set,
-            timestamp_writes.beginning_of_pass_write_index,
-        )
-        vk_query_use_append(
-            query_uses,
-            timestamp_writes.query_set,
-            timestamp_writes.end_of_pass_write_index,
-        )
-    }
-
+    // Descriptor timestamp writes reset their own slots in the transit/pass
+    // buffers right before each write, so they must not be reset here: this
+    // buffer runs after transit and would wipe the beginning timestamp.
     vk_encode_query_resets(device_impl, cmdbuf.current_cmdbuf, query_uses^[:], rpass.loc)
 
     // Emit transitions computed at `render_pass_end` before recording the pass.

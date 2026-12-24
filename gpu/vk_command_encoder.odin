@@ -9,36 +9,87 @@ import "core:mem/virtual"
 // Vendor
 import vk "vendor:vulkan"
 
-VK_Command_Encoder_Temp :: struct {
-    marker:          []u8,
-    buffer_barriers: [dynamic]vk.BufferMemoryBarrier,
-    image_barriers:  [dynamic]vk.ImageMemoryBarrier,
-}
+/*
+Vulkan command-encoder recording.
 
+A `Command_Encoder` owns one acquired command-buffer slot and records its work
+directly into Vulkan command buffers instead of building a command transcript.
+Passes isolate their commands so the barriers derived from their usage scope can
+be submitted just ahead of them, while transfer commands flush the transitions
+for the command they are about to record. Debug labels live in the device label
+store, and releasing an unfinished encoder cancels the unsubmitted recording
+through the command-buffer wrapper.
+*/
+
+/*
+Handle into the device's command-encoder table.
+
+The generation-tagged handle maps a public `Command_Encoder` to its
+`VK_Command_Encoder_Impl`. Stale or recycled handles are rejected when an
+implementation is resolved through the table.
+*/
 VK_Command_Encoder_Handle :: distinct hm.Handle64
 
+/*
+Backend state for one live command encoder.
+
+The embedded `base` holds the shared device, owning command-buffer handle,
+reference count and pass-state flags. The Vulkan fields keep the acquired
+command-buffer slot, the handle-table identity and the encoder-local debug
+group depth and validity state.
+*/
 VK_Command_Encoder_Impl :: struct {
+    // Shared device, command buffer and recording state.
     using base: _Command_Encoder_Impl,
 
-    // Device sued to create this encoder.
+    // Command-buffer slot this encoder records into.
     cmdbuf:            ^VK_Command_Buffer_Impl,
-    // What kind of pass we are currently within (compute or render).
-    bind_point:        vk.PipelineBindPoint,
-    // The internal handle to the command encoders pool.
+    // Handle identifying this entry in the device command-encoder table.
     handle:            VK_Command_Encoder_Handle,
+    // Nesting depth of debug groups pushed on the encoder itself.
     debug_group_depth: u32,
     // A refused pass begin or an invalid pass end poisons the recording: every
     // later `finish` is refused, though a pass may still be opened and closed.
     invalid:           bool,
 }
 
+/*
+Wrapper that owns one reference to an acquired command-buffer slot.
+
+The public `Command_Encoder` holds one reference through the encoder's
+`command_buffer`, and `finish` hands another reference to the caller. The
+`encoder` field is a weak back-reference used only for lookups.
+*/
 VK_Command_Encoder_Wrapper :: struct {
+    // Device whose submit context owns the slot.
     device:     Device,
+    // Slot index in the submit context's buffer array.
     slot_index: u32,
+    // Handle-table identity of this command buffer wrapper.
     handle:     VK_Command_Encoder_Handle,
+    // Shared reference count owned by the encoder and returned command buffers.
     ref:        Ref_Count_Type,
 }
 
+/*
+Creates a command encoder and starts recording into a freshly acquired slot.
+
+The encoder starts in the encoding state with no pass open. Its command buffer
+is created as an encoder-owned reference; `vk_command_encoder_finish` adds a
+second reference for the caller that receives the finished buffer. The debug
+label is stored on the encoder and later copied to the command buffer from the
+finish descriptor.
+
+Inputs:
+
+- `device`: Device that owns the new encoder.
+- `descriptor`: Public encoder description, including its debug label.
+- `loc`: Caller location forwarded to validation and lookup helpers.
+
+Returns:
+
+- A live `Command_Encoder` handle.
+*/
 @(require_results)
 vk_create_command_encoder :: proc(
     device: Device,
@@ -47,9 +98,11 @@ vk_create_command_encoder :: proc(
 ) -> Command_Encoder {
     impl := vk_device_get_impl(device, loc)
 
+    // Acquire a slot and open its primary Vulkan command buffer for recording.
     cmdbuf := vk_submit_context_acquire(&impl.submitter, loc)
     vk_command_buffer_begin_recording(cmdbuf, loc)
 
+    // Reserve the table entry and start with no pass active.
     encoder_impl, encoder_handle := add_impl(&impl.command_encoders, VK_Command_Encoder_Impl {
         device       = device,
         cmdbuf       = cmdbuf,
@@ -58,10 +111,12 @@ vk_create_command_encoder :: proc(
         is_computing = false,
     })
 
+    // Publish the public handle and store its debug label.
     command_encoder := new_handle(Command_Encoder, device, encoder_handle)
     vk_label_set(&impl.labels, .Command_Encoder, pack_handle(encoder_handle), descriptor.label)
 
-    // wrapper.encoder is a weak back-reference for lookups only
+    // The wrapper starts with one reference owned by this encoder. Its
+    // `encoder` back-reference is weak and only used for lookups.
     _, cmdbuf_handle := add_impl(&impl.command_buffers, VK_Command_Buffer_Wrapper {
         device       = device,
         encoder      = command_encoder,
@@ -69,20 +124,35 @@ vk_create_command_encoder :: proc(
         submit_id    = cmdbuf.submit_handle.submit_id,
     })
 
+    // The encoder keeps the only strong command-buffer reference until finish
+    // hands out another one.
     command_buffer := new_handle(Command_Buffer, device, cmdbuf_handle)
-    encoder_impl.command_buffer = command_buffer // the one strong, owning ref
+    encoder_impl.command_buffer = command_buffer
 
     return command_encoder
 }
 
+/*
+Returns the shared `_Command_Encoder_Impl` fields of a command encoder.
+
+This is the backend hook behind the generic command-encoder API, so generic
+code can read the common device and recording state without knowing the
+Vulkan-specific implementation type.
+*/
 @(require_results)
 vk_command_encoder_get_internal_impl :: #force_inline proc "contextless" (
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> ^_Command_Encoder_Impl {
-    return vk_command_encoder_get_impl(command_encoder, loc)
+    return &vk_command_encoder_get_impl(command_encoder, loc).base
 }
 
+/*
+Resolves a public command encoder to its Vulkan implementation.
+
+Callers must hold a live reference to the encoder while using the returned
+pointer; the lookup panics with `loc` for a null, stale or unknown handle.
+*/
 @(require_results)
 vk_command_encoder_get_impl :: #force_inline proc "contextless" (
     command_encoder: Command_Encoder,
@@ -92,9 +162,22 @@ vk_command_encoder_get_impl :: #force_inline proc "contextless" (
     return get_handle_impl(&device_impl.command_encoders, command_encoder.handle, loc)
 }
 
-// Records a buffer's usage for a command encoded outside any pass, into the
-// command buffer's global scope. A conflict here means the same buffer is being
-// used two ways that cannot be ordered, which WebGPU rejects outright.
+/*
+Records a buffer's usage for a command encoded outside any pass.
+
+The use is merged into the command buffer's global usage scope, which callers
+fold into the tracker and clear right after recording the command. A conflict
+here means the same buffer is being used two incompatible ways within that one
+command, which WebGPU rejects outright.
+
+Inputs:
+
+- `command_encoder`: Encoder whose global scope receives the use.
+- `buffer`: Buffer being used; it must already be validated live.
+- `uses`: Buffer uses the command performs on `buffer`.
+- `conflict_message`: Assertion message used if the merge conflicts.
+- `loc`: Caller location attached to the conflict assertion.
+*/
 vk_command_encoder_track_buffer :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
@@ -103,6 +186,8 @@ vk_command_encoder_track_buffer :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
+    // Merge into the one-command global scope; the caller folds it after the
+    // command is recorded.
     ok := buffer_usage_scope_merge_single(
         &impl.cmdbuf.global_scope.buffers,
         _buffer_tracker_index(buffer, loc),
@@ -112,8 +197,25 @@ vk_command_encoder_track_buffer :: proc(
     assert(ok, conflict_message, loc)
 }
 
-// Timestamp writes: feature, a live timestamp set on this device, and distinct
-// in-range slots when both are present.
+/*
+Validates the timestamp writes of a render or compute pass descriptor.
+
+The set must exist and belong to `device`, resolve to a live timestamp set with
+enough slots for every write, and the beginning and end slots must differ when
+both are provided. The caller checks any feature requirements that differ
+between encoder and pass timestamp writes.
+
+Inputs:
+
+- `device`: Device the pass is being recorded on.
+- `device_impl`: Vulkan implementation for `device`, used for the handle lookup.
+- `writes`: Timestamp write description to validate.
+- `loc`: Caller location reported when validation fails.
+
+Returns:
+
+- `true` when the writes are valid, or `false` after reporting an error.
+*/
 vk_timestamp_writes_validate :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
@@ -124,6 +226,12 @@ vk_timestamp_writes_validate :: proc(
         gpu_report_validation_error(device, "timestamp writes must name a query set", loc)
         return false
     }
+    // Check the owning device before probing this device's table so a stale
+    // handle from another device cannot be resolved through the wrong table.
+    if writes.query_set.device != device {
+        gpu_report_validation_error(device, "query set belongs to another device", loc)
+        return false
+    }
     if !has_features(device_impl.features[:], {.Timestamp_Query}) {
         gpu_report_validation_error(
             device,
@@ -132,23 +240,22 @@ vk_timestamp_writes_validate :: proc(
         )
         return false
     }
-    query_set_device := vk_device_get_impl(writes.query_set.device, loc)
+    // Probe without panicking so stale handles are reported as validation
+    // errors instead of aborting the recording.
     set_impl := dhm_get_if_valid(
-        &query_set_device.query_sets,
+        &device_impl.query_sets,
         unpack_handle(VK_Query_Set_Handle, writes.query_set.handle),
     )
-    if set_impl == nil {
+    if set_impl == nil || set_impl.device != device {
         gpu_report_validation_error(device, "query set is not a live query set", loc)
-        return false
-    }
-    if set_impl.device != device {
-        gpu_report_validation_error(device, "query set belongs to another device", loc)
         return false
     }
     if set_impl.type != .Timestamp {
         gpu_report_validation_error(device, "query set has the wrong type for timestamps", loc)
         return false
     }
+    // Undefined indices skip that write; the remaining slots must be in range
+    // and distinct.
     begin := writes.beginning_of_pass_write_index
     end := writes.end_of_pass_write_index
     if begin != QUERY_SET_INDEX_UNDEFINED && begin >= set_impl.count {
@@ -166,8 +273,24 @@ vk_timestamp_writes_validate :: proc(
     return true
 }
 
-// A refused begin still hands back a pass (WebGPU's invalid pass encoder). The
-// tombstone reports when it is ended and poisons the encoder for `finish`.
+/*
+Returns the invalid compute-pass tombstone for a refused pass begin.
+
+WebGPU still hands back a pass encoder when `beginComputePass` is rejected. The
+tombstone marks the encoder invalid for `finish` and records nothing of its
+own; ending it reports the misuse, while releasing it simply drops its encoder
+reference.
+
+Inputs:
+
+- `impl`: Encoder implementation that refused the begin.
+- `command_encoder`: Public encoder the refused pass belongs to.
+- `loc`: Caller location used for handle lookups.
+
+Returns:
+
+- An invalid `Compute_Pass` handle that owns one reference on the encoder.
+*/
 @(require_results)
 vk_command_encoder_fail_compute_pass :: proc(
     impl: ^VK_Command_Encoder_Impl,
@@ -189,6 +312,23 @@ vk_command_encoder_fail_compute_pass :: proc(
     return compute_pass
 }
 
+/*
+Returns the invalid ray-tracing-pass tombstone for a refused pass begin.
+
+The tombstone behaves like the compute and render tombstones: the encoder is
+poisoned for `finish`, ending the pass reports the refusal, and releasing it
+drops the one encoder reference every returned pass owns.
+
+Inputs:
+
+- `impl`: Encoder implementation that refused the begin.
+- `command_encoder`: Public encoder the refused pass belongs to.
+- `loc`: Caller location used for handle lookups.
+
+Returns:
+
+- An invalid `Ray_Tracing_Pass` handle owning one encoder reference.
+*/
 @(require_results)
 vk_command_encoder_fail_ray_tracing_pass :: proc(
     impl: ^VK_Command_Encoder_Impl,
@@ -204,10 +344,29 @@ vk_command_encoder_fail_ray_tracing_pass :: proc(
         is_invalid = true,
     })
     ray_tracing_pass := new_handle(Ray_Tracing_Pass, impl.device, handle)
+    // Every returned pass owns one reference on its encoder, refused ones
+    // included: `vk_ray_tracing_pass_release` drops it unconditionally.
     vk_command_encoder_add_ref(command_encoder, loc)
     return ray_tracing_pass
 }
 
+/*
+Returns the invalid render-pass tombstone for a refused pass begin.
+
+The tombstone marks the encoder invalid for `finish` and records nothing.
+Ending it reports the refusal; releasing it drops its encoder reference like
+any other returned pass.
+
+Inputs:
+
+- `impl`: Encoder implementation that refused the begin.
+- `command_encoder`: Public encoder the refused pass belongs to.
+- `loc`: Caller location used for handle lookups.
+
+Returns:
+
+- An invalid `Render_Pass` handle owning one encoder reference.
+*/
 @(require_results)
 vk_command_encoder_fail_render_pass :: proc(
     impl: ^VK_Command_Encoder_Impl,
@@ -229,6 +388,24 @@ vk_command_encoder_fail_render_pass :: proc(
     return render_pass
 }
 
+/*
+Begins a compute pass on `command_encoder`.
+
+The encoder must be open and outside any other pass. A refused begin still
+returns an invalid compute-pass tombstone and poisons `finish`. On success the
+pass usage scope starts clean, the current recording is split into an isolated
+buffer for the pass commands, and the pass owns one reference on the encoder.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the pass.
+- `descriptor`: Optional compute-pass description and timestamp writes.
+- `loc`: Caller location forwarded to validation and handle lookups.
+
+Returns:
+
+- A live `Compute_Pass`, or an invalid tombstone when the begin is refused.
+*/
 @(require_results)
 vk_command_encoder_begin_compute_pass :: proc(
     command_encoder: Command_Encoder,
@@ -239,6 +416,7 @@ vk_command_encoder_begin_compute_pass :: proc(
     cmdbuf_impl := vk_command_buffer_get_impl(impl.command_buffer, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
 
+    // A pass can only begin on an open encoder that is not already inside one.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
@@ -256,38 +434,41 @@ vk_command_encoder_begin_compute_pass :: proc(
         return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
 
+    // Descriptor timestamp writes need a timestamp set on this device.
     if descriptor.timestamp_writes != nil &&
        !vk_timestamp_writes_validate(impl.device, device_impl, descriptor.timestamp_writes^, loc) {
         return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
 
     // The pass's usage scope starts clean; its transitions are folded at end.
-    buffer_usage_scope_clear(&cmdbuf_impl.pass_scope.buffers)
-    texture_usage_scope_clear(&cmdbuf_impl.pass_scope.textures)
+    usage_scope_clear(&cmdbuf_impl.pass_scope)
 
     // Initial device-to-start barriers are prepended at submit, ahead of every
     // buffer this recording produces. Splitting the pass buffer isolates the
     // pass from those barriers.
     vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
 
+    // Create the pass object with its recording caches and descriptor writes.
     _, compute_pass_handle := add_impl(&device_impl.compute_passes, VK_Compute_Pass_Impl {
         base = _Compute_Pass_Impl {
             device  = impl.device,
             encoder = command_encoder,
         },
-        is_computing = true,
+        is_computing      = true,
         bind_groups_dirty = true,
-        cached_encoder = impl,
-        cached_cmdbuf = cmdbuf_impl,
-        timestamp_writes = (descriptor.timestamp_writes != nil ? descriptor.timestamp_writes^ : {}),
+        cached_encoder    = impl,
+        cached_cmdbuf     = cmdbuf_impl,
+        timestamp_writes  = (
+            descriptor.timestamp_writes != nil ? descriptor.timestamp_writes^ : {}
+        ),
     })
 
-    impl.bind_point = .COMPUTE
+    // Mark the encoder as inside this pass.
     impl.is_computing = true
 
+    // Publish the pass handle, take its encoder reference and store its label.
     compute_pass := new_handle(Compute_Pass, impl.device, compute_pass_handle)
     vk_command_encoder_add_ref(command_encoder, loc)
-
     vk_label_set(
         &device_impl.labels,
         .Compute_Pass,
@@ -298,6 +479,24 @@ vk_command_encoder_begin_compute_pass :: proc(
     return compute_pass
 }
 
+/*
+Begins a ray-tracing pass on `command_encoder`.
+
+The encoder must be open and outside any other pass, and the device must expose
+the `[Ray_Tracing_Pipelines]` feature. A refused begin returns an invalid
+tombstone and poisons `finish`; a successful begin isolates the pass recording
+and gives the pass one reference on the encoder.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the pass.
+- `descriptor`: Optional ray-tracing-pass description and label.
+- `loc`: Caller location forwarded to validation and handle lookups.
+
+Returns:
+
+- A live `Ray_Tracing_Pass`, or an invalid tombstone on refusal.
+*/
 @(require_results)
 vk_command_encoder_begin_ray_tracing_pass :: proc(
     command_encoder: Command_Encoder,
@@ -308,6 +507,7 @@ vk_command_encoder_begin_ray_tracing_pass :: proc(
     cmdbuf_impl := vk_command_buffer_get_impl(impl.command_buffer, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
 
+    // A pass can only begin on an open encoder that is not already inside one.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
@@ -324,6 +524,8 @@ vk_command_encoder_begin_ray_tracing_pass :: proc(
         gpu_report_validation_error(impl.device, "command encoder is ray tracing", loc)
         return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
     }
+    // Ray-tracing passes are only meaningful when the device enabled the
+    // corresponding pipeline feature.
     if !device_has_feature(impl.device, .Ray_Tracing_Pipelines) {
         gpu_report_validation_error(
             impl.device,
@@ -333,22 +535,25 @@ vk_command_encoder_begin_ray_tracing_pass :: proc(
         return vk_command_encoder_fail_ray_tracing_pass(impl, command_encoder, loc)
     }
 
-    buffer_usage_scope_clear(&cmdbuf_impl.pass_scope.buffers)
-    texture_usage_scope_clear(&cmdbuf_impl.pass_scope.textures)
-
+    // The pass usage scope starts clean and its recording is isolated from
+    // barriers that have to run before it.
+    usage_scope_clear(&cmdbuf_impl.pass_scope)
     vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
 
+    // Create the pass object with its recording caches.
     _, pass_handle := add_impl(&device_impl.ray_tracing_passes, VK_Ray_Tracing_Pass_Impl {
         base = _Ray_Tracing_Pass_Impl {
             device  = impl.device,
             encoder = command_encoder,
         },
-        is_ray_tracing = true,
+        is_ray_tracing    = true,
         bind_groups_dirty = true,
-        cached_encoder = impl,
-        cached_cmdbuf = cmdbuf_impl,
+        cached_encoder    = impl,
+        cached_cmdbuf     = cmdbuf_impl,
     })
 
+    // Mark the encoder as inside the pass, publish the handle and store the
+    // pass label.
     impl.is_ray_tracing = true
     ray_tracing_pass := new_handle(Ray_Tracing_Pass, impl.device, pass_handle)
     vk_command_encoder_add_ref(command_encoder, loc)
@@ -361,8 +566,20 @@ vk_command_encoder_begin_ray_tracing_pass :: proc(
     return ray_tracing_pass
 }
 
-// Reports an error tied to one color attachment index, or a plain error when
-// the attachment is not a color one (depth/stencil).
+/*
+Reports a render-pass error tied to one color attachment index.
+
+A negative `color_index` denotes the depth/stencil attachment (or a pass-wide
+error), which is reported as a plain validation error instead of a color
+attachment diagnostic.
+
+Inputs:
+
+- `device`: Device whose error path receives the report.
+- `color_index`: Color attachment index, or a negative value for non-color.
+- `message`: Diagnostic text.
+- `loc`: Caller location attached to the report.
+*/
 @(private = "file")
 vk_report_attachment_error :: proc(
     device: Device,
@@ -377,9 +594,28 @@ vk_report_attachment_error :: proc(
     }
 }
 
-// Every handle a render-pass descriptor names must belong to this device. The
-// pass refused here leaves the command encoder untouched, so ending the returned
-// (empty) pass is a no-op and `finish` still succeeds.
+/*
+Validates a render-pass descriptor before the backend resolves or records it.
+
+Every attachment and resolve view, query set and timestamp set must belong to
+`device` and be live. The check also enforces attachment compatibility rules:
+size, sample count, layer count and multiview limits, format support, transient
+operations, resolve constraints, attachment overlap, depth/stencil operations
+and multiview masks. A refused descriptor poisons the encoder through the
+invalid pass returned by `begin_render_pass`.
+
+Inputs:
+
+- `device`: Device the pass is being recorded on.
+- `device_impl`: Vulkan implementation for `device`, used for safe lookups.
+- `descriptor`: Public render-pass description to validate.
+- `loc`: Caller location reported through validation errors.
+
+Returns:
+
+- `true` when the descriptor can be resolved and recorded, or `false` after
+  reporting every validation failure found.
+*/
 @(require_results)
 vk_render_pass_descriptor_validate :: proc(
     device: Device,
@@ -389,6 +625,8 @@ vk_render_pass_descriptor_validate :: proc(
 ) -> bool {
     valid := true
 
+    // Probes a view on this device without panicking on null, stale or
+    // cross-device handles.
     view_valid :: proc(
         device: Device,
         device_impl: ^VK_Device_Impl,
@@ -396,15 +634,7 @@ vk_render_pass_descriptor_validate :: proc(
         color_index: int,
         loc := #caller_location,
     ) -> bool {
-        view_impl: ^VK_Texture_View_Impl
-        if view != {} {
-            view_device := vk_device_get_impl(view.device, loc)
-            view_impl = dhm_get_if_valid(
-                &view_device.texture_views,
-                unpack_handle(VK_Texture_View_Handle, view.handle),
-            )
-        }
-        if view_impl == nil {
+        if view == {} {
             vk_report_attachment_error(
                 device,
                 color_index,
@@ -413,11 +643,23 @@ vk_render_pass_descriptor_validate :: proc(
             )
             return false
         }
-        if view_impl.device != device {
+        // Reject another device's handle before probing this device's table so
+        // a matching slot index cannot resolve an unrelated local view.
+        if view.device != device {
             vk_report_attachment_error(
                 device,
                 color_index,
                 "attachment view belongs to another device",
+                loc,
+            )
+            return false
+        }
+        view_impl := vk_texture_view_get_if_valid(device_impl, view)
+        if view_impl == nil || view_impl.device != device {
+            vk_report_attachment_error(
+                device,
+                color_index,
+                "attachment view is not a live view",
                 loc,
             )
             return false
@@ -453,11 +695,14 @@ vk_render_pass_descriptor_validate :: proc(
         return true
     }
 
+    // First pass: every view must resolve to a live, renderable view before
+    // later checks dereference it.
+    views_ok := true
     for color, color_index in descriptor.color_attachments {
         color_view_ok := view_valid(device, device_impl, color.view, color_index, loc)
-        valid &= color_view_ok
+        views_ok &= color_view_ok
         if color_view_ok {
-            view_impl := vk_texture_view_get_impl(color.view, loc)
+            view_impl := vk_texture_view_get_if_valid(device_impl, color.view)
             #partial switch view_impl.dimension {
             case .D3:
                 gpu_report_color_attachment_error(
@@ -476,6 +721,8 @@ vk_render_pass_descriptor_validate :: proc(
                 )
                 valid = false
             }
+            // A non-zero depth slice only makes sense on a 3D view, and those
+            // are refused above on this backend.
             if view_impl.dimension != .D3 &&
                color.depth_slice != DEPTH_SLICE_UNDEFINED &&
                color.depth_slice != 0 {
@@ -496,9 +743,9 @@ vk_render_pass_descriptor_validate :: proc(
                 color_index,
                 loc,
             )
-            valid &= resolve_view_ok
+            views_ok &= resolve_view_ok
             if resolve_view_ok {
-                resolve_impl := vk_texture_view_get_impl(color.resolve_target, loc)
+                resolve_impl := vk_texture_view_get_if_valid(device_impl, color.resolve_target)
                 #partial switch resolve_impl.dimension {
                 case .D3:
                     gpu_report_color_attachment_error(
@@ -521,16 +768,11 @@ vk_render_pass_descriptor_validate :: proc(
         }
     }
     if descriptor.depth_stencil_attachment != nil {
-        depth_view_ok := view_valid(
-            device,
-            device_impl,
-            descriptor.depth_stencil_attachment.view,
-            -1,
-            loc,
-        )
-        valid &= depth_view_ok
+        depth_view := descriptor.depth_stencil_attachment.view
+        depth_view_ok := view_valid(device, device_impl, depth_view, -1, loc)
+        views_ok &= depth_view_ok
         if depth_view_ok {
-            ds_impl := vk_texture_view_get_impl(descriptor.depth_stencil_attachment.view, loc)
+            ds_impl := vk_texture_view_get_if_valid(device_impl, depth_view)
             #partial switch ds_impl.dimension {
             case .D3:
                 gpu_report_validation_error(
@@ -549,7 +791,12 @@ vk_render_pass_descriptor_validate :: proc(
             }
         }
     }
+    if !views_ok {
+        return false
+    }
 
+    // Occlusion and timestamp query sets must be live sets of the right type
+    // on this device.
     query_valid :: proc(
         device: Device,
         device_impl: ^VK_Device_Impl,
@@ -561,17 +808,17 @@ vk_render_pass_descriptor_validate :: proc(
         if set == {} {
             return true
         }
-        query_set_device := vk_device_get_impl(set.device, loc)
-        set_impl := dhm_get_if_valid(
-            &query_set_device.query_sets,
-            unpack_handle(VK_Query_Set_Handle, set.handle),
-        )
-        if set_impl == nil {
-            gpu_report_validation_error(device, "query set is not a live query set", loc)
+        // Check the device field before probing this device's query-set table.
+        if set.device != device {
+            gpu_report_validation_error(device, "query set belongs to another device", loc)
             return false
         }
-        if set_impl.device != device {
-            gpu_report_validation_error(device, "query set belongs to another device", loc)
+        set_impl := dhm_get_if_valid(
+            &device_impl.query_sets,
+            unpack_handle(VK_Query_Set_Handle, set.handle),
+        )
+        if set_impl == nil || set_impl.device != device {
+            gpu_report_validation_error(device, "query set is not a live query set", loc)
             return false
         }
         if check_type && set_impl.type != kind {
@@ -589,16 +836,31 @@ vk_render_pass_descriptor_validate :: proc(
         true,
         loc,
     )
+    // A non-null timestamp descriptor always names a set, even if its indices
+    // are undefined.
     if descriptor.timestamp_writes != nil {
-        timestamp := descriptor.timestamp_writes^
-        if timestamp.query_set != {} {
-            valid &= vk_timestamp_writes_validate(device, device_impl, timestamp, loc)
-        }
+        valid &= vk_timestamp_writes_validate(
+            device,
+            device_impl,
+            descriptor.timestamp_writes^,
+            loc,
+        )
     }
 
-    if descriptor.color_attachments == nil && descriptor.depth_stencil_attachment == nil {
+    // WebGPU requires at least one attachment; an empty non-nil slice still
+    // counts as no attachments.
+    if len(descriptor.color_attachments) == 0 && descriptor.depth_stencil_attachment == nil {
         gpu_report_validation_error(device, "render pass has no attachments", loc)
         valid = false
+    }
+
+    // Cap the attachment count by both the backend's fixed arrays and the
+    // device limit before any fixed-size bookkeeping indexes the slice.
+    limits := _device_get_internal_impl(device, loc).limits
+    max_color_attachments := min(u32(MAX_COLOR_ATTACHMENTS), limits.max_color_attachments)
+    if u32(len(descriptor.color_attachments)) > max_color_attachments {
+        gpu_report_validation_error(device, "render pass declares too many color attachments", loc)
+        return false
     }
 
     width, height: u32
@@ -607,16 +869,52 @@ vk_render_pass_descriptor_validate :: proc(
     color_attachment_bytes: u32
     have_layers := false
     first_layers: u32
-    limits := _device_get_internal_impl(device, loc).limits
 
+    // Track attached views so overlapping color and resolve subresources are
+    // reported with the attachment index that introduced the duplicate.
+    attached: [MAX_COLOR_ATTACHMENTS * 2]Texture_View
+    attached_count: int
+    check_duplicate :: proc(
+        device: Device,
+        attached: []Texture_View,
+        view: Texture_View,
+        color_index: int,
+        loc := #caller_location,
+    ) -> bool {
+        view_impl := vk_texture_view_get_impl(view, loc)
+        for prior in attached {
+            prior_impl := vk_texture_view_get_impl(prior, loc)
+            if prior_impl.texture == view_impl.texture &&
+               texture_selector_overlaps(prior_impl.selector, view_impl.selector) {
+                gpu_report_color_attachment_error(
+                    device,
+                    color_index,
+                    "one texture subresource is attached more than once",
+                    loc,
+                )
+                return false
+            }
+        }
+        return true
+    }
+
+    // Every view resolved in the first pass, so the panicking lookups below
+    // are safe here.
     for color, color_index in descriptor.color_attachments {
+        if !check_duplicate(device, attached[:attached_count], color.view, color_index, loc) {
+            valid = false
+        }
+        if attached_count < len(attached) {
+            attached[attached_count] = color.view
+            attached_count += 1
+        }
         view_impl := vk_texture_view_get_impl(color.view, loc)
         texture_impl := vk_texture_get_impl(view_impl.texture, loc)
-        if texture_impl.destroyed {
+        if color.ops.load == .Undefined || color.ops.store == .Undefined {
             gpu_report_color_attachment_error(
                 device,
                 color_index,
-                "color attachment texture has been destroyed",
+                "color attachment requires load and store ops",
                 loc,
             )
             valid = false
@@ -631,6 +929,8 @@ vk_render_pass_descriptor_validate :: proc(
             )
             valid = false
         }
+        // Accumulate the attachment cost with each format's component
+        // alignment against the per-sample byte budget.
         alignment := texture_format_target_component_alignment(view_impl.format, loc)
         cost := texture_format_target_pixel_byte_cost(view_impl.format, loc)
         if alignment > 0 {
@@ -670,6 +970,7 @@ vk_render_pass_descriptor_validate :: proc(
             have_layers = true
             first_layers = view_layers
         }
+        // More than one layer turns the attachment into a multiview target.
         if view_layers > 1 {
             if !device_has_feature(device, .Multiview) {
                 gpu_report_color_attachment_error(
@@ -732,17 +1033,21 @@ vk_render_pass_descriptor_validate :: proc(
         }
 
         if color.resolve_target != {} {
-            resolve_impl := vk_texture_view_get_impl(color.resolve_target, loc)
-            resolve_texture := vk_texture_get_impl(resolve_impl.texture, loc)
-            if resolve_texture.destroyed {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target texture has been destroyed",
-                    loc,
-                )
+            if !check_duplicate(
+                device,
+                attached[:attached_count],
+                color.resolve_target,
+                color_index,
+                loc,
+            ) {
                 valid = false
             }
+            if attached_count < len(attached) {
+                attached[attached_count] = color.resolve_target
+                attached_count += 1
+            }
+            resolve_impl := vk_texture_view_get_impl(color.resolve_target, loc)
+            resolve_texture := vk_texture_get_impl(resolve_impl.texture, loc)
             if texture_impl.sample_count == 1 {
                 gpu_report_color_attachment_error(
                     device,
@@ -788,6 +1093,8 @@ vk_render_pass_descriptor_validate :: proc(
                 )
                 valid = false
             }
+            // Resolve dimensions use the target's selected mip extent,
+            // clamped to at least 1x1.
             resolve_width := max(
                 u32(1),
                 u32(resolve_texture.vk_extent.width) >> resolve_impl.selector.mip_start,
@@ -841,28 +1148,17 @@ vk_render_pass_descriptor_validate :: proc(
         "render pass color attachments exceed the bytes-per-sample budget",
         loc,
     )
-    valid &= gpu_validate(
-        device,
-        u32(len(descriptor.color_attachments)) <= limits.max_color_attachments,
-        "render pass declares too many color attachments",
-        loc,
-    )
 
+    // Depth/stencil attachment checks mirror the color rules for format, mip
+    // and layer count, size, sample count and transient usage, then validate
+    // the per-aspect load/store operations.
     if descriptor.depth_stencil_attachment != nil {
         depth_view := descriptor.depth_stencil_attachment.view
         view_impl := vk_texture_view_get_impl(depth_view, loc)
         texture_impl := vk_texture_get_impl(view_impl.texture, loc)
-        if texture_impl.destroyed {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment texture has been destroyed",
-                loc,
-            )
-            valid = false
-        }
+        ds_aspects := texture_format_aspects_from(view_impl.format)
         if .Transient_Attachment in texture_impl.public_usage {
-            aspects := texture_format_aspects_from(view_impl.format)
-            if .Depth in aspects &&
+            if .Depth in ds_aspects &&
                (descriptor.depth_stencil_attachment.depth_ops.load != .Clear ||
                        descriptor.depth_stencil_attachment.depth_ops.store != .Discard) {
                 gpu_report_validation_error(
@@ -872,7 +1168,7 @@ vk_render_pass_descriptor_validate :: proc(
                 )
                 valid = false
             }
-            if .Stencil in aspects &&
+            if .Stencil in ds_aspects &&
                (descriptor.depth_stencil_attachment.stencil_ops.load != .Clear ||
                        descriptor.depth_stencil_attachment.stencil_ops.store != .Discard) {
                 gpu_report_validation_error(
@@ -968,9 +1264,11 @@ vk_render_pass_descriptor_validate :: proc(
 
         depth_ops := descriptor.depth_stencil_attachment.depth_ops
         stencil_ops := descriptor.depth_stencil_attachment.stencil_ops
-        depth_present := .Depth in texture_format_aspects_from(view_impl.format)
-        stencil_present := .Stencil in texture_format_aspects_from(view_impl.format)
+        depth_present := .Depth in ds_aspects
+        stencil_present := .Stencil in ds_aspects
 
+        // A writable aspect needs explicit ops; a read-only aspect must not
+        // provide any.
         if depth_present {
             if descriptor.depth_stencil_attachment.depth_read_only {
                 if depth_ops.load != .Undefined || depth_ops.store != .Undefined {
@@ -989,8 +1287,9 @@ vk_render_pass_descriptor_validate :: proc(
                 )
                 valid = false
             }
+            // Invert the range test so NaN also fails validation.
             if depth_ops.load == .Clear &&
-               (depth_ops.clear_value < 0 || depth_ops.clear_value > 1) {
+               !(depth_ops.clear_value >= 0 && depth_ops.clear_value <= 1) {
                 gpu_report_validation_error(
                     device,
                     "depth clear value must be between 0 and 1",
@@ -1029,6 +1328,8 @@ vk_render_pass_descriptor_validate :: proc(
         }
     }
 
+    // A multiview mask must only reference attached layers; any mask other
+    // than the full contiguous one requires the selective-multiview feature.
     multiview_views := have_layers ? first_layers : 1
     if descriptor.multiview_mask != 0 {
         if !device_has_feature(device, .Multiview) {
@@ -1071,6 +1372,25 @@ vk_render_pass_descriptor_validate :: proc(
     return valid
 }
 
+/*
+Begins a render pass on `command_encoder`.
+
+The encoder must be open and outside any other pass, and the descriptor must
+pass `vk_render_pass_descriptor_validate`. A refused begin returns an invalid
+tombstone and poisons `finish`. A successful begin records the Vulkan render
+pass in an isolated command buffer, tracks the attachment views for the
+recording's lifetime, and gives the pass one encoder reference.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the pass.
+- `descriptor`: Public render-pass description with attachments and queries.
+- `loc`: Caller location forwarded to validation and handle lookups.
+
+Returns:
+
+- A live `Render_Pass`, or an invalid tombstone on refusal.
+*/
 @(require_results)
 vk_command_encoder_begin_render_pass :: proc(
     command_encoder: Command_Encoder,
@@ -1081,7 +1401,7 @@ vk_command_encoder_begin_render_pass :: proc(
     cmdbuf_impl := vk_command_buffer_get_impl(impl.command_buffer, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
 
-    // Basic state validation
+    // A pass can only begin on an open encoder that is not already inside one.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
@@ -1099,10 +1419,15 @@ vk_command_encoder_begin_render_pass :: proc(
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
+    // Reject malformed descriptors before resolving them: resolution asserts
+    // on several of the conditions validated above.
     if !vk_render_pass_descriptor_validate(impl.device, device_impl, descriptor, loc) {
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
+    // Resolve the public description into the concrete attachment lists and
+    // dimensions, and fill in the implicit full multiview mask when layers
+    // imply one.
     desc := _resolve_render_pass_descriptor(impl.device, descriptor, loc)
     if effective_multiview := vk_render_pass_effective_multiview_mask(&desc, loc);
        effective_multiview != 0 {
@@ -1110,6 +1435,8 @@ vk_command_encoder_begin_render_pass :: proc(
     }
     clear(&cmdbuf_impl.pass_occlusion_used)
 
+    // Merge one view's use into the pass scope and report a conflicting use
+    // right away. All views were validated as live on this device.
     scope_merge :: proc(
         device: Device,
         scope: ^Usage_Scope,
@@ -1126,14 +1453,14 @@ vk_command_encoder_begin_render_pass :: proc(
             vk_texture_get_impl(view_impl.texture, loc),
         )
         ok := texture_usage_scope_merge_single(
-            &scope.textures,
-            tracked,
-            true,
-            view_impl.selector,
-            uses,
-            &at,
-            &current,
-            &added,
+            s            = &scope.textures,
+            texture      = tracked,
+            has_selector = true,
+            selector     = view_impl.selector,
+            uses         = uses,
+            out_selector = &at,
+            out_current  = &current,
+            out_new      = &added,
         )
         if !ok {
             gpu_report_validation_error(device, "texture usage conflict in render pass", loc)
@@ -1142,25 +1469,13 @@ vk_command_encoder_begin_render_pass :: proc(
 
     scope := &cmdbuf_impl.pass_scope
 
-    for &color, color_index in desc.color_attachments {
-        // A view may appear more than once across the attachments (or as both an
-        // attachment and a resolve target); hold one reference per view.
+    // Hold one reference per distinct attachment view for the recording. The
+    // tracker set deduplicates repeated views across attachments and resolve
+    // targets.
+    for &color in desc.color_attachments[:] {
         if _, inserted := stateless_tracker_insert_single(&cmdbuf_impl.tracker.views, color.view);
            inserted {
             vk_texture_view_add_ref(color.view, loc)
-        }
-        color_view_impl := vk_texture_view_get_impl(color.view, loc)
-        for prior in desc.color_attachments[:color_index] {
-            prior_impl := vk_texture_view_get_impl(prior.view, loc)
-            if prior_impl.texture == color_view_impl.texture &&
-               texture_selector_overlaps(prior_impl.selector, color_view_impl.selector) {
-                gpu_report_color_attachment_error(
-                    impl.device,
-                    color_index,
-                    "one texture subresource is attached more than once",
-                    loc,
-                )
-            }
         }
         scope_merge(impl.device, scope, color.view, {.Color_Target}, loc)
         if color.resolve_target != {} {
@@ -1182,6 +1497,7 @@ vk_command_encoder_begin_render_pass :: proc(
         scope_merge(impl.device, scope, ds.view, desc.ds_uses, loc)
     }
 
+    // Snapshot the pass description for the shared begin helper.
     cmd := Begin_Render_Pass_Cmd {
         color_attachments        = desc.color_attachments,
         depth_stencil_attachment = desc.depth_stencil_attachment,
@@ -1197,9 +1513,9 @@ vk_command_encoder_begin_render_pass :: proc(
     // inside a render pass, so they are queued on the pass.
     vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
 
-    // Acquired swapchain images have undefined contents; re-enter the attachment
-    // layout in this buffer, immediately before the pass begins.
-    for &color in desc.color_attachments {
+    // Acquired swapchain images have undefined contents; re-enter the
+    // attachment layout in this buffer, immediately before the pass begins.
+    for &color in desc.color_attachments[:] {
         if color.view == {} {
             continue
         }
@@ -1207,21 +1523,25 @@ vk_command_encoder_begin_render_pass :: proc(
         texture_impl := vk_texture_get_impl(view_impl.texture, loc)
         if texture_impl.is_swapchain {
             vk_record_transition_texture(
-                device_impl,
-                cmdbuf_impl.current_cmdbuf,
-                view_impl.texture,
-                nil,
-                TEXTURE_USES_UNINITIALIZED,
-                {.Color_Target},
-                false,
-                loc,
+                device_impl   = device_impl,
+                vk_cmdbuf     = cmdbuf_impl.current_cmdbuf,
+                texture       = view_impl.texture,
+                selector      = nil,
+                state_from    = TEXTURE_USES_UNINITIALIZED,
+                state_to      = {.Color_Target},
+                force_barrier = false,
+                loc           = loc,
             )
         }
     }
 
+    // Create the Vulkan render pass/framebuffer, begin it and set default
+    // dynamic state.
     begin_state: VK_Render_Pass_Begin_State
     vk_render_pass_begin_record(impl.device, cmdbuf_impl, &cmd, &begin_state, loc)
 
+    // Resolve the effective multiview mask (explicit mask or implicit full
+    // mask) for the pass object.
     multiview_mask: u32
     if mask, has_mask := desc.multiview_mask.?; has_mask {
         multiview_mask = mask
@@ -1236,15 +1556,17 @@ vk_command_encoder_begin_render_pass :: proc(
                 sample_count      = desc.sample_count,
                 is_rendering      = true,
             },
-            cached_encoder = impl,
-            cached_cmdbuf = cmdbuf_impl,
-            bind_groups_dirty = true,
+            cached_encoder      = impl,
+            cached_cmdbuf       = cmdbuf_impl,
+            bind_groups_dirty   = true,
             occlusion_query_set = cmd.occlusion_query_set,
-            multiview_mask = multiview_mask,
+            multiview_mask      = multiview_mask,
         })
     if timestamp_writes, has_timestamps := cmd.timestamp_writes.?; has_timestamps {
         rpass_impl.timestamp_writes = timestamp_writes
     }
+    // Borrow the listed swapchain textures so `render_pass_end` can transition
+    // them to present.
     rpass_impl.present_count = begin_state.present_count
     for i in 0 ..< begin_state.present_count {
         rpass_impl.present_textures[i] = begin_state.present_textures[i]
@@ -1254,7 +1576,7 @@ vk_command_encoder_begin_render_pass :: proc(
     // Keep the color attachments so `render_pass_end` can record what the pass
     // defined or discarded.
     rpass_impl.color_count = min(u32(len(desc.color_attachments)), u32(MAX_ATTACHMENT_COUNT))
-    for &color, i in desc.color_attachments {
+    for &color, i in desc.color_attachments[:] {
         if u32(i) >= rpass_impl.color_count {
             break
         }
@@ -1266,9 +1588,10 @@ vk_command_encoder_begin_render_pass :: proc(
         rpass_impl.depth_selector = ds_view_impl.selector
         rpass_impl.depth_uses = desc.ds_uses
 
-        // The store op of each writable aspect, using the same normalization the
-        // begin-time render pass key does: a read-only aspect is never written, so
-        // it records nothing; a writable one records whatever the caller chose.
+        // The store op of each writable aspect, using the same normalization
+        // the begin-time render pass key does: a read-only aspect is never
+        // written, so it records nothing; a writable one records whatever the
+        // caller chose.
         ds_texture_impl := vk_texture_get_impl(ds_view_impl.texture, loc)
         if texture_format_has_depth_aspect(ds_texture_impl.format) {
             if ds.depth_read_only {
@@ -1290,15 +1613,123 @@ vk_command_encoder_begin_render_pass :: proc(
     rpass_impl.width = desc.width
     rpass_impl.height = desc.height
 
-    impl.bind_point = .GRAPHICS
+    // Mark the encoder as inside the render pass and publish the pass handle
+    // with its debug label and encoder reference.
     impl.is_rendering = true
-
     rpass := new_handle(Render_Pass, impl.device, rpass_handle)
     vk_command_encoder_add_ref(command_encoder, loc)
+    vk_label_set(
+        &device_impl.labels, .Render_Pass, pack_handle(rpass_handle), descriptor.label)
 
     return rpass
 }
 
+/*
+Reports whether an encoder can record a command outside any pass.
+
+Transfers, clears, query resolves and encoder timestamp writes are only valid
+on an encoder that is still encoding and not locked by an open render, compute
+or ray-tracing pass. A failed check reports the matching validation error so
+callers can return without touching pass recording state.
+
+Inputs:
+
+- `impl`: Encoder implementation to inspect.
+- `loc`: Caller location attached to the validation error.
+
+Returns:
+
+- `true` when the encoder is open and idle, `false` after reporting an error.
+*/
+@(private = "file")
+vk_command_encoder_require_idle :: proc(
+    impl: ^VK_Command_Encoder_Impl,
+    loc := #caller_location,
+) -> bool {
+    if !impl.is_encoding {
+        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+        return false
+    }
+    if impl.is_rendering {
+        gpu_report_validation_error(impl.device, "command encoder is rendering", loc)
+        return false
+    }
+    if impl.is_computing {
+        gpu_report_validation_error(impl.device, "command encoder is computing", loc)
+        return false
+    }
+    if impl.is_ray_tracing {
+        gpu_report_validation_error(impl.device, "command encoder is ray tracing", loc)
+        return false
+    }
+    return true
+}
+
+/*
+Expands a public texture aspect against a format into the format aspects it
+selects.
+
+`.All` selects every aspect a format owns, while a specific selector only
+selects that aspect when the format actually exposes it. An empty result means
+the aspect is not valid for the format.
+
+Inputs:
+
+- `format`: Texture format to resolve the aspect against.
+- `aspect`: Public aspect selector.
+
+Returns:
+
+- The `Format_Aspects` selected by `aspect`, or an empty set when invalid.
+*/
+@(private = "file")
+vk_texture_copy_aspects :: proc(format: Texture_Format, aspect: Texture_Aspect) -> Format_Aspects {
+    aspects := texture_format_aspects_from(format)
+    selected: Format_Aspects
+    switch aspect {
+    case .All:
+        selected = aspects
+    case .Depth_Only:
+        if .Depth in aspects {
+            selected = {.Depth}
+        }
+    case .Stencil_Only:
+        if .Stencil in aspects {
+            selected = {.Stencil}
+        }
+    case .Plane0:
+        if .Plane0 in aspects {
+            selected = {.Plane0}
+        }
+    case .Plane1:
+        if .Plane1 in aspects {
+            selected = {.Plane1}
+        }
+    case .Plane2:
+        if .Plane2 in aspects {
+            selected = {.Plane2}
+        }
+    }
+    return selected
+}
+
+/*
+Clears a range of a buffer to zero.
+
+The buffer must be live on this encoder's device and expose `[Copy_Dst]`;
+`offset` and `size` must be 4-byte aligned and stay within the visible buffer,
+with `WHOLE_SIZE` selecting from `offset` to the end. A zero-sized range is a
+validated no-op, and the destination is marked initialized over the cleared
+bytes.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the clear.
+- `buffer`: Buffer to clear.
+- `offset`: Byte offset of the first byte to clear.
+- `size`: Number of bytes to clear, or `WHOLE_SIZE` for the rest.
+- `loc`: Caller location forwarded to validation and barrier helpers.
+*/
 vk_command_encoder_clear_buffer :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
@@ -1307,12 +1738,12 @@ vk_command_encoder_clear_buffer :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Probe the buffer without panicking so stale and cross-device handles are
+    // reported through validation.
     device_impl := vk_device_get_impl(impl.device, loc)
     buffer_impl := dhm_get_if_valid(
         &device_impl.buffers,
@@ -1338,6 +1769,8 @@ vk_command_encoder_clear_buffer :: proc(
         loc,
     )
 
+    // Resolve `WHOLE_SIZE` only when the offset itself is in bounds; otherwise
+    // leave the sentinel alone so the alignment/bounds checks reject it.
     resolved_size := size
     if resolved_size == WHOLE_SIZE && offset <= buffer_impl.visible_size {
         resolved_size = buffer_impl.visible_size - offset
@@ -1360,43 +1793,53 @@ vk_command_encoder_clear_buffer :: proc(
         "clear_buffer range is out of bounds",
         loc,
     )
-    if !valid {
-        return
-    }
-    if resolved_size == 0 {
+    if !valid || resolved_size == 0 {
         return
     }
 
     // A clear writes the destination, exactly as a copy into it would.
     vk_command_encoder_track_buffer(
-        command_encoder,
-        buffer,
-        {.Copy_Dst},
-        "buffer usage conflict in clear_buffer",
-        loc,
+        command_encoder  = command_encoder,
+        buffer           = buffer,
+        uses             = {.Copy_Dst},
+        conflict_message = "buffer usage conflict in clear_buffer",
+        loc              = loc,
     )
-
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
 
+    // Record the fill and mark the cleared range defined so later reads do not
+    // zero-fill it again.
     vk_record_clear_buffer(
-        device_impl,
-        impl.cmdbuf.current_cmdbuf,
-        Clear_Buffer_Cmd{dst = buffer, offset = offset, size = resolved_size},
-        loc,
+        device_impl = device_impl,
+        vk_cmdbuf   = impl.cmdbuf.current_cmdbuf,
+        cmd         = Clear_Buffer_Cmd{dst = buffer, offset = offset, size = resolved_size},
+        loc         = loc,
     )
-
-    clear_end := offset + resolved_size
-    if resolved_size > 0 {
-        tracker_record_buffer_init(
-            &impl.cmdbuf.tracker,
-            buffer,
-            {start = offset, end = clear_end},
-            .Implicitly_Initialized,
-        )
-    }
+    tracker_record_buffer_init(
+        t      = &impl.cmdbuf.tracker,
+        buffer = buffer,
+        range  = {start = offset, end = offset + resolved_size},
+        kind   = .Implicitly_Initialized,
+    )
 }
 
+/*
+Records a clear without the public range or usage validation.
+
+This is the internal zero-fill used for allocation padding: the caller has
+already validated the range, owns the tracker transitions and initialization
+bookkeeping, and only needs the Vulkan fill command recorded into the active
+encoder.
+
+Inputs:
+
+- `command_encoder`: Active encoder receiving the fill.
+- `buffer`: Live buffer whose range is cleared.
+- `offset`: 4-byte aligned start offset.
+- `size`: 4-byte aligned byte count.
+- `loc`: Caller location forwarded to the fill helper.
+*/
 vk_command_encoder_clear_buffer_internal :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
@@ -1405,6 +1848,9 @@ vk_command_encoder_clear_buffer_internal :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
+    if !impl.is_encoding || impl.is_rendering || impl.is_computing || impl.is_ray_tracing {
+        return
+    }
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_record_clear_buffer(
         device_impl,
@@ -1414,11 +1860,25 @@ vk_command_encoder_clear_buffer_internal :: proc(
     )
 }
 
-// Copy recorded by the internal queue-write path, where the caller has already
-// validated the ranges and the buffers are known live. Destination usage stays
-// in the command buffer transcript so submit still emits the device-to-copy
-// transition in submission order; the regular public path's usage scope is not
-// used because folding a growing scope per copy is O(n^2) for large batches.
+/*
+Records a buffer copy for the internal queue-write path.
+
+The caller has already validated the ranges and ensured both buffers are live.
+Destination usage stays in the command buffer transcript so submit still emits
+the device-to-copy transition in submission order; the regular public path's
+usage scope is not used because folding a growing scope per copy is O(n^2) for
+large batches.
+
+Inputs:
+
+- `command_encoder`: Active encoder receiving the copy.
+- `source`: Live source buffer.
+- `source_offset`: Byte offset in `source`.
+- `destination`: Live destination buffer.
+- `destination_offset`: Byte offset in `destination`.
+- `size`: Byte count to copy.
+- `loc`: Caller location forwarded to buffer lookups.
+*/
 vk_command_encoder_copy_buffer_internal :: proc(
     command_encoder: Command_Encoder,
     source: Buffer,
@@ -1429,10 +1889,14 @@ vk_command_encoder_copy_buffer_internal :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
+    if !impl.is_encoding || impl.is_rendering || impl.is_computing || impl.is_ray_tracing {
+        return
+    }
     device_impl := vk_device_get_impl(impl.device, loc)
     dst_impl := vk_buffer_get_impl(destination, loc)
     src_impl := vk_buffer_get_impl(source, loc)
 
+    // Move the destination to Copy_Dst and flush its barrier before the copy.
     buffer_tracker_set_single(
         &impl.cmdbuf.tracker.buffers,
         dst_impl.tracker_index,
@@ -1441,6 +1905,7 @@ vk_command_encoder_copy_buffer_internal :: proc(
     )
     vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
 
+    // The copy defines the destination range once it runs.
     if size > 0 {
         tracker_record_buffer_init(
             &impl.cmdbuf.tracker,
@@ -1450,6 +1915,7 @@ vk_command_encoder_copy_buffer_internal :: proc(
         )
     }
 
+    // Record the copy itself into the active command buffer.
     region := vk.BufferCopy {
         srcOffset = vk.DeviceSize(source_offset),
         dstOffset = vk.DeviceSize(destination_offset),
@@ -1464,6 +1930,23 @@ vk_command_encoder_copy_buffer_internal :: proc(
     )
 }
 
+/*
+Clears every texel in a texture subresource range to zero.
+
+The texture must be live on this encoder's device. Mip and array-layer counts
+of zero mean "all remaining" from the base index, and the range must stay in
+bounds. Unlike `command_encoder_clear_buffer`, the texture does not need the
+`[Copy_Dst]` usage; the clear is an internal write. The subresources are
+transitioned to transfer-destination, cleared, and marked initialized over the
+whole cleared range.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the clear.
+- `texture`: Texture to clear.
+- `range`: Mip, layer and aspect range to clear.
+- `loc`: Caller location forwarded to validation and clear helpers.
+*/
 vk_command_encoder_clear_texture :: proc(
     command_encoder: Command_Encoder,
     texture: Texture,
@@ -1471,11 +1954,11 @@ vk_command_encoder_clear_texture :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Probe the texture without panicking on stale or cross-device handles.
     device_impl := vk_device_get_impl(impl.device, loc)
     texture_impl := dhm_get_if_valid(
         &device_impl.textures,
@@ -1507,7 +1990,12 @@ vk_command_encoder_clear_texture :: proc(
         loc,
     )
 
+    // Resolve omitted counts only when the base index is in range, so an
+    // out-of-bounds base cannot wrap the subtraction.
     mip_count := range.mip_level_count
+    if range.base_mip_level >= texture_impl.num_levels {
+        return
+    }
     if mip_count == 0 {
         mip_count = texture_impl.num_levels - range.base_mip_level
     } else {
@@ -1520,6 +2008,9 @@ vk_command_encoder_clear_texture :: proc(
     }
 
     layer_count := range.array_layer_count
+    if range.base_array_layer >= texture_impl.num_layers {
+        return
+    }
     if layer_count == 0 {
         layer_count = texture_impl.num_layers - range.base_array_layer
     } else {
@@ -1531,6 +2022,8 @@ vk_command_encoder_clear_texture :: proc(
         )
     }
 
+    // `.All` covers every aspect the format owns; a single-aspect selector
+    // must name an aspect actually present in the format.
     aspect_ok := true
     format_aspects := texture_format_aspects_from(texture_impl.format)
     switch range.aspect {
@@ -1539,8 +2032,12 @@ vk_command_encoder_clear_texture :: proc(
         aspect_ok = .Depth in format_aspects
     case .Stencil_Only:
         aspect_ok = .Stencil in format_aspects
-    case .Plane0, .Plane1, .Plane2:
-        aspect_ok = false
+    case .Plane0:
+        aspect_ok = .Plane0 in format_aspects
+    case .Plane1:
+        aspect_ok = .Plane1 in format_aspects
+    case .Plane2:
+        aspect_ok = .Plane2 in format_aspects
     }
     valid &= gpu_validate(
         impl.device,
@@ -1559,19 +2056,21 @@ vk_command_encoder_clear_texture :: proc(
         layer_count = layer_count,
     }
 
+    // Move the whole range to transfer-destination before clearing every mip
+    // and layer it covers.
     vk_command_encoder_record_texture_transition(
         impl,
         texture,
         range.base_mip_level,
+        mip_count,
         range.base_array_layer,
         layer_count,
         range.aspect,
         {.Copy_Dst},
         loc,
     )
-
     vk_init_clear_texture_range(
-        vk_device_get_impl(impl.device, loc),
+        device_impl,
         impl.cmdbuf.current_cmdbuf,
         texture_impl,
         selector,
@@ -1579,6 +2078,7 @@ vk_command_encoder_clear_texture :: proc(
         loc,
     )
 
+    // The clear defines every byte in the range, so record it as initialized.
     init_range := Texture_Init_Range {
         mip_start   = range.base_mip_level,
         mip_end     = range.base_mip_level + mip_count,
@@ -1595,6 +2095,25 @@ vk_command_encoder_clear_texture :: proc(
     )
 }
 
+/*
+Copies a byte range from one buffer into another.
+
+Both buffers must be live on this encoder's device, expose `[Copy_Src]` and
+`[Copy_Dst]` respectively, and be distinct handles. Offsets and size must be
+4-byte aligned and within bounds; a zero-sized copy is a validated no-op. The
+copy is ordered after earlier uses through the tracker transitions, records the
+source range as read and the destination range as initialized.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy.
+- `source`: Buffer to read from.
+- `source_offset`: 4-byte aligned byte offset in `source`.
+- `destination`: Buffer to write to.
+- `destination_offset`: 4-byte aligned byte offset in `destination`.
+- `size`: 4-byte aligned byte count.
+- `loc`: Caller location forwarded to validation and barrier helpers.
+*/
 vk_command_encoder_copy_buffer_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Buffer,
@@ -1605,13 +2124,12 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-    // device_impl := vk_device_get_impl(impl.device, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Probe both buffers in this device's table without panicking on stale
+    // handles, then validate their state and capabilities.
     device_impl := vk_device_get_impl(impl.device, loc)
     valid := true
 
@@ -1685,6 +2203,7 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
         loc,
     )
     valid &= gpu_validate(impl.device, size % 4 == 0, "copy size must be a multiple of 4", loc)
+    // Check ranges with subtraction so an overflowing offset cannot pass.
     valid &= gpu_validate(
         impl.device,
         source_offset <= src_impl.visible_size && size <= src_impl.visible_size - source_offset,
@@ -1698,15 +2217,13 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
         "copy destination range is out of bounds",
         loc,
     )
-    if !valid {
-        return
-    }
-    if size == 0 {
+    if !valid || size == 0 {
         return
     }
 
-    // Recorded outside any pass, so this lands in the command buffer's global
-    // scope. Source and destination are ordered, not concurrent.
+    // Recorded outside any pass, so these uses land in the command buffer's
+    // one-command global scope; source and destination are ordered, not
+    // concurrent.
     vk_command_encoder_track_buffer(
         command_encoder,
         source,
@@ -1721,21 +2238,21 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
         "buffer usage conflict in copy_buffer_to_buffer",
         loc,
     )
-
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
 
+    // The source bytes must be initialized; the destination range becomes
+    // defined once the copy has written it.
     tracker := &impl.cmdbuf.tracker
-    if size > 0 {
-        vk_tracker_record_buffer_needs(tracker, source, source_offset, source_offset + size)
-        tracker_record_buffer_init(
-            tracker,
-            destination,
-            {start = destination_offset, end = destination_offset + size},
-            .Implicitly_Initialized,
-        )
-    }
+    vk_tracker_record_buffer_needs(tracker, source, source_offset, source_offset + size)
+    tracker_record_buffer_init(
+        tracker,
+        destination,
+        {start = destination_offset, end = destination_offset + size},
+        .Implicitly_Initialized,
+    )
 
+    // Record the copy after its barrier has been emitted.
     region := vk.BufferCopy {
         srcOffset = vk.DeviceSize(source_offset),
         dstOffset = vk.DeviceSize(destination_offset),
@@ -1750,12 +2267,31 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
     )
 }
 
-// Record a texture subresource transition for an explicit copy, emitting the
-// tracker's pending transitions as commands the copy will follow.
+/*
+Moves a texture subresource range to `uses` and emits its pending transitions.
+
+The update is recorded directly in the command buffer's texture tracker; the
+tracker's pending transitions are encoded immediately so the copy or clear that
+follows runs after them. The whole `mip_count` span is covered so multi-mip
+clears and copies transition every subresource they touch.
+
+Inputs:
+
+- `encoder_impl`: Encoder whose command buffer receives the transitions.
+- `texture`: Texture being transitioned.
+- `mip_level`: First mip level in the range.
+- `mip_count`: Number of mip levels in the range.
+- `base_layer`: First array layer in the range.
+- `layer_count`: Number of array layers in the range.
+- `aspect`: Aspect mask used for the emitted image barriers.
+- `uses`: Usage state to move the range to.
+- `loc`: Caller location forwarded to handle and barrier helpers.
+*/
 vk_command_encoder_record_texture_transition :: proc(
     encoder_impl: ^VK_Command_Encoder_Impl,
     texture: Texture,
     mip_level: u32,
+    mip_count: u32,
     base_layer: u32,
     layer_count: u32,
     aspect: Texture_Aspect,
@@ -1764,13 +2300,14 @@ vk_command_encoder_record_texture_transition :: proc(
 ) {
     selector := Texture_Selector {
         mip_start   = mip_level,
-        mip_count   = 1,
+        mip_count   = mip_count,
         layer_start = base_layer,
         layer_count = layer_count,
     }
     texture_impl := vk_texture_get_impl(texture, loc)
     device_impl := vk_device_get_impl(encoder_impl.device, loc)
 
+    // Update the tracker and collect the transitions this move needs.
     texture_tracker_set_single(
         &encoder_impl.cmdbuf.tracker.textures,
         vk_tracked_texture(texture, texture_impl),
@@ -1778,8 +2315,10 @@ vk_command_encoder_record_texture_transition :: proc(
         uses,
     )
 
-    // Emit the pending transitions directly; the copy follows them.
-    for &transition in encoder_impl.cmdbuf.tracker.textures.temp {
+    // Emit the pending transitions directly; the command that needs the new
+    // state follows them. Iterate the slice to avoid the dynamic-array range
+    // snapshot path under `-disable-assert`.
+    for &transition in encoder_impl.cmdbuf.tracker.textures.temp[:] {
         vk_record_transition_texture(
             device_impl,
             encoder_impl.cmdbuf.current_cmdbuf,
@@ -1800,10 +2339,27 @@ vk_command_encoder_record_texture_transition :: proc(
     texture_tracker_clear_pending(&encoder_impl.cmdbuf.tracker.textures)
 }
 
-// Number of buffer bytes a linear texture copy layout touches, mirroring the
-// arithmetic `vk_texture_buffer_copy_check` validates. Used to tell the memory
-// initialization tracker exactly which source bytes a transfer reads or which
-// destination bytes it writes.
+/*
+Returns the number of buffer bytes a linear texture copy layout touches.
+
+This mirrors the arithmetic `vk_texture_buffer_copy_check` validates and is
+used to tell the memory-initialization tracker exactly which source bytes a
+transfer reads or which destination bytes it writes. Both `0` and
+`COPY_STRIDE_UNDEFINED` mean an unspecified stride, matching the public layout
+contract.
+
+Inputs:
+
+- `format`: Texture format whose block layout describes the transfer.
+- `aspect`: Single aspect being copied.
+- `layout`: Caller-provided buffer layout.
+- `size`: Copy extent in texels or blocks.
+
+Returns:
+
+- Byte span of the transfer data without `layout.offset`; the caller adds the
+  offset to get the buffer range.
+*/
 @(private)
 vk_copy_required_buffer_bytes :: proc(
     format: Texture_Format,
@@ -1818,15 +2374,18 @@ vk_copy_required_buffer_bytes :: proc(
     layers := u64(size.depth_or_array_layers)
     bytes_in_last_row := width_blocks * u64(block_size)
 
+    // Default to tightly packed rows padded to 256 bytes when no pitch is set.
     bytes_per_row := u64(layout.bytes_per_row)
-    if layout.bytes_per_row == COPY_STRIDE_UNDEFINED {
-        bytes_per_row = (bytes_in_last_row + 255) & ~u64(255)
+    if layout.bytes_per_row == COPY_STRIDE_UNDEFINED || layout.bytes_per_row == 0 {
+        bytes_per_row = align_size(bytes_in_last_row, 256)
     }
+    // Default to the copy's block height when no image height is set.
     rows_per_image := u64(layout.rows_per_image)
-    if layout.rows_per_image == COPY_STRIDE_UNDEFINED {
+    if layout.rows_per_image == COPY_STRIDE_UNDEFINED || layout.rows_per_image == 0 {
         rows_per_image = height_blocks
     }
 
+    // Sum in 128 bits so huge caller strides cannot wrap the size check.
     required: u128
     if layers > 1 {
         required += u128(bytes_per_row) * u128(rows_per_image) * u128(layers - 1)
@@ -1838,13 +2397,26 @@ vk_copy_required_buffer_bytes :: proc(
     return u64(required)
 }
 
-// Record that the given byte range is read. Vulkan buffer fills work in
-// 4-byte units, so the range is widened to alignment before draining holes.
+/*
+Records that a byte range must contain initialized memory.
+
+Vulkan buffer fills work in 4-byte units, so the range is widened outward to
+4-byte alignment before draining uninitialized holes. Shared by encoder
+transfers, pass bindings and acceleration-structure builds.
+
+Inputs:
+
+- `tracker`: Command-buffer tracker receiving the initialization request.
+- `buffer`: Buffer whose range is read.
+- `start`: First byte read.
+- `end`: One-past-the-last byte read.
+*/
 @(private)
 vk_tracker_record_buffer_needs :: proc(tracker: ^Tracker, buffer: Buffer, start, end: u64) {
     if start >= end {
         return
     }
+    // Fill operations cannot address sub-4-byte pieces.
     aligned_start := start & ~u64(3)
     aligned_end := (end + 3) & ~u64(3)
     tracker_record_buffer_init(
@@ -1855,8 +2427,31 @@ vk_tracker_record_buffer_needs :: proc(tracker: ^Tracker, buffer: Buffer, start,
     )
 }
 
-// Shared validation for buffer<->texture copies: handles, device, usage,
-// sample count, aspect, mip/rectangle bounds and the linear layout.
+/*
+Validates a buffer<->texture copy shared by both transfer directions.
+
+The check covers live handles on this device, copy usages, single-sampled
+textures, mip bounds, aspect validity, rectangle bounds, compressed block
+alignment and the linear buffer layout, including its 256-byte row pitch rule
+and the buffer size needed for the described data.
+
+Inputs:
+
+- `device_impl`: Device owning both resources and its function table.
+- `texture`: Public texture handle named by the copy.
+- `texture_impl`: Resolved implementation of `texture`.
+- `buffer`: Public buffer handle named by the copy.
+- `buffer_impl`: Resolved implementation of `buffer`.
+- `texture_info`: Texture side, including mip, origin and aspect.
+- `buffer_info`: Buffer side, including its layout.
+- `size`: Copy extent.
+- `buffer_to_texture`: `true` for buffer-to-texture, `false` for the reverse.
+- `loc`: Caller location reported with validation errors.
+
+Returns:
+
+- `true` when the copy can be recorded, `false` after reporting errors.
+*/
 vk_texture_buffer_copy_check :: proc(
     device_impl: ^VK_Device_Impl,
     texture: Texture,
@@ -1927,17 +2522,16 @@ vk_texture_buffer_copy_check :: proc(
         loc,
     )
 
+    // The copy must select exactly one aspect the format owns; depth/stencil
+    // formats also enforce their direction-specific copy support rules.
     aspects := texture_format_aspects_from(texture_impl.format)
-    aspect_ok := texture_format_depth_stencil_copy_supported(
-        texture_impl.format,
-        texture_info.aspect,
-        buffer_to_texture,
-    )
-    #partial switch texture_info.aspect {
-    case .Plane0, .Plane1, .Plane2:
-        aspect_ok = true
-    case:
-    }
+    selected_aspects := vk_texture_copy_aspects(texture_impl.format, texture_info.aspect)
+    aspect_ok := card(selected_aspects) == 1 &&
+        texture_format_depth_stencil_copy_supported(
+            texture_impl.format,
+            texture_info.aspect,
+            buffer_to_texture,
+        )
     valid &= gpu_validate(
         device,
         aspect_ok,
@@ -1948,28 +2542,31 @@ vk_texture_buffer_copy_check :: proc(
         return false
     }
 
+    // Compute the selected mip extents and check the copy rectangle in 64 bits
+    // so huge origins and sizes cannot wrap past the bounds test.
     mip_width := max(u32(1), u32(texture_impl.vk_extent.width) >> texture_info.mip_level)
     mip_height := max(u32(1), u32(texture_impl.vk_extent.height) >> texture_info.mip_level)
     mip_depth := max(u32(1), u32(texture_impl.vk_extent.depth) >> texture_info.mip_level)
 
     valid &= gpu_validate(
         device,
-        texture_info.origin.x + size.width <= mip_width &&
-        texture_info.origin.y + size.height <= mip_height,
+        u64(texture_info.origin.x) + u64(size.width) <= u64(mip_width) &&
+        u64(texture_info.origin.y) + u64(size.height) <= u64(mip_height),
         "copy rectangle is out of bounds",
         loc,
     )
     if texture_impl.dimension == .D3 {
         valid &= gpu_validate(
             device,
-            texture_info.origin.z + size.depth_or_array_layers <= mip_depth,
+            u64(texture_info.origin.z) + u64(size.depth_or_array_layers) <= u64(mip_depth),
             "copy depth is out of bounds",
             loc,
         )
     } else {
         valid &= gpu_validate(
             device,
-            texture_info.origin.z + size.depth_or_array_layers <= texture_impl.num_layers,
+            u64(texture_info.origin.z) + u64(size.depth_or_array_layers) <=
+            u64(texture_impl.num_layers),
             "copy layers are out of bounds",
             loc,
         )
@@ -1977,6 +2574,7 @@ vk_texture_buffer_copy_check :: proc(
 
     layout := buffer_info.layout
 
+    // The aspect check above guarantees a non-zero block size.
     block_width, block_height := texture_format_block_dimensions(texture_impl.format)
     block_size := texture_format_block_copy_size(texture_impl.format, texture_info.aspect)
     width_blocks := u64((size.width + block_width - 1) / block_width)
@@ -1984,6 +2582,8 @@ vk_texture_buffer_copy_check :: proc(
     layers := u64(size.depth_or_array_layers)
     bytes_in_last_row := width_blocks * u64(block_size)
 
+    // Depth/stencil copies require four-byte alignment even for one-byte
+    // stencil blocks; other formats align to their texel block size.
     offset_alignment := u64(block_size)
     if .Depth in aspects || .Stencil in aspects {
         offset_alignment = max(offset_alignment, 4)
@@ -1995,6 +2595,7 @@ vk_texture_buffer_copy_check :: proc(
         loc,
     )
 
+    // Compressed copies must start and end on whole texel blocks.
     if texture_format_is_compressed(texture_impl.format) {
         valid &= gpu_validate(
             device,
@@ -2007,10 +2608,13 @@ vk_texture_buffer_copy_check :: proc(
         )
     }
 
+    // Both zero and `COPY_STRIDE_UNDEFINED` mean the stride was omitted.
     bytes_per_row := u64(layout.bytes_per_row)
     rows_per_image := u64(layout.rows_per_image)
-    defined_pitch := layout.bytes_per_row != COPY_STRIDE_UNDEFINED
-    defined_rows := layout.rows_per_image != COPY_STRIDE_UNDEFINED
+    defined_pitch :=
+        layout.bytes_per_row != COPY_STRIDE_UNDEFINED && layout.bytes_per_row != 0
+    defined_rows :=
+        layout.rows_per_image != COPY_STRIDE_UNDEFINED && layout.rows_per_image != 0
 
     if defined_pitch {
         valid &= gpu_validate(
@@ -2025,20 +2629,16 @@ vk_texture_buffer_copy_check :: proc(
             "copy bytesPerRow is smaller than a row",
             loc,
         )
-        valid &= gpu_validate(
-            device,
-            bytes_per_row != 0 || height_blocks <= 1,
-            "copy bytesPerRow is required for a multi-row copy",
-            loc,
-        )
     } else {
+        // A row pitch is required as soon as there is more than one row or
+        // more than one array-layer image to place.
         valid &= gpu_validate(
             device,
-            height_blocks <= 1,
+            height_blocks <= 1 && layers <= 1,
             "copy bytesPerRow is required for a multi-row copy",
             loc,
         )
-        bytes_per_row = (bytes_in_last_row + 255) & ~u64(255)
+        bytes_per_row = align_size(bytes_in_last_row, 256)
     }
     if !defined_rows {
         valid &= gpu_validate(
@@ -2077,6 +2677,23 @@ vk_texture_buffer_copy_check :: proc(
     return valid
 }
 
+/*
+Copies a linear buffer region into a texture subresource region.
+
+Validation checks the buffer and texture state, usages, aspect, bounds,
+compressed block alignment and the buffer layout through
+`vk_texture_buffer_copy_check`. Source bytes are marked as read and the
+destination range is initialized according to whether the copy covers the whole
+subresource. Both sides transition before the Vulkan copy is recorded.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy.
+- `source`: Buffer side with its linear layout.
+- `destination`: Texture side with mip, origin and aspect.
+- `copy_size`: Copy extent.
+- `loc`: Caller location forwarded to validation and barrier helpers.
+*/
 vk_command_encoder_copy_buffer_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Buffer_Info,
@@ -2085,13 +2702,12 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-    impl_device := vk_device_get_impl(impl.device, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Probe both handles in this device's tables before validating the copy.
+    impl_device := vk_device_get_impl(impl.device, loc)
     src := source
     dst := destination
     size := copy_size
@@ -2131,6 +2747,7 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
         return
     }
 
+    // Mark the source bytes that this copy reads as needing defined contents.
     tracker := &impl.cmdbuf.tracker
     required := vk_copy_required_buffer_bytes(dst_impl.format, dst.aspect, src.layout, size)
     vk_tracker_record_buffer_needs(
@@ -2140,6 +2757,7 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
         src.layout.offset + required,
     )
 
+    // Track the source buffer use and flush its barrier before the copy.
     vk_command_encoder_track_buffer(
         command_encoder,
         src.buffer,
@@ -2150,6 +2768,8 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     vk_flush_pending_transitions(impl_device, impl.cmdbuf, loc)
 
+    // Initialize the destination range: a full copy defines it outright,
+    // while a partial copy clears the holes at submit before writing.
     is_3d := dst_impl.dimension == .D3
     dst_layers := u32(1) if is_3d else size.depth_or_array_layers
     dst_base_layer := u32(0) if is_3d else dst.origin.z
@@ -2159,10 +2779,6 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
         layer_start = dst_base_layer,
         layer_end   = dst_base_layer + dst_layers,
     }
-    // A copy that fills the whole subresource defines it outright. One that covers
-    // only part of it leaves the rest undefined, so the range has to be cleared
-    // first — otherwise a later read of the untouched area returns garbage that the
-    // tracker believes is defined.
     switch copy_destination_init_kind(&dst_impl.desc, &dst, size) {
     case .Implicitly_Initialized:
         vk_command_buffer_record_texture_init(
@@ -2174,8 +2790,6 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
             loc,
         )
     case .Needs_Initialized_Memory:
-        // The clear runs at submit, before this recording, covering the holes
-        // the partial copy leaves behind.
         vk_command_buffer_record_texture_init(
             impl.cmdbuf,
             dst.texture,
@@ -2188,38 +2802,48 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
         unreachable()
     }
 
+    // Transition the destination into transfer-destination before copying.
     vk_command_encoder_record_texture_transition(
-        impl,
-        dst.texture,
-        dst.mip_level,
-        dst_base_layer,
-        dst_layers,
-        dst.aspect,
-        {.Copy_Dst},
-        loc,
+        encoder_impl = impl,
+        texture      = dst.texture,
+        mip_level    = dst.mip_level,
+        mip_count    = 1,
+        base_layer   = dst_base_layer,
+        layer_count  = dst_layers,
+        aspect       = dst.aspect,
+        uses         = {.Copy_Dst},
+        loc          = loc,
     )
 
+    // Build the Vulkan copy region. Zero and the sentinel both mean the
+    // layout stride was omitted, which Vulkan expresses as zero.
     block_width, block_height := texture_format_block_dimensions(dst_impl.format)
     block_size := texture_format_block_copy_size(dst_impl.format, dst.aspect)
-    defined_pitch := src.layout.bytes_per_row != COPY_STRIDE_UNDEFINED
-    defined_rows := src.layout.rows_per_image != COPY_STRIDE_UNDEFINED
+    defined_pitch :=
+        src.layout.bytes_per_row != COPY_STRIDE_UNDEFINED && src.layout.bytes_per_row != 0
+    defined_rows :=
+        src.layout.rows_per_image != COPY_STRIDE_UNDEFINED && src.layout.rows_per_image != 0
+    buffer_row_length :=
+        u32((src.layout.bytes_per_row / block_size) * block_width) if defined_pitch else 0
+    buffer_image_height :=
+        u32(src.layout.rows_per_image * block_height) if defined_rows else 0
 
     copy_region := vk.BufferImageCopy {
-        bufferOffset = vk.DeviceSize(src.layout.offset),
-        bufferRowLength = u32((src.layout.bytes_per_row / block_size) * block_width) if defined_pitch else 0,
-        bufferImageHeight = u32(src.layout.rows_per_image * block_height) if defined_rows else 0,
-        imageSubresource = vk.ImageSubresourceLayers {
+        bufferOffset      = vk.DeviceSize(src.layout.offset),
+        bufferRowLength   = buffer_row_length,
+        bufferImageHeight = buffer_image_height,
+        imageSubresource  = vk.ImageSubresourceLayers {
             aspectMask     = vk_conv_to_image_aspect_flags(dst.aspect, dst_impl.format),
             mipLevel       = dst.mip_level,
             baseArrayLayer = is_3d ? 0 : dst.origin.z,
             layerCount     = is_3d ? 1 : size.depth_or_array_layers,
         },
-        imageOffset = vk.Offset3D {
+        imageOffset       = vk.Offset3D {
             x = i32(dst.origin.x),
             y = i32(dst.origin.y),
             z = is_3d ? i32(dst.origin.z) : 0,
         },
-        imageExtent = vk.Extent3D {
+        imageExtent       = vk.Extent3D {
             width  = size.width,
             height = size.height,
             depth  = is_3d ? size.depth_or_array_layers : 1,
@@ -2236,6 +2860,24 @@ vk_command_encoder_copy_buffer_to_texture :: proc(
     )
 }
 
+/*
+Copies a texture subresource region into a linear buffer.
+
+Validation checks the texture and buffer state, usages, aspect, bounds,
+compressed block alignment and the destination layout through
+`vk_texture_buffer_copy_check`. The source subresource is initialized if still
+undefined and transitioned to copy-source, the destination buffer range is
+marked as needing initialized contents, and its copy-destination barrier is
+flushed before the Vulkan copy is recorded.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy.
+- `source`: Texture side with mip, origin and aspect.
+- `destination`: Buffer side with its linear layout.
+- `copy_size`: Copy extent.
+- `loc`: Caller location forwarded to validation and barrier helpers.
+*/
 vk_command_encoder_copy_texture_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
@@ -2244,13 +2886,12 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-    impl_device := vk_device_get_impl(impl.device, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Probe both handles in this device's tables before validating the copy.
+    impl_device := vk_device_get_impl(impl.device, loc)
     src := source
     dst := destination
     size := copy_size
@@ -2290,15 +2931,25 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
         return
     }
 
+    // A source read needs defined texels; the destination buffer range needs
+    // defined bytes for the whole layout span the copy touches.
     is_3d := src_impl.dimension == .D3
     src_layers := u32(1) if is_3d else size.depth_or_array_layers
     src_base_layer := u32(0) if is_3d else src.origin.z
-    vk_command_buffer_record_texture_init(impl.cmdbuf, src.texture, {
-            mip_start   = src.mip_level,
-            mip_end     = src.mip_level + 1,
-            layer_start = src_base_layer,
-            layer_end   = src_base_layer + src_layers,
-        }, .Needs_Initialized_Memory, src.aspect, loc)
+    src_init_range := Texture_Init_Range {
+        mip_start   = src.mip_level,
+        mip_end     = src.mip_level + 1,
+        layer_start = src_base_layer,
+        layer_end   = src_base_layer + src_layers,
+    }
+    vk_command_buffer_record_texture_init(
+        impl.cmdbuf,
+        src.texture,
+        src_init_range,
+        .Needs_Initialized_Memory,
+        src.aspect,
+        loc,
+    )
     required := vk_copy_required_buffer_bytes(src_impl.format, src.aspect, dst.layout, size)
     vk_tracker_record_buffer_needs(
         &impl.cmdbuf.tracker,
@@ -2307,15 +2958,18 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
         dst.layout.offset + required,
     )
 
+    // Transition the source texture before the destination buffer barrier and
+    // the copy.
     vk_command_encoder_record_texture_transition(
-        impl,
-        src.texture,
-        src.mip_level,
-        src_base_layer,
-        src_layers,
-        src.aspect,
-        {.Copy_Src},
-        loc,
+        encoder_impl = impl,
+        texture      = src.texture,
+        mip_level    = src.mip_level,
+        mip_count    = 1,
+        base_layer   = src_base_layer,
+        layer_count  = src_layers,
+        aspect       = src.aspect,
+        uses         = {.Copy_Src},
+        loc          = loc,
     )
 
     vk_command_encoder_track_buffer(
@@ -2328,27 +2982,35 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     vk_flush_pending_transitions(impl_device, impl.cmdbuf, loc)
 
+    // Build the Vulkan copy region. Zero and the sentinel both mean the
+    // layout stride was omitted, which Vulkan expresses as zero.
     block_width, block_height := texture_format_block_dimensions(src_impl.format)
     block_size := texture_format_block_copy_size(src_impl.format, src.aspect)
-    defined_pitch := dst.layout.bytes_per_row != COPY_STRIDE_UNDEFINED
-    defined_rows := dst.layout.rows_per_image != COPY_STRIDE_UNDEFINED
+    defined_pitch :=
+        dst.layout.bytes_per_row != COPY_STRIDE_UNDEFINED && dst.layout.bytes_per_row != 0
+    defined_rows :=
+        dst.layout.rows_per_image != COPY_STRIDE_UNDEFINED && dst.layout.rows_per_image != 0
+    buffer_row_length :=
+        u32((dst.layout.bytes_per_row / block_size) * block_width) if defined_pitch else 0
+    buffer_image_height :=
+        u32(dst.layout.rows_per_image * block_height) if defined_rows else 0
 
     copy_region := vk.BufferImageCopy {
-        bufferOffset = vk.DeviceSize(dst.layout.offset),
-        bufferRowLength = u32((dst.layout.bytes_per_row / block_size) * block_width) if defined_pitch else 0,
-        bufferImageHeight = u32(dst.layout.rows_per_image * block_height) if defined_rows else 0,
-        imageSubresource = vk.ImageSubresourceLayers {
+        bufferOffset      = vk.DeviceSize(dst.layout.offset),
+        bufferRowLength   = buffer_row_length,
+        bufferImageHeight = buffer_image_height,
+        imageSubresource  = vk.ImageSubresourceLayers {
             aspectMask     = vk_conv_to_image_aspect_flags(src.aspect, src_impl.format),
             mipLevel       = src.mip_level,
             baseArrayLayer = is_3d ? 0 : src.origin.z,
             layerCount     = is_3d ? 1 : size.depth_or_array_layers,
         },
-        imageOffset = vk.Offset3D {
+        imageOffset       = vk.Offset3D {
             x = i32(src.origin.x),
             y = i32(src.origin.y),
             z = is_3d ? i32(src.origin.z) : 0,
         },
-        imageExtent = vk.Extent3D {
+        imageExtent       = vk.Extent3D {
             width  = size.width,
             height = size.height,
             depth  = is_3d ? size.depth_or_array_layers : 1,
@@ -2365,6 +3027,24 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
     )
 }
 
+/*
+Copies one texture region into another.
+
+The textures must be live on this encoder's device, have matching sample counts
+and copy-compatible formats, select the same valid aspect, and keep both copy
+rectangles in bounds. Depth/stencil and multisampled copies must cover the
+whole subresource, compressed copies must be block aligned, and two ranges of
+the same texture must not overlap a subresource. The destination is initialized
+as full or cleared when partial, and both textures transition before the copy.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy.
+- `source`: Source texture side with mip, origin and aspect.
+- `destination`: Destination texture side with mip, origin and aspect.
+- `copy_size`: Copy extent.
+- `loc`: Caller location forwarded to validation and handle lookups.
+*/
 vk_command_encoder_copy_texture_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
@@ -2373,20 +3053,19 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Probe both textures in this device's table without panicking on stale
+    // handles.
     device_impl := vk_device_get_impl(impl.device, loc)
-
-    impl_device := vk_device_get_impl(impl.device, loc)
     src_impl := dhm_get_if_valid(
-        &impl_device.textures,
+        &device_impl.textures,
         unpack_handle(VK_Texture_Handle, source.texture.handle),
     )
     dst_impl := dhm_get_if_valid(
-        &impl_device.textures,
+        &device_impl.textures,
         unpack_handle(VK_Texture_Handle, destination.texture.handle),
     )
     valid := gpu_validate(impl.device, src_impl != nil, "copy source is not a live texture", loc)
@@ -2445,9 +3124,41 @@ vk_command_encoder_copy_texture_to_texture :: proc(
         "copy textures must have compatible formats",
         loc,
     )
+
+    // Both sides must select the same valid aspect; depth/stencil formats
+    // require every aspect the format owns, and multi-planar copies this
+    // backend records are single-plane.
+    src_aspects := vk_texture_copy_aspects(src_impl.format, source.aspect)
+    dst_aspects := vk_texture_copy_aspects(dst_impl.format, destination.aspect)
+    src_aspect_ok := card(src_aspects) > 0
+    dst_aspect_ok := card(dst_aspects) > 0
+    if texture_format_is_depth_stencil_format(src_impl.format) {
+        src_aspect_ok = src_aspects == texture_format_aspects_from(src_impl.format)
+    }
+    if texture_format_is_depth_stencil_format(dst_impl.format) {
+        dst_aspect_ok = dst_aspects == texture_format_aspects_from(dst_impl.format)
+    }
+    if texture_format_is_multi_planar(src_impl.format) {
+        src_aspect_ok = card(src_aspects) == 1
+    }
+    if texture_format_is_multi_planar(dst_impl.format) {
+        dst_aspect_ok = card(dst_aspects) == 1
+    }
     valid &= gpu_validate(
         impl.device,
-        source.aspect == destination.aspect,
+        src_aspect_ok,
+        "copy source aspect is not valid for the texture format",
+        loc,
+    )
+    valid &= gpu_validate(
+        impl.device,
+        dst_aspect_ok,
+        "copy destination aspect is not valid for the texture format",
+        loc,
+    )
+    valid &= gpu_validate(
+        impl.device,
+        src_aspects == dst_aspects,
         "copy source and destination aspects must match",
         loc,
     )
@@ -2466,6 +3177,8 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     )
 
     if valid {
+        // Selected mip extents are rounded up to whole blocks for compressed
+        // formats, matching the physical copyable size.
         src_mip_width := max(u32(1), u32(src_impl.vk_extent.width) >> source.mip_level)
         src_mip_height := max(u32(1), u32(src_impl.vk_extent.height) >> source.mip_level)
         src_mip_depth := max(u32(1), u32(src_impl.vk_extent.depth) >> source.mip_level)
@@ -2481,6 +3194,8 @@ vk_command_encoder_copy_texture_to_texture :: proc(
             dst_mip_height = (dst_mip_height + block_height - 1) / block_height * block_height
         }
 
+        // Multisampled copies must cover the entire source and destination
+        // subresource, while individual layers may still be selected.
         if src_impl.sample_count > 1 {
             valid &= gpu_validate(
                 impl.device,
@@ -2489,12 +3204,15 @@ vk_command_encoder_copy_texture_to_texture :: proc(
                 destination.origin.x == 0 &&
                 destination.origin.y == 0 &&
                 copy_size.width == src_mip_width &&
-                copy_size.height == src_mip_height,
+                copy_size.height == src_mip_height &&
+                copy_size.width == dst_mip_width &&
+                copy_size.height == dst_mip_height,
                 "a multisampled copy must cover the whole subresource",
                 loc,
             )
         }
 
+        // Two ranges of the same texture must not share a subresource.
         if !_validate_copy_texture_to_texture_overlap(
             impl.device,
             source,
@@ -2506,6 +3224,7 @@ vk_command_encoder_copy_texture_to_texture :: proc(
             valid = false
         }
 
+        // Depth/stencil copies must cover the whole subresource on both sides.
         if texture_format_is_depth_stencil_format(src_impl.format) {
             valid &= gpu_validate(
                 impl.device,
@@ -2522,17 +3241,19 @@ vk_command_encoder_copy_texture_to_texture :: proc(
             )
         }
 
+        // Check rectangles and depth/layer ranges in 64 bits so additions
+        // cannot wrap past the bounds test.
         valid &= gpu_validate(
             impl.device,
-            source.origin.x + copy_size.width <= src_mip_width &&
-            source.origin.y + copy_size.height <= src_mip_height,
+            u64(source.origin.x) + u64(copy_size.width) <= u64(src_mip_width) &&
+            u64(source.origin.y) + u64(copy_size.height) <= u64(src_mip_height),
             "copy source rectangle is out of bounds",
             loc,
         )
         valid &= gpu_validate(
             impl.device,
-            destination.origin.x + copy_size.width <= dst_mip_width &&
-            destination.origin.y + copy_size.height <= dst_mip_height,
+            u64(destination.origin.x) + u64(copy_size.width) <= u64(dst_mip_width) &&
+            u64(destination.origin.y) + u64(copy_size.height) <= u64(dst_mip_height),
             "copy destination rectangle is out of bounds",
             loc,
         )
@@ -2542,14 +3263,16 @@ vk_command_encoder_copy_texture_to_texture :: proc(
         if src_is_3d {
             valid &= gpu_validate(
                 impl.device,
-                source.origin.z + copy_size.depth_or_array_layers <= src_mip_depth,
+                u64(source.origin.z) + u64(copy_size.depth_or_array_layers) <=
+                u64(src_mip_depth),
                 "copy source depth is out of bounds",
                 loc,
             )
         } else {
             valid &= gpu_validate(
                 impl.device,
-                source.origin.z + copy_size.depth_or_array_layers <= src_impl.num_layers,
+                u64(source.origin.z) + u64(copy_size.depth_or_array_layers) <=
+                u64(src_impl.num_layers),
                 "copy source layers are out of bounds",
                 loc,
             )
@@ -2557,14 +3280,16 @@ vk_command_encoder_copy_texture_to_texture :: proc(
         if dst_is_3d {
             valid &= gpu_validate(
                 impl.device,
-                destination.origin.z + copy_size.depth_or_array_layers <= dst_mip_depth,
+                u64(destination.origin.z) + u64(copy_size.depth_or_array_layers) <=
+                u64(dst_mip_depth),
                 "copy destination depth is out of bounds",
                 loc,
             )
         } else {
             valid &= gpu_validate(
                 impl.device,
-                destination.origin.z + copy_size.depth_or_array_layers <= dst_impl.num_layers,
+                u64(destination.origin.z) + u64(copy_size.depth_or_array_layers) <=
+                u64(dst_impl.num_layers),
                 "copy destination layers are out of bounds",
                 loc,
             )
@@ -2606,12 +3331,20 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     src_base_layer := u32(0) if src_is_3d else source.origin.z
     dst_base_layer := u32(0) if dst_is_3d else destination.origin.z
 
-    vk_command_buffer_record_texture_init(impl.cmdbuf, source.texture, {
-            mip_start   = source.mip_level,
-            mip_end     = source.mip_level + 1,
-            layer_start = src_base_layer,
-            layer_end   = src_base_layer + src_layers,
-        }, .Needs_Initialized_Memory, source.aspect, loc)
+    src_init_range := Texture_Init_Range {
+        mip_start   = source.mip_level,
+        mip_end     = source.mip_level + 1,
+        layer_start = src_base_layer,
+        layer_end   = src_base_layer + src_layers,
+    }
+    vk_command_buffer_record_texture_init(
+        impl.cmdbuf,
+        source.texture,
+        src_init_range,
+        .Needs_Initialized_Memory,
+        source.aspect,
+        loc,
+    )
 
     dst_init_range := Texture_Init_Range {
         mip_start   = destination.mip_level,
@@ -2625,45 +3358,47 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     switch copy_destination_init_kind(&dst_impl.desc, &dst_copy_info, copy_size) {
     case .Implicitly_Initialized:
         vk_command_buffer_record_texture_init(
-            impl.cmdbuf,
-            destination.texture,
-            dst_init_range,
-            .Implicitly_Initialized,
-            destination.aspect,
-            loc,
+            cmdbuf  = impl.cmdbuf,
+            texture = destination.texture,
+            range   = dst_init_range,
+            kind    = .Implicitly_Initialized,
+            aspect  = destination.aspect,
+            loc     = loc,
         )
     case .Needs_Initialized_Memory:
         vk_command_buffer_record_texture_init(
-            impl.cmdbuf,
-            destination.texture,
-            dst_init_range,
-            .Needs_Initialized_Memory,
-            destination.aspect,
-            loc,
+            cmdbuf  = impl.cmdbuf,
+            texture = destination.texture,
+            range   = dst_init_range,
+            kind    = .Needs_Initialized_Memory,
+            aspect  = destination.aspect,
+            loc     = loc,
         )
     case .Discarded:
         unreachable()
     }
 
     vk_command_encoder_record_texture_transition(
-        impl,
-        source.texture,
-        source.mip_level,
-        src_base_layer,
-        src_layers,
-        source.aspect,
-        {.Copy_Src},
-        loc,
+        encoder_impl = impl,
+        texture      = source.texture,
+        mip_level    = source.mip_level,
+        mip_count    = 1,
+        base_layer   = src_base_layer,
+        layer_count  = src_layers,
+        aspect       = source.aspect,
+        uses         = {.Copy_Src},
+        loc          = loc,
     )
     vk_command_encoder_record_texture_transition(
-        impl,
-        destination.texture,
-        destination.mip_level,
-        dst_base_layer,
-        dst_layers,
-        destination.aspect,
-        {.Copy_Dst},
-        loc,
+        encoder_impl = impl,
+        texture      = destination.texture,
+        mip_level    = destination.mip_level,
+        mip_count    = 1,
+        base_layer   = dst_base_layer,
+        layer_count  = dst_layers,
+        aspect       = destination.aspect,
+        uses         = {.Copy_Dst},
+        loc          = loc,
     )
 
     copy_region := vk.ImageCopy {
@@ -2673,7 +3408,7 @@ vk_command_encoder_copy_texture_to_texture :: proc(
             baseArrayLayer = src_base_layer,
             layerCount     = src_layers,
         },
-        srcOffset = vk.Offset3D {
+        srcOffset      = vk.Offset3D {
             x = i32(source.origin.x),
             y = i32(source.origin.y),
             z = src_is_3d ? i32(source.origin.z) : 0,
@@ -2684,12 +3419,12 @@ vk_command_encoder_copy_texture_to_texture :: proc(
             baseArrayLayer = dst_base_layer,
             layerCount     = dst_layers,
         },
-        dstOffset = vk.Offset3D {
+        dstOffset      = vk.Offset3D {
             x = i32(destination.origin.x),
             y = i32(destination.origin.y),
             z = dst_is_3d ? i32(destination.origin.z) : 0,
         },
-        extent = vk.Extent3D {
+        extent         = vk.Extent3D {
             width  = copy_size.width,
             height = copy_size.height,
             depth  = copy_size.depth_or_array_layers if (src_is_3d || dst_is_3d) else 1,
@@ -2707,6 +3442,25 @@ vk_command_encoder_copy_texture_to_texture :: proc(
     )
 }
 
+/*
+Finishes recording and returns the command buffer for submission.
+
+The encoder must be open, outside every pass, and not poisoned by an invalid
+pass begin or end. An imbalanced debug group is reported but does not prevent
+the finish. The returned command buffer receives the descriptor label, takes a
+new owning reference for the caller, and the encoder stays alive until
+`vk_command_encoder_release` drops its own reference.
+
+Inputs:
+
+- `command_encoder`: Encoder to finish.
+- `descriptor`: Optional command-buffer description with a debug label.
+- `loc`: Caller location reported on validation failures.
+
+Returns:
+
+- The finished `Command_Buffer`, or `{}` when finish is refused.
+*/
 vk_command_encoder_finish :: proc(
     command_encoder: Command_Encoder,
     descriptor: Command_Buffer_Descriptor = {},
@@ -2714,6 +3468,7 @@ vk_command_encoder_finish :: proc(
 ) -> Command_Buffer {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
 
+    // The encoder must be open and no pass may still be recording.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "finishing an encoder that is not encoding", loc)
         return {}
@@ -2730,21 +3485,29 @@ vk_command_encoder_finish :: proc(
         gpu_report_validation_error(impl.device, "finishing an encoder in a ray tracing pass", loc)
         return {}
     }
+    // Any earlier invalid pass begin or end makes the recording unusable.
     if impl.invalid {
         gpu_report_validation_error(impl.device, "finishing an invalid command encoder", loc)
         return {}
     }
 
+    // Report an unclosed debug group but still let the recording finish.
     if impl.debug_group_depth != 0 {
-        gpu_report_validation_error(impl.cmdbuf.device, "debug group stack was not popped", loc)
+        gpu_report_validation_error(impl.device, "debug group stack was not popped", loc)
         impl.debug_group_depth = 0
     }
 
+    // Mark the encoder consumed before handing out the command buffer.
     impl.is_encoding = false
 
     // Fold the non-pass commands' usage in now. Passes have already folded
     // theirs at pass end, and every scope is closed by the time the encoder is.
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
+
+    // Apply the command-buffer label from the finish descriptor.
+    if descriptor.label != "" {
+        vk_command_buffer_set_label(impl.command_buffer, descriptor.label, loc)
+    }
 
     // New, independent owner: whoever receives this return value.
     vk_command_buffer_add_ref(impl.command_buffer, loc)
@@ -2752,8 +3515,19 @@ vk_command_encoder_finish :: proc(
     return impl.command_buffer
 }
 
-// Debug markers and groups are accepted but not emitted: labels are counted, not
-// recorded as Vulkan debug labels.
+/*
+Inserts a debug marker at the encoder's current position.
+
+Debug markers and groups are accepted but not emitted: the backend keeps the
+nesting balance for validation without recording Vulkan debug labels. A marker
+is valid only while the encoder is still encoding.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the marker.
+- `marker_label`: Marker text; currently not emitted.
+- `loc`: Caller location reported if the encoder has finished.
+*/
 vk_command_encoder_insert_debug_marker :: proc(
     command_encoder: Command_Encoder,
     marker_label: string,
@@ -2762,9 +3536,22 @@ vk_command_encoder_insert_debug_marker :: proc(
     impl := vk_command_encoder_get_impl(command_encoder, loc)
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+        return
     }
 }
 
+/*
+Ends the innermost debug group on `command_encoder`.
+
+An empty stack is a validation error that poisons the encoder for `finish`,
+matching the pass encoders' behavior. Groups are counted, not emitted as
+Vulkan debug regions.
+
+Inputs:
+
+- `command_encoder`: Open encoder whose group is being popped.
+- `loc`: Caller location reported on validation failures.
+*/
 vk_command_encoder_pop_debug_group :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
@@ -2775,12 +3562,25 @@ vk_command_encoder_pop_debug_group :: proc(
         return
     }
     if impl.debug_group_depth == 0 {
-        gpu_report_validation_error(impl.cmdbuf.device, "debug group stack underflow", loc)
+        gpu_report_validation_error(impl.device, "debug group stack underflow", loc)
+        impl.invalid = true
         return
     }
     impl.debug_group_depth -= 1
 }
 
+/*
+Starts a debug group on `command_encoder`.
+
+The group is only counted for balance checking and is not emitted as a Vulkan
+debug region; its label has no validation restrictions.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the group.
+- `group_label`: Group text; currently not emitted.
+- `loc`: Caller location reported if the encoder has finished.
+*/
 vk_command_encoder_push_debug_group :: proc(
     command_encoder: Command_Encoder,
     group_label: string,
@@ -2794,6 +3594,25 @@ vk_command_encoder_push_debug_group :: proc(
     impl.debug_group_depth += 1
 }
 
+/*
+Resolves a run of query results into a destination buffer.
+
+The query set and destination buffer must be live on this encoder's device;
+`destination` must expose `[Query_Resolve]`, `destination_offset` must be
+256-byte aligned, the query range must fit the set, and every result row of
+`results_per_query * 8` bytes must fit the buffer. The destination's barrier is
+flushed before the resolve and the written range is marked initialized.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the resolve.
+- `query_set`: Live query set to resolve.
+- `first_query`: First query slot to resolve.
+- `query_count`: Number of queries to resolve.
+- `destination`: Buffer receiving the result rows.
+- `destination_offset`: 256-byte aligned destination byte offset.
+- `loc`: Caller location forwarded to validation and query helpers.
+*/
 vk_command_encoder_resolve_query_set :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
@@ -2804,42 +3623,65 @@ vk_command_encoder_resolve_query_set :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
 
+    // Check the owning devices before probing this device's tables so stale
+    // cross-device handles cannot resolve an unrelated local resource.
     device_impl := vk_device_get_impl(impl.device, loc)
-    set_live := dhm_is_valid(
-        &device_impl.query_sets,
-        unpack_handle(VK_Query_Set_Handle, query_set.handle),
-    )
-    dest_live := dhm_is_valid(
-        &device_impl.buffers,
-        unpack_handle(VK_Buffer_Handle, destination.handle),
-    )
-    valid := gpu_validate(impl.device, set_live, "resolve query set is not a live set", loc)
-    valid &= gpu_validate(impl.device, dest_live, "resolve destination is not a live buffer", loc)
+    valid := true
+    set_impl: ^VK_Query_Set_Impl
+    dest_impl: ^VK_Buffer_Impl
+
+    if query_set == {} {
+        valid &= gpu_validate(impl.device, false, "resolve query set is not a live set", loc)
+    } else if query_set.device != impl.device {
+        valid &= gpu_validate(
+            impl.device,
+            false,
+            "resolve query set belongs to another device",
+            loc,
+        )
+    } else {
+        set_impl = dhm_get_if_valid(
+            &device_impl.query_sets,
+            unpack_handle(VK_Query_Set_Handle, query_set.handle),
+        )
+        valid &= gpu_validate(
+            impl.device,
+            set_impl != nil,
+            "resolve query set is not a live set",
+            loc,
+        )
+    }
+
+    if destination == {} {
+        valid &= gpu_validate(impl.device, false, "resolve destination is not a live buffer", loc)
+    } else if destination.device != impl.device {
+        valid &= gpu_validate(
+            impl.device,
+            false,
+            "resolve destination belongs to another device",
+            loc,
+        )
+    } else {
+        dest_impl = dhm_get_if_valid(
+            &device_impl.buffers,
+            unpack_handle(VK_Buffer_Handle, destination.handle),
+        )
+        valid &= gpu_validate(
+            impl.device,
+            dest_impl != nil,
+            "resolve destination is not a live buffer",
+            loc,
+        )
+    }
     if !valid {
         return
     }
 
-    set_impl := vk_query_set_get_impl(query_set, loc)
-    dest_impl := vk_buffer_get_impl(destination, loc)
     valid = true
-    valid &= gpu_validate(
-        impl.device,
-        query_set.device == impl.device,
-        "resolve query set belongs to another device",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        destination.device == impl.device,
-        "resolve destination belongs to another device",
-        loc,
-    )
     valid &= gpu_validate(
         impl.device,
         !dest_impl.destroyed,
@@ -2865,6 +3707,7 @@ vk_command_encoder_resolve_query_set :: proc(
         loc,
     )
 
+    // Each query row is `results_per_query` 64-bit values.
     total := u64(query_count) * u64(set_impl.results_per_query) * VK_QUERY_RESULT_SIZE
     valid &= gpu_validate(
         impl.device,
@@ -2893,13 +3736,16 @@ vk_command_encoder_resolve_query_set :: proc(
     vk_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
 
-    vk_record_resolve_query_set(device_impl, impl.cmdbuf, Resolve_Query_Set_Cmd {
-            query_set          = query_set,
-            start_query        = first_query,
-            query_count        = query_count,
-            destination        = destination,
-            destination_offset = destination_offset,
-        }, loc)
+    cmd := Resolve_Query_Set_Cmd {
+        query_set          = query_set,
+        start_query        = first_query,
+        query_count        = query_count,
+        destination        = destination,
+        destination_offset = destination_offset,
+    }
+    vk_record_resolve_query_set(device_impl, impl.cmdbuf, cmd, loc)
+
+    // The resolve defines the destination rows it wrote.
     if total > 0 {
         tracker_record_buffer_init(
             &impl.cmdbuf.tracker,
@@ -2910,6 +3756,17 @@ vk_command_encoder_resolve_query_set :: proc(
     }
 }
 
+/*
+Returns the debug label stored for `command_encoder`.
+
+The returned string is borrowed from the device label store and stays valid
+until the next `vk_command_encoder_set_label` or until the encoder is released.
+
+Inputs:
+
+- `command_encoder`: Live command encoder to inspect.
+- `loc`: Caller location forwarded to handle lookups.
+*/
 vk_command_encoder_get_label :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
@@ -2919,6 +3776,19 @@ vk_command_encoder_get_label :: proc(
     return vk_label_get(&device_impl.labels, .Command_Encoder, pack_handle(impl.handle))
 }
 
+/*
+Sets the debug label stored for `command_encoder`.
+
+The label is cloned into the device label store, so the caller may release its
+copy immediately. An encoder records into a command buffer it does not own, so
+there is no Vulkan object of its own to name.
+
+Inputs:
+
+- `command_encoder`: Live command encoder to update.
+- `label`: New label text, or `""` to clear it.
+- `loc`: Caller location forwarded to handle lookups.
+*/
 vk_command_encoder_set_label :: proc(
     command_encoder: Command_Encoder,
     label: string,
@@ -2926,11 +3796,25 @@ vk_command_encoder_set_label :: proc(
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
-    // An encoder records into a command buffer it does not own, so there is no
-    // Vulkan object of its own to name.
+    // Store the borrowed label in the device label table.
     vk_label_set(&device_impl.labels, .Command_Encoder, pack_handle(impl.handle), label)
 }
 
+/*
+Writes a timestamp through the command encoder.
+
+This requires `[Timestamp_Query_Inside_Encoders]` and a live timestamp query set
+on this device with `query_index` in range. Unlike pass timestamp writes, the
+slot is reset immediately before the timestamp is recorded, and the write is
+tracked so a later resolve sees its result.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the timestamp.
+- `query_set`: Timestamp query set to write.
+- `query_index`: Slot inside `query_set`.
+- `loc`: Caller location forwarded to feature and query validation.
+*/
 vk_command_encoder_write_timestamp :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
@@ -2938,16 +3822,15 @@ vk_command_encoder_write_timestamp :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
     device_impl := vk_device_get_impl(impl.device, loc)
     if !device_has_feature(impl.device, .Timestamp_Query_Inside_Encoders) {
         gpu_report_validation_error(
             impl.device,
-            "command encoder timestamp writes require the [Timestamp_Query_Inside_Encoders] feature",
+            "command encoder timestamp writes require the " +
+            "[Timestamp_Query_Inside_Encoders] feature",
             loc,
         )
         return
@@ -2958,15 +3841,41 @@ vk_command_encoder_write_timestamp :: proc(
     vk_record_write_timestamp(device_impl, impl.cmdbuf, query_set, query_index, loc = loc)
 }
 
+/*
+Increments the command encoder's reference count.
+
+Used by pass objects, which hold a reference on their encoder for as long as
+the pass handle is alive.
+
+Inputs:
+
+- `command_encoder`: Live command encoder to retain.
+- `loc`: Caller location forwarded to handle lookups.
+*/
 vk_command_encoder_add_ref :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
     add_ref(impl)
 }
 
+/*
+Decrements the command encoder's reference count and retires it at zero.
+
+When the last reference drops, an unfinished encoder abandons its unsubmitted
+command buffer by releasing the encoder-owned command-buffer handle, which
+cancels and recycles the submit-context slot. The encoder's label and table
+entry are removed after that release.
+
+Inputs:
+
+- `command_encoder`: Command encoder to release.
+- `loc`: Caller location forwarded to lookups and lifetime assertions.
+*/
 vk_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
 
     if release_ref(impl) {
+        // A pass still being open would retain the encoder; reaching zero with
+        // it open would leave the pass pointing at a retired encoder.
         ensure(!impl.is_computing, "Releasing encoder while in compute state", loc)
         ensure(!impl.is_rendering, "Releasing encoder while in render state", loc)
         ensure(!impl.is_ray_tracing, "Releasing encoder while in ray tracing state", loc)
@@ -2992,6 +3901,18 @@ vk_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #cal
 // @private procedures
 // -----------------------------------------------------------------------------
 
+/*
+Returns the temporary arena allocator bound to the encoder's command buffer.
+
+The arena is reset when the recording's completion fence signals, so allocations
+from it stay valid only for the recording lifetime. Passes and internal helpers
+use it for per-frame scratch without per-call heap allocations.
+
+Inputs:
+
+- `command_encoder`: Live command encoder.
+- `loc`: Caller location forwarded to handle lookups.
+*/
 vk_command_encoder_arena_allocator :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
@@ -3000,18 +3921,28 @@ vk_command_encoder_arena_allocator :: proc(
     return virtual.arena_allocator(&impl.cmdbuf.temp_arena)
 }
 
+/*
+Records explicit buffer transitions directly into the active command buffer.
+
+Internal callers use this when a buffer's transition sits outside the normal
+command transcript, such as a staging ring's map-write to copy-source barrier.
+The caller owns any tracker updates for the barriers it passes.
+
+Inputs:
+
+- `command_encoder`: Open and idle encoder receiving the barriers.
+- `barriers`: Buffer transitions to encode in order.
+- `loc`: Caller location forwarded to barrier encoding.
+*/
 vk_command_encoder_transition_buffers :: proc(
     command_encoder: Command_Encoder,
     barriers: []Buffer_State_Transition,
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
-    device_impl := vk_device_get_impl(impl.device, loc)
-
-    if !impl.is_encoding {
-        gpu_report_validation_error(impl.device, "command encoder has finished", loc)
+    if !vk_command_encoder_require_idle(impl, loc) {
         return
     }
-
+    device_impl := vk_device_get_impl(impl.device, loc)
     vk_encode_barriers(device_impl, impl.cmdbuf, nil, barriers, loc)
 }

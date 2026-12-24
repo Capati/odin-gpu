@@ -18,7 +18,6 @@ if hasattr(sys.stdout, "reconfigure"):
 
 DEFAULT_TARGETS = (
     "tests",
-    "examples/games/summit/tests",
     "utils/gltf",
     "utils/tiled",
     "utils/tobj",

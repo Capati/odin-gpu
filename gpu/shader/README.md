@@ -366,9 +366,9 @@ is a separate backend and is not part of F6.
 - [x] Validate register limits per stage against D3D11 caps and reject
   unsupported stages/resources with clear errors.
 - [x] Update `examples/framework/shaders.odin`,
-  `utils/microui/load_shader.odin`, `utils/imgui/renderer/load_shader.odin`
-  and the Summit snow shader loader: on Windows/D3D11 compile WGSL through
-  `hlslgen` + runtime D3DCompile instead of rejecting non-Vulkan backends.
+  `utils/microui/load_shader.odin`, `utils/imgui/renderer/load_shader.odin`: on
+  Windows/D3D11 compile WGSL through `hlslgen` + runtime D3DCompile instead of
+  rejecting non-Vulkan backends.
 - [x] Add `tests/d3d11` cases for WGSL shader creation, render and compute
   pipelines, UBOs and matrices, textures/samplers, vertex inputs, immediates,
   storage/workgroup atomics, `workgroupUniformLoad`, and

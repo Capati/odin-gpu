@@ -599,22 +599,6 @@
                 },
 
                 {
-                    "name": "Build Summit",
-                    "cmd": ["python", "build.py", "games/summit"]
-                },
-                {
-                    "name": "Build Summit [release]",
-                    "cmd": ["python", "build.py", "games/summit", "release"]
-                },
-                {
-                    "name": "Build Summit (Web)",
-                    "cmd": ["python", "build.py", "games/summit", "web"]
-                },
-                {
-                    "name": "Run Summit",
-                    "cmd": ["python", "build.py", "games/summit", "run"]
-                },
-                {
                     "name": "Build Tappy Plane",
                     "cmd": ["python", "build.py", "games/flappy_bird"]
                 },

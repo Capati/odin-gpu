@@ -176,7 +176,7 @@ vk_command_encoder_fail_compute_pass :: proc(
 ) -> Compute_Pass {
     impl.invalid = true
     device_impl := vk_device_get_impl(impl.device, loc)
-    _, handle := add_impl(&device_impl.computer_passes, VK_Compute_Pass_Impl {
+    _, handle := add_impl(&device_impl.compute_passes, VK_Compute_Pass_Impl {
         base = _Compute_Pass_Impl{device = impl.device, encoder = command_encoder},
         cached_encoder = impl,
         cached_cmdbuf = impl.cmdbuf,
@@ -270,7 +270,7 @@ vk_command_encoder_begin_compute_pass :: proc(
     // pass from those barriers.
     vk_command_buffer_begin_isolated(cmdbuf_impl, loc)
 
-    _, compute_pass_handle := add_impl(&device_impl.computer_passes, VK_Compute_Pass_Impl {
+    _, compute_pass_handle := add_impl(&device_impl.compute_passes, VK_Compute_Pass_Impl {
         base = _Compute_Pass_Impl {
             device  = impl.device,
             encoder = command_encoder,

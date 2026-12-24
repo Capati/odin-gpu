@@ -680,10 +680,20 @@ vk_create_adapter :: proc(
     has_api_version_1_3 := api_version >= vk.API_VERSION_1_3
     has_api_version_1_4 := api_version >= vk.API_VERSION_1_4
 
+    // Dynamic rendering is core in Vulkan 1.3 and an extension on 1.2.
+    has_dynamic_rendering :=
+        has_api_version_1_3 ||
+        (has_api_version_1_2 &&
+            vk_has_extension(exts, vk.KHR_DYNAMIC_RENDERING_EXTENSION_NAME))
+
     // Maintenance5 is core in Vulkan 1.4; on older versions it is an
-    // extension that requires Vulkan 1.2 (and dynamic rendering on 1.2).
-    has_maintenance5 := has_api_version_1_4 ||
-        (has_api_version_1_2 && vk_has_extension(exts, vk.KHR_MAINTENANCE_5_EXTENSION_NAME))
+    // extension that requires dynamic rendering (core in 1.3 or the 1.2
+    // extension).
+    has_maintenance5 :=
+        has_api_version_1_4 ||
+        (has_api_version_1_2 &&
+            has_dynamic_rendering &&
+            vk_has_extension(exts, vk.KHR_MAINTENANCE_5_EXTENSION_NAME))
     // Each optional property struct is chained only when the API version or
     // extension that defines it is available, so the driver never sees a
     // struct it does not know.
@@ -1441,9 +1451,10 @@ vk_create_adapter :: proc(
         }
     }
 
-    // VK_KHR_draw_indirect_count is core in Vulkan 1.2.
-    if has_api_version_1_2 ||
-       vk_has_extension(exts, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) {
+    // VK_KHR_draw_indirect_count has no feature struct and enables the
+    // indirect-count commands through the extension on every API version, so
+    // require the extension itself rather than assuming Vulkan 1.2 provides it.
+    if vk_has_extension(exts, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) {
         append(&out.features, Feature_Name.Multi_Draw_Indirect_Count)
     }
 
@@ -1874,9 +1885,7 @@ vk_create_adapter :: proc(
     // `storeOp = NONE` arrived with dynamic rendering in Vulkan 1.3 and has
     // separate load/store-op-none extensions for older drivers.
     out.caps.store_op_none =
-        has_api_version_1_3 ||
-        (has_api_version_1_2 &&
-            vk_has_extension(exts, vk.KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) ||
+        has_dynamic_rendering ||
         vk_has_extension(exts, vk.KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME) ||
         vk_has_extension(exts, vk.QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME) ||
         vk_has_extension(exts, vk.EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME)
@@ -2161,7 +2170,12 @@ vk_fill_device_features :: proc(
     out.core.shaderInt64 = pick(
         has_any_features(
             requested,
-            {.Shader_Int64, .Shader_Int64_Atomic_Min_Max, .Shader_Int64_Atomic_All_Ops},
+            {
+                .Shader_Int64,
+                .Shader_Int64_Atomic_Min_Max,
+                .Shader_Int64_Atomic_All_Ops,
+                .Texture_Int64_Atomic,
+            },
         ),
         probe.core.shaderInt64,
     )
@@ -2517,9 +2531,12 @@ vk_fill_device_features :: proc(
     }
 
     // Mesh shaders. Task and mesh stages are enabled together, while the
-    // multiview bit is only turned on when that feature was requested.
+    // multiview bit is only turned on when that feature was requested. The
+    // point-output feature rides on the same mesh stage enablement.
     if f, ok := probe.mesh_shader.?; ok {
-        want_mesh := has_features(requested, {.Mesh_Shader})
+        want_mesh :=
+            has_features(requested, {.Mesh_Shader}) ||
+            has_features(requested, {.Mesh_Shader_Points})
         want_multiview := has_features(requested, {.Mesh_Shader_Multiview})
         if want_mesh || want_multiview {
             enable_mesh := want_mesh || want_multiview

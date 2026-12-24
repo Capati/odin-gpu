@@ -75,6 +75,29 @@ VK_Test_Pop_Error :: struct {
     message_len: int,
 }
 
+VK_Test_Lost_State :: struct {
+    calls:       int,
+    reason:      gpu.Device_Lost_Reason,
+    message_buf: [128]u8,
+    message_len: int,
+}
+
+vk_test_lost_callback :: proc "contextless" (
+    device: ^gpu.Device,
+    reason: gpu.Device_Lost_Reason,
+    message: string,
+    userdata1, userdata2: rawptr,
+) {
+    state := cast(^VK_Test_Lost_State)userdata1
+    state.calls += 1
+    state.reason = reason
+    n := min(len(message), len(state.message_buf))
+    for i in 0 ..< n {
+        state.message_buf[i] = message[i]
+    }
+    state.message_len = n
+}
+
 vk_test_error_pop_callback :: proc "contextless" (
     status: gpu.Pop_Error_Scope_Status,
     type: gpu.Error_Type,
@@ -631,6 +654,8 @@ test_vk_new_advertised_features_create_devices :: proc(t: ^testing.T) {
         .Vulkan_External_Memory_Win32,
         .Vulkan_External_Memory_Dma_Buf,
         .Vulkan_Google_Display_Timing,
+        .Conservative_Rasterization,
+        .Multi_Draw_Indirect_Count,
     }
 
     for feature in features {
@@ -655,6 +680,51 @@ test_vk_new_advertised_features_create_devices :: proc(t: ^testing.T) {
             gpu.device_release(device)
         }
     }
+}
+
+@(test)
+test_vk_device_label_self_assignment :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    gpu.device_set_label(fixture.device, "self-assigned-device")
+    current := gpu.device_get_label(fixture.device)
+    gpu.device_set_label(fixture.device, current)
+    testing.expect_value(t, gpu.device_get_label(fixture.device), "self-assigned-device")
+}
+
+@(test)
+test_vk_device_lost_callback_reports_reason_and_message :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    state: VK_Test_Lost_State
+    descriptor := gpu.Device_Descriptor {
+        required_limits = gpu.DEFAULT_DOWNLEVEL_LIMITS,
+    }
+    descriptor.lost_callback_info = {
+        callback  = vk_test_lost_callback,
+        userdata1 = &state,
+    }
+    device := gpu.adapter_create_device(fixture.adapter, descriptor)
+    if device == nil {
+        return
+    }
+    defer gpu.device_release(device)
+
+    future := gpu.device_get_lost_future(device)
+    testing.expect(t, future.id != 0, "the lost future was not registered")
+    gpu.vk_device_note_lost(device, .Unknown, "test device loss")
+
+    testing.expect_value(t, state.calls, 1)
+    testing.expect_value(t, state.reason, gpu.Device_Lost_Reason.Unknown)
+    testing.expect_value(t, string(state.message_buf[:state.message_len]), "test device loss")
 }
 
 @(test)

@@ -690,7 +690,7 @@ vk_compute_pass_get_impl :: #force_inline proc "contextless" (
     loc := #caller_location,
 ) -> ^VK_Compute_Pass_Impl {
     device_impl := vk_device_get_impl(compute_pass.device, loc)
-    return get_handle_impl(&device_impl.computer_passes, compute_pass.handle, loc)
+    return get_handle_impl(&device_impl.compute_passes, compute_pass.handle, loc)
 }
 
 vk_compute_pass_add_ref :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
@@ -712,6 +712,6 @@ vk_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_locat
         vk_command_encoder_release(impl.encoder, loc)
         device_impl := vk_device_get_impl(impl.device, loc)
         vk_label_remove(&device_impl.labels, .Compute_Pass, pack_handle(impl.handle))
-        remove_handle_impl(&device_impl.computer_passes, impl.handle)
+        remove_handle_impl(&device_impl.compute_passes, impl.handle)
     }
 }

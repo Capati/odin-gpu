@@ -15,57 +15,137 @@ import gpua "allocator"
 import "lib/vma"
 import vk "vendor:vulkan"
 
+/*
+Creates, queries and tears down the Vulkan logical device.
+
+Most of this file is the device creation checklist. It turns the adapter's
+cached capabilities into the extension list and `pNext` feature chain passed to
+`vkCreateDevice`, then sets up the allocators, queues, caches, trackers and
+resource tables the rest of the backend uses. The entry points further down
+handle labels, lost-device futures, error scopes and the final teardown order.
+*/
+
+/*
+Vulkan device handle paired with its loaded device function table.
+
+Keeping the handle next to the entry points lets helpers that receive a
+`^VK_Device_VTable` issue commands without carrying a separate `Device` handle.
+*/
 VK_Device_VTable :: struct {
+    // Dispatchable device handle the table's function pointers belong to.
     vk_device: vk.Device,
+    // Device-level entry points loaded through `vkGetDeviceProcAddr`.
     using fp:  vk.Device_VTable,
 }
 
-VK_BUFFER_ORDERED_USES_MASK  :: BUFFER_USES_INCLUSIVE | {.Map_Write}
+/*
+Buffer uses that require ordering around a write mapping.
+
+Writes through a mapped buffer can overlap regular copies and shader accesses,
+so the device tracker treats these uses as ordered while other non-overlapping
+uses can still run independently.
+*/
+VK_BUFFER_ORDERED_USES_MASK :: BUFFER_USES_INCLUSIVE | {.Map_Write}
+
+/*
+Texture uses that keep their submission order when tracking dependencies.
+
+The tracker uses this mask when deciding which texture transitions must stay in
+program order.
+*/
 VK_TEXTURE_ORDERED_USES_MASK :: TEXTURE_USES_INCLUSIVE
 
-VK_DHM_Bind_Groups            :: DHM_Resource(VK_Bind_Group_Impl, VK_Bind_Group_Handle)
-VK_DHM_Blas                   :: DHM_Resource(VK_Blas_Impl, VK_Blas_Handle)
-VK_DHM_Tlas                   :: DHM_Resource(VK_Tlas_Impl, VK_Tlas_Handle)
-VK_DHM_Bind_Group_Layouts     :: DHM_Resource(
+// -----------------------------------------------------------------------------
+// Resource tables mapping public handles to their backend implementations.
+// -----------------------------------------------------------------------------
+
+VK_DHM_Bind_Group_Layouts :: DHM_Resource(
     VK_Bind_Group_Layout_Impl,
     VK_Bind_Group_Layout_Handle,
 )
-VK_DHM_Buffers                :: DHM_Resource(VK_Buffer_Impl, VK_Buffer_Handle)
-VK_DHM_Command_Buffers        :: DHM_Resource(VK_Command_Buffer_Wrapper, VK_Command_Buffer_Handle)
-VK_DHM_Command_Encoders       :: DHM_Resource(VK_Command_Encoder_Impl, VK_Command_Encoder_Handle)
-VK_DHM_Compute_Passes         :: DHM_Resource(VK_Compute_Pass_Impl, VK_Compute_Pass_Handle)
-VK_DHM_Ray_Tracing_Pipelines  :: DHM_Resource(
+
+VK_DHM_Bind_Groups :: DHM_Resource(VK_Bind_Group_Impl, VK_Bind_Group_Handle)
+
+VK_DHM_Blas :: DHM_Resource(VK_Blas_Impl, VK_Blas_Handle)
+
+VK_DHM_Buffers :: DHM_Resource(VK_Buffer_Impl, VK_Buffer_Handle)
+
+VK_DHM_Command_Buffers :: DHM_Resource(VK_Command_Buffer_Wrapper, VK_Command_Buffer_Handle)
+
+VK_DHM_Command_Encoders :: DHM_Resource(VK_Command_Encoder_Impl, VK_Command_Encoder_Handle)
+
+VK_DHM_Compute_Passes :: DHM_Resource(VK_Compute_Pass_Impl, VK_Compute_Pass_Handle)
+
+VK_DHM_Compute_Pipelines :: DHM_Resource(VK_Compute_Pipeline_Impl, VK_Compute_Pipeline_Handle)
+
+VK_DHM_Pipeline_Layouts :: DHM_Resource(VK_Pipeline_Layout_Impl, VK_Pipeline_Layout_Handle)
+
+VK_DHM_Query_Sets :: DHM_Resource(VK_Query_Set_Impl, VK_Query_Set_Handle)
+
+VK_DHM_Queues :: DHM_Resource(VK_Queue_Impl, VK_Queue_Handle)
+
+VK_DHM_Ray_Tracing_Passes :: DHM_Resource(VK_Ray_Tracing_Pass_Impl, VK_Ray_Tracing_Pass_Handle)
+
+VK_DHM_Ray_Tracing_Pipelines :: DHM_Resource(
     VK_Ray_Tracing_Pipeline_Impl,
     VK_Ray_Tracing_Pipeline_Handle,
 )
-VK_DHM_Ray_Tracing_Passes     :: DHM_Resource(VK_Ray_Tracing_Pass_Impl, VK_Ray_Tracing_Pass_Handle)
-VK_DHM_Pipeline_Layouts       :: DHM_Resource(VK_Pipeline_Layout_Impl, VK_Pipeline_Layout_Handle)
-VK_DHM_Queues                 :: DHM_Resource(VK_Queue_Impl, VK_Queue_Handle)
-VK_DHM_Render_Passes          :: DHM_Resource(VK_Render_Pass_Impl, VK_Render_Pass_Handle)
-VK_DHM_Render_Pipelines       :: DHM_Resource(VK_Render_Pipeline_Impl, VK_Render_Pipeline_Handle)
-VK_DHM_Compute_Pipelines      :: DHM_Resource(VK_Compute_Pipeline_Impl, VK_Compute_Pipeline_Handle)
-VK_DHM_Samplers               :: DHM_Resource(VK_Sampler_Impl, VK_Sampler_Handle)
-VK_DHM_Render_Bundles         :: DHM_Resource(VK_Render_Bundle_Impl, VK_Render_Bundle_Handle)
+
 VK_DHM_Render_Bundle_Encoders :: DHM_Resource(
     VK_Render_Bundle_Encoder_Impl,
     VK_Render_Bundle_Encoder_Handle,
 )
-VK_DHM_Query_Sets             :: DHM_Resource(VK_Query_Set_Impl, VK_Query_Set_Handle)
-VK_DHM_Shader_Modules         :: DHM_Resource(VK_Shader_Module_Impl, VK_Shader_Module_Handle)
-VK_DHM_Texture_Views          :: DHM_Resource(VK_Texture_View_Impl, VK_Texture_View_Handle)
-VK_DHM_Textures               :: DHM_Resource(VK_Texture_Impl, VK_Texture_Handle)
 
+VK_DHM_Render_Bundles :: DHM_Resource(VK_Render_Bundle_Impl, VK_Render_Bundle_Handle)
+
+VK_DHM_Render_Passes :: DHM_Resource(VK_Render_Pass_Impl, VK_Render_Pass_Handle)
+
+VK_DHM_Render_Pipelines :: DHM_Resource(VK_Render_Pipeline_Impl, VK_Render_Pipeline_Handle)
+
+VK_DHM_Samplers :: DHM_Resource(VK_Sampler_Impl, VK_Sampler_Handle)
+
+VK_DHM_Shader_Modules :: DHM_Resource(VK_Shader_Module_Impl, VK_Shader_Module_Handle)
+
+VK_DHM_Texture_Views :: DHM_Resource(VK_Texture_View_Impl, VK_Texture_View_Handle)
+
+VK_DHM_Textures :: DHM_Resource(VK_Texture_Impl, VK_Texture_Handle)
+
+VK_DHM_Tlas :: DHM_Resource(VK_Tlas_Impl, VK_Tlas_Handle)
+
+// -----------------------------------------------------------------------------
+
+/*
+Captured error record for one active error scope.
+
+A scope stores the filter it accepts and the first matching error reported
+while it is active. Popping the scope removes the entry and passes the stored
+error to the caller's callback.
+*/
 VK_Error_Scope :: struct {
+    // Error class this scope accepts.
     filter:  Error_Filter,
+    // First captured error of that class, or `.No_Error` while it is empty.
     error:   Error_Type,
+    // Owned diagnostic message for the captured error; empty when none.
     message: string,
 }
 
+/*
+All state owned by one Vulkan logical device.
+
+The embedded `base` holds the generic device fields. The resource tables at the
+top hand out stable handles to the backend's objects. The initialization block
+below them owns the allocator, submission context and caches that live for the
+whole device lifetime; the tail holds labels, lost/error state and teardown
+bookkeeping. Locks protect the fields their comments describe, and teardown
+drops those locks before destroying Vulkan objects.
+*/
 VK_Device_Impl :: struct {
-    // Base
+    // Shared device fields: limits, features, trackers, allocator and refcount.
     using base: _Device_Impl,
 
-    // Resources
+    // Resource tables keyed by handle. Each entry owns or references one object
+    // that the rest of the backend can look up from its public handle.
     bind_groups:            VK_DHM_Bind_Groups,
     blas_s:                 VK_DHM_Blas,
     tlas_s:                 VK_DHM_Tlas,
@@ -73,7 +153,7 @@ VK_Device_Impl :: struct {
     buffers:                VK_DHM_Buffers,
     command_buffers:        VK_DHM_Command_Buffers,
     command_encoders:       VK_DHM_Command_Encoders,
-    computer_passes:        VK_DHM_Compute_Passes,
+    compute_passes:         VK_DHM_Compute_Passes,
     compute_pipelines:      VK_DHM_Compute_Pipelines,
     ray_tracing_pipelines:  VK_DHM_Ray_Tracing_Pipelines,
     ray_tracing_passes:     VK_DHM_Ray_Tracing_Passes,
@@ -92,7 +172,7 @@ VK_Device_Impl :: struct {
     texture_views:          VK_DHM_Texture_Views,
     textures:               VK_DHM_Textures,
 
-    // Initialization
+    // Handles and subsystems created during device initialization.
     queue:                       VK_Queue_Default_Impl,
     vk_device:                   vk.Device,
     pipeline_cache:              vk.PipelineCache,
@@ -102,25 +182,31 @@ VK_Device_Impl :: struct {
     deferred:                    VK_Deferred_Deletor,
     vma_allocator:               vma.Allocator,
     gpu_allocator:               gpua.VK_Allocator,
+    // Mask subtracted from non-coherent flush and invalidate offsets.
     non_coherent_atom_size_mask: vk.DeviceSize,
     // Global bit mask AND-ed with any memoryTypeBits to disallow certain memory types.
     valid_memory_type_bits:      u32,
     // Subset of valid memory types that are HOST_VISIBLE | HOST_COHERENT and
     // not DEVICE_LOCAL, preferred for staging buffers.
     host_only_memory_types:      u32,
+    // Flags of the queue family used for the default graphics queue.
     queue_flags:                 vk.QueueFlags,
+    // Private capability flags copied from the adapter.
     caps:                        VK_Private_Capabilities,
 
-    // Default layouts
+    // Default layouts shared by pipelines that do not need descriptors or push
+    // constants.
     vk_empty_pipeline_layout:       vk.PipelineLayout,
     vk_empty_descriptor_set_layout: vk.DescriptorSetLayout,
 
-    // Resource caches
+    // Resource caches.
+    // Compiled render passes, keyed by their attachment and subpass layout.
     render_pass_cache:           map[VK_Render_Pass_Key]vk.RenderPass,
     // MRU handles, not keys: a cache hit reorders this on every pass, and
     // shifting 8-byte handles is far cheaper than shifting 360-byte keys.
     render_pass_cache_order:     [VK_RENDER_PASS_CACHE_MAX]vk.RenderPass,
     render_pass_cache_order_len: u32,
+    // Small recent-pass cache used to avoid touching the map on repeated keys.
     render_pass_recent:          [VK_RENDER_PASS_RECENT_MAX]VK_Render_Pass_Recent,
     render_pass_recent_next:     u8,
     // Separate locks keep cache access independent. They are dropped before
@@ -132,15 +218,23 @@ VK_Device_Impl :: struct {
     labels:                      VK_Label_Store,
 
     // Device state reported by `device_get_lost_future` and the error scopes.
+    // Debug label owned by the device; guarded by `state_mtx`.
     label:               string,
+    // Label copied onto every queue created from this device.
     default_queue_label: string,
+    // Callback registered for the next device-lost notification; guarded by
+    // `state_mtx`.
     lost_callback_info:  Device_Lost_Callback_Info,
     // Scopes are device-global; a thread must pop the scopes it pushed. The
     // lock only keeps the stack and its message strings consistent.
     error_scopes_mtx:    sync.Mutex,
     error_scopes:        [dynamic]VK_Error_Scope,
+    // Set once the device is lost or explicitly destroyed; guarded by the
+    // instance future mutex.
     lost:                bool,
+    // Set when `device_destroy` has already notified the lost path.
     destroyed:           bool,
+    // Future id registered on the instance while the device is alive.
     lost_future_id:      u64,
     // Diagnostic: one per `vkCmdPipelineBarrier` this device records.
     barrier_calls:       u64,
@@ -168,11 +262,33 @@ VK_Device_Impl :: struct {
     zero_buffer:     VK_Accel_Buffer,
 }
 
+/*
+Size in bytes of the lazily created shared zero-filled buffer.
+
+It covers most common clear tile sizes in one transfer copy while staying
+small enough to allocate on devices with tight memory budgets.
+*/
 VK_ZERO_BUFFER_SIZE :: 64 * 1024
 
-// Returns the shared zero-filled transfer-source buffer, creating it on first
-// use. The buffer is host-visible and coherent, so writing its mapped memory
-// once at creation makes the zeros readable by every transfer command.
+/*
+Returns the shared zero-filled transfer-source buffer, creating it on first
+use.
+
+The buffer is host-visible and coherent, so the mapped memory is cleared once
+at creation and later clears can copy from it without another host upload.
+The buffer stays owned by the device and is destroyed during device teardown.
+
+Inputs:
+
+- `device_impl`: Device implementation owning the zero buffer.
+- `loc`: Caller location forwarded to buffer creation and error reporting.
+
+Returns:
+
+- `buffer`: Vulkan buffer handle, or `{}` when creation failed.
+- `size`: Buffer size in bytes, or `0` when creation failed.
+- `ok`: `true` when the buffer exists and is ready for transfer copies.
+*/
 vk_device_zero_buffer :: proc(
     device_impl: ^VK_Device_Impl,
     loc := #caller_location,
@@ -186,13 +302,13 @@ vk_device_zero_buffer :: proc(
         return device_impl.zero_buffer.buffer, u64(device_impl.zero_buffer.size), true
     }
     created, created_ok := vk_accel_buffer_create(
-        Device(device_impl),
-        device_impl,
-        vk.DeviceSize(VK_ZERO_BUFFER_SIZE),
-        {.TRANSFER_SRC},
-        true,
-        "VULKAN zero buffer",
-        loc,
+        device       = Device(device_impl),
+        device_impl  = device_impl,
+        size         = vk.DeviceSize(VK_ZERO_BUFFER_SIZE),
+        usage        = {.TRANSFER_SRC},
+        host_visible = true,
+        label        = "VULKAN zero buffer",
+        loc          = loc,
     )
     if !created_ok {
         return {}, 0, false
@@ -202,6 +318,34 @@ vk_device_zero_buffer :: proc(
     return created.buffer, u64(created.size), true
 }
 
+/*
+Creates a logical Vulkan device that satisfies `descriptor`.
+
+The adapter must advertise every requested feature and limit. This procedure
+sorts a temporary copy of the requested features, builds the extension list
+from the adapter's supported extensions, fills the `pNext` feature chain from
+the adapter probes, and creates the device with the default graphics queue.
+After `vkCreateDevice` succeeds it loads the device entry points and initializes
+the pipeline cache, VMA or internal allocator, submission context, descriptor
+allocator, deferred-deletion queue, sampler cache, resource tables and tracker.
+
+Inputs:
+
+- `adapter`: Adapter supplying the physical device and cached capabilities.
+- `descriptor`: Requested features, limits, labels and callbacks for the device.
+- `loc`: Caller location forwarded to lookup assertions and error reports.
+
+Returns:
+
+- `device`: New `Device` handle, or `{}` when validation or creation fails.
+- `ok`: `true` when the device and its subsystems were created.
+
+Note:
+
+- A failed call before `vkCreateDevice` releases its temporary allocations.
+- Subsystem failures after device creation are fatal through `vk_check`; the
+  process does not continue with a half-initialized Vulkan device.
+*/
 @(require_results)
 vk_create_device :: proc(
     adapter: Adapter,
@@ -230,6 +374,9 @@ vk_create_device :: proc(
             return
         }
     }
+
+    // Check the requested limits against the adapter before allocating a
+    // device, reporting every exceeded limit through the log.
     limits_ok := true
     limits_check_ex(
         descriptor.required_limits,
@@ -282,14 +429,21 @@ vk_create_device :: proc(
     // Everything above is owned by `impl`, which only becomes the device handle
     // on the success path; a failure below must not leak it.
     defer if !ok {
-        delete(impl.label)
-        delete(impl.default_queue_label)
+        if impl.label != "" {
+            delete(impl.label, impl.allocator)
+        }
+        if impl.default_queue_label != "" {
+            delete(impl.default_queue_label, impl.allocator)
+        }
         delete(impl.error_scopes)
         delete(impl.staging_rings)
         delete(impl.staging_reclaims)
         free(impl, adapter_impl.allocator)
     }
 
+    // Build the set of memory type bits the allocators may choose from. Types
+    // with property flags outside `known_memory_flags` are skipped because the
+    // backend cannot honor their extra requirements.
     for i in 0 ..< adapter_impl.vk_mem_properties.memoryTypeCount {
         mem_type := adapter_impl.vk_mem_properties.memoryTypes[i]
         if mem_type.propertyFlags <= adapter_impl.known_memory_flags {     // subset check
@@ -301,8 +455,8 @@ vk_create_device :: proc(
         adapter_impl.known_memory_flags,
     )
 
+    // Keep the alignment mask ready for buffers whose memory is not coherent.
     vk_limits := adapter_impl.vk_properties.limits
-
     non_coherent_atom_size := vk_limits.nonCoherentAtomSize
     impl.non_coherent_atom_size_mask = vk.DeviceSize(non_coherent_atom_size) - 1
 
@@ -438,7 +592,7 @@ vk_create_device :: proc(
         }
 
         // Optional VK_KHR_shader_integer_dot_product
-        if api_version >= vk.API_VERSION_1_1 &&
+        if instance_impl.has_properties2 &&
            vk_has_extension(
                available_extensions,
                vk.KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME,
@@ -468,11 +622,14 @@ vk_create_device :: proc(
         }
     }
 
-    // Optional VK_KHR_maintenance5 (requires Vulkan 1.2 through 1.3 with
-    // dynamic rendering; core in Vulkan 1.4).
+    // Optional VK_KHR_maintenance5 (core in Vulkan 1.4). On Vulkan 1.2 it
+    // depends on VK_KHR_dynamic_rendering; Vulkan 1.3 satisfies that
+    // dependency in core.
     if api_version >= vk.API_VERSION_1_2 &&
        api_version < vk.API_VERSION_1_4 &&
-       vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_5_EXTENSION_NAME) {
+       vk_has_extension(available_extensions, vk.KHR_MAINTENANCE_5_EXTENSION_NAME) &&
+       (api_version >= vk.API_VERSION_1_3 ||
+           vk_has_extension(available_extensions, vk.KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
         append(&extensions_to_enable, vk.KHR_MAINTENANCE_5_EXTENSION_NAME)
     }
 
@@ -518,7 +675,6 @@ vk_create_device :: proc(
 
     // Optional VK_EXT_memory_budget
     if instance_impl.has_properties2 &&
-       api_version >= vk.API_VERSION_1_1 &&
        vk_has_extension(available_extensions, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME) {
         append(&extensions_to_enable, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME)
     }
@@ -538,9 +694,16 @@ vk_create_device :: proc(
         append(&extensions_to_enable, vk.EXT_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_EXTENSION_NAME)
     }
 
-    // Require VK_KHR_draw_indirect_count (core in Vulkan 1.2).
-    if api_version < vk.API_VERSION_1_2 &&
-       has_features(required_features, {.Multi_Draw_Indirect_Count}) {
+    // VK_EXT_conservative_rasterization, requested by conservative rasterized
+    // pipelines. The extension has no feature struct of its own.
+    if has_features(required_features, {.Conservative_Rasterization}) {
+        append(&extensions_to_enable, vk.EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME)
+    }
+
+    // Require VK_KHR_draw_indirect_count whenever multi-draw indirect count is
+    // requested. The promoted extension is still the simplest way to enable the
+    // command on every API version this backend supports.
+    if has_features(required_features, {.Multi_Draw_Indirect_Count}) {
         append(&extensions_to_enable, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)
     }
 
@@ -572,9 +735,12 @@ vk_create_device :: proc(
         }
     }
 
-    // VK_EXT_mesh_shader requires SPIR-V 1.4 on Vulkan 1.1.
-    if has_features(required_features, {.Mesh_Shader}) ||
-       has_features(required_features, {.Mesh_Shader_Multiview}) {
+    // VK_EXT_mesh_shader covers mesh shaders, point outputs and multiview mesh
+    // output, and requires SPIR-V 1.4 on Vulkan 1.1.
+    if has_any_features(
+        required_features,
+        {.Mesh_Shader, .Mesh_Shader_Points, .Mesh_Shader_Multiview},
+    ) {
         if api_version < vk.API_VERSION_1_2 {
             append(&extensions_to_enable, vk.KHR_SPIRV_1_4_EXTENSION_NAME)
         }
@@ -631,10 +797,32 @@ vk_create_device :: proc(
         append(&extensions_to_enable, vk.KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)
     }
 
+    // Some feature combinations pull the same dependency extension through
+    // several paths (for example ray tracing and mesh shading both request
+    // SPIR-V 1.4 on older devices). Drop duplicates before device creation.
+    unique_extension_count := 0
+    for extension in extensions_to_enable {
+        duplicate := false
+        for existing in extensions_to_enable[:unique_extension_count] {
+            if existing == extension {
+                duplicate = true
+                break
+            }
+        }
+        if !duplicate {
+            extensions_to_enable[unique_extension_count] = extension
+            unique_extension_count += 1
+        }
+    }
+    resize(&extensions_to_enable, unique_extension_count)
+
+    // Core Vulkan 1.0 features that follow the adapter's downlevel set. The
+    // requested-only flags are filled again by `vk_fill_device_features`.
     features_to_enable := VK_Physical_Device_Features {
         core = {
             robustBufferAccess        = b32(adapter_impl.caps.robust_buffer_access),
             imageCubeArray            = .Cube_Array_Textures in adapter_impl.dl_features,
+
             independentBlend          = .Independent_Blend in adapter_impl.dl_features,
             sampleRateShading         = .Multisampled_Shading in adapter_impl.dl_features,
             multiDrawIndirect         = adapter_impl.vk_features.multiDrawIndirect,
@@ -665,9 +853,13 @@ vk_create_device :: proc(
     append(&pnext_chain, cast(^vk.BaseOutStructure)&features2)
 
     if needs_bindless {
+        // Update-after-bind descriptors cover every binding type a WebGPU bind
+        // group can contain. Partially bound arrays stay optional so devices
+        // that only need full binding arrays avoid that requirement.
         needs_partially_bound := has_features(required_features, {.Partially_Bound_Binding_Array})
         features_to_enable.descriptor_indexing = vk.PhysicalDeviceDescriptorIndexingFeaturesEXT {
-            sType                                         = .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+            sType                                         =
+                .PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
             shaderUniformBufferArrayNonUniformIndexing    = true,
             shaderSampledImageArrayNonUniformIndexing     = true,
             shaderStorageImageArrayNonUniformIndexing     = true,
@@ -689,7 +881,8 @@ vk_create_device :: proc(
        feature_ok && f.uniformBufferStandardLayout {
         features_to_enable.uniform_buffer_standard_layout =
             vk.PhysicalDeviceUniformBufferStandardLayoutFeatures {
-                sType                       = .PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES,
+                sType                       =
+                    .PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES,
                 uniformBufferStandardLayout = true,
             }
         append(
@@ -698,6 +891,8 @@ vk_create_device :: proc(
         )
     }
 
+    // VK_KHR_timeline_semaphore (core in Vulkan 1.2) is enabled from the
+    // adapter capability so queue submissions can use timeline semaphores.
     if api_version >= vk.API_VERSION_1_2 ||
        vk_has_extension(available_extensions, vk.KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) {
         features_to_enable.timeline_semaphore = vk.PhysicalDeviceTimelineSemaphoreFeaturesKHR {
@@ -717,6 +912,9 @@ vk_create_device :: proc(
             }
     }
 
+    // Chain every feature struct filled above. Only structs present in the
+    // `Maybe` fields contribute to the chain, so disabled features are absent
+    // rather than chained with a false bit.
     if feature, feature_ok := &features_to_enable.image_robustness.?; feature_ok {
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
@@ -803,6 +1001,8 @@ vk_create_device :: proc(
         append(&pnext_chain, cast(^vk.BaseOutStructure)feature)
     }
 
+    // Pick the queue family for the device. Presentation takes precedence when
+    // the adapter supplied a compatible surface; otherwise use graphics.
     default_family_index := adapter_impl.graphics_family
     if adapter_impl.has_present_family {
         default_family_index = adapter_impl.present_family
@@ -813,6 +1013,8 @@ vk_create_device :: proc(
     }
     default_queue_priority: f32 = 1.0
 
+    // Create one queue for now; additional queues are added through the queue
+    // resource table as the application requests them.
     queue_create_info: vk.DeviceQueueCreateInfo = {
             sType            = .DEVICE_QUEUE_CREATE_INFO,
             queueFamilyIndex = default_family_index,
@@ -828,6 +1030,7 @@ vk_create_device :: proc(
             ppEnabledExtensionNames = raw_data(extensions_to_enable),
         }
 
+    // Save the selected family's flags before initializing the queue wrapper.
     impl.queue_flags = adapter_impl.vk_queue_families[default_family_index].queueFlags
 
     vk_setup_pnext_chain(&device_create_info, pnext_chain[:])
@@ -845,7 +1048,7 @@ vk_create_device :: proc(
         return
     }
 
-    // Bind Vulkan functions
+    // Load the device-level function table now that the handle exists.
     vk.load_proc_addresses_device_vtable(impl.vk_device, &impl.fp)
     impl.fp.vk_device = impl.vk_device
 
@@ -864,7 +1067,8 @@ vk_create_device :: proc(
     init_ref(device_impl)
     device_out := Device(device_impl)
 
-    // For use with empty pipeline layouts
+    // For use with empty pipeline layouts. These are shared by pipelines that
+    // do not bind descriptors or push constants.
     vk_create_empty_pipeline_layout :: proc(fp: ^VK_Device_VTable) -> vk.PipelineLayout {
         layout_create_info := vk.PipelineLayoutCreateInfo {
             sType                  = .PIPELINE_LAYOUT_CREATE_INFO,
@@ -896,11 +1100,16 @@ vk_create_device :: proc(
         &device_impl.fp,
     )
 
+    // Determine whether the allocator may use buffer device addresses. The
+    // feature was enabled earlier in the pNext chain when requested.
     buffer_device_address_enabled := false
     if feature, feature_ok := features_to_enable.buffer_device_address.?; feature_ok {
         buffer_device_address_enabled = bool(feature.bufferDeviceAddress)
     }
 
+    // Create the memory allocator selected by the compile-time `USE_VMA` config
+    // (on by default). VMA is used when enabled; otherwise the internal
+    // allocator handles allocations.
     when USE_VMA {
         log.debug("VULKAN: using Vulkan Memory Allocator (VMA)")
 
@@ -953,10 +1162,10 @@ vk_create_device :: proc(
         )
     }
 
-    // Set default graphics queue
+    // Set default graphics queue and the submission context that records and
+    // tracks work on it.
     vk_queue_init(&device_impl.queue, default_family_index, device_out)
 
-    // Initialize sub-systems
     vk_submit_context_init(
         &device_impl.submitter,
         device_out,
@@ -964,6 +1173,8 @@ vk_create_device :: proc(
         device_impl.allocator,
     )
 
+    // Size the descriptor pools from the adapter's update-after-bind limit so a
+    // bindless pipeline can allocate all of its descriptors up front.
     max_update_after_bind: u32
     if prop, prop_ok := adapter_impl.vk_properties.descriptor_indexing.?; prop_ok {
         max_update_after_bind = prop.maxUpdateAfterBindDescriptorsInAllPools
@@ -983,11 +1194,12 @@ vk_create_device :: proc(
         device_impl.allocator,
     )
 
-    // Set default allocator
-    // Init framebuffer cache allocator is owned by each submit-context slot.
+    // Set default allocator for the framebuffer and render-pass caches. The
+    // framebuffer cache is owned by each submit-context slot.
     device_impl.render_pass_cache.allocator = device_impl.allocator
 
-    // Initialize the sampler cache
+    // Initialize the sampler cache, label store and every resource table. The
+    // tables start empty and are populated as resources are created.
     vk_sampler_cache_init(
         &device_impl.sampler_cache,
         device_out,
@@ -1005,7 +1217,7 @@ vk_create_device :: proc(
     dhm_init(&device_impl.buffers, device_impl.allocator)
     dhm_init(&device_impl.command_buffers, device_impl.allocator)
     dhm_init(&device_impl.command_encoders, device_impl.allocator)
-    dhm_init(&device_impl.computer_passes, device_impl.allocator)
+    dhm_init(&device_impl.compute_passes, device_impl.allocator)
     dhm_init(&device_impl.compute_pipelines, device_impl.allocator)
     dhm_init(&device_impl.ray_tracing_pipelines, device_impl.allocator)
     dhm_init(&device_impl.ray_tracing_passes, device_impl.allocator)
@@ -1021,8 +1233,12 @@ vk_create_device :: proc(
     dhm_init(&device_impl.texture_views, device_impl.allocator)
     dhm_init(&device_impl.textures, device_impl.allocator)
 
+    // Track destroyed query sets separately because recorded command buffers
+    // may still reference their handles during validation.
     device_impl.destroyed_query_sets = make(map[Query_Set]bool, device_impl.allocator)
 
+    // Initialize dependency tracking and the adapter reference that keeps the
+    // physical-device cache alive for this device.
     device_tracker_init(
         &device_impl.trackers,
         device_impl.allocator,
@@ -1037,6 +1253,13 @@ vk_create_device :: proc(
     return device_out, true
 }
 
+/*
+Returns the generic `_Device_Impl` portion of `device`.
+
+Code that only needs shared fields such as limits, features or trackers can use
+this instead of depending on the full Vulkan implementation struct.
+*/
+@(require_results)
 vk_device_get_internal_impl :: #force_inline proc "contextless" (
     device: Device,
     loc := #caller_location,
@@ -1044,19 +1267,38 @@ vk_device_get_internal_impl :: #force_inline proc "contextless" (
     return vk_device_get_impl(device, loc)
 }
 
+/*
+Casts a `Device` handle back to its Vulkan implementation.
+
+Panics when `device` is `nil`, which catches handle mix-ups before they reach a
+Vulkan call with an invalid dispatchable handle.
+*/
+@(require_results)
 vk_device_get_impl :: #force_inline proc "contextless" (
     device: Device,
     loc := #caller_location,
 ) -> ^VK_Device_Impl {
+    // Reject null handles before casting.
     assert_contextless(device != nil, "invalid device", loc)
     return cast(^VK_Device_Impl)device
 }
 
+/*
+Returns the limits accepted when the device was created.
+
+The result is a plain copy, so callers can compare or store it without keeping
+a reference to the device implementation.
+*/
 vk_device_get_limits :: proc(device: Device, loc := #caller_location) -> Limits {
     impl := vk_device_get_impl(device, loc)
     return impl.limits
 }
 
+/*
+Reports whether `feature` was enabled when the device was created.
+
+The device's feature list is kept sorted, so this lookup is a binary search.
+*/
 vk_device_has_feature :: proc(
     device: Device,
     feature: Feature_Name,
@@ -1067,35 +1309,75 @@ vk_device_has_feature :: proc(
     return found
 }
 
+/*
+Returns the adapter that created `device`.
+*/
 vk_device_get_adapter :: proc(device: Device, loc := #caller_location) -> Adapter {
     impl := vk_device_get_impl(device, loc)
     return impl.adapter
 }
 
+/*
+Returns the instance that owns the device's adapter.
+*/
 vk_device_get_instance :: proc(device: Device, loc := #caller_location) -> Instance {
     impl := vk_device_get_impl(device, loc)
     return impl.instance
 }
 
+/*
+Returns the sorted feature list enabled on `device`.
+
+The slice is owned by the device and remains valid until the device is
+released.
+*/
 vk_device_get_features :: proc(device: Device, loc := #caller_location) -> Features {
     impl := vk_device_get_impl(device, loc)
     return impl.features
 }
 
+/*
+Creates a bind group through `vk_create_bind_group`.
+*/
 vk_device_create_bind_group :: vk_create_bind_group
 
+/*
+Creates a bind group layout through `vk_create_bind_group_layout`.
+*/
 vk_device_create_bind_group_layout :: vk_create_bind_group_layout
 
+/*
+Creates a buffer through `vk_create_buffer`.
+*/
 vk_device_create_buffer :: vk_create_buffer
 
+/*
+Creates a command encoder through `vk_create_command_encoder`.
+*/
 vk_device_create_command_encoder :: vk_create_command_encoder
 
+/*
+Creates a compute pipeline through `vk_create_compute_pipeline`.
+*/
 vk_device_create_compute_pipeline :: vk_create_compute_pipeline
 
+/*
+Starts asynchronous compute pipeline creation through
+`vk_create_compute_pipeline_async`.
+*/
 vk_device_create_compute_pipeline_async :: vk_create_compute_pipeline_async
 
+/*
+Creates a pipeline layout through `vk_create_pipeline_layout`.
+*/
 vk_device_create_pipeline_layout :: vk_create_pipeline_layout
 
+/*
+Creates a query set through `vk_create_query_set`.
+
+The wrapper exists so the public device procedure can carry the
+`require_results` attribute while forwarding the arguments and caller location.
+*/
 @(require_results)
 vk_device_create_query_set :: proc(
     device: Device,
@@ -1105,6 +1387,12 @@ vk_device_create_query_set :: proc(
     return vk_create_query_set(device, descriptor, loc)
 }
 
+/*
+Creates a render bundle encoder through `vk_create_render_bundle_encoder`.
+
+The wrapper forwards the arguments and caller location while keeping the
+`require_results` attribute on the public device procedure.
+*/
 @(require_results)
 vk_device_create_render_bundle_encoder :: proc(
     device: Device,
@@ -1114,22 +1402,51 @@ vk_device_create_render_bundle_encoder :: proc(
     return vk_create_render_bundle_encoder(device, descriptor, loc)
 }
 
+/*
+Creates a render pipeline through `vk_create_render_pipeline`.
+*/
 vk_device_create_render_pipeline :: vk_create_render_pipeline
 
+/*
+Starts asynchronous render pipeline creation through
+`vk_create_render_pipeline_async`.
+*/
 vk_device_create_render_pipeline_async :: vk_create_render_pipeline_async
 
+/*
+Creates a sampler through `vk_create_sampler`.
+*/
 vk_device_create_sampler :: vk_create_sampler
 
+/*
+Creates a shader module from SPIR-V through `vk_create_shader_module_spirv`.
+*/
 vk_device_create_shader_module_spirv :: vk_create_shader_module_spirv
 
+/*
+Creates a shader module from WGSL through `vk_create_shader_module`.
+*/
 vk_device_create_shader_module :: vk_create_shader_module
 
+/*
+Creates a trusted WGSL shader module through `vk_create_shader_module_trusted`.
+*/
 vk_device_create_shader_module_trusted :: vk_create_shader_module_trusted
 
+/*
+Creates a texture through `vk_create_texture`.
+*/
 vk_device_create_texture :: vk_create_texture
 
+/*
+Marks the device as destroyed and notifies its lost-device future.
+
+Repeated calls are ignored. This does not tear down Vulkan resources; callers
+release those through `device_release`.
+*/
 vk_device_destroy :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
+    // Ignore repeated destroy calls; the lost path must run only once.
     if impl.destroyed {
         return
     }
@@ -1137,6 +1454,13 @@ vk_device_destroy :: proc(device: Device, loc := #caller_location) {
     vk_device_note_lost(device, .Destroyed, "", loc)
 }
 
+/*
+Builds an `Adapter_Info` for the adapter that created `device`.
+
+The returned strings are allocated with the caller's context allocator and
+should be freed with `adapter_info_free_members`. Vulkan information retrieval
+is synchronous here, so the status is always `.Success`.
+*/
 vk_device_get_adapter_info :: proc(
     device: Device,
     loc := #caller_location,
@@ -1148,6 +1472,12 @@ vk_device_get_adapter_info :: proc(
     return adapter_get_info(impl.adapter, context.allocator, loc), .Success
 }
 
+/*
+Runs the callback attached to a resolved lost-device future.
+
+The callback receives a pointer to a local copy of the device handle so it can
+observe the handle without mutating the future's stored userdata.
+*/
 vk_device_lost_resolve :: proc(userdata: Future_Data) {
     #partial switch data in userdata {
     case Future_Data_For_Lost_Device:
@@ -1166,6 +1496,22 @@ vk_device_lost_resolve :: proc(userdata: Future_Data) {
     }
 }
 
+/*
+Waits until the device is lost or `timeout_ns` elapses.
+
+The wait is coordinated through the instance's future condition variable, so a
+normal device-destroy or driver-loss notification wakes every waiter. A zero
+timeout polls once, while `max(u64)` waits without a deadline.
+
+Inputs:
+
+- `userdata`: Future payload identifying the device and lost-state future.
+- `timeout_ns`: Wait budget in nanoseconds, or `max(u64)` for no timeout.
+
+Returns:
+
+- `true` once the device is lost, or `false` when the timeout expires first.
+*/
 vk_device_lost_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Lost_Device:
@@ -1174,15 +1520,18 @@ vk_device_lost_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
         instance_impl := vk_instance_get_impl(adapter_impl.instance)
 
         sync.guard(&instance_impl.future_mtx)
+        // Fast path when the device already went lost.
         if impl.lost {
             return true
         }
+        // Zero timeout is a pure poll.
         if timeout_ns == 0 {
             return false
         }
         start := time.tick_now()
 
         for !impl.lost {
+            // Infinite wait avoids computing elapsed time.
             if timeout_ns == max(u64) {
                 sync.cond_wait(&instance_impl.future_cond, &instance_impl.future_mtx)
                 continue
@@ -1205,6 +1554,20 @@ vk_device_lost_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     return true
 }
 
+/*
+Records that the device was lost and resolves its pending lost-device future.
+
+Loss is recorded once; later calls with a different reason are ignored. The
+future leaves the instance map under the future lock, then its callback runs
+after unlocking so callbacks may safely call back into the API.
+
+Inputs:
+
+- `device`: Device entering the lost state.
+- `reason`: Why the device was lost.
+- `message`: Diagnostic text forwarded to the callback; empty when none.
+- `loc`: Caller location used for handle lookup assertions.
+*/
 vk_device_note_lost :: proc(
     device: Device,
     reason: Device_Lost_Reason,
@@ -1220,6 +1583,7 @@ vk_device_note_lost :: proc(
     have_pending := false
     {
         sync.guard(&instance_impl.future_mtx)
+        // Only the first loss notification is delivered.
         if impl.lost {
             return
         }
@@ -1228,6 +1592,14 @@ vk_device_note_lost :: proc(
         if impl.lost_future_id != 0 {
             if p, ok := instance_impl.pending_futures[impl.lost_future_id]; ok {
                 p.ready = true
+                // Preserve the callback registered for this future, but fill in
+                // the loss reason and message supplied by the caller.
+                p.userdata = Future_Data_For_Lost_Device {
+                    device        = device,
+                    reason        = reason,
+                    message       = message,
+                    callback_info = p.userdata.(Future_Data_For_Lost_Device).callback_info,
+                }
                 pending = p
                 have_pending = true
                 delete_key(&instance_impl.pending_futures, impl.lost_future_id)
@@ -1244,12 +1616,30 @@ vk_device_note_lost :: proc(
     }
 }
 
+/*
+Returns a future that resolves when `device` is lost or destroyed.
+
+The first call registers one pending future on the owning instance and stores
+its id on the device; later calls return the same future while the device is
+alive. Once the device is already lost, an empty future is returned.
+
+Inputs:
+
+- `device`: Device to observe.
+- `loc`: Caller location used for handle lookups.
+
+Returns:
+
+- A pending lost-device `Future`, or `{}` when the device is already lost.
+*/
 vk_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Future {
     impl := vk_device_get_impl(device, loc)
 
     adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
     instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
 
+    // Snapshot the callback under the device state lock before entering the
+    // instance future lock.
     lost_callback_info: Device_Lost_Callback_Info
     {
         sync.shared_guard(&impl.state_mtx)
@@ -1257,13 +1647,16 @@ vk_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Fu
     }
 
     sync.guard(&instance_impl.future_mtx)
+    // A lost device cannot register another pending future.
     if impl.lost {
         return {}
     }
+    // Reuse the existing future id while the device is still alive.
     if impl.lost_future_id != 0 {
         return {id = impl.lost_future_id}
     }
 
+    // Allocate an instance-wide future id and register the lost handler.
     id := intrinsics.atomic_add(&instance_impl.current_future_id, 1)
     instance_impl.pending_futures[id] = {
         resolve = vk_device_lost_resolve,
@@ -1281,6 +1674,13 @@ vk_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Fu
     return {id = id}
 }
 
+/*
+Creates a handle for the default queue and applies its configured label.
+
+Each call allocates a queue wrapper in the device's queue table and wraps it in
+a new `Queue` handle. The queue itself shares the device's single Vulkan queue
+family and submission context.
+*/
 @(require_results)
 vk_device_get_queue :: proc(device: Device, loc := #caller_location) -> Queue {
     impl := vk_device_get_impl(device, loc)
@@ -1288,12 +1688,19 @@ vk_device_get_queue :: proc(device: Device, loc := #caller_location) -> Queue {
         device = device,
     })
     queue := new_handle(Queue, device, queue_handle)
+    // Copy the descriptor's default queue label onto the new handle.
     if impl.default_queue_label != "" {
         vk_queue_set_label(queue, impl.default_queue_label, loc)
     }
     return queue
 }
 
+/*
+Maps an `Error_Type` to the error filter that captures it.
+
+Returns the filter plus `true` for reportable errors, and a zero filter plus
+`false` for `.No_Error` and `.Unknown`, which cannot be pushed as scopes.
+*/
 @(require_results)
 vk_error_filter_for_type :: proc(error_type: Error_Type) -> (Error_Filter, bool) {
     switch error_type {
@@ -1308,6 +1715,25 @@ vk_error_filter_for_type :: proc(error_type: Error_Type) -> (Error_Filter, bool)
     return {}, false
 }
 
+/*
+Offers an error to the innermost matching error scope.
+
+The scope stack is searched from newest to oldest. A scope accepts the error
+only if its filter matches; the first error stored in that scope is kept and
+later errors of the same scope do not overwrite it. Returns `true` when a scope
+captured the error, or `false` when no matching scope is active.
+
+Inputs:
+
+- `device`: Device whose scope stack is checked.
+- `error_type`: Reported error class to match against scope filters.
+- `message`: Diagnostic text copied into an accepting empty scope.
+- `loc`: Caller location used for handle lookup assertions.
+
+Returns:
+
+- `true` when an active scope captured the error.
+*/
 @(require_results)
 vk_device_capture_error_scope :: proc(
     device: Device,
@@ -1316,16 +1742,19 @@ vk_device_capture_error_scope :: proc(
     loc := #caller_location,
 ) -> bool {
     filter, has_filter := vk_error_filter_for_type(error_type)
+    // Unmapped error classes cannot be captured by a scope.
     if !has_filter {
         return false
     }
     impl := vk_device_get_impl(device, loc)
     sync.guard(&impl.error_scopes_mtx)
+    // Search from the innermost scope outward.
     for index := len(impl.error_scopes) - 1; index >= 0; index -= 1 {
         scope := &impl.error_scopes[index]
         if scope.filter != filter {
             continue
         }
+        // Keep the first error reported while this scope is active.
         if scope.error == .No_Error {
             scope.error = error_type
             scope.message = strings.clone(message, impl.allocator)
@@ -1335,6 +1764,24 @@ vk_device_capture_error_scope :: proc(
     return false
 }
 
+/*
+Pops the innermost error scope and reports its result through `callback_info`.
+
+An empty stack resolves with `.Error`. Otherwise the popped scope's captured
+error type and owned message are copied out, the callback runs after releasing
+the scope lock, and the message is freed. Vulkan errors are reported
+synchronously, so the returned future is already resolved (`{}`).
+
+Inputs:
+
+- `device`: Device whose scope stack is popped.
+- `callback_info`: Callback and userdata notified with the scope result.
+- `loc`: Caller location used for handle lookup assertions.
+
+Returns:
+
+- An already-resolved future.
+*/
 @(require_results)
 vk_device_pop_error_scope :: proc(
     device: Device,
@@ -1348,6 +1795,7 @@ vk_device_pop_error_scope :: proc(
     message: string
     {
         sync.guard(&impl.error_scopes_mtx)
+        // Popping without a pushed scope is reported as an error callback.
         if len(impl.error_scopes) == 0 {
             status = .Error
         } else {
@@ -1358,6 +1806,7 @@ vk_device_pop_error_scope :: proc(
         }
     }
 
+    // Run the callback outside the scope lock so it can push or pop scopes.
     if callback_info.callback != nil {
         callback_info.callback(
             status,
@@ -1367,6 +1816,7 @@ vk_device_pop_error_scope :: proc(
             callback_info.userdata2,
         )
     }
+    // The callback receives the message by value; release it afterwards.
     if message != "" {
         delete(message, impl.allocator)
     }
@@ -1376,12 +1826,24 @@ vk_device_pop_error_scope :: proc(
     return {}
 }
 
+/*
+Pushes a new error scope with `filter` onto the device stack.
+
+Scopes are device-global and must be popped by the thread that pushed them; the
+stack itself is guarded by `error_scopes_mtx`.
+*/
 vk_device_push_error_scope :: proc(device: Device, filter: Error_Filter, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
     sync.guard(&impl.error_scopes_mtx)
     append(&impl.error_scopes, VK_Error_Scope{filter = filter})
 }
 
+/*
+Starts a graphics debugger capture when the backend supports one.
+
+Vulkan has no portable capture entry point here, so this reports failure
+without changing device state.
+*/
 vk_device_start_graphics_debugger_capture :: proc(
     device: Device,
     loc := #caller_location,
@@ -1389,17 +1851,37 @@ vk_device_start_graphics_debugger_capture :: proc(
     return false
 }
 
+/*
+Stops a graphics debugger capture.
+
+Nothing is started by `vk_device_start_graphics_debugger_capture`, so there is
+nothing to stop.
+*/
 vk_device_stop_graphics_debugger_capture :: proc(device: Device, loc := #caller_location) {}
 
+/*
+Returns `.Vulkan` for devices created by this backend.
+*/
 vk_device_backend :: proc(device: Device, loc := #caller_location) -> Backend_Type {
     return .Vulkan
 }
 
+/*
+Reports whether the device belongs to an embedded platform.
+
+The Vulkan backend only creates standalone devices, so this is always `false`.
+*/
 @(require_results)
 vk_device_is_embedded :: proc(device: Device, loc := #caller_location) -> bool {
     return false
 }
 
+/*
+Replaces the callback invoked when a future lost-device notification runs.
+
+The callback is copied under `state_mtx`. Futures already requested keep the
+callback they captured when they were registered.
+*/
 vk_device_set_lost_callback :: proc(
     device: Device,
     callback_info: Device_Lost_Callback_Info,
@@ -1410,6 +1892,12 @@ vk_device_set_lost_callback :: proc(
     impl.lost_callback_info = callback_info
 }
 
+/*
+Replaces the callback used for errors not captured by an active error scope.
+
+The callback is copied under `state_mtx` and consulted by the shared error
+reporting path.
+*/
 vk_device_set_uncaptured_error_callback :: proc(
     device: Device,
     callback_info: Uncaptured_Error_Callback_Info,
@@ -1420,32 +1908,58 @@ vk_device_set_uncaptured_error_callback :: proc(
     impl.uncaptured_error_callback = callback_info
 }
 
+/*
+Returns the device's debug label.
+
+The returned string stays valid until the label is replaced or the device is
+released.
+*/
 vk_device_get_label :: proc(device: Device, loc := #caller_location) -> string {
     impl := vk_device_get_impl(device, loc)
     sync.shared_guard(&impl.state_mtx)
     return impl.label
 }
 
+/*
+Copies `label` into the device, replacing any previous label.
+
+The new value is cloned before the old label is freed so passing the current
+label back in is safe. An empty label clears the stored value. When debug utils
+are available, the new label is also attached to the Vulkan device object.
+*/
 vk_device_set_label :: proc(device: Device, label: string, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
+    // Clone before acquiring the lock and freeing the old value so passing the
+    // current label back in is safe.
+    new_label := label != "" ? strings.clone(label, impl.allocator) : ""
     {
         sync.guard(&impl.state_mtx)
         if impl.label != "" {
             delete(impl.label, impl.allocator)
         }
-        impl.label = ""
-        if label != "" {
-            impl.label = strings.clone(label, impl.allocator)
-        }
+        impl.label = new_label
     }
-    vk_utils_set_debug_object_name(&impl.fp, .DEVICE, uintptr(impl.vk_device), label, loc)
+    // The Vulkan object name is best effort; the helper skips it when debug
+    // utils are unavailable or the label is empty.
+    vk_utils_set_debug_object_name(&impl.fp, .DEVICE, uintptr(impl.vk_device), new_label, loc)
 }
 
+/*
+Increments the device's reference count.
+*/
 vk_device_add_ref :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
     add_ref(impl, loc)
 }
 
+/*
+Clears the render-pass and framebuffer caches, deferring Vulkan destruction.
+
+Entries are detached while the cache locks are held, then queued on the
+device's deferred-deletion list after unlocking so cache teardown never nests
+cache locks inside the deferred queue lock. The caches stay usable for new
+entries after the call.
+*/
 vk_device_clear_render_passes :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
 
@@ -1479,13 +1993,32 @@ vk_device_clear_render_passes :: proc(device: Device, loc := #caller_location) {
     }
 }
 
+/*
+Releases one reference to `device` and destroys it when the last reference goes away.
+
+Teardown waits for device idle and submitted work, releases tracked resources
+and deferred deletions, destroys staging and shared clear buffers, caches,
+labels, error scopes, allocator state, shared layouts, the pipeline cache and
+the Vulkan device itself, then releases the adapter and frees the resource
+tables and trackers. The final allocations are freed with the device's saved
+allocator.
+
+Inputs:
+
+- `device`: Device handle whose reference is released.
+- `loc`: Caller location forwarded to teardown helpers.
+*/
 vk_device_release :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
     if release_ref(impl, loc) {
+        // Stop GPU work before touching any resource, buffer or cache.
         vk_submit_context_device_wait_idle(&impl.submitter, loc)
 
+        // Use the allocator that created the device for every deferred cleanup.
         context.allocator = impl.allocator
 
+        // Drop writes that were queued for the next submission; they can no
+        // longer be observed after the device is gone.
         vk_queue_abandon_pending_writes(&impl.queue, loc)
 
         // Command-buffer trackers own strong references to resources used by
@@ -1494,20 +2027,26 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
         // invalidates matching framebuffer-cache entries.
         vk_submit_context_wait_all(&impl.submitter, loc)
 
+        // Detach cached render passes and framebuffers, then free the map.
         vk_device_clear_render_passes(device, loc)
         {
             sync.guard(&impl.render_pass_cache_mtx)
             delete(impl.render_pass_cache)
         }
 
+        // Staging rings and the shared zero buffer hold device-owned buffers.
         vk_staging_uninit(impl, loc)
         vk_accel_buffer_destroy(impl, &impl.zero_buffer, loc)
 
+        // Process every remaining deferred deletion before destroying caches
+        // and allocators that may back those resources.
         vk_deferred_wait_and_process_all(&impl.deferred, &impl.submitter)
 
         vk_sampler_cache_destroy(&impl.sampler_cache)
         vk_label_store_destroy(&impl.labels)
 
+        // Free the device-owned strings and any error messages left in active
+        // scopes.
         if impl.label != "" {
             delete(impl.label, impl.allocator)
         }
@@ -1521,6 +2060,7 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
         }
         delete(impl.error_scopes)
 
+        // Tear down the subsystems in reverse creation order.
         vk_deferred_uninit(&impl.deferred)
         vk_submit_context_uninit(&impl.submitter)
         vk_descriptor_allocator_destroy_all(&impl.descriptor, loc)
@@ -1534,6 +2074,7 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
             gpua.vk_allocator_uninit(&impl.gpu_allocator)
         }
 
+        // Destroy shared layouts and the pipeline cache before the device.
         impl.fp.DestroyPipelineLayout(impl.vk_device, impl.vk_empty_pipeline_layout, nil)
         impl.fp.DestroyDescriptorSetLayout(
             impl.vk_device,
@@ -1547,12 +2088,8 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
         vk.DestroyDevice(impl.vk_device, nil)
         vk_adapter_release(impl.adapter, loc)
 
-        // Delete resources
-        // leaked_texture_views := hm.len(gpu.vk.texture_views.resources)
-        // if leaked_texture_views > 0 {
-        //     log.warnf("Leaked [%d] texture view(s)", leaked_texture_views)
-        // }
-
+        // Free resource-table storage, tombstones, trackers and the device
+        // implementation itself.
         dhm_destroy(&impl.bind_groups)
         dhm_destroy(&impl.blas_s)
         dhm_destroy(&impl.tlas_s)
@@ -1560,7 +2097,7 @@ vk_device_release :: proc(device: Device, loc := #caller_location) {
         dhm_destroy(&impl.buffers)
         dhm_destroy(&impl.command_buffers)
         dhm_destroy(&impl.command_encoders)
-        dhm_destroy(&impl.computer_passes)
+        dhm_destroy(&impl.compute_passes)
         dhm_destroy(&impl.compute_pipelines)
         dhm_destroy(&impl.ray_tracing_pipelines)
         dhm_destroy(&impl.ray_tracing_passes)

@@ -819,9 +819,9 @@ vk_create_instance :: proc(
     }
 
     {
-        // Load instance-level functions under the mutex; the dispatch table is
-        // process-wide.
-        sync.guard(&vk_loader_mutex)
+        // Load instance-level functions under the loader mutex; the dispatch
+        // table is process-wide.
+        sync.guard(vk_loader_get_mutex())
         vk.load_proc_addresses_instance(impl.vk_instance)
 
         // Preserve this instance's destroy function before another instance

@@ -125,26 +125,29 @@ test_vk_framebuffer_key_distinguishes_view_identity_and_order :: proc(t: ^testin
     swapped_key.texture_views[0].texture_view = other
     swapped_key.texture_views[1].texture_view = view
 
-    _, inserted := gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, {
+    base_entry := gpu.VK_Framebuffer_Cache {
         key            = base,
         vk_framebuffer = vk.Framebuffer(uintptr(0x1000)),
-    })
+    }
+    _, inserted := gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &base_entry)
     testing.expect(t, inserted, "base framebuffer should insert")
-    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, {
+    recycled_entry := gpu.VK_Framebuffer_Cache {
         key            = recycled_key,
         vk_framebuffer = vk.Framebuffer(uintptr(0x2000)),
-    })
+    }
+    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &recycled_entry)
     testing.expect(t, inserted, "a recycled view identity must miss the old entry")
-    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, {
+    swapped_entry := gpu.VK_Framebuffer_Cache {
         key            = swapped_key,
         vk_framebuffer = vk.Framebuffer(uintptr(0x3000)),
-    })
+    }
+    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &swapped_entry)
     testing.expect(t, inserted, "swapped attachment order must miss the old entry")
     testing.expect_value(t, len(buf.framebuffer_cache), 3)
 
-    cached, found := gpu.vk_framebuffer_cache_lookup(&device_impl, buf, base)
+    cached, found := gpu.vk_framebuffer_cache_lookup(&device_impl, buf, &base)
     testing.expect(t, found)
-    testing.expect_value(t, cached.vk_framebuffer, vk.Framebuffer(uintptr(0x1000)))
+    testing.expect_value(t, cached, vk.Framebuffer(uintptr(0x1000)))
 }
 
 @(test)

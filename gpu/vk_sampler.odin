@@ -123,15 +123,12 @@ vk_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
     impl := vk_sampler_get_impl(sampler, loc)
     if release_ref(impl) {
         device_impl := vk_device_get_impl(impl.device, loc)
-        vk_deferred_add_resource(
-            &device_impl.deferred,
-            &device_impl.submitter,
-            VK_Deferred_Sampler {
-                cache       = &device_impl.sampler_cache,
-                create_info = impl.create_info,
-                sampler     = impl.vk_sampler,
-            },
-        )
+        resource: VK_Deferred_Resource = VK_Deferred_Sampler {
+            cache       = &device_impl.sampler_cache,
+            create_info = impl.create_info,
+            sampler     = impl.vk_sampler,
+        }
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         vk_label_remove(&device_impl.labels, .Sampler, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.samplers, impl.handle)
     }

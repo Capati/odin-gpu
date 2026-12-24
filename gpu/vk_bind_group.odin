@@ -1562,14 +1562,11 @@ vk_bind_group_release :: proc(bind_group: Bind_Group, loc := #caller_location) {
     if release_ref(impl) {
         device_impl := vk_device_get_impl(impl.device, loc)
 
-        vk_deferred_add_resource(
-            &device_impl.deferred,
-            &device_impl.submitter,
-            VK_Deferred_Descriptor_Set {
-                descriptor     = &device_impl.descriptor,
-                descriptor_set = impl.descriptor_set,
-            },
-        )
+        resource: VK_Deferred_Resource = VK_Deferred_Descriptor_Set {
+            descriptor     = &device_impl.descriptor,
+            descriptor_set = impl.descriptor_set,
+        }
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
 
         for buffer_access in impl.buffers {
             vk_buffer_release(buffer_access.buffer, loc)

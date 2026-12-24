@@ -44,8 +44,9 @@ vk_render_pass_begin_record :: proc(
     device: Device,
     cmdbuf: ^VK_Command_Buffer_Impl,
     rpass: ^Begin_Render_Pass_Cmd,
+    state: ^VK_Render_Pass_Begin_State,
     loc := #caller_location,
-) -> VK_Render_Pass_Begin_State {
+) {
     device_impl := vk_device_get_impl(device, loc)
 
     rp_key: VK_Render_Pass_Key
@@ -227,7 +228,7 @@ vk_render_pass_begin_record :: proc(
         vk_framebuffer_query_add_attachment(&fb_query, ds.view, ds_view_impl.vk_image_view)
     }
 
-    vk_render_pass := vk_render_pass_cache_get_or_create(device_impl, rp_key, rpass.loc)
+    vk_render_pass := vk_render_pass_cache_get_or_create(device_impl, &rp_key, rpass.loc)
 
     vk_framebuffer_query_set_extent(&fb_query, rpass.width, rpass.height)
 
@@ -317,14 +318,12 @@ vk_render_pass_begin_record :: proc(
             extent = {rpass.width, rpass.height},
         })
 
-    state: VK_Render_Pass_Begin_State
     state.vk_render_pass = vk_render_pass
     state.vk_framebuffer = vk_framebuffer
     state.present_count = u32(len(present_textures))
     for texture, i in present_textures {
         state.present_textures[i] = texture
     }
-    return state
 }
 
 // Encode the transitions a scope fold left pending, then clear them. Used by

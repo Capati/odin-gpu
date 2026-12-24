@@ -343,7 +343,8 @@ vk_pipeline_layout_destroy_if_unused :: proc(
             }
         }
     }
-    vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.raw)
+    resource: VK_Deferred_Resource = impl.raw
+    vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
     vk_label_remove(&device_impl.labels, .Pipeline_Layout, pack_handle(impl.handle))
     remove_handle_impl(&device_impl.pipeline_layouts, impl.handle)
 }

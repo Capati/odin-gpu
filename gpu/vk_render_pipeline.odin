@@ -751,7 +751,7 @@ vk_create_render_pipeline :: proc(
     }
 
     // Get-or-create the render pass this pipeline is compatible with.
-    vk_render_pass := vk_render_pass_cache_get_or_create(impl, rp_key, loc)
+    vk_render_pass := vk_render_pass_cache_get_or_create(impl, &rp_key, loc)
 
     // Only state that actually changes is dynamic. Line width and depth bounds
     // stay at the pipeline defaults, so pass begin does not emit them.
@@ -977,7 +977,8 @@ vk_render_pipeline_release :: proc(render_pipeline: Render_Pipeline, loc := #cal
         } else if !impl.is_empty_layout {
             vk_pipeline_layout_drop_borrow(impl.layout)
         }
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.vk_pipeline)
+        resource: VK_Deferred_Resource = impl.vk_pipeline
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         vk_label_remove(&device_impl.labels, .Render_Pipeline, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.render_pipelines, impl.handle)
     }

@@ -1219,7 +1219,8 @@ vk_command_encoder_begin_render_pass :: proc(
         }
     }
 
-    begin_state := vk_render_pass_begin_record(impl.device, cmdbuf_impl, &cmd, loc)
+    begin_state: VK_Render_Pass_Begin_State
+    vk_render_pass_begin_record(impl.device, cmdbuf_impl, &cmd, &begin_state, loc)
 
     multiview_mask: u32
     if mask, has_mask := desc.multiview_mask.?; has_mask {
@@ -1244,8 +1245,10 @@ vk_command_encoder_begin_render_pass :: proc(
     if timestamp_writes, has_timestamps := cmd.timestamp_writes.?; has_timestamps {
         rpass_impl.timestamp_writes = timestamp_writes
     }
-    rpass_impl.present_textures = begin_state.present_textures
     rpass_impl.present_count = begin_state.present_count
+    for i in 0 ..< begin_state.present_count {
+        rpass_impl.present_textures[i] = begin_state.present_textures[i]
+    }
     rpass_impl.pending_discard_fixups.allocator = device_impl.allocator
 
     // Keep the color attachments so `render_pass_end` can record what the pass

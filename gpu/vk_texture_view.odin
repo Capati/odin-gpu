@@ -332,7 +332,8 @@ vk_framebuffer_cache_invalidate_view :: proc(
     )
 
     for framebuffer in matched {
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, framebuffer)
+        resource: VK_Deferred_Resource = framebuffer
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
     }
 }
 
@@ -354,12 +355,14 @@ vk_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_locat
 
         vk_framebuffer_cache_invalidate_view(device_impl, texture_view, loc)
 
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.vk_image_view)
+        resource: VK_Deferred_Resource = impl.vk_image_view
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         if impl.vk_image_view_storage != 0 {
+            storage_resource: VK_Deferred_Resource = impl.vk_image_view_storage
             vk_deferred_add_resource(
                 &device_impl.deferred,
                 &device_impl.submitter,
-                impl.vk_image_view_storage,
+                &storage_resource,
             )
         }
 

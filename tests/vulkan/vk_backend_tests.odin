@@ -447,21 +447,20 @@ test_vk_framebuffer_cache_insert_semantics :: proc(t: ^testing.T) {
         vk_framebuffer = vk.Framebuffer(uintptr(0x2000)),
     }
 
-    result, inserted := gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, first)
+    result, inserted := gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &first)
     testing.expect(t, inserted, "first insertion should win")
     testing.expect_value(t, result, first.vk_framebuffer)
 
-    result, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, second)
+    result, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &second)
     testing.expect(t, !inserted, "an equivalent key should not replace the entry")
     testing.expect_value(t, result, first.vk_framebuffer)
 
     idle := buf.framebuffer_cache[key]
     idle.idle_resets = 5
     buf.framebuffer_cache[key] = idle
-    cached, found := gpu.vk_framebuffer_cache_lookup(&device_impl, buf, key)
+    cached, found := gpu.vk_framebuffer_cache_lookup(&device_impl, buf, &key)
     testing.expect(t, found, "the inserted key should be found")
-    testing.expect_value(t, cached.vk_framebuffer, first.vk_framebuffer)
-    testing.expect_value(t, cached.idle_resets, u8(0))
+    testing.expect_value(t, cached, first.vk_framebuffer)
     testing.expect_value(t, buf.framebuffer_cache[key].idle_resets, u8(0))
     testing.expect_value(t, len(buf.framebuffer_cache), 1)
 }
@@ -524,7 +523,7 @@ test_vk_render_pass_cache_is_bounded :: proc(t: ^testing.T) {
         }
         _, inserted, evicted := gpu.vk_render_pass_cache_insert_if_absent(
             &device_impl,
-            key,
+            &key,
             vk.RenderPass(uintptr(0x1000 + i)),
         )
         testing.expect(t, inserted, "a new key should insert")
@@ -1556,14 +1555,16 @@ test_vk_framebuffer_key_includes_render_pass :: proc(t: ^testing.T) {
         width       = 8,
         height      = 8,
     }
-    _, _ = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, {
+    first_entry := gpu.VK_Framebuffer_Cache {
         key            = first_key,
         vk_framebuffer = vk.Framebuffer(uintptr(0x1000)),
-    })
-    _, _ = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, {
+    }
+    _, _ = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &first_entry)
+    second_entry := gpu.VK_Framebuffer_Cache {
         key            = second_key,
         vk_framebuffer = vk.Framebuffer(uintptr(0x2000)),
-    })
+    }
+    _, _ = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &second_entry)
     testing.expect_value(t, len(buf.framebuffer_cache), 2)
 }
 

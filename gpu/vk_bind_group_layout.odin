@@ -652,18 +652,15 @@ vk_bind_group_layout_destroy_if_unused :: proc(
         return
     }
     device_impl := vk_device_get_impl(impl.device, loc)
-    vk_deferred_add_resource(
-        &device_impl.deferred,
-        &device_impl.submitter,
-        VK_Deferred_Bind_Group_Layout {
-            allocator = &device_impl.descriptor,
-            layout = VK_Descriptor_Layout_Info {
-                raw                     = impl.raw,
-                desc_count              = impl.desc_count,
-                contains_binding_arrays = impl.contains_binding_arrays,
-            },
+    resource: VK_Deferred_Resource = VK_Deferred_Bind_Group_Layout {
+        allocator = &device_impl.descriptor,
+        layout = VK_Descriptor_Layout_Info {
+            raw                     = impl.raw,
+            desc_count              = impl.desc_count,
+            contains_binding_arrays = impl.contains_binding_arrays,
         },
-    )
+    }
+    vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
     delete(impl.entries)
     delete(impl.binding_map, device_impl.allocator)
     vk_label_remove(&device_impl.labels, .Bind_Group_Layout, pack_handle(impl.handle))

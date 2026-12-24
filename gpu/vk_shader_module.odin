@@ -424,11 +424,10 @@ vk_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_lo
         device_impl := vk_device_get_impl(impl.device, loc)
         wgsl_compile_result_destroy(&impl.compiled)
         vk_shader_module_entry_points_destroy(impl.entry_points, device_impl.allocator)
-        vk_deferred_add_resource(
-            &device_impl.deferred,
-            &device_impl.submitter,
-            VK_Deferred_Shader_Module{module = impl.vk_shader_module},
-        )
+        resource: VK_Deferred_Resource = VK_Deferred_Shader_Module {
+            module = impl.vk_shader_module,
+        }
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         vk_label_remove(&device_impl.labels, .Shader_Module, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.shader_modules, impl.handle)
     }

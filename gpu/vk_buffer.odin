@@ -309,13 +309,14 @@ vk_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
     impl.destroyed = true
     intr.atomic_add(&device_impl.destroyed_resources, 1)
 
-    vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, VK_Deferred_Buffer {
+    resource: VK_Deferred_Resource = VK_Deferred_Buffer {
         buffer         = impl.vk_buffer,
         tracker_index  = impl.tracker_index,
         vma_allocation = impl.vma_allocation,
         gpu_allocation = impl.gpu_allocation,
         init           = impl.init,
-    })
+    }
+    vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
     impl.destroy_enqueued = true
 }
 
@@ -1116,7 +1117,7 @@ vk_buffer_release_impl :: proc(
                 return
             }
 
-            deferred := VK_Deferred_Buffer {
+            deferred: VK_Deferred_Resource = VK_Deferred_Buffer {
                 buffer         = impl.vk_buffer,
                 tracker_index  = impl.tracker_index,
                 vma_allocation = impl.vma_allocation,
@@ -1124,12 +1125,12 @@ vk_buffer_release_impl :: proc(
                 init           = impl.init,
             }
             if have_wait_on {
-                vk_deferred_add_resource_after(&device_impl.deferred, deferred, wait_on, loc)
+                vk_deferred_add_resource_after(&device_impl.deferred, &deferred, wait_on, loc)
             } else {
                 vk_deferred_add_resource(
                     &device_impl.deferred,
                     &device_impl.submitter,
-                    deferred,
+                    &deferred,
                     loc,
                 )
             }

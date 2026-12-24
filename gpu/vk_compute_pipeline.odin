@@ -302,7 +302,8 @@ vk_compute_pipeline_release :: proc(compute_pipeline: Compute_Pipeline, loc := #
         } else if !impl.is_empty_layout {
             vk_pipeline_layout_drop_borrow(impl.layout)
         }
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.vk_pipeline)
+        resource: VK_Deferred_Resource = impl.vk_pipeline
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         vk_label_remove(&device_impl.labels, .Compute_Pipeline, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.compute_pipelines, impl.handle)
     }

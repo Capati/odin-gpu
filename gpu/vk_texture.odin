@@ -526,19 +526,19 @@ vk_texture_release_impl :: proc(
 
     if last {
         if !impl.destroy_enqueued {
-            deferred := VK_Deferred_Image {
+            deferred: VK_Deferred_Resource = VK_Deferred_Image {
                 image         = impl.vk_image,
                 tracker_index = impl.tracker_index,
                 allocation    = impl.allocation,
                 init          = impl.init,
             }
             if have_wait_on {
-                vk_deferred_add_resource_after(&device_impl.deferred, deferred, wait_on, loc)
+                vk_deferred_add_resource_after(&device_impl.deferred, &deferred, wait_on, loc)
             } else {
                 vk_deferred_add_resource(
                     &device_impl.deferred,
                     &device_impl.submitter,
-                    deferred,
+                    &deferred,
                     loc,
                 )
             }

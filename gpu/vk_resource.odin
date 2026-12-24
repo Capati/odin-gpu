@@ -121,8 +121,8 @@ VK_Deferred_Deletion :: struct {
 // builds a record already knows its type, and `vk.Pipeline` cannot distinguish a
 // render from a compute pipeline, which share a destruction path anyway.
 @(private = "file")
-vk_release_kind_for :: proc(resource: VK_Deferred_Resource) -> VK_Release_Kind {
-    #partial switch res in resource {
+vk_release_kind_for :: proc(resource: ^VK_Deferred_Resource) -> VK_Release_Kind {
+    #partial switch &res in resource^ {
     case VK_Deferred_Buffer:
         return .Buffer
     case VK_Deferred_Image:
@@ -206,7 +206,7 @@ vk_deferred_uninit :: proc(self: ^VK_Deferred_Deletor) {
 vk_deferred_add_resource :: proc(
     self: ^VK_Deferred_Deletor,
     submitter: ^VK_Submit_Context,
-    resource: VK_Deferred_Resource,
+    resource: ^VK_Deferred_Resource,
     loc := #caller_location,
 ) {
     sync.lock(&self.mtx)
@@ -220,7 +220,7 @@ vk_deferred_add_resource :: proc(
 @(private)
 vk_deferred_add_resource_after :: proc(
     self: ^VK_Deferred_Deletor,
-    resource: VK_Deferred_Resource,
+    resource: ^VK_Deferred_Resource,
     wait_on: VK_Submit_Handle,
     loc := #caller_location,
 ) {
@@ -233,7 +233,7 @@ vk_deferred_add_resource_after :: proc(
 @(private = "file")
 vk_deferred_add_resource_locked :: proc(
     self: ^VK_Deferred_Deletor,
-    resource: VK_Deferred_Resource,
+    resource: ^VK_Deferred_Resource,
     wait_on: VK_Submit_Handle,
     loc := #caller_location,
 ) {
@@ -242,7 +242,7 @@ vk_deferred_add_resource_locked :: proc(
     if wait_on == {} {
         sync.unlock(&self.mtx)
         pending := VK_Deferred_Deletion {
-            resource = resource,
+            resource = resource^,
         }
         vk_deferred_destroy_resource(self, &pending, loc)
         return
@@ -253,7 +253,7 @@ vk_deferred_add_resource_locked :: proc(
     append(queue, VK_Deferred_Deletion {
         wait_on  = wait_on,
         kind     = kind,
-        resource = resource,
+        resource = resource^,
     })
     sync.unlock(&self.mtx)
 }
@@ -394,13 +394,11 @@ vk_deferred_destroy_resource :: proc(
         }
         count := min(res.buffer_count, u32(len(res.buffers)))
         for i in 0 ..< count {
-            buffer := res.buffers[i]
-            vk_accel_buffer_destroy(device_impl, &buffer, loc)
+            vk_accel_buffer_destroy(device_impl, &res.buffers[i], loc)
         }
 
     case VK_Deferred_Internal_Buffer:
-        buffer := res.buffer
-        vk_accel_buffer_destroy(device_impl, &buffer, loc)
+        vk_accel_buffer_destroy(device_impl, &res.buffer, loc)
     }
 }
 

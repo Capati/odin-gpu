@@ -538,12 +538,12 @@ vk_ray_tracing_pipeline_release :: proc(
         } else if !impl.is_empty_layout {
             vk_pipeline_layout_drop_borrow(impl.layout)
         }
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, impl.vk_pipeline)
-        vk_deferred_add_resource(
-            &device_impl.deferred,
-            &device_impl.submitter,
-            VK_Deferred_Internal_Buffer{buffer = impl.sbt},
-        )
+        resource: VK_Deferred_Resource = impl.vk_pipeline
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
+        resource = VK_Deferred_Internal_Buffer {
+            buffer = impl.sbt,
+        }
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         vk_label_remove(&device_impl.labels, .Ray_Tracing_Pipeline, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.ray_tracing_pipelines, impl.handle)
     }

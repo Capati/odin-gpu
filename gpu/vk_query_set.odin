@@ -160,13 +160,10 @@ vk_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
     }
     impl := vk_query_set_get_impl(query_set, loc)
     if release_ref(impl) {
-        vk_deferred_add_resource(
-            &device_impl.deferred,
-            &device_impl.submitter,
-            VK_Deferred_Query_Set {
-                pool = impl.vk_query_pool,
-            },
-        )
+        resource: VK_Deferred_Resource = VK_Deferred_Query_Set {
+            pool = impl.vk_query_pool,
+        }
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         vk_label_remove(&device_impl.labels, .Query_Set, pack_handle(impl.handle))
         memory_init_tracker_free(&impl.slots)
         shared_tracker_index_allocator_free(

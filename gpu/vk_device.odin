@@ -1470,10 +1470,12 @@ vk_device_clear_render_passes :: proc(device: Device, loc := #caller_location) {
     }
 
     for fb in framebuffers {
-        vk_deferred_add_resource(&impl.deferred, &impl.submitter, fb)
+        resource: VK_Deferred_Resource = fb
+        vk_deferred_add_resource(&impl.deferred, &impl.submitter, &resource)
     }
     for rp in render_passes {
-        vk_deferred_add_resource(&impl.deferred, &impl.submitter, rp)
+        resource: VK_Deferred_Resource = rp
+        vk_deferred_add_resource(&impl.deferred, &impl.submitter, &resource)
     }
 }
 

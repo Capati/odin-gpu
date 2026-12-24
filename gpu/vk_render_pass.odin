@@ -138,7 +138,7 @@ VK_Render_Pass_Recent :: struct {
 // Cheap pre-filter for the full key comparison. Attachment count, sample count
 // and both format ends are enough to reject almost every miss before hashing
 // the 360-byte key.
-vk_render_pass_key_signature :: proc(key: VK_Render_Pass_Key) -> u64 {
+vk_render_pass_key_signature :: proc(key: ^VK_Render_Pass_Key) -> u64 {
     color_count := u32(0)
     for color in key.colors {
         if color.base.format == .UNDEFINED {
@@ -505,7 +505,7 @@ vk_create_render_pass :: proc(
 @(require_results)
 vk_render_pass_cache_lookup :: proc(
     device_impl: ^VK_Device_Impl,
-    key: VK_Render_Pass_Key,
+    key: ^VK_Render_Pass_Key,
 ) -> (
     cached: vk.RenderPass,
     found: bool,
@@ -513,7 +513,7 @@ vk_render_pass_cache_lookup :: proc(
     sync.guard(&device_impl.render_pass_cache_mtx)
     signature := vk_render_pass_key_signature(key)
     for entry in device_impl.render_pass_recent {
-        if !entry.used || entry.signature != signature || entry.key != key {
+        if !entry.used || entry.signature != signature || entry.key != key^ {
             continue
         }
         cached = entry.render_pass
@@ -528,7 +528,7 @@ vk_render_pass_cache_lookup :: proc(
         return
     }
 
-    cached, found = device_impl.render_pass_cache[key]
+    cached, found = device_impl.render_pass_cache[key^]
     if found {
         vk_render_pass_order_remove(
             &device_impl.render_pass_cache_order,
@@ -542,7 +542,7 @@ vk_render_pass_cache_lookup :: proc(
         recent^ = {
             used        = true,
             signature   = signature,
-            key         = key,
+            key         = key^,
             render_pass = cached,
         }
         device_impl.render_pass_recent_next =
@@ -554,7 +554,7 @@ vk_render_pass_cache_lookup :: proc(
 @(require_results)
 vk_render_pass_cache_insert_if_absent :: proc(
     device_impl: ^VK_Device_Impl,
-    key: VK_Render_Pass_Key,
+    key: ^VK_Render_Pass_Key,
     candidate: vk.RenderPass,
 ) -> (
     result: vk.RenderPass,
@@ -562,19 +562,19 @@ vk_render_pass_cache_insert_if_absent :: proc(
     evicted: vk.RenderPass,
 ) {
     sync.guard(&device_impl.render_pass_cache_mtx)
-    if cached, found := device_impl.render_pass_cache[key]; found {
+    if cached, found := device_impl.render_pass_cache[key^]; found {
         recent := &device_impl.render_pass_recent[device_impl.render_pass_recent_next]
         recent^ = {
             used        = true,
             signature   = vk_render_pass_key_signature(key),
-            key         = key,
+            key         = key^,
             render_pass = cached,
         }
         device_impl.render_pass_recent_next =
             (device_impl.render_pass_recent_next + 1) % VK_RENDER_PASS_RECENT_MAX
         return cached, false, {}
     }
-    device_impl.render_pass_cache[key] = candidate
+    device_impl.render_pass_cache[key^] = candidate
     if device_impl.render_pass_cache_order_len == VK_RENDER_PASS_CACHE_MAX {
         oldest := device_impl.render_pass_cache_order[0]
         vk_render_pass_order_remove(
@@ -607,7 +607,7 @@ vk_render_pass_cache_insert_if_absent :: proc(
     recent^ = {
         used        = true,
         signature   = vk_render_pass_key_signature(key),
-        key         = key,
+        key         = key^,
         render_pass = candidate,
     }
     device_impl.render_pass_recent_next = 1 % VK_RENDER_PASS_RECENT_MAX
@@ -654,7 +654,8 @@ vk_framebuffer_cache_remove_render_pass :: proc(
 
     vk_framebuffer_cache_remove_render_pass_collect(device_impl, render_pass, &matched)
     for framebuffer in matched {
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, framebuffer, loc)
+        resource: VK_Deferred_Resource = framebuffer
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource, loc)
     }
 }
 
@@ -678,21 +679,21 @@ vk_framebuffer_cache_clear_all :: proc(
 
 vk_render_pass_cache_get_or_create :: proc(
     device_impl: ^VK_Device_Impl,
-    key: VK_Render_Pass_Key,
+    key: ^VK_Render_Pass_Key,
     loc := #caller_location,
 ) -> vk.RenderPass {
     if cached, found := vk_render_pass_cache_lookup(device_impl, key); found {
         return cached
     }
 
-    key_copy := key
-    created := vk_create_render_pass(device_impl, &key_copy, loc)
+    created := vk_create_render_pass(device_impl, key, loc)
     result, inserted, evicted := vk_render_pass_cache_insert_if_absent(device_impl, key, created)
     if !inserted {
         device_impl.fp.DestroyRenderPass(device_impl.vk_device, created, nil)
     } else if evicted != {} {
         vk_framebuffer_cache_remove_render_pass(device_impl, evicted, loc)
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, evicted)
+        resource: VK_Deferred_Resource = evicted
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
     }
     return result
 }
@@ -701,15 +702,15 @@ vk_render_pass_cache_get_or_create :: proc(
 vk_framebuffer_cache_lookup :: proc(
     device_impl: ^VK_Device_Impl,
     buf: ^VK_Command_Buffer_Impl,
-    key: VK_Framebuffer_Key,
+    key: ^VK_Framebuffer_Key,
 ) -> (
-    cached: VK_Framebuffer_Cache,
+    cached: vk.Framebuffer,
     found: bool,
 ) {
     sync.guard(&device_impl.framebuffer_cache_mtx)
-    if entry, ok := &buf.framebuffer_cache[key]; ok {
+    if entry, ok := &buf.framebuffer_cache[key^]; ok {
         entry.idle_resets = 0
-        return entry^, true
+        return entry.vk_framebuffer, true
     }
     return
 }
@@ -718,7 +719,7 @@ vk_framebuffer_cache_lookup :: proc(
 vk_framebuffer_cache_insert_if_absent :: proc(
     device_impl: ^VK_Device_Impl,
     buf: ^VK_Command_Buffer_Impl,
-    candidate: VK_Framebuffer_Cache,
+    candidate: ^VK_Framebuffer_Cache,
 ) -> (
     result: vk.Framebuffer,
     inserted: bool,
@@ -727,10 +728,9 @@ vk_framebuffer_cache_insert_if_absent :: proc(
     if cached, found := buf.framebuffer_cache[candidate.key]; found {
         return cached.vk_framebuffer, false
     }
-    entry := candidate
-    entry.idle_resets = 0
-    buf.framebuffer_cache[candidate.key] = entry
-    return entry.vk_framebuffer, true
+    candidate.idle_resets = 0
+    buf.framebuffer_cache[candidate.key] = candidate^
+    return candidate.vk_framebuffer, true
 }
 
 vk_framebuffer_cache_get_or_create :: proc(
@@ -742,8 +742,8 @@ vk_framebuffer_cache_get_or_create :: proc(
     loc := #caller_location,
 ) -> vk.Framebuffer {
     query.render_pass = render_pass
-    if cached, found := vk_framebuffer_cache_lookup(device_impl, buf, query.key); found {
-        return cached.vk_framebuffer
+    if cached, found := vk_framebuffer_cache_lookup(device_impl, buf, &query.key); found {
+        return cached
     }
 
     framebuffer_info := vk.FramebufferCreateInfo {
@@ -764,7 +764,7 @@ vk_framebuffer_cache_get_or_create :: proc(
     )
 
     query.vk_framebuffer = created
-    result, inserted := vk_framebuffer_cache_insert_if_absent(device_impl, buf, query^)
+    result, inserted := vk_framebuffer_cache_insert_if_absent(device_impl, buf, query)
     if !inserted {
         device_impl.fp.DestroyFramebuffer(device_impl.vk_device, created, nil)
     }

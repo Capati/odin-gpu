@@ -517,15 +517,12 @@ vk_blas_release :: proc(blas: Blas, loc := #caller_location) {
         buffers: [3]VK_Accel_Buffer
         buffers[0] = impl.storage
         buffers[1] = impl.scratch
-        vk_deferred_add_resource(
-            &device_impl.deferred,
-            &device_impl.submitter,
-            VK_Deferred_Acceleration_Structure {
-                acceleration_structure = impl.vk_acceleration,
-                buffers                = buffers,
-                buffer_count           = 2,
-            },
-        )
+        resource: VK_Deferred_Resource = VK_Deferred_Acceleration_Structure {
+            acceleration_structure = impl.vk_acceleration,
+            buffers                = buffers,
+            buffer_count           = 2,
+        }
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
         remove_handle_impl(&device_impl.blas_s, impl.handle)
     }
 }

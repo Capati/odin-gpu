@@ -9,33 +9,76 @@ import "core:sync"
 import "core:time"
 
 import intr "base:intrinsics"
-import hm "core:container/handle_map"
 
 // Vendor
 import vk "vendor:vulkan"
 
+/*
+Vulkan presentation surfaces and swapchain management.
+
+This file owns the Vulkan surface handle, its configuration, and the swapchain
+images and synchronization objects built for that configuration. Acquire and
+present are serialized by the surface mutex and coordinated with the device
+submit context through pending acquire records, per-image signal semaphore
+pools, and a short presented-submission history that enforces the requested
+frame latency. Surface labels live on the surface itself so they survive
+reconfiguration and are mirrored to the configured device while it is pinned.
+*/
+
+/*
+Maximum number of swapchain images tracked per surface.
+
+The per-image texture, acquire slot, touch and present pool arrays all use this
+as their inline capacity.
+*/
 VK_MAX_SWAPCHAIN_IMAGES :: 16
+
+/*
+Number of rotate-through acquire slots kept per surface.
+
+It matches `VK_MAX_SWAPCHAIN_IMAGES` so every swapchain image can have its own
+acquire semaphore and last-submit record.
+*/
 VK_MAX_ACQUIRE_SLOTS    :: VK_MAX_SWAPCHAIN_IMAGES
 
-// One acquire slot per swapchain image, rotated each frame. `semaphore` is
-// signaled by acquire and waited on by the next submit. Waiting `submit_wait`
-// proves the old acquire retired, so no acquire fence is needed.
+/*
+One per-image acquire slot, rotated each frame.
+
+`semaphore` is signaled by `vkAcquireNextImageKHR` and waited on by the first
+submit that touches the image. Waiting for `submit_wait` before reusing the
+slot proves the previous acquire retired, so no separate acquire fence is
+needed outside Windows' pacing fence.
+*/
 VK_Acquire_Slot :: struct {
+    // Binary semaphore signaled by acquire and waited on by the next submit.
     semaphore:   vk.Semaphore,
+    // Submission whose completion proves this slot's last acquire retired.
     submit_wait: VK_Submit_Handle,
 }
 
-// Recoverable backend failure from `surface_configure`. The next acquire
-// reports this status after checking device validity, without touching the
-// backend, until the surface is configured again.
+/*
+Recoverable backend failure remembered after `surface_configure`.
+
+When swapchain creation fails in a way the caller can fix by reconfiguring,
+the surface keeps the failure and reports it from the next acquire without
+touching the backend. Configuring again clears it.
+*/
 VK_Surface_Configure_Failure :: enum u8 {
+    // No pending failure; acquire talks to the backend normally.
     None,
+    // The surface or swapchain is out of date and needs configure again.
     Outdated,
+    // The native surface was lost and must be recreated.
     Lost,
 }
 
-// Links the backend-built swapchain pNext head ahead of a caller-provided
-// chain without mutating the caller's structures.
+/*
+Links `internal_head` in front of a caller-supplied `pNext` chain.
+
+The internal structure's `pNext` is rewritten to point at `caller_chain`; the
+caller's structures are left untouched. Returns whichever chain head is first,
+or `caller_chain` when there is no internal chain.
+*/
 @(require_results)
 vk_surface_chain_swapchain_pnext :: proc(
     internal_head: ^vk.BaseOutStructure,
@@ -48,6 +91,13 @@ vk_surface_chain_swapchain_pnext :: proc(
     return caller_chain
 }
 
+/*
+Maps a `vkCreateSwapchainKHR` result onto a recoverable configure failure.
+
+`SUBOPTIMAL_KHR`, `NOT_READY` and `ERROR_OUT_OF_DATE_KHR` mean the caller
+should reconfigure, `ERROR_SURFACE_LOST_KHR` means the native surface is gone,
+and everything else returns `.None` so it is handled as a hard failure.
+*/
 @(require_results)
 vk_surface_configure_failure_for_result :: proc(
     result: vk.Result,
@@ -61,6 +111,12 @@ vk_surface_configure_failure_for_result :: proc(
     return .None
 }
 
+/*
+Turns a stored configure failure into the public acquire status.
+
+`.Outdated` and `.Lost` map to the matching
+`Surface_Get_Current_Texture_Status`; `.None` falls back to `.Success`.
+*/
 @(require_results)
 vk_surface_failed_configure_status :: proc(
     failure: VK_Surface_Configure_Failure,
@@ -74,64 +130,128 @@ vk_surface_failed_configure_status :: proc(
     return .Success
 }
 
+/*
+Concrete surface state behind a `Surface` handle.
+
+The embedded `base` holds the instance, pinned device, refcount, stored
+configuration, and allocator shared with the other backends. The swapchain
+fields below it are owned by this surface and rebuilt when it is configured;
+the mutex serializes acquire, present, configure, and teardown, while the
+condition variable lets configure and unconfigure wait for an acquired frame to
+be presented or abandoned.
+*/
 VK_Surface_Impl :: struct {
+    // Shared surface fields: instance ref, pinned device, config, refcount.
     using base:           _Surface_Impl,
     // Debug label owned by the surface; mirrored to the device label store
     // and debug-utils object name while configured.
     label:                string,
+    // Public texture wrappers for the current swapchain images.
     swapchain_textures:   [dynamic; VK_MAX_SWAPCHAIN_IMAGES]Texture,
+    // Acquire semaphores and retirement handles, one per swapchain image.
     acquire_slots:        [dynamic; VK_MAX_ACQUIRE_SLOTS]VK_Acquire_Slot,
+    // Current swapchain, or a zero handle before configure/after retire.
     vk_swapchain:         vk.SwapchainKHR,
+    // Native surface owned by this handle for its whole lifetime.
     vk_surface:           vk.SurfaceKHR,
+    // Next acquire slot to use; advances only on a successful acquire.
     acquire_cursor:       u32,
+    // Number of images in the current swapchain.
     num_swapchain_images: u32,
+    // Last acquired image index, passed to present.
     current_image_index:  u32,
+    // True when no frame is outstanding and acquire should call the backend.
     get_next_image:       bool,
+    // Recoverable configure failure reported by the next acquire.
     failed_configure:     VK_Surface_Configure_Failure,
-    // Windows-only acquire fence for DXGI pacing. Null elsewhere.
+    // Windows DXGI pacing fence for acquire; zero on other platforms.
     acquire_fence:        vk.Fence,
-    // Past presented submits, oldest first. Caps in-flight frames to latency.
-    // Plain dynamic: length follows latency, freed on unconfigure/release.
+    // Past presented submits, oldest first. Caps in-flight frames to latency;
+    // cleared on swapchain teardown and freed on release.
     submit_history:       [dynamic]VK_Submit_Handle,
-    // Per-image present pools. Grow-only; freed at release after idle.
+    // Per-image present signal pools. Grow with queued submits and are freed
+    // on unconfigure/release after idle.
     present_pools:        [dynamic; VK_MAX_SWAPCHAIN_IMAGES]VK_Present_Pool,
-    // Guards acquire/present/configure. Lock order: surface -> submit, never reverse.
+    // Guards acquire/present/configure and label changes. Lock order: surface
+    // -> submit, never reverse.
     mtx:                  sync.Mutex,
+    // Signaled when a frame is presented or abandoned so teardown can proceed.
     frame_cond:           sync.Cond,
 }
 
-// Present semaphores per image. `sems[0..count]` wait at the next present.
-// Present collects the prefix and resets `count`, so reuse is safe by host
-// order. (VUID-vkQueueSubmit-pSignalSemaphores-00067). Grow-only; freed at
-// release after idle.
+/*
+Signal semaphores collected for one swapchain image.
+
+Submits that touch the image append a pooled binary semaphore and bump
+`count`. Present waits on `sems[0..count]` and resets the prefix to zero under
+the submitter lock, so reuse is safe by host order and avoids signaling a
+semaphore that is still pending. `sems` is grow-only until unconfigure/release
+destroys it after the queue is idle.
+*/
 VK_Present_Pool :: struct {
+    // Semaphores in creation order; entries below `count` wait at next present.
     sems:  [dynamic]vk.Semaphore,
+    // Length of the signaled prefix waiting for the next present.
     count: u32,
 }
 
-// One acquire whose semaphore has been signaled but not yet waited on.
+/*
+One acquired swapchain image whose acquire semaphore has not been waited on.
+
+The first submit that touches `(surface, image)` consumes the entry and waits
+on `sem` before using the image.
+*/
 VK_Pending_Acquire :: struct {
+    // Surface that owns the acquired image.
     surface: Surface,
+    // Swapchain image index acquired from the surface.
     image:   u32,
+    // Acquire semaphore signaled for this image.
     sem:     vk.Semaphore,
 }
 
-// One swapchain image touched by a submission.
+/*
+Pair identifying one swapchain image touched by a submission.
+
+It is used to match pending acquires and to allocate the present signal
+semaphore for the image without taking the surface lock.
+*/
 VK_Swapchain_Touch :: struct {
+    // Surface that owns the swapchain image.
     surface: Surface,
+    // Image index inside that surface's swapchain.
     image:   u32,
 }
 
+/*
+Fixed-capacity list of swapchain touches for one submission.
+
+The inline capacity matches the maximum number of swapchain images; callers
+assert loudly if a submission ever touches more entries than fit.
+*/
 VK_Swapchain_Touch_List :: [dynamic; VK_MAX_SWAPCHAIN_IMAGES]VK_Swapchain_Touch
 
-// Lists images touched by `buf`. No locks held; surface lock never needed here.
-// Output is bounded by VK_MAX_SWAPCHAIN_IMAGES; asserts loud on overflow
-// (fixed-capacity appends drop silently past capacity).
+/*
+Collects the swapchain images referenced by `buf`'s texture tracker.
+
+Non-swapchain textures are skipped. The caller must not hold the surface lock;
+`touches` may already contain entries, and new touches are appended after them.
+Output is bounded by `VK_MAX_SWAPCHAIN_IMAGES`, and the final check asserts
+loudly if a fixed-capacity append dropped an entry.
+
+Inputs:
+
+- `buf`: Recorded command buffer whose tracked textures are scanned.
+- `touches`: List to append `(surface, image)` pairs to.
+- `loc`: Caller location used for texture lookup failures and the overflow
+  assertion.
+*/
 vk_surface_scan_swapchain_touches :: proc(
     buf: ^VK_Command_Buffer_Impl,
     touches: ^VK_Swapchain_Touch_List,
     loc := #caller_location,
 ) {
+    // Walk the tracker's member set once; textures are unique per slot.
     md := &buf.tracker.textures.metadata
     it: Metadata_Index_Iterator(Tracked_Texture)
     metadata_index_iterator_init(&it, md)
@@ -139,10 +259,12 @@ vk_surface_scan_swapchain_touches :: proc(
     found := 0
     index: Tracker_Index
     for metadata_index_iterator_next(&it, &index) {
+        // Empty metadata entries cannot name a live texture.
         texture := resource_metadata_get(md, index).texture
         if texture == {} {
             continue
         }
+        // Only swapchain images need acquire/present semaphore coordination.
         texture_impl := vk_texture_get_impl(texture, loc)
         if !texture_impl.is_swapchain {
             continue
@@ -153,10 +275,17 @@ vk_surface_scan_swapchain_touches :: proc(
             image   = texture_impl.swapchain_index,
         })
     }
-    ensure(found == len(touches) - base)
+    // Fixed-capacity appends drop silently past capacity, so verify the count.
+    ensure(found == len(touches) - base, loc = loc)
 }
 
-// Records a pending acquire. Surface lock held; takes submitter lock.
+/*
+Records that `(surface, image)` has a signaled acquire semaphore waiting for a
+submit.
+
+The surface lock is expected to be held; this takes the submit context lock,
+which ranks below the surface lock.
+*/
 vk_surface_arm_acquire :: proc(
     submitter: ^VK_Submit_Context,
     surface: Surface,
@@ -164,6 +293,7 @@ vk_surface_arm_acquire :: proc(
     sem: vk.Semaphore,
     loc := #caller_location,
 ) {
+    // The first submit touching this image will take and wait on `sem`.
     sync.guard(&submitter.mtx)
     append(&submitter.pending_acquires, VK_Pending_Acquire {
         surface = surface,
@@ -172,7 +302,13 @@ vk_surface_arm_acquire :: proc(
     })
 }
 
-// Takes the pending acquire for (surface, image). Holds `submitter.mtx`.
+/*
+Removes and returns the pending acquire semaphore for `touch`, if one exists.
+
+The caller must hold `submitter.mtx`. Matching is by surface and image index;
+entries are kept in acquisition order and the first match wins. Returns a zero
+semaphore and `false` when no submit is waiting for that image.
+*/
 vk_surface_take_pending_locked :: proc(
     submitter: ^VK_Submit_Context,
     touch: VK_Swapchain_Touch,
@@ -181,6 +317,7 @@ vk_surface_take_pending_locked :: proc(
     sem: vk.Semaphore,
     ok: bool,
 ) {
+    // Linear scan; the list only holds acquires not yet consumed by a submit.
     for i in 0 ..< len(submitter.pending_acquires) {
         entry := &submitter.pending_acquires[i]
         if entry.surface == touch.surface && entry.image == touch.image {
@@ -192,7 +329,14 @@ vk_surface_take_pending_locked :: proc(
     return {}, false
 }
 
-// Pooled signal semaphore for (surface, image). Holds `submitter.mtx`.
+/*
+Returns the next pooled signal semaphore for `(surface, image)`.
+
+The caller must hold `submitter.mtx`. The pool grows on demand up to
+`VK_MAX_SWAPCHAIN_IMAGES`, reuses semaphores already created for the image, and
+returns them in FIFO order through `pool.count`. Semaphores are allocated with
+the surface allocator so frees on other threads still match.
+*/
 vk_surface_present_pool_alloc_locked :: proc(
     surface: Surface,
     image: u32,
@@ -201,11 +345,14 @@ vk_surface_present_pool_alloc_locked :: proc(
 ) -> vk.Semaphore {
     impl := vk_surface_get_impl(surface, loc)
     ensure(image < VK_MAX_SWAPCHAIN_IMAGES, loc = loc)
-    // Grow-only; freed at release after idle.
+    // Grow-only; semaphores are freed when the surface unconfigures.
     for u32(len(impl.present_pools)) <= image {
         append(&impl.present_pools, VK_Present_Pool{})
     }
     pool := &impl.present_pools[image]
+    // Submit can run on any thread; keep pooled semaphores on the surface
+    // allocator so destroy frees them with the matching allocator.
+    pool.sems.allocator = impl.allocator
     sem: vk.Semaphore
     if pool.count < u32(len(pool.sems)) {
         sem = pool.sems[pool.count]
@@ -217,20 +364,46 @@ vk_surface_present_pool_alloc_locked :: proc(
     return sem
 }
 
-// True if the image has queued signals. Shared lock; hint only.
+/*
+Reports whether `image` already has queued present signal semaphores.
+
+Takes the shared submitter lock and only reads the pool count, so the answer is
+a hint: callers that act on it hold the surface lock and then present under the
+submitter lock.
+*/
 @(require_results)
 vk_surface_present_pool_has_signals :: proc(
     impl: ^VK_Surface_Impl,
     submitter: ^VK_Submit_Context,
     image: u32,
 ) -> bool {
+    // The pool array stays put after creation; only count changes under lock.
     sync.shared_guard(&submitter.mtx)
     return image < u32(len(impl.present_pools)) && impl.present_pools[image].count > 0
 }
 
-// Presents this image's signals atomically under the submitter lock.
-// (VUID-vkQueueSubmit-pSignalSemaphores-00067). Keeps the prefix only for
-// allocation failures, whose semaphore waits are guaranteed not to run.
+/*
+Presents `image` with every queued signal semaphore in its pool.
+
+Runs under the submitter lock and keeps the wait list aliased to the pool
+prefix until `vkQueuePresentKHR` returns, then resets the prefix so those
+semaphores can be reused. Rejected presents still execute their semaphore
+waits, so only allocation failures keep the prefix signaled. Returns the Vulkan
+result and the last submitted handle for latency tracking.
+
+Inputs:
+
+- `impl`: Surface whose present pool is read and reset.
+- `submitter`: Queue context whose lock guards the pools.
+- `image`: Swapchain image index being presented.
+- `present_info`: Present call filled with this image's wait semaphores.
+- `loc`: Caller location forwarded to device lookup and assertions.
+
+Returns:
+
+- `result`: Vulkan result from `vkQueuePresentKHR`.
+- `last_submit`: Last submission handle recorded before presenting.
+*/
 @(require_results)
 vk_surface_present_pool_queue_present :: proc(
     impl: ^VK_Surface_Impl,
@@ -243,6 +416,7 @@ vk_surface_present_pool_queue_present :: proc(
     last_submit: VK_Submit_Handle,
 ) {
     device_impl := vk_device_get_impl(submitter.device, loc)
+    // Serializes host present order with queue submits updating the pools.
     sync.guard(&submitter.mtx)
     ensure(image < u32(len(impl.present_pools)), loc = loc)
     pool := &impl.present_pools[image]
@@ -265,7 +439,13 @@ vk_surface_present_pool_queue_present :: proc(
     return
 }
 
-// Drops pending acquires at teardown. Takes submitter lock; may hold surface lock.
+/*
+Drops all pending acquires belonging to `impl` from `submitter`.
+
+The surface lock may be held; this takes the submitter lock in the allowed
+order. Used when a swapchain is torn down so stale semaphores are not waited on
+by later submissions.
+*/
 vk_surface_purge_pending :: proc(
     submitter: ^VK_Submit_Context,
     impl: ^VK_Surface_Impl,
@@ -274,6 +454,7 @@ vk_surface_purge_pending :: proc(
     // Public handle is the impl pointer.
     surface := Surface(rawptr(impl))
     sync.guard(&submitter.mtx)
+    // Walk backwards so removing an entry cannot skip the next one.
     for i := len(submitter.pending_acquires) - 1; i >= 0; i -= 1 {
         if submitter.pending_acquires[i].surface == surface {
             ordered_remove(&submitter.pending_acquires, i)
@@ -281,16 +462,23 @@ vk_surface_purge_pending :: proc(
     }
 }
 
-// Destroys pooled semaphores. Needs idle + surface lock; takes submitter lock.
-// Pools persist across reconfigure; only destroyed here.
+/*
+Destroys every pooled present semaphore and clears the image pools.
+
+The caller holds the surface lock and must have made the queue idle; this takes
+the submitter lock before touching the pools. The pool array itself stays
+allocated so reconfigure can grow semaphore lists again.
+*/
 vk_surface_present_pools_destroy :: proc(
     impl: ^VK_Surface_Impl,
     device_impl: ^VK_Device_Impl,
     loc := #caller_location,
 ) {
     submitter := &device_impl.submitter
+    // A submit thread could still be pushing or reading these pools.
     sync.guard(&submitter.mtx)
     for &pool in impl.present_pools {
+        // Queue is idle, so every pooled semaphore can be destroyed now.
         for sem in pool.sems {
             device_impl.fp.DestroySemaphore(device_impl.vk_device, sem, nil)
         }
@@ -300,20 +488,24 @@ vk_surface_present_pools_destroy :: proc(
     }
 }
 
-// Slot used by the current frame; cursor already moved past it.
+/*
+Returns the acquire slot index for the frame that is currently acquired.
+
+The acquire path advances `acquire_cursor` before the slot is retired, so the
+in-use slot is the one immediately behind the cursor modulo the slot count.
+*/
 vk_surface_acquired_slot :: #force_inline proc "contextless" (
     impl: ^VK_Surface_Impl,
 ) -> u32 #no_bounds_check {
     return (impl.acquire_cursor + u32(len(impl.acquire_slots)) - 1) % u32(len(impl.acquire_slots))
 }
 
-VK_Surface_Texture_Handle :: distinct hm.Handle64
+/*
+Casts a public `Surface` handle back to its Vulkan implementation.
 
-VK_Surface_Texture :: struct {
-    using base: Surface_Texture,
-    handle:     VK_Surface_Texture_Handle,
-}
-
+Panics when `surface` is nil so handle mix-ups are caught before they become
+Vulkan calls.
+*/
 @(require_results)
 vk_surface_get_impl :: #force_inline proc "contextless" (
     surface: Surface,
@@ -323,6 +515,12 @@ vk_surface_get_impl :: #force_inline proc "contextless" (
     return cast(^VK_Surface_Impl)surface
 }
 
+/*
+Returns the shared `_Surface_Impl` base behind a Vulkan `Surface`.
+
+Used by the instance dispatch table for generic operations such as frame
+pacing.
+*/
 @(require_results)
 vk_surface_get_internal_impl :: #force_inline proc "contextless" (
     surface: Surface,
@@ -331,12 +529,18 @@ vk_surface_get_internal_impl :: #force_inline proc "contextless" (
     return vk_surface_get_impl(surface, loc)
 }
 
-// Surface view formats may differ from the configured format only in sRGB-ness.
+/*
+Checks that surface view formats only change the format's sRGB-ness.
+
+A view format is allowed when it equals the configured format or shares its
+non-sRGB base format, matching the WebGPU surface view-format contract.
+*/
 @(require_results)
 vk_surface_view_formats_valid :: proc(
     format: Texture_Format,
     view_formats: []Texture_Format,
 ) -> bool {
+    // Every allowed view format must share the base format.
     base := texture_format_remove_srgb_suffix(format)
     for view_format in view_formats {
         if view_format != format && texture_format_remove_srgb_suffix(view_format) != base {
@@ -346,6 +550,14 @@ vk_surface_view_formats_valid :: proc(
     return true
 }
 
+/*
+Returns the surface's stored configuration and whether it is configured.
+
+A surface is configured when it has a live swapchain or a remembered
+recoverable configure failure; an unconfigured surface returns a zero
+configuration and `false`. The returned `view_formats` slice is owned by the
+surface and stays valid until the next configure or unconfigure.
+*/
 @(require_results)
 vk_surface_get_configuration :: proc(
     surface: Surface,
@@ -355,12 +567,38 @@ vk_surface_get_configuration :: proc(
     bool,
 ) {
     impl := vk_surface_get_impl(surface, loc)
+    // A recoverable failure still leaves an accepted configuration stored.
     if impl.vk_swapchain == {} && impl.failed_configure == .None {
         return {}, false
     }
     return impl.config, true
 }
 
+/*
+Configures the surface swapchain for `config.device`.
+
+The device must belong to the surface's instance, `config.usage` must include
+`Render_Attachment`, and the extent, format, color space, present mode, alpha
+mode, and view formats are checked against the surface capabilities before
+anything is committed. `Auto_Vsync` and `Auto_No_Vsync` resolve to the best
+supported present mode, and `Auto` alpha picks opaque when available.
+
+When a swapchain already exists the new one is created before the old one is
+destroyed. Zero width or height, or a zero resolved extent, leaves the current
+swapchain untouched so the next acquire can report `Outdated`. Recoverable
+swapchain creation failures (`Outdated`/`Lost`) are stored and reported by the
+next acquire until the surface is configured again; other failures report an
+error and unconfigure the surface. The first configuration that reaches the
+backend pins `config.device` and mirrors the surface label onto it.
+
+Inputs:
+
+- `surface`: Surface to configure.
+- `config`: Desired size, format, usage, present/alpha mode, and latency.
+- `backend_options`: Vulkan swapchain create flags and an optional caller-owned
+  `pNext` chain, borrowed only for this call.
+- `loc`: Caller location for validation errors and raw Vulkan checks.
+*/
 vk_surface_configure :: proc(
     surface: Surface,
     config: Surface_Configuration,
@@ -375,16 +613,23 @@ vk_surface_configure :: proc(
 
     impl := vk_surface_get_impl(surface, loc)
     sync.guard(&impl.mtx)
-    // Abandons only when no presenter arrives.
-    if !vk_surface_wait_for_present_timeout_locked(impl) {
-        vk_surface_abandon_frame_locked(impl, loc)
-    }
     device_impl := vk_device_get_impl(config.device, loc)
+    // Surface and device must belong to the same Vulkan instance.
+    if device_impl.instance != impl.instance {
+        gpu_report_validation_error(
+            config.device,
+            "surface device belongs to another instance",
+            loc,
+        )
+        return
+    }
     adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
 
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Query what the platform surface can actually do before validating
+    // against the caller's request.
     surface_capabilities: vk.SurfaceCapabilitiesKHR
     vk_check(
         vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(
@@ -413,6 +658,8 @@ vk_surface_configure :: proc(
         return
     }
 
+    // Find the format's capability entry once so color-space validation can
+    // reuse it.
     format_supported := false
     format_caps: Surface_Format_Capabilities
     for candidate in caps.format_capabilities {
@@ -438,6 +685,14 @@ vk_surface_configure :: proc(
         )
         return
     }
+    if .Render_Attachment not_in config.usage {
+        gpu_report_validation_error(
+            config.device,
+            "surface usage must include Render_Attachment",
+            loc,
+        )
+        return
+    }
     if caps.usages & config.usage != config.usage {
         gpu_report_validation_error(
             config.device,
@@ -447,26 +702,40 @@ vk_surface_configure :: proc(
         return
     }
 
-    // Image count is latency + 1, clamped to the surface range.
+    // Image count is latency + 1, clamped to the surface range and to the
+    // number of per-image slots this backend tracks.
+    if surface_capabilities.minImageCount > VK_MAX_SWAPCHAIN_IMAGES {
+        gpu_report_validation_error(
+            config.device,
+            "surface requires more swapchain images than supported",
+            loc,
+        )
+        return
+    }
     image_count := max(
         intr.saturating_add(config.desired_maximum_frame_latency, 1),
         surface_capabilities.minImageCount,
     )
 
+    // Zero means the surface has no maximum image count.
     if surface_capabilities.maxImageCount > 0 {
         image_count = min(image_count, surface_capabilities.maxImageCount)
     }
+    image_count = min(image_count, VK_MAX_SWAPCHAIN_IMAGES)
 
     find_extent :: proc(
         capabilities: vk.SurfaceCapabilitiesKHR,
         desired_width, desired_height: u32,
     ) -> vk.Extent2D {
+        // A concrete current extent is platform-forced and wins over the
+        // requested size.
         if capabilities.currentExtent.width != max(u32) {
             return capabilities.currentExtent
         }
 
         actual_extent: vk.Extent2D = {desired_width, desired_height}
 
+        // Otherwise clamp the requested size to the surface's extent range.
         actual_extent.width = clamp(
             actual_extent.width,
             capabilities.minImageExtent.width,
@@ -495,6 +764,7 @@ vk_surface_configure :: proc(
     resolved_config.height = image_extent.height
     image_usage := vk_conv_to_image_usage_flags(config.usage, config.format)
 
+    // Resolve automatic present modes against what the surface reports.
     present_mode := config.present_mode
     #partial switch present_mode {
     case .Auto_Vsync:
@@ -511,6 +781,7 @@ vk_surface_configure :: proc(
             return
         }
     case .Auto_No_Vsync:
+        // Prefer tearing, then mailbox, and fall back to fifo.
         fallback: [3]Present_Mode = {.Immediate, .Mailbox, .Fifo}
         resolved := false
         for mode in fallback {
@@ -540,6 +811,7 @@ vk_surface_configure :: proc(
     }
     resolved_config.present_mode = present_mode
 
+    // Resolve auto alpha: opaque when available, otherwise inherit.
     alpha_mode := config.alpha_mode
     if alpha_mode == .Auto {
         if slice.contains(caps.alpha_modes, Composite_Alpha_Mode.Opaque) {
@@ -567,6 +839,8 @@ vk_surface_configure :: proc(
     composite_alpha := vk_conv_to_composite_alpha_flags(alpha_mode)
     vk_present_mode := vk_conv_to_present_mode(present_mode)
 
+    // View formats beyond the configured format need a mutable-format
+    // swapchain and a format list containing every view format once.
     flags := vk_conv_to_swapchain_create_flags(backend_options.vulkan.swapchain_create_flags)
     format_list_info: vk.ImageFormatListCreateInfo
     view_formats: [dynamic]vk.Format
@@ -581,6 +855,7 @@ vk_surface_configure :: proc(
             )
             return
         }
+        // Repeating only the base format needs no mutable-format swapchain.
         for view_format in config.view_formats {
             if view_format != config.format {
                 has_view_formats = true
@@ -590,6 +865,8 @@ vk_surface_configure :: proc(
     }
 
     if has_view_formats {
+        // Mutable format needs both the format-list feature and the swapchain
+        // extension on the adapter.
         if !adapter_impl.caps.image_format_list ||
            !vk_has_extension(
                    adapter_impl.vk_properties.extensions,
@@ -637,13 +914,31 @@ vk_surface_configure :: proc(
         imageArrayLayers      = 1,
         imageUsage            = image_usage,
         imageSharingMode      = .EXCLUSIVE,
-        queueFamilyIndexCount = {},
-        pQueueFamilyIndices   = {},
+        queueFamilyIndexCount = 0,
+        pQueueFamilyIndices   = nil,
         preTransform          = surface_capabilities.currentTransform,
         compositeAlpha        = composite_alpha,
         presentMode           = vk_present_mode,
         clipped               = true,
         oldSwapchain          = {}, // assigned below
+    }
+
+    // Past this point the configuration is accepted. Wait for the old frame to
+    // present, or abandon it when no presenter shows up, before replacing the
+    // swapchain.
+    if !vk_surface_wait_for_present_timeout_locked(impl) {
+        vk_surface_abandon_frame_locked(impl, loc)
+    }
+
+    // The stored configuration owns a copy of the view-format list so callers
+    // may release theirs after configure returns.
+    stored_config := resolved_config
+    if len(config.view_formats) > 0 {
+        owned_view_formats := make([]Texture_Format, len(config.view_formats), impl.allocator)
+        copy(owned_view_formats, config.view_formats)
+        stored_config.view_formats = owned_view_formats
+    } else {
+        stored_config.view_formats = nil
     }
 
     // Create-before-destroy: new swapchain first, teardown after. The device is
@@ -660,7 +955,10 @@ vk_surface_configure :: proc(
     }
     old_swapchain := impl.vk_swapchain
     info.oldSwapchain = old_swapchain
-    impl.config = resolved_config
+    if impl.config.view_formats != nil {
+        delete(impl.config.view_formats, impl.allocator)
+    }
+    impl.config = stored_config
 
     // Old wrappers stay alive across Create.
     new_swapchain: vk.SwapchainKHR
@@ -708,10 +1006,9 @@ vk_surface_configure :: proc(
     if old_swapchain != {} {
         impl.vk_swapchain = new_swapchain
         info.oldSwapchain = {}
-        // Retire old-image work, purge stale acquires, then destroy old
-        // wrappers. Present semaphores survive: host order keeps reuse valid
-        // across swapchains.
-        vk_surface_purge_pending(&device_impl.submitter, impl, loc)
+        // Flush queued writes, retire old-image work and destroy old wrappers.
+        // Present semaphores survive: host order keeps reuse valid across
+        // swapchains.
         vk_swapchain_destroy_resources(impl, loc)
         device_impl.fp.DestroySwapchainKHR(device_impl.vk_device, old_swapchain, nil)
     } else {
@@ -816,7 +1113,13 @@ vk_surface_configure :: proc(
     impl.get_next_image = true
 }
 
-// Fetches capabilities once; configure reuses the result.
+/*
+Queries the surface capabilities for `adapter`.
+
+Returns empty slices when `adapter` is invalid, belongs to another instance, or
+the surface capability query fails. The returned slices are allocated with
+`allocator`; free them with `vk_surface_capabilities_free_members`.
+*/
 vk_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
@@ -826,8 +1129,17 @@ vk_surface_get_capabilities :: proc(
     caps: Surface_Capabilities,
 ) {
     impl := vk_surface_get_impl(surface, loc)
+    // An adapter from another instance cannot query this surface.
+    if adapter == {} {
+        return
+    }
     adapter_impl := vk_adapter_get_impl(adapter, loc)
+    if adapter_impl.instance != impl.instance {
+        return
+    }
 
+    // A failed capability query leaves the surface unusable for now; report
+    // empty capabilities rather than raising.
     surface_caps: vk.SurfaceCapabilitiesKHR
     if vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(
            adapter_impl.vk_physical_device,
@@ -841,7 +1153,15 @@ vk_surface_get_capabilities :: proc(
     return vk_surface_fill_capabilities(surface, adapter, surface_caps, allocator, loc)
 }
 
-// Fills `caps` from one query; caller owns the output.
+/*
+Fills a `Surface_Capabilities` value from one surface capability query.
+
+Formats are deduplicated and sRGB formats sort first. `formats` lists only
+formats that accept the default sRGB color space, while `format_capabilities`
+carries every supported format with its non-empty color-space set. Present and
+alpha modes are deduplicated in driver order, and all returned slices are
+allocated with `allocator`.
+*/
 vk_surface_fill_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
@@ -854,13 +1174,13 @@ vk_surface_fill_capabilities :: proc(
     impl := vk_surface_get_impl(surface, loc)
     adapter_impl := vk_adapter_get_impl(adapter, loc)
 
-    // Temp allocator for raw query buffers.
+    // Temp allocator for raw query buffers and intermediate lists.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == ta)
 
     physical_device := adapter_impl.vk_physical_device
 
-    // Supported formats.
+    // Supported format/color-space pairs: query the count, then fill.
     format_count: u32
     res := vk.GetPhysicalDeviceSurfaceFormatsKHR(
         physical_device,
@@ -883,7 +1203,7 @@ vk_surface_fill_capabilities :: proc(
         return
     }
 
-    // Supported present modes.
+    // Supported present modes: query the count, then fill.
     present_mode_count: u32
     res = vk.GetPhysicalDeviceSurfacePresentModesKHR(
         physical_device,
@@ -906,18 +1226,20 @@ vk_surface_fill_capabilities :: proc(
         return
     }
 
-    // Texture formats.
-    formats := make([dynamic]Texture_Format, 0, format_count, allocator)
+    // Known formats, each kept once in the driver's first-seen order. The
+    // driver returns one entry per format and color space pair.
+    unique_formats := make([dynamic]Texture_Format, 0, format_count, ta)
 
     for vk_format in vk_formats {
         format := vk_conv_from_format(vk_format.format)
-        if format != .Undefined {
-            append(&formats, format)
+        if format == .Undefined || slice.contains(unique_formats[:], format) {
+            continue
         }
+        append(&unique_formats, format)
     }
 
     // sRGB formats first.
-    slice.sort_by(formats[:], proc(a, b: Texture_Format) -> bool {
+    slice.sort_by(unique_formats[:], proc(a, b: Texture_Format) -> bool {
         a_srgb := texture_format_is_srgb(a)
         b_srgb := texture_format_is_srgb(b)
         if a_srgb != b_srgb {
@@ -926,10 +1248,14 @@ vk_surface_fill_capabilities :: proc(
         return false
     })
 
-    // Formats and color spaces.
-    format_capabilities := make([]Surface_Format_Capabilities, len(formats), allocator)
+    // Formats and color spaces. `format_list` holds the formats that work with
+    // the default sRGB color space; the capability list keeps every format
+    // with at least one supported color space.
+    capability_list :=
+        make([dynamic]Surface_Format_Capabilities, 0, len(unique_formats), ta)
+    format_list := make([dynamic]Texture_Format, 0, len(unique_formats), ta)
 
-    for format, i in formats {
+    for format in unique_formats {
         color_spaces: Surface_Color_Spaces
 
         for vk_format in vk_formats {
@@ -941,54 +1267,72 @@ vk_surface_fill_capabilities :: proc(
             }
         }
 
-        assert(color_spaces != {}, "surface format with no supported color spaces")
+        // Skip formats whose only reported color spaces are not exposed yet.
+        if color_spaces == {} {
+            continue
+        }
 
-        format_capabilities[i] = Surface_Format_Capabilities {
+        append(&capability_list, Surface_Format_Capabilities {
             format       = format,
             color_spaces = color_spaces,
+        })
+        if .Srgb in color_spaces {
+            append(&format_list, format)
         }
     }
 
-    // Present modes.
-    present_modes := make([dynamic]Present_Mode, 0, present_mode_count, allocator)
+    // Present modes, deduplicated in first-seen order.
+    present_mode_list := make([dynamic]Present_Mode, 0, present_mode_count, ta)
 
-    for &vk_present_mode in vk_present_modes {
+    for vk_present_mode in vk_present_modes {
         mode := vk_conv_from_present_mode(vk_present_mode)
-        if !slice.contains(present_modes[:], mode) {
-            append(&present_modes, mode)
+        if !slice.contains(present_mode_list[:], mode) {
+            append(&present_mode_list, mode)
         }
     }
 
-    // Alpha modes.
-    alpha_modes := make([dynamic]Composite_Alpha_Mode, 0, 4, allocator)
+    // Alpha modes, preserving the driver's supportedCompositeAlpha bits.
+    alpha_mode_list := make([dynamic]Composite_Alpha_Mode, 0, 4, ta)
 
     if .OPAQUE in surface_caps.supportedCompositeAlpha {
-        append(&alpha_modes, Composite_Alpha_Mode.Opaque)
+        append(&alpha_mode_list, Composite_Alpha_Mode.Opaque)
     }
     if .PRE_MULTIPLIED in surface_caps.supportedCompositeAlpha {
-        append(&alpha_modes, Composite_Alpha_Mode.Premultiplied)
+        append(&alpha_mode_list, Composite_Alpha_Mode.Premultiplied)
     }
     if .POST_MULTIPLIED in surface_caps.supportedCompositeAlpha {
-        append(&alpha_modes, Composite_Alpha_Mode.Unpremultiplied)
+        append(&alpha_mode_list, Composite_Alpha_Mode.Unpremultiplied)
     }
     if .INHERIT in surface_caps.supportedCompositeAlpha {
-        append(&alpha_modes, Composite_Alpha_Mode.Inherit)
+        append(&alpha_mode_list, Composite_Alpha_Mode.Inherit)
     }
 
     // Usage flags.
     caps.usages = vk_conv_from_image_usage_flags(surface_caps.supportedUsageFlags)
 
-    caps.formats = formats[:]
-    caps.format_capabilities = format_capabilities[:]
-    caps.present_modes = present_modes[:]
-    caps.alpha_modes = alpha_modes[:]
+    // Hand the caller exact-sized slices owned by their allocator.
+    caps.formats = make([]Texture_Format, len(format_list), allocator)
+    copy(caps.formats, format_list[:])
+    caps.format_capabilities =
+        make([]Surface_Format_Capabilities, len(capability_list), allocator)
+    copy(caps.format_capabilities, capability_list[:])
+    caps.present_modes = make([]Present_Mode, len(present_mode_list), allocator)
+    copy(caps.present_modes, present_mode_list[:])
+    caps.alpha_modes = make([]Composite_Alpha_Mode, len(alpha_mode_list), allocator)
+    copy(caps.alpha_modes, alpha_mode_list[:])
 
     return
 }
 
-// Caps in-flight frames to latency. Bounds latency, not frame rate.
-//
-// Holds `impl.mtx`.
+/*
+Waits for old presented submissions so in-flight work stays within the
+configured frame latency.
+
+The caller holds `impl.mtx`. Completed submissions are dropped from
+`submit_history` first, then the oldest remaining submissions are waited on
+until at most `desired_maximum_frame_latency` (floored at one) remain. This
+bounds latency for mailbox-style present modes that never block on their own.
+*/
 vk_surface_throttle_latency_locked :: proc(
     impl: ^VK_Surface_Impl,
     device_impl: ^VK_Device_Impl,
@@ -1011,6 +1355,17 @@ vk_surface_throttle_latency_locked :: proc(
     }
 }
 
+/*
+Acquires the surface texture for the next frame.
+
+If a frame is already acquired, returns the same texture again so repeated
+mid-frame calls are safe. Otherwise waits for the acquire slot's previous
+submit, throttles to the configured latency, and calls
+`vkAcquireNextImageKHR`, mapping the result to a public status. On success it
+arms the first submission's acquire wait, seeds the swapchain texture tracker
+state, and rotates to the next acquire slot. Timeout, outdated, and lost
+results leave the surface ready for a later attempt or reconfigure.
+*/
 vk_surface_get_current_texture :: proc(
     surface: Surface,
     loc := #caller_location,
@@ -1020,12 +1375,15 @@ vk_surface_get_current_texture :: proc(
     impl := vk_surface_get_impl(surface, loc)
     sync.guard(&impl.mtx)
 
+    // Always return the handle that was queried, even on failure.
     surface_texture.surface = surface
     surface_texture.status = .Success
+    // A remembered configure failure short-circuits without touching Vulkan.
     if impl.failed_configure != .None {
         surface_texture.status = vk_surface_failed_configure_status(impl.failed_configure)
         return
     }
+    // No swapchain or acquire ring means the surface is not configured.
     if impl.vk_swapchain == {} || len(impl.acquire_slots) == 0 {
         surface_texture.status = .Outdated
         return
@@ -1061,6 +1419,8 @@ vk_surface_get_current_texture :: proc(
             acquire_fence = impl.acquire_fence
         }
 
+        // Prefer waiting on our slot's submit handle over an acquire fence;
+        // Windows also needs the fence for DXGI pacing.
         image_index: u32
         res := vk.AcquireNextImageKHR(
             device_impl.vk_device,
@@ -1166,16 +1526,27 @@ vk_surface_get_current_texture :: proc(
     return
 }
 
-// A rendered texture has already been transitioned to PRESENT by its
-// submission. Only a texture whose last use is not PRESENT needs the fallback
-// prepare transition; a frame with no submission still needs a submit to
-// produce a present wait semaphore.
+/*
+Returns whether present must submit a fallback Present transition first.
+
+A texture already in `Present` with queued signal semaphores can be presented
+directly. Anything else, including an empty frame in the present state with no
+submit yet, needs a transition-only or signal-only submission so present has a
+semaphore to wait on.
+*/
 @(require_results)
 vk_surface_needs_present_submit :: proc(texture_state: Texture_Uses, has_signals: bool) -> bool {
     return texture_state != TEXTURE_USES_PRESENT || !has_signals
 }
 
-// Submits a Present transition for the current image. Holds the surface lock.
+/*
+Submits a fallback Present transition for the current swapchain image.
+
+The caller holds `impl.mtx`. A fresh command encoder records a `Present` use
+for the full image range; draining it emits any needed barrier, and releasing
+the command buffer and encoder happens after the submission is queued. Returns
+the submission handle so present can retire the acquire slot.
+*/
 vk_surface_submit_transition_locked :: proc(
     impl: ^VK_Surface_Impl,
     device_impl: ^VK_Device_Impl,
@@ -1184,6 +1555,7 @@ vk_surface_submit_transition_locked :: proc(
     texture := impl.swapchain_textures[impl.current_image_index]
     texture_impl := vk_texture_get_impl(texture, loc)
 
+    // Empty encoder: the Present use is the only thing it tracks.
     encoder := vk_create_command_encoder(impl.device, {}, loc)
     encoder_impl := vk_command_encoder_get_impl(encoder, loc)
     at: Texture_Selector
@@ -1206,19 +1578,44 @@ vk_surface_submit_transition_locked :: proc(
     // Drain emits barriers so signals follow layout transitions.
     last_submit := vk_submit_context_submit(&device_impl.submitter, cmdbuf_impl, loc)
 
+    // The command buffer and encoder can be released once queued.
     vk_command_buffer_release(command_buffer, loc)
     vk_command_encoder_release(encoder, loc)
     return last_submit
 }
 
+/*
+Presents the currently acquired image and returns a public status.
+
+Queued host writes are flushed before taking the surface lock so the submit
+that carries them is ordered ahead of the present transition. An unconfigured
+surface, a pending configure failure, or a frame that was not acquired returns
+`.Error` without touching the swapchain. Present waits only on queued signal
+semaphores; when the image is not yet in the present state or has no signal, a
+fallback transition submission runs first. The acquire slot is retired, the
+submission is appended to the latency history, and configure/unconfigure
+waiters are woken after the present attempt, even when it fails.
+
+Note:
+
+- A rejected present (`Outdated`, `Surface_Lost`, `Device_Lost`) still retires
+  the slot so the next configure or unconfigure does not block on this frame.
+*/
 @(require_results)
 vk_surface_present_impl :: proc(impl: ^VK_Surface_Impl, loc := #caller_location) -> Status {
+    // An unconfigured surface has no device to flush against or image to
+    // present.
+    if impl.device == {} {
+        return .Error
+    }
+
     // Queued host writes to the image must be submitted before the PRESENT
     // transition below can be ordered against them. Flush before taking the
     // surface lock: the flush itself submits and may need the submitter lock.
     _ = vk_queue_flush_pending_writes(impl.device, loc)
 
     sync.guard(&impl.mtx)
+    // Nothing to present when configured failed or no frame is acquired.
     if impl.failed_configure != .None || impl.vk_swapchain == {} || impl.get_next_image {
         return .Error
     }
@@ -1233,6 +1630,8 @@ vk_surface_present_impl :: proc(impl: ^VK_Surface_Impl, loc := #caller_location)
         pImageIndices  = &impl.current_image_index,
     }
 
+    // Check the tracker state and pool signals to decide whether a fallback
+    // submit is needed before present.
     texture := impl.swapchain_textures[impl.current_image_index]
     texture_impl := vk_texture_get_impl(texture, loc)
     texture_state: Texture_Uses
@@ -1273,6 +1672,8 @@ vk_surface_present_impl :: proc(impl: ^VK_Surface_Impl, loc := #caller_location)
         append(&impl.submit_history, last_submit)
     }
 
+    // Present completed (or was rejected): allow the next acquire and wake
+    // configure/unconfigure waiting on this frame.
     impl.get_next_image = true
     sync.cond_broadcast(&impl.frame_cond)
 
@@ -1287,12 +1688,24 @@ vk_surface_present_impl :: proc(impl: ^VK_Surface_Impl, loc := #caller_location)
     }
 }
 
+/*
+Presents the acquired frame for `surface`.
+
+Looks up the Vulkan surface implementation and forwards to
+`vk_surface_present_impl`.
+*/
 @(require_results)
 vk_surface_present :: proc(surface: Surface, loc := #caller_location) -> Status {
     impl := vk_surface_get_impl(surface, loc)
     return vk_surface_present_impl(impl, loc)
 }
 
+/*
+Returns the surface's stored debug label, or `""` when none is set.
+
+The label is owned by the surface and returned as a borrowed string; it stays
+valid until the next `vk_surface_set_label` or surface release.
+*/
 vk_surface_get_label :: proc(surface: Surface, loc := #caller_location) -> string {
     impl := vk_surface_get_impl(surface, loc)
     return impl.label
@@ -1302,7 +1715,9 @@ vk_surface_get_label :: proc(surface: Surface, loc := #caller_location) -> strin
 Copies `label` into the configured device's label table and debug-utils object
 name.
 
-The caller holds `impl.mtx`. Does nothing before a device is pinned.
+The caller holds `impl.mtx`. Does nothing before a device is pinned; the
+surface's own stored copy is untouched so it can be re-applied after a later
+configuration.
 */
 @(private = "file")
 vk_surface_apply_label_locked :: proc(
@@ -1321,6 +1736,14 @@ vk_surface_apply_label_locked :: proc(
     vk_utils_set_debug_object_name(&device_impl.fp, .SURFACE_KHR, impl.vk_surface, label, loc)
 }
 
+/*
+Replaces the surface's stored debug label.
+
+The label is cloned with the surface allocator before the old string is freed,
+so passing the current label back in stays valid. If a device is pinned the
+new label is mirrored into the device label store and debug-utils object name
+while holding `impl.mtx`.
+*/
 vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {
     impl := vk_surface_get_impl(surface, loc)
     // Serialize the stored label with configure/unconfigure, which may apply
@@ -1339,22 +1762,63 @@ vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_loc
     vk_surface_apply_label_locked(impl, impl.label, loc)
 }
 
+/*
+Flushes writes, drains submissions and destroys resources owned by the
+swapchain.
+
+The caller holds `impl.mtx`; the surface keeps its device reference and
+configuration, and present semaphore pools survive so a reconfigure can reuse
+them. Queued host writes are flushed first because their scratch batch may
+still target these swapchain images. Cached swapchain views are destroyed with
+their cached framebuffers, and tracker entries, semaphores, and the Windows
+acquire fence are released before the per-swapchain arrays are cleared.
+*/
 vk_swapchain_destroy_resources :: proc(impl: ^VK_Surface_Impl, loc := #caller_location) {
     ensure(impl.vk_swapchain != {}, "Invalid vk.SwapchainKHR", loc)
     ensure(impl.device != {}, "Invalid VK_Device_Impl", loc)
 
     device_impl := vk_device_get_impl(impl.device, loc)
 
+    // Flush queued host writes first: the shared scratch batch can still hold
+    // copies targeting this swapchain's images and their texture handles.
+    _ = vk_queue_flush_pending_writes(impl.device, loc)
+    // Drop acquires no submission consumed; the flush already took any acquire
+    // its writes needed.
+    vk_surface_purge_pending(&device_impl.submitter, impl, loc)
+
     // No DeviceWaitIdle: wait_all drains without stalling all surfaces.
     vk_submit_context_wait_all(&device_impl.submitter, loc)
+
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+    matched_framebuffers: [dynamic]vk.Framebuffer
+    matched_framebuffers.allocator = ta
 
     // Textures and their cached views.
     for texture in impl.swapchain_textures {
         texture_impl := vk_texture_get_impl(texture, loc)
         for entry in texture_impl.swapchain_views {
-            vk_framebuffer_cache_invalidate_view(device_impl, entry.view, loc)
+            // wait_all drained every submission, so framebuffers can be
+            // destroyed immediately before their image views go away.
+            clear(&matched_framebuffers)
+            vk_framebuffer_cache_remove_view(
+                device_impl,
+                entry.view,
+                &matched_framebuffers,
+                owns_temp_guard = false,
+            )
+            for framebuffer in matched_framebuffers {
+                device_impl.fp.DestroyFramebuffer(device_impl.vk_device, framebuffer, nil)
+            }
+
             view_impl := vk_texture_view_get_impl(entry.view, loc)
             device_impl.fp.DestroyImageView(device_impl.vk_device, view_impl.vk_image_view, nil)
+            vk_label_remove(
+                &device_impl.labels,
+                .Texture_View,
+                pack_handle(view_impl.handle),
+            )
             remove_handle_impl(&device_impl.texture_views, view_impl.handle)
         }
         {
@@ -1397,9 +1861,13 @@ vk_swapchain_destroy_resources :: proc(impl: ^VK_Surface_Impl, loc := #caller_lo
     impl.get_next_image = true
 }
 
-// Destroys the current swapchain and all resources owned by it. Holds
-// `impl.mtx`; leaves the surface unconfigured with no swapchain, but keeps the
-// device pinned.
+/*
+Destroys the current swapchain and all resources owned by it.
+
+The caller holds `impl.mtx` and a pinned device. On return `impl.vk_swapchain`
+is zero, the surface has no swapchain resources, and the device stays pinned so
+the caller can either retry or unconfigure. A no-op when no swapchain exists.
+*/
 vk_surface_retire_swapchain_locked :: proc(
     impl: ^VK_Surface_Impl,
     device_impl: ^VK_Device_Impl,
@@ -1409,30 +1877,59 @@ vk_surface_retire_swapchain_locked :: proc(
         return
     }
     swapchain := impl.vk_swapchain
-    vk_surface_purge_pending(&device_impl.submitter, impl, loc)
+    // Flush, purge, and drain work before dropping the swapchain handle.
     vk_swapchain_destroy_resources(impl, loc)
     device_impl.fp.DestroySwapchainKHR(device_impl.vk_device, swapchain, nil)
     impl.vk_swapchain = {}
 }
 
+/*
+Releases the surface's swapchain configuration and pinned device.
+
+If a frame was acquired but never presented, waits briefly for present and then
+abandons the frame so teardown cannot hang. Existing `Surface_Texture` values
+become invalid.
+*/
 vk_surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
     impl := vk_surface_get_impl(surface, loc)
     sync.guard(&impl.mtx)
+    // Let a concurrent present finish; abandon after the timeout.
     if !vk_surface_wait_for_present_timeout_locked(impl) {
         vk_surface_abandon_frame_locked(impl, loc)
     }
     vk_surface_unconfigure_locked(impl, loc)
 }
 
-// Holds `impl.mtx`; waiting lets present run. 2s cap so abandoned frames can't
-// hang teardown.
+/*
+Maximum time configure, unconfigure, or release waits for a presenter before
+abandoning an acquired frame.
+
+The value keeps teardown from hanging on a stopped presenter while giving a
+slow present call time to finish normally.
+*/
 VK_SURFACE_PRESENT_WAIT_TIMEOUT :: 2 * time.Second
 
-// False means no presenter is coming. Spurious wakes must re-wait.
+/*
+Waits while a frame is acquired and not yet presented.
+
+The caller holds `impl.mtx`; the condition wait releases it so present can run.
+Returns `true` when the frame was presented or none is outstanding, and `false`
+when `timeout` expires without a present. Spurious wakes re-wait.
+
+Inputs:
+
+- `impl`: Surface whose frame condition is awaited.
+- `timeout`: Maximum time to wait for a presenter.
+
+Returns:
+
+- `true` if the surface is ready for reconfigure/teardown, `false` on timeout.
+*/
 vk_surface_wait_for_present_timeout_locked :: proc(
     impl: ^VK_Surface_Impl,
     timeout := VK_SURFACE_PRESENT_WAIT_TIMEOUT,
 ) -> bool {
+    // The wait releases `impl.mtx`, so present can run while we sleep here.
     for !impl.get_next_image {
         timed_out := !sync.cond_wait_with_timeout(&impl.frame_cond, &impl.mtx, timeout)
         if impl.get_next_image {
@@ -1447,8 +1944,15 @@ vk_surface_wait_for_present_timeout_locked :: proc(
     return true
 }
 
-// Drops an acquired-but-unpresented frame after the wait expired. Empty submit
-// consumes the chain wait; teardown purges the acquire later.
+/*
+Abandons an acquired frame that no presenter retired before the timeout.
+
+The caller holds `impl.mtx`. Submits an empty command buffer so the surface has
+a submission handle to retire on, records that handle on the acquired slot and
+latency history, marks the frame ready for the next acquire, and wakes
+configure/unconfigure waiters. The pending acquire entry is purged later by
+swapchain teardown.
+*/
 vk_surface_abandon_frame_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_location) {
     if impl.get_next_image {
         return
@@ -1464,6 +1968,7 @@ vk_surface_abandon_frame_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_l
     vk_command_buffer_release(command_buffer, loc)
     vk_command_encoder_release(encoder, loc)
 
+    // Record the empty submit on the acquired slot and latency history.
     impl.acquire_slots[vk_surface_acquired_slot(impl)].submit_wait = last_submit
     if last_submit != {} {
         append(&impl.submit_history, last_submit)
@@ -1472,16 +1977,23 @@ vk_surface_abandon_frame_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_l
     sync.cond_broadcast(&impl.frame_cond)
 }
 
-// Holds `impl.mtx`.
+/*
+Unconfigures the surface while `impl.mtx` is held.
+
+Waits for the queue to go idle, tears down the current swapchain if present,
+destroys present semaphore pools, disarms the surface label on the device, and
+drops the device reference. The stored configuration and its owned view-format
+list are freed, any recoverable configure failure is cleared, and the surface
+is ready for a fresh configuration.
+*/
 vk_surface_unconfigure_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_location) {
     device := impl.device
     if device != {} {
         device_impl := vk_device_get_impl(device, loc)
-        // Retire work, purge stale acquires while slots are alive.
+        // Retire queue work before tearing down swapchain resources.
         vk_submit_context_queue_wait_idle(&device_impl.submitter, loc)
         if impl.vk_swapchain != {} {
             swapchain := impl.vk_swapchain
-            vk_surface_purge_pending(&device_impl.submitter, impl, loc)
             vk_swapchain_destroy_resources(impl, loc)
             // Pools die here after idle; reconfigure regrows them.
             vk_surface_present_pools_destroy(impl, device_impl, loc)
@@ -1498,16 +2010,31 @@ vk_surface_unconfigure_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_loc
         vk_device_release(device, loc)
         impl.device = {}
     }
+    // Release the stored configuration and its owned view-format list.
+    if impl.config.view_formats != nil {
+        delete(impl.config.view_formats, impl.allocator)
+    }
     impl.config = {}
     impl.failed_configure = .None
     impl.get_next_image = true
 }
 
+/*
+Increments the surface's reference count.
+*/
 vk_surface_add_ref :: proc(surface: Surface, loc := #caller_location) {
     impl := vk_surface_get_impl(surface, loc)
     add_ref(impl, loc)
 }
 
+/*
+Drops a surface reference and destroys the surface on the last one.
+
+Waits briefly for an acquired frame to present or abandons it, unconfigures the
+surface (releasing its device reference and label copy), frees the owned label
+and submission history, destroys the native `VkSurfaceKHR`, and releases the
+instance reference.
+*/
 vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
     impl := vk_surface_get_impl(surface, loc)
     if release_ref(impl, loc) {
@@ -1515,9 +2042,11 @@ vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
         instance_impl := vk_instance_get_impl(impl.instance, loc)
         {
             sync.guard(&impl.mtx)
+            // Let a live presenter finish, otherwise abandon after timeout.
             if !vk_surface_wait_for_present_timeout_locked(impl) {
                 vk_surface_abandon_frame_locked(impl, loc)
             }
+            // Unconfigure drops the device ref and any owned view formats.
             if impl.vk_swapchain != {} || impl.device != {} {
                 vk_surface_unconfigure_locked(impl, loc)
             }
@@ -1538,7 +2067,16 @@ vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
 // Procedures of Surface_Texture
 // -----------------------------------------------------------------------------
 
+/*
+Presents the frame associated with `texture`.
+
+Returns `.Error` when the texture has no surface; otherwise looks up its Vulkan
+surface and presents the acquired frame.
+*/
 vk_surface_texture_present :: proc(texture: Surface_Texture, loc := #caller_location) -> Status {
+    if texture.surface == {} {
+        return .Error
+    }
     impl := vk_surface_get_impl(texture.surface, loc)
     return vk_surface_present_impl(impl, loc)
 }
@@ -1547,14 +2085,27 @@ vk_surface_texture_present :: proc(texture: Surface_Texture, loc := #caller_loca
 // Procedures of Surface_Capabilities
 // -----------------------------------------------------------------------------
 
+/*
+Frees the slices allocated by `vk_surface_get_capabilities`.
+
+Pass the same `allocator` that was used for the capability query. Each slice
+is optional, so nil or empty members from an incompatible adapter are skipped.
+*/
 vk_surface_capabilities_free_members :: proc(
     surface_capabilities: Surface_Capabilities,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
-    context.allocator = allocator
-    delete(surface_capabilities.formats)
-    delete(surface_capabilities.format_capabilities)
-    delete(surface_capabilities.present_modes)
-    delete(surface_capabilities.alpha_modes)
+    if surface_capabilities.formats != nil {
+        delete(surface_capabilities.formats, allocator)
+    }
+    if surface_capabilities.format_capabilities != nil {
+        delete(surface_capabilities.format_capabilities, allocator)
+    }
+    if surface_capabilities.present_modes != nil {
+        delete(surface_capabilities.present_modes, allocator)
+    }
+    if surface_capabilities.alpha_modes != nil {
+        delete(surface_capabilities.alpha_modes, allocator)
+    }
 }

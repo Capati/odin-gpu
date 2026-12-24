@@ -1433,14 +1433,7 @@ vk_render_pass_set_bind_group :: proc(
     }
     for action in bind_group_impl.texture_init_actions {
         vk_render_pass_record_texture_init(
-            impl,
-            encoder_impl.cmdbuf,
-            action.texture,
-            action.range,
-            action.kind,
-            action.aspect,
-            loc,
-        )
+            impl, encoder_impl.cmdbuf, action.texture, action.range, action.kind, action.aspect)
     }
 
     slot := &impl.bind_group_slots[group_index]
@@ -2410,13 +2403,12 @@ vk_render_pass_execute_bundles :: proc(
             }
             for action in group_impl.texture_init_actions {
                 vk_render_pass_record_texture_init(
-                    impl,
-                    encoder_impl.cmdbuf,
-                    action.texture,
-                    action.range,
-                    action.kind,
-                    action.aspect,
-                    loc,
+                    impl    = impl,
+                    cmdbuf  = encoder_impl.cmdbuf,
+                    texture = action.texture,
+                    range   = action.range,
+                    kind    = action.kind,
+                    aspect  = action.aspect,
                 )
             }
         }
@@ -2540,24 +2532,10 @@ vk_record_attachment_init :: proc(
 ) {
     if load == .Load {
         vk_render_pass_record_texture_init(
-            impl,
-            cmdbuf,
-            texture,
-            range,
-            .Needs_Initialized_Memory,
-            aspect,
-            loc,
-        )
+            impl, cmdbuf, texture, range, .Needs_Initialized_Memory, aspect)
     } else if store == .Store {
         vk_render_pass_record_texture_init(
-            impl,
-            cmdbuf,
-            texture,
-            range,
-            .Implicitly_Initialized,
-            aspect,
-            loc,
-        )
+            impl, cmdbuf, texture, range, .Implicitly_Initialized, aspect)
     }
     if store == .Discard {
         tracker_record_init(tracker, texture, range, .Discarded, aspect)
@@ -2666,13 +2644,12 @@ vk_render_pass_record_init_actions :: proc(
                 )
                 for range in resolve_ranges[:resolve_range_count] {
                     vk_render_pass_record_texture_init(
-                        impl,
-                        cmdbuf,
-                        resolve_view_impl.texture,
-                        range,
-                        .Implicitly_Initialized,
-                        resolve_view_impl.aspect,
-                        loc,
+                        impl    = impl,
+                        cmdbuf  = cmdbuf,
+                        texture = resolve_view_impl.texture,
+                        range   = range,
+                        kind    = .Implicitly_Initialized,
+                        aspect  = resolve_view_impl.aspect,
                     )
                 }
             }

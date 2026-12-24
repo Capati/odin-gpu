@@ -732,6 +732,125 @@ test_vk_clear_compressed_texture_uses_zero_buffer :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_clear_wide_compressed_texture_uses_zero_buffer :: proc(t: ^testing.T) {
+    instance, adapter, device, ok :=
+        vk_mem_test_make_device([]gpu.Feature_Name{.Texture_Compression_BC})
+    if !ok {
+        return
+    }
+    defer gpu.instance_release(instance)
+    defer gpu.adapter_release(adapter)
+    defer gpu.device_release(device)
+
+    queue := gpu.device_get_queue(device)
+    defer gpu.queue_release(queue)
+
+    // One 16-byte BC7 block row at the downlevel width limit is 32 KiB, so
+    // only two block rows fit the 64 KiB shared zero buffer. This regression
+    // covers the row budget that used to truncate to zero for wide blocks.
+    texture := gpu.device_create_texture(
+        device,
+        {
+            size = {
+                width                 = 8192,
+                height                = 4,
+                depth_or_array_layers = 1,
+            },
+            format = .BC7RGBA_Unorm,
+            usage  = {.Copy_Src, .Copy_Dst},
+        },
+    )
+    if texture == {} {
+        return
+    }
+    defer gpu.texture_release(texture)
+
+    fill: [32768]u8
+    for &byte in fill {
+        byte = 0xAA
+    }
+
+    gpu.queue_write_texture(
+        queue,
+        {
+            texture = texture,
+        },
+        fill[:],
+        {
+            offset         = 0,
+            bytes_per_row  = 0,
+            rows_per_image = 0,
+        },
+        {
+            width                 = 8192,
+            height                = 4,
+            depth_or_array_layers = 1,
+        },
+    )
+
+    readback := gpu.device_create_buffer(
+        device,
+        {
+            size  = 256,
+            usage = {.Map_Read, .Copy_Dst},
+        },
+    )
+    if readback == {} {
+        return
+    }
+    defer gpu.buffer_release(readback)
+
+    encoder := gpu.device_create_command_encoder(device)
+    if encoder == {} {
+        return
+    }
+    defer gpu.command_encoder_release(encoder)
+
+    gpu.command_encoder_clear_texture(
+        encoder,
+        texture,
+        {
+            aspect = .All,
+        },
+    )
+
+    gpu.command_encoder_copy_texture_to_buffer(
+        encoder,
+        {
+            texture = texture,
+        },
+        {
+            buffer = readback,
+            layout = {
+                offset         = 0,
+                bytes_per_row  = 256,
+                rows_per_image = 1,
+            },
+        },
+        {
+            width                 = 4,
+            height                = 4,
+            depth_or_array_layers = 1,
+        },
+    )
+    cmdbuf := gpu.command_encoder_finish(encoder)
+    if cmdbuf == {} {
+        return
+    }
+    defer gpu.command_buffer_release(cmdbuf)
+    gpu.queue_submit(queue, {cmdbuf})
+
+    bytes, mapped := vk_mem_test_wait_map(t, instance, readback, 256)
+    if !mapped {
+        return
+    }
+    for byte, index in bytes[:16] {
+        testing.expectf(t, byte == 0, "cleared BC7 block byte %d is %d, want 0", index, byte)
+    }
+    gpu.buffer_unmap(readback)
+}
+
+@(test)
 test_vk_render_pass_write_timestamp_inside_pass :: proc(t: ^testing.T) {
     instance, adapter, device, ok := vk_mem_test_make_device([]gpu.Feature_Name {
         .Timestamp_Query,

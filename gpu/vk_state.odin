@@ -119,7 +119,10 @@ vk_image_layout_get_stage_access :: #force_inline proc "contextless" (
     case .UNDEFINED:
         // No prior contents to make available; anchor the source at the top of
         // the pipe with no memory access.
-        return {stage = {.TOP_OF_PIPE}, access = {}}
+        return {
+            stage  = {.TOP_OF_PIPE},
+            access = {},
+        }
     case .COLOR_ATTACHMENT_OPTIMAL:
         // Color attachment reads and writes execute in the color output stage.
         return {
@@ -154,13 +157,22 @@ vk_image_layout_get_stage_access :: #force_inline proc "contextless" (
         }
     case .SHADER_READ_ONLY_OPTIMAL:
         // Sampled image: shader stages only read it.
-        return {stage = shader_stages, access = {.SHADER_READ}}
+        return {
+            stage  = shader_stages,
+            access = {.SHADER_READ},
+        }
     case .TRANSFER_SRC_OPTIMAL:
         // Copy sources read through the transfer stage.
-        return {stage = {.TRANSFER}, access = {.TRANSFER_READ}}
+        return {
+            stage  = {.TRANSFER},
+            access = {.TRANSFER_READ},
+        }
     case .TRANSFER_DST_OPTIMAL:
         // Copy destinations, clears and fills write through the transfer stage.
-        return {stage = {.TRANSFER}, access = {.TRANSFER_WRITE}}
+        return {
+            stage  = {.TRANSFER},
+            access = {.TRANSFER_WRITE},
+        }
     case .GENERAL:
         // Storage images and other read/write use in GENERAL can be reached by
         // shaders and transfer commands alike.
@@ -171,7 +183,10 @@ vk_image_layout_get_stage_access :: #force_inline proc "contextless" (
     case .PRESENT_SRC_KHR:
         // Presentation is the end of the pipe; there is no memory access left
         // to wait on.
-        return {stage = {.BOTTOM_OF_PIPE}, access = {}}
+        return {
+            stage  = {.BOTTOM_OF_PIPE},
+            access = {},
+        }
     case:
         // `.ATTACHMENT_OPTIMAL` or a layout with no mapping lands here.
         panic_contextless("Unsupported image layout transition!", loc)

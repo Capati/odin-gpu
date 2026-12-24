@@ -187,7 +187,10 @@ vk_label_set :: proc(
 
     // Exclusive lock: the map entry and its string can be modified below.
     sync.guard(&store.mtx)
-    key := VK_Label_Key {kind = kind, slot = packed.idx}
+    key := VK_Label_Key {
+        kind = kind,
+        slot = packed.idx,
+    }
 
     if entry, ok := &store.entries[key]; ok {
         if label == "" {
@@ -244,7 +247,10 @@ vk_label_remove :: proc(store: ^VK_Label_Store, kind: VK_Label_Kind, handle: Han
 
     // Exclusive lock while clearing the entry's generation.
     sync.guard(&store.mtx)
-    key := VK_Label_Key {kind = kind, slot = packed.idx}
+    key := VK_Label_Key {
+        kind = kind,
+        slot = packed.idx,
+    }
     // Only the matching generation owns the current label.
     if entry, ok := &store.entries[key]; ok && entry.generation == packed.gen {
         entry.generation = 0
@@ -284,7 +290,10 @@ vk_label_get :: proc(
 
     // Shared lock: concurrent readers can look up entries together.
     sync.shared_guard(&store.mtx)
-    key := VK_Label_Key {kind = kind, slot = packed.idx}
+    key := VK_Label_Key {
+        kind = kind,
+        slot = packed.idx,
+    }
     // A stale generation must not see the label owned by the current object.
     if entry, ok := store.entries[key]; ok && entry.generation == packed.gen {
         return entry.label

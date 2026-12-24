@@ -83,8 +83,7 @@ Try these steps in order; stop at the first form that stays within 100 columns.
    ```
 
 4. If the argument line still exceeds 100 columns, switch to named arguments
-   on multiple lines, aligned on `=` like struct fields (or use the small
-   single-line composite/return exception above when the value still fits).
+   on multiple lines, aligned on `=` like struct fields:
 
 ```odin
     stage_access := vk_image_layout_get_stage_access(
@@ -115,17 +114,24 @@ only the value to the next line, indented four more spaces:
         )
 ```
 
-### Short composites and calls
+### Short calls and struct literals
 
-A short `return { ... }`, composite literal or call stays on one line when it
-fits in 100 columns:
+A short call stays on one line when it fits in 100 columns.
+
+Struct and composite literals with named fields are always multiline, even
+when they would fit on one line. Put one field per line and the closing brace
+on its own line; keep fields aligned on `=`:
 
 ```odin
-    return {stage = shader_stages, access = {.SHADER_READ}}
+    return {
+        stage  = shader_stages,
+        access = {.SHADER_READ},
+    }
 ```
 
-If it does not fit, use the long-call hierarchy above. Multi-line calls and
-literals keep a trailing comma when the closing parenthesis or brace is on its
+Set and bit_set literals without named fields (such as `{.SAMPLED}` or `{}`)
+stay inline. If a call does not fit, use the long-call hierarchy above.
+Multi-line calls keep a trailing comma when the closing parenthesis is on its
 own line.
 
 ### Switch cases
@@ -197,6 +203,9 @@ vk_loader_get_mutex :: #force_inline proc "contextless" () -> ^sync.Mutex {
 
 ### General
 
+- Compare zero-valued handles, bit sets and structs with `== {}` / `!= {}`;
+  use `== 0` for lengths, indices and counters, and `nil` for pointers and
+  procedure pointers.
 - Prefer named locals when a wrapped condition becomes hard to read.
 - Keep comments next to the code they explain.
 - Prettifying during a documentation sweep must not change behavior. If a

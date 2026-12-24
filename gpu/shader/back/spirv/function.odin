@@ -478,7 +478,7 @@ compile_regular_function_variant :: proc(b: ^Module, variant_index: int) {
             // Root buffer binding is resolved at specialization time.
             ctx.arg_values[i] = 0
         case .View:
-            for p in 0 ..< 4 {
+            #unroll for p in 0 ..< 4 {
                 id := new_id(b)
                 ctx.view_arg_ids[i][p] = id
                 append(&active_ty_ids, u32_ty_id)
@@ -853,7 +853,7 @@ build_linear_index_builtin :: proc(ctx: ^Func_Ctx, ep: ir.Entry_Point, linear: i
     nw := load_spirv_input_builtin(ctx, Bi_NumWorkgroups, vec3_ty, "__num_wg")
     size_x := ep.workgroup_size[0]
     size_y := ep.workgroup_size[1]
-    for dim in 0 ..< 2 {
+    #unroll for dim in 0 ..< 2 {
         if expr, has := ep.workgroup_size_exprs[dim].?; has {
             if cv, ok := eval_const_expr(b, expr); ok {
                 if sc, is_sc := cv.(ir.Const_Scalar); is_sc {
@@ -1266,7 +1266,7 @@ compile_entry_point_function :: proc(b: ^Module, ep: ir.Entry_Point) {
         // static operands; LocalSizeId is only allowed with newer
         // environments/features. Use the overrides' default values.
         sizes := ep.workgroup_size
-        for dim in 0 ..< 3 {
+        #unroll for dim in 0 ..< 3 {
             if expr, has_expr := ep.workgroup_size_exprs[dim].?; has_expr {
                 if cv, ok := eval_const_expr(b, expr); ok {
                     if scalar, is_scalar := cv.(ir.Const_Scalar); is_scalar {

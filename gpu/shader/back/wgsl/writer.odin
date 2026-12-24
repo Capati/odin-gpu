@@ -1010,7 +1010,7 @@ write_function :: proc(w: ^Writer, fn: ^ir.Function, fn_handle: ir.Function_Hand
         }
         if ep.stage == .Compute || ep.stage == .Task || ep.stage == .Mesh {
             strings.write_string(w.sb, "@workgroup_size(")
-            for i in 0 ..< 3 {
+            #unroll for i in 0 ..< 3 {
                 if i > 0 {
                     strings.write_string(w.sb, ", ")
                 }

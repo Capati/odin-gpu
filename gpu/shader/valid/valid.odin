@@ -3040,7 +3040,7 @@ validate_entry_points :: proc(v: ^Validator) {
             }
             all_static := true
             product: u32 = 1
-            for dim in 0 ..< 3 {
+            #unroll for dim in 0 ..< 3 {
                 if expr, has_expr := ep.workgroup_size_exprs[dim].?; has_expr {
                     all_static = false
                     if int(expr) >= len(m.expressions) {

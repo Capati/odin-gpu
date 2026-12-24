@@ -1974,6 +1974,8 @@ GLSL_SClamp        :: u32(45)
 MemoryModel_GLSL450 :: u32(1)
 MemoryModel_Vulkan  :: u32(3)
 
+PackedVectorFormat_4x8Bit :: u32(0)
+
 CM_Use_MatrixAKHR           :: u32(0)
 CM_Use_MatrixBKHR           :: u32(1)
 CM_Use_MatrixAccumulatorKHR :: u32(2)

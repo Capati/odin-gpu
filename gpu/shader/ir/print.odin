@@ -506,6 +506,10 @@ math_fun_name :: proc(fun: Math_Fun) -> string {
         return "distance"
     case .Dot:
         return "dot"
+    case .Dot4_I8_Packed:
+        return "dot4I8Packed"
+    case .Dot4_U8_Packed:
+        return "dot4U8Packed"
     case .Exp:
         return "exp"
     case .Exp2:

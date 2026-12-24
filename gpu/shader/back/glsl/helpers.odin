@@ -291,6 +291,35 @@ emit_pack_helpers :: proc(e: ^Emitter) {
     if e.need_pack4x8 || e.need_unpack4x8 {
         strings.write_byte(sb, '\n')
     }
+    if e.need_dot4_i8_packed {
+        strings.write_string(sb, "int oda_dot4_i8_packed(uint a, uint b) {\n")
+        strings.write_string(sb, "    int result = 0;\n")
+        strings.write_string(sb, "    for (int i = 0; i < 4; i++) {\n")
+        strings.write_string(sb, "        uint shift = uint(i * 8);\n")
+        strings.write_string(sb, "        int av = int((a >> shift) & 0xFFu);\n")
+        strings.write_string(sb, "        int bv = int((b >> shift) & 0xFFu);\n")
+        strings.write_string(sb, "        if (av >= 128) av -= 256;\n")
+        strings.write_string(sb, "        if (bv >= 128) bv -= 256;\n")
+        strings.write_string(sb, "        result += av * bv;\n")
+        strings.write_string(sb, "    }\n")
+        strings.write_string(sb, "    return result;\n")
+        strings.write_string(sb, "}\n")
+    }
+    if e.need_dot4_u8_packed {
+        strings.write_string(sb, "uint oda_dot4_u8_packed(uint a, uint b) {\n")
+        strings.write_string(sb, "    uint result = 0u;\n")
+        strings.write_string(sb, "    for (int i = 0; i < 4; i++) {\n")
+        strings.write_string(sb, "        uint shift = uint(i * 8);\n")
+        strings.write_string(sb, "        uint av = (a >> shift) & 0xFFu;\n")
+        strings.write_string(sb, "        uint bv = (b >> shift) & 0xFFu;\n")
+        strings.write_string(sb, "        result += av * bv;\n")
+        strings.write_string(sb, "    }\n")
+        strings.write_string(sb, "    return result;\n")
+        strings.write_string(sb, "}\n")
+    }
+    if e.need_dot4_i8_packed || e.need_dot4_u8_packed {
+        strings.write_byte(sb, '\n')
+    }
 }
 
 emit_frexp_exp_helper :: proc(sb: ^strings.Builder) {

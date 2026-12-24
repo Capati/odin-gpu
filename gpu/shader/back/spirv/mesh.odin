@@ -226,6 +226,12 @@ compile_task_entry_point :: proc(b: ^Module, ep: ir.Entry_Point) {
     }
     wrapper_id := new_id(b)
     ctx := new_entry_wrapper_context(b, ep, fn, wrapper_id)
+    if !b.native_workgroup_zero_init {
+        emit_workgroup_zero_init(&ctx)
+        if b.failed {
+            return
+        }
+    }
 
     arg_ids := make([]u32, len(fn.arguments), b.allocator)
     for arg, i in fn.arguments {
@@ -787,6 +793,12 @@ compile_mesh_entry_point :: proc(b: ^Module, ep: ir.Entry_Point) {
     }
     wrapper_id := new_id(b)
     ctx := new_entry_wrapper_context(b, ep, fn, wrapper_id)
+    if !b.native_workgroup_zero_init {
+        emit_workgroup_zero_init(&ctx)
+        if b.failed {
+            return
+        }
+    }
     local_index_id := ensure_local_invocation_index_value(&ctx)
 
     arg_ids := make([]u32, len(fn.arguments), b.allocator)

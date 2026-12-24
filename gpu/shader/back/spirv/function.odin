@@ -1030,30 +1030,49 @@ emit_prologue_global_inits :: proc(ctx: ^Func_Ctx) {
 
 emit_workgroup_zero_init :: proc(ctx: ^Func_Ctx) {
     b := ctx.b
-    has_workgroup := false
-    for g in b.m.globals {
-        if g.address_space == .Work_Group {
-            has_workgroup = true
-            break
-        }
-    }
-    if !has_workgroup {
+    m := b.m
+    if int(ctx.fn_handle) >= len(m.functions) {
         return
     }
 
-    index_value := ctx.local_invocation_index_value
-    if index_value == 0 {
-        uint_ty := scalar_type_id(b, .U32)
-        ptr_ty := spirv_pointer_type(b, uint_ty, SC_Input)
-        var_id := new_id(b)
-        emit_typed(&b.globals, Op_Variable, ptr_ty, var_id, SC_Input)
-        emit_name(b, var_id, "__wg_init_index")
-        decorate(b, var_id, Dec_BuiltIn, Bi_LocalInvocationIndex)
-        append(&ctx.interface_ids, var_id)
-        index_value = new_id(b)
-        fctx_emit_typed(ctx, Op_Load, uint_ty, index_value, var_id)
+    // Collect the globals used by this entry point and the functions it calls.
+    seen_functions := make(map[ir.Function_Handle]bool, b.allocator)
+    seen_globals := make(map[ir.Global_Handle]bool, b.allocator)
+    used_globals: [dynamic]ir.Global_Handle
+    used_globals.allocator = b.allocator
+    fn := &m.functions[int(ctx.fn_handle)]
+    seen_functions[ctx.fn_handle] = true
+    for gh in fn.referenced_globals {
+        if !seen_globals[gh] {
+            seen_globals[gh] = true
+            append(&used_globals, gh)
+        }
+    }
+    for child in fn.body {
+        collect_wrapper_globals_stmt(b, child, &seen_functions, &seen_globals, &used_globals)
     }
 
+    // Every GPU entry stage zeroes its used workgroup globals. Task shaders
+    // also zero the task payload because it is per-workgroup state.
+    init_globals: [dynamic]ir.Global_Handle
+    init_globals.allocator = b.allocator
+    for gh in used_globals {
+        if int(gh) >= len(m.globals) {
+            continue
+        }
+        g := m.globals[int(gh)]
+        if g.address_space == .Work_Group ||
+           (ctx.ep.stage == .Task && g.address_space == .Task_Payload) {
+            append(&init_globals, gh)
+        }
+    }
+    if len(init_globals) == 0 {
+        return
+    }
+
+    // Invocation zero writes every variable, then a workgroup barrier makes
+    // the initialized state visible before the shader body runs.
+    index_value := ensure_local_invocation_index_value(ctx)
     zero := u32_constant(b, 0)
     cond := new_id(b)
     fctx_emit_typed(ctx, Op_IEqual, scalar_type_id(b, .Bool), cond, index_value, zero)
@@ -1064,11 +1083,12 @@ emit_workgroup_zero_init :: proc(ctx: ^Func_Ctx) {
     ctx.terminated = true
 
     begin_block(ctx, init_label)
-    for g, i in b.m.globals {
-        if g.address_space != .Work_Group {
-            continue
+    for gh in init_globals {
+        g := m.globals[int(gh)]
+        var_id := global_variable_id(b, gh)
+        if b.failed {
+            return
         }
-        var_id := global_variable_id(b, ir.Global_Handle(i))
         null_value := constant_null(b, g.ty)
         fctx_emit(ctx, Op_Store, var_id, null_value)
     }
@@ -1143,7 +1163,7 @@ compile_entry_point_function :: proc(b: ^Module, ep: ir.Entry_Point) {
         return
     }
 
-    if ep.stage == .Compute {
+    if ep.stage == .Compute && !b.native_workgroup_zero_init {
         emit_workgroup_zero_init(&ctx)
         if b.failed {
             return

@@ -2653,18 +2653,11 @@ builtin_dot4_packed :: proc(
     if !b_ok {
         return {}, false
     }
-    accum: ir.Expr_Handle = INVALID_EXPR
-    for i in 0 ..< 4 {
-        a_lane := packed_dot_lane_expr(l, a_expr, i, signed, span)
-        b_lane := packed_dot_lane_expr(l, b_expr, i, signed, span)
-        product := packed_dot_binary_expr(l, .Multiply, a_lane, b_lane, result_ty, span)
-        if i == 0 {
-            accum = product
-        } else {
-            accum = packed_dot_binary_expr(l, .Add, accum, product, result_ty, span)
-        }
-    }
-    return value_runtime(result_ty, accum), true
+    handles := make([]ir.Expr_Handle, 2)
+    handles[0] = a_expr
+    handles[1] = b_expr
+    fun: ir.Math_Fun = signed ? .Dot4_I8_Packed : .Dot4_U8_Packed
+    return make_math_value(l, fun, handles, result_ty, span), true
 }
 
 @(private = "file")

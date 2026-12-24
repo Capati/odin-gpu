@@ -1660,6 +1660,10 @@ emit_math_expr :: proc(
         } else {
             write_math_call(e, "dot", kind.args[:2])
         }
+    case .Dot4_I8_Packed:
+        write_math_call(e, "oda_dot4_i8_packed", kind.args[:2])
+    case .Dot4_U8_Packed:
+        write_math_call(e, "oda_dot4_u8_packed", kind.args[:2])
     case .Cross:
         write_math_call(e, "cross", kind.args[:2])
     case .Length:

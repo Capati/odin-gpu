@@ -463,6 +463,10 @@ scan_expr :: proc(ctx: ^Scan_Ctx, handle: ir.Expr_Handle) -> bool {
             e.need_pack4x8 = true
         case .Unpack4x8_Snorm, .Unpack4x8_Unorm:
             e.need_unpack4x8 = true
+        case .Dot4_I8_Packed:
+            e.need_dot4_i8_packed = true
+        case .Dot4_U8_Packed:
+            e.need_dot4_u8_packed = true
         case .Frexp:
             if !e.frexp_seen[expr.ty] {
                 e.frexp_seen[expr.ty] = true

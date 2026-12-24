@@ -12,6 +12,16 @@ Options :: struct {
     // SPIR-V version emitted. Defaults to 1.3 (Vulkan 1.1+).
     version_major: u8,
     version_minor: u8,
+    // Emit `OpSDot`/`OpUDot` for packed integer dot products when the device
+    // supports `VK_KHR_shader_integer_dot_product`. Otherwise the backend emits
+    // the scalar polyfill.
+    integer_dot_product: bool,
+    // Use `OpConstantNull` initializers for workgroup globals when the device
+    // supports `VK_KHR_zero_initialize_workgroup_memory` or Vulkan 1.3.
+    // Modules with task or mesh entry points use the explicit zeroing polyfill
+    // instead, matching the safe path for drivers that reject native
+    // initializers in those stages.
+    zero_initialize_workgroup_memory: bool,
 }
 
 // Result owns the generated SPIR-V binary words and diagnostics.
@@ -67,6 +77,10 @@ Module :: struct {
     options:   Options,
     next_id:   u32,
     failed:    bool,
+
+    // Native workgroup initialization is limited to modules without task or
+    // mesh entry points; other modules get the explicit polyfill.
+    native_workgroup_zero_init: bool,
 
     caps_used:      map[u32]bool,
     caps:           [dynamic]u32,
@@ -368,6 +382,13 @@ compile :: proc(m: ^ir.Module, options := Options{}) -> Result {
     b.result = &result
     b.allocator = context.temp_allocator
     b.options = opts
+    b.native_workgroup_zero_init = opts.zero_initialize_workgroup_memory
+    for ep in m.entry_points {
+        if ep.stage == .Mesh || ep.stage == .Task {
+            b.native_workgroup_zero_init = false
+            break
+        }
+    }
     b.caps_used = make(map[u32]bool, b.allocator)
     b.extension_seen = make(map[string]bool, b.allocator)
     b.int_consts = make(map[Int_Const_Key]u32, b.allocator)

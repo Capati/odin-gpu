@@ -1616,7 +1616,7 @@ global_variable_id :: proc(b: ^Module, handle: ir.Global_Handle) -> u32 {
     if g.address_space == .Private || g.address_space == .Work_Group {
         if init_value, has_init := g.init.?; has_init {
             init_id = const_value_id(b, g.ty, init_value)
-        } else if g.address_space == .Private {
+        } else if g.address_space == .Private || b.native_workgroup_zero_init {
             init_id = constant_null(b, g.ty)
         }
     }

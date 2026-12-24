@@ -228,6 +228,8 @@ Emitter :: struct {
     need_bfi:             bool,
     need_pack4x8:         bool,
     need_unpack4x8:       bool,
+    need_dot4_i8_packed:  bool,
+    need_dot4_u8_packed:  bool,
     need_bitcast_f64_i64: bool,
     need_bitcast_f64_u64: bool,
     need_bitcast_i64_f64: bool,

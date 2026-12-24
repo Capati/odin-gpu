@@ -191,6 +191,32 @@ loop_merges_are_reachable :: proc(words: []u32) -> (loops: int, ok: bool) {
 }
 
 @(private = "file")
+storage_variable_has_initializer :: proc(words: []u32, storage_class: u32) -> bool {
+    if len(words) < 5 {
+        return false
+    }
+    i := 5
+    for i < len(words) {
+        word := words[i]
+        wc := int(word >> 16)
+        op := word & 0xffff
+        if wc == 0 {
+            return false
+        }
+        if op == Op_Variable && wc >= 5 && words[i + 3] == storage_class {
+            return true
+        }
+        i += wc
+    }
+    return false
+}
+
+@(private = "file")
+workgroup_variable_has_initializer :: proc(words: []u32) -> bool {
+    return storage_variable_has_initializer(words, SC_Workgroup)
+}
+
+@(private = "file")
 has_capability :: proc(words: []u32, capability: u32) -> bool {
     if len(words) < 5 {
         return false
@@ -310,6 +336,7 @@ compile_source_owned :: proc(
     t: ^testing.T,
     src: string,
     label: string,
+    options := Options{},
 ) -> (
     words: []u32,
     ok: bool,
@@ -326,7 +353,7 @@ compile_source_owned :: proc(
         testing.expectf(t, false, "%s: lower failed: %s", label, lowered.diagnostics[0].message)
         return nil, false
     }
-    result := compile(lowered.module)
+    result := compile(lowered.module, options)
     defer result_destroy(&result)
     if !result_ok(&result) {
         message := len(result.diagnostics) > 0 ? result.diagnostics[0].message : "unknown error"
@@ -1817,5 +1844,193 @@ fn main() {
             testing.expect(t, has_opcode(f16_words, Op_Bitcast))
             testing.expect(t, validate_words(t, &vc, f16_words, "f86_f16_buffer_view"))
         }
+    }
+}
+
+@(test)
+test_spirv_workgroup_zero_initialize_mode :: proc(t: ^testing.T) {
+    vc := val_context_init()
+    defer val_context_destroy(&vc)
+    src := `
+var<workgroup> scratch: array<u32, 4>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(local_invocation_index) lid: u32) {
+    scratch[lid & 3u] = lid;
+}
+`
+    polyfill_words, polyfill_ok := compile_source_owned(t, src, "workgroup_zero_init_polyfill")
+    if polyfill_ok {
+        defer delete(polyfill_words)
+        if check_header(t, polyfill_words, "workgroup_zero_init_polyfill") {
+            testing.expect(t, has_opcode(polyfill_words, Op_ControlBarrier))
+            testing.expect(t, !workgroup_variable_has_initializer(polyfill_words))
+            testing.expect(
+                t,
+                validate_words(t, &vc, polyfill_words, "workgroup_zero_init_polyfill"),
+            )
+        }
+    }
+
+    native_options := Options {
+        zero_initialize_workgroup_memory = true,
+    }
+    native_words, native_ok := compile_source_owned(
+        t,
+        src,
+        "workgroup_zero_init_native",
+        native_options,
+    )
+    if native_ok {
+        defer delete(native_words)
+        if check_header(t, native_words, "workgroup_zero_init_native") {
+            testing.expect(t, !has_opcode(native_words, Op_ControlBarrier))
+            testing.expect(t, workgroup_variable_has_initializer(native_words))
+            testing.expect(
+                t,
+                validate_words(t, &vc, native_words, "workgroup_zero_init_native"),
+            )
+        }
+    }
+}
+
+@(test)
+test_spirv_packed_integer_dot_product :: proc(t: ^testing.T) {
+    vc := val_context_init()
+    defer val_context_destroy(&vc)
+    src := `
+enable packed_4x8_integer_dot_product;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 2>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(local_invocation_index) lid: u32) {
+    let a = pack4xU8(vec4<u32>(lid, 2u, 3u, 4u));
+    let b = pack4xI8(vec4<i32>(i32(lid), -2, 3, -4));
+    out[0] = dot4U8Packed(a, a);
+    out[1] = u32(dot4I8Packed(b, b));
+}
+`
+    polyfill_words, polyfill_ok := compile_source_owned(t, src, "packed_dot_polyfill")
+    if polyfill_ok {
+        defer delete(polyfill_words)
+        if check_header(t, polyfill_words, "packed_dot_polyfill") {
+            testing.expect(t, !has_opcode(polyfill_words, Op_UDotKHR))
+            testing.expect(t, !has_opcode(polyfill_words, Op_SDotKHR))
+            testing.expect(t, has_opcode(polyfill_words, Op_IMul))
+            testing.expect(
+                t,
+                validate_words(t, &vc, polyfill_words, "packed_dot_polyfill"),
+            )
+        }
+    }
+
+    native_options := Options {
+        integer_dot_product = true,
+    }
+    native_words, native_ok := compile_source_owned(
+        t,
+        src,
+        "packed_dot_native",
+        native_options,
+    )
+    if native_ok {
+        defer delete(native_words)
+        if check_header(t, native_words, "packed_dot_native") {
+            testing.expect(t, has_capability(native_words, Cap_DotProduct))
+            testing.expect(t, has_capability(native_words, Cap_DotProductInput4x8BitPacked))
+            testing.expect(t, has_opcode(native_words, Op_UDotKHR))
+            testing.expect(t, has_opcode(native_words, Op_SDotKHR))
+            testing.expect(t, validate_words(t, &vc, native_words, "packed_dot_native"))
+        }
+    }
+}
+
+@(test)
+test_spirv_mesh_workgroup_zero_init :: proc(t: ^testing.T) {
+    vc := val_context_init()
+    defer val_context_destroy(&vc)
+    src := `
+enable mesh_shader;
+
+struct VertexOut {
+    @builtin(position) pos: vec4<f32>,
+}
+struct PrimOut {
+    @builtin(triangle_indices) indices: vec3<u32>,
+}
+struct MeshOut {
+    @builtin(vertices) vertices: array<VertexOut, 3>,
+    @builtin(primitives) primitives: array<PrimOut, 1>,
+    @builtin(vertex_count) vertex_count: u32,
+    @builtin(primitive_count) primitive_count: u32,
+}
+var<workgroup> mesh_out: MeshOut;
+
+@mesh(mesh_out) @workgroup_size(1)
+fn mesh_main() {
+    mesh_out.vertex_count = 3u;
+    mesh_out.primitive_count = 1u;
+    mesh_out.primitives[0].indices = vec3<u32>(0u, 1u, 2u);
+    mesh_out.vertices[0].pos = vec4<f32>(-1.0, -1.0, 0.0, 1.0);
+    mesh_out.vertices[1].pos = vec4<f32>(3.0, -1.0, 0.0, 1.0);
+    mesh_out.vertices[2].pos = vec4<f32>(-1.0, 3.0, 0.0, 1.0);
+}
+`
+    options := Options {
+        zero_initialize_workgroup_memory = true,
+    }
+    words, ok := compile_source_owned(t, src, "mesh_workgroup_native", options)
+    if !ok {
+        return
+    }
+    defer delete(words)
+    if check_header(t, words, "mesh_workgroup_native") {
+        testing.expect(t, !workgroup_variable_has_initializer(words))
+        testing.expect(t, has_opcode(words, Op_Store))
+        testing.expect(t, has_opcode(words, Op_ControlBarrier))
+        testing.expect(t, validate_words(t, &vc, words, "mesh_workgroup_native"))
+    }
+}
+
+@(test)
+test_spirv_task_workgroup_zero_init :: proc(t: ^testing.T) {
+    vc := val_context_init()
+    defer val_context_destroy(&vc)
+    src := `
+enable mesh_shader;
+
+struct Payload {
+    value: u32,
+}
+var<task_payload> payload: Payload;
+var<workgroup> scratch: u32;
+
+@task @payload(payload) @workgroup_size(1)
+fn task_main(
+    @builtin(local_invocation_index) lid: u32,
+) -> @builtin(mesh_task_size) vec3<u32> {
+    scratch = lid;
+    payload.value = lid;
+    return vec3<u32>(1u, 1u, 1u);
+}
+`
+    options := Options {
+        zero_initialize_workgroup_memory = true,
+    }
+    words, ok := compile_source_owned(t, src, "task_workgroup_native", options)
+    if !ok {
+        return
+    }
+    defer delete(words)
+    if check_header(t, words, "task_workgroup_native") {
+        testing.expect(t, !storage_variable_has_initializer(words, SC_Workgroup))
+        testing.expect(
+            t,
+            !storage_variable_has_initializer(words, SC_TaskPayloadWorkgroupEXT),
+        )
+        testing.expect(t, has_opcode(words, Op_Store))
+        testing.expect(t, has_opcode(words, Op_ControlBarrier))
+        testing.expect(t, validate_words(t, &vc, words, "task_workgroup_native"))
     }
 }

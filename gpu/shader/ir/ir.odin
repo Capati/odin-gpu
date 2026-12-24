@@ -543,6 +543,8 @@ Math_Fun :: enum u8 {
     Determinant,
     Distance,
     Dot,
+    Dot4_I8_Packed,
+    Dot4_U8_Packed,
     Exp,
     Exp2,
     Extract_Bits,

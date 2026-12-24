@@ -398,6 +398,29 @@ compile_math_expr :: proc(
         return id
 
     // --- packing ---
+    case .Dot4_I8_Packed, .Dot4_U8_Packed:
+        if arg_count < 2 {
+            report_error(
+                b,
+                b.m.expressions[int(handle)].span,
+                "packed dot product requires two arguments",
+            )
+            return 0
+        }
+        signed := kind.fun == .Dot4_I8_Packed
+        if b.options.integer_dot_product {
+            use_capability(b, Cap_DotProduct)
+            use_capability(b, Cap_DotProductInput4x8BitPacked)
+            if b.options.version_major < 1 ||
+               (b.options.version_major == 1 && b.options.version_minor < 6) {
+                use_extension(b, "SPV_KHR_integer_dot_product")
+            }
+            op := signed ? Op_SDotKHR : Op_UDotKHR
+            id := new_id(b)
+            fctx_emit_typed(ctx, op, res_ty_id, id, arg0, arg1, PackedVectorFormat_4x8Bit)
+            return id
+        }
+        return compile_packed_dot4_polyfill(ctx, arg0, arg1, res_ty_id, signed)
     case .Pack4x8_Snorm:
         return fctx_glsl(ctx, GLSL_PackSnorm4x8, res_ty_id, arg0)
     case .Pack4x8_Unorm:
@@ -429,6 +452,43 @@ compile_math_expr :: proc(
         "unsupported math builtin in SPIR-V backend",
     )
     return 0
+}
+
+// Expands a packed 4x8-bit integer dot product when the device cannot use
+// `OpSDot`/`OpUDot` directly. Each byte is extracted from the packed operands
+// and accumulated in the result type.
+compile_packed_dot4_polyfill :: proc(
+    ctx: ^Func_Ctx,
+    arg0, arg1: u32,
+    res_ty_id: u32,
+    signed: bool,
+) -> u32 {
+    b := ctx.b
+    a := arg0
+    c := arg1
+    if signed {
+        // The packed operands arrive as u32; sign-extend each byte from i32.
+        a = fctx_unary(ctx, Op_Bitcast, res_ty_id, arg0)
+        c = fctx_unary(ctx, Op_Bitcast, res_ty_id, arg1)
+    }
+
+    extract_op := signed ? Op_BitFieldSExtract : Op_BitFieldUExtract
+    eight := u32_constant(b, 8)
+    acc := u32(0)
+    for lane in 0 ..< 4 {
+        shift := u32_constant(b, u32(lane * 8))
+        a_lane := new_id(b)
+        fctx_emit_typed(ctx, extract_op, res_ty_id, a_lane, a, shift, eight)
+        c_lane := new_id(b)
+        fctx_emit_typed(ctx, extract_op, res_ty_id, c_lane, c, shift, eight)
+        product := fctx_binary(ctx, Op_IMul, res_ty_id, a_lane, c_lane)
+        if lane == 0 {
+            acc = product
+        } else {
+            acc = fctx_binary(ctx, Op_IAdd, res_ty_id, acc, product)
+        }
+    }
+    return acc
 }
 
 fctx_splat_scalar :: proc(

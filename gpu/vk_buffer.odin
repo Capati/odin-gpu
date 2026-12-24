@@ -12,16 +12,42 @@ import gpua "allocator"
 import "lib/vma"
 import vk "vendor:vulkan"
 
+/*
+Opaque handle identifying one Vulkan buffer implementation.
+
+The handle carries a generation, so releasing a buffer and recycling its table
+slot cannot make an old handle refer to the new buffer.
+*/
 VK_Buffer_Handle :: distinct hm.Handle64
 
+/*
+Vulkan backend state for one `Buffer`.
+
+The embedded `base` holds the backend-independent fields: sizes, tracker index,
+mapping state, internal usage, mapped pointer and content-initialization
+tracker. The fields here add the Vulkan buffer object, its memory allocation and
+the bookkeeping needed to defer destruction until submissions stop using it.
+
+Note:
+
+- Only the allocator selected at compile time is populated: VMA owns both the
+  buffer and its memory, while the internal allocator keeps the allocation in
+  `gpu_allocation`.
+*/
 VK_Buffer_Impl :: struct {
     // Base
     using base:              _Buffer_Impl,
+    // Vulkan buffer handle bound to the allocation below.
     vk_buffer:               vk.Buffer,
+    // Padded allocation size used to clamp initialization fills.
     vk_size:                 vk.DeviceSize,
+    // Handle-table key used for labels and removal.
     handle:                  VK_Buffer_Handle,
+    // Usage mask the application requested, separate from the internal uses in
+    // `base.usage` that add implicit initialization and query bits.
     public_usage:            Buffer_Usages,
-    vk_buffer_flags:         vk.BufferUsageFlags,
+    // Host-visibility preference derived from the requested usages; the queue
+    // fast path uses it to decide whether a direct host write is allowed.
     vk_mem_flags:            vk.MemoryPropertyFlags,
     // Memory properties of the actual allocation, for diagnostics and tests.
     alloc_memory_properties: vk.MemoryPropertyFlags,
@@ -31,11 +57,35 @@ VK_Buffer_Impl :: struct {
     // destroyed for validation.
     deferred_holds:          Ref_Count_Type,
     destroy_enqueued:        bool,
-    vma_allocation_info:     vma.AllocationInfo,
+    // Owner-specific allocation handle: VMA owns the buffer and its memory,
+    // while the internal allocator keeps the buffer and memory separate.
     vma_allocation:          vma.Allocation,
     gpu_allocation:          gpua.VK_Allocation,
 }
 
+/*
+Creates a Vulkan buffer and its memory allocation.
+
+The descriptor is validated through `pre_device_create_buffer`, converted into
+Vulkan buffer usage flags, and backed by either VMA or the internal allocator.
+After binding, `post_device_create_buffer` zero-initializes the contents and
+sets up the initial mapping and tracker state.
+
+Inputs:
+
+- `device`: Device that will own the buffer.
+- `descriptor`: Application description of the buffer.
+- `loc`: Caller location used for validation and error reports.
+
+Returns:
+
+- The new `Buffer`, or `{}` when validation or allocation failed.
+
+Note:
+
+- A staging allocation that runs out of memory is retried once with the wider
+  fallback memory-type mask before reporting the failure.
+*/
 @(require_results)
 vk_create_buffer :: proc(
     device: Device,
@@ -44,11 +94,14 @@ vk_create_buffer :: proc(
 ) -> Buffer {
     impl := vk_device_get_impl(device, loc)
 
+    // Validate the public descriptor and derive the internal usages and sizes.
     desc, ok := pre_device_create_buffer(device, descriptor, loc)
     if !ok {
         return {}
     }
 
+    // Convert the internal usage set to Vulkan buffer usage flags. The extra
+    // internal `Copy_Dst` bit covers backend clears and mapped-at-creation copies.
     vk_buffer_flags := vk_conv_to_buffer_usage_flags(desc.usage)
     if vk_buffer_flags == {} {
         // Map_* usages select host-visible memory rather than a Vulkan buffer
@@ -87,6 +140,8 @@ vk_create_buffer :: proc(
         return {}
     }
 
+    // Memory requirements come from the created buffer; choose valid types from
+    // that mask and the adapter's supported memory-type bits.
     requirements: vk.MemoryRequirements
     impl.fp.GetBufferMemoryRequirements(impl.vk_device, vk_buffer, &requirements)
     selection := vk_buffer_memory_selection(
@@ -127,24 +182,25 @@ vk_create_buffer :: proc(
         }
 
         vma_allocation: vma.Allocation
-        vma_allocation_info: vma.AllocationInfo
         alloc_res := vma.AllocateMemoryForBuffer(
             impl.vma_allocator,
             vk_buffer,
             vma_alloc_info,
             &vma_allocation,
-            &vma_allocation_info,
+            nil,
         )
         if alloc_res != .SUCCESS &&
            selection.has_fallback &&
            vk_result_to_error(alloc_res) == .Out_Of_Memory {
+            // Retry with all valid memory types when host-only staging memory is
+            // exhausted.
             vma_alloc_info.memoryTypeBits = selection.fallback_bits
             alloc_res = vma.AllocateMemoryForBuffer(
                 impl.vma_allocator,
                 vk_buffer,
                 vma_alloc_info,
                 &vma_allocation,
-                &vma_allocation_info,
+                nil,
             )
         }
         if alloc_res != .SUCCESS {
@@ -235,6 +291,8 @@ vk_create_buffer :: proc(
         }
     }
 
+    // Publish the implementation under a fresh handle only after its memory is
+    // bound and usable.
     buffer_impl, buffer_handle := add_impl(&impl.buffers, VK_Buffer_Impl {
             map_state               = Buffer_Map_State_Idle{},
             device                  = device,
@@ -244,7 +302,6 @@ vk_create_buffer :: proc(
             public_usage            = descriptor.usage,
             vk_size                 = vk.DeviceSize(desc.size),
             mapped_ptr              = mapped_ptr,
-            vk_buffer_flags         = vk_buffer_flags,
             vk_mem_flags            = mem_flags,
             alloc_memory_properties = alloc_memory_properties,
             usage                   = desc.usage,
@@ -253,7 +310,6 @@ vk_create_buffer :: proc(
 
     when USE_VMA {
         buffer_impl.vma_allocation = vma_allocation
-        buffer_impl.vma_allocation_info = vma_allocation_info
     } else {
         buffer_impl.gpu_allocation = gpu_allocation
     }
@@ -263,6 +319,8 @@ vk_create_buffer :: proc(
 
     buffer_init_tracker_init(&buffer_impl.init, impl.allocator, u64(desc.size))
 
+    // Initialize contents, mapping state and tracker entries; on failure release
+    // the partially built buffer before reporting an invalid handle.
     if !post_device_create_buffer(device, out, desc, loc) {
         vk_buffer_release(out, loc)
         return {}
@@ -271,6 +329,12 @@ vk_create_buffer :: proc(
     return out
 }
 
+/*
+Returns the generic `_Buffer_Impl` portion of `buffer`.
+
+Callers that only need shared fields, such as the initialization tracker or
+tracker index, can use this instead of depending on the full Vulkan struct.
+*/
 @(require_results)
 vk_buffer_get_internal_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
@@ -279,6 +343,18 @@ vk_buffer_get_internal_impl :: #force_inline proc "contextless" (
     return vk_buffer_get_impl(buffer, loc)
 }
 
+/*
+Looks up the Vulkan buffer implementation behind `buffer`.
+
+The handle is resolved against the device's buffer table; an unknown or stale
+handle traps during debug builds because every internal caller must have a live
+handle by this point.
+
+Inputs:
+
+- `buffer`: Public buffer handle to resolve.
+- `loc`: Caller location attached to the assertion failure.
+*/
 @(require_results)
 vk_buffer_get_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
@@ -289,7 +365,23 @@ vk_buffer_get_impl :: #force_inline proc "contextless" (
     return get_handle_impl(&device_impl.buffers, buffer.handle, loc)
 }
 
+/*
+Logically destroys `buffer` and schedules its Vulkan resources for deletion.
+
+An active, pending or creation mapping is released first. The implementation
+stays in the handle table until its references drop, but is marked destroyed so
+validation rejects further use; the Vulkan buffer, allocation and tracker slots
+are freed through the deferred resource queue once earlier submissions retire.
+
+Inputs:
+
+- `buffer`: Buffer to destroy; zero or already destroyed handles are ignored.
+- `loc`: Caller location forwarded to unmapping and error reports.
+*/
 vk_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
+    if buffer == {} {
+        return
+    }
     device_impl := vk_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(&device_impl.buffers, unpack_handle(VK_Buffer_Handle, buffer.handle))
     if impl == nil {
@@ -300,6 +392,8 @@ vk_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
         return
     }
 
+    // Unmap first so a creation mapping queues its deferred copy while the
+    // buffer is still considered alive by validation.
     #partial switch _ in impl.map_state {
     case Buffer_Map_State_Init, Buffer_Map_State_Active, Buffer_Pending_Mapping:
         vk_buffer_unmap(buffer, loc)
@@ -309,6 +403,8 @@ vk_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
     impl.destroyed = true
     intr.atomic_add(&device_impl.destroyed_resources, 1)
 
+    // The deferred deleter waits for the next submission before touching the
+    // Vulkan object or the allocation.
     resource: VK_Deferred_Resource = VK_Deferred_Buffer {
         buffer         = impl.vk_buffer,
         tracker_index  = impl.tracker_index,
@@ -320,24 +416,50 @@ vk_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
     impl.destroy_enqueued = true
 }
 
+/*
+Flushes host writes in a mapped range when the allocation is not coherent.
+
+Coherent memory and empty ranges need no cache maintenance. For non-coherent
+memory the requested range is widened to `nonCoherentAtomSize` boundaries so
+Vulkan accepts the flush; the start is rounded down and the end rounded up.
+
+Inputs:
+
+- `buffer`: Mapped buffer whose writes should be flushed.
+- `offset`: Start offset within the buffer.
+- `size`: Number of bytes written.
+- `loc`: Caller location for assertions and error reports.
+*/
 vk_buffer_flush_mapped_ranges :: proc(
     buffer: Buffer,
     offset: uint,
     size: uint,
     loc := #caller_location,
 ) {
-    impl := vk_buffer_get_impl(buffer, loc)
-    device_impl := vk_device_get_impl(impl.device, loc)
+    if buffer == {} {
+        return
+    }
+    device_impl := vk_device_get_impl(buffer.device, loc)
+    impl := dhm_get_if_valid(&device_impl.buffers, unpack_handle(VK_Buffer_Handle, buffer.handle))
+    if impl == nil || impl.destroyed {
+        return
+    }
 
-    if impl.is_coherent {
+    if impl.is_coherent || size == 0 {
         return
     }
 
     mask := device_impl.non_coherent_atom_size_mask
 
     when USE_VMA {
-        aligned_offset := vk.DeviceSize(offset) & ~mask
-        aligned_size := (vk.DeviceSize(size) + mask) & ~mask
+        // VMA expects offsets relative to the allocation and rounds the range to
+        // the atom size itself; the endpoint must be rounded from the end, not
+        // from the length, so an unaligned offset still covers the full write.
+        range_start := vk.DeviceSize(offset)
+        range_end := range_start + vk.DeviceSize(size)
+        aligned_offset := range_start & ~mask
+        aligned_end := (range_end + mask) & ~mask
+        aligned_size := aligned_end - aligned_offset
 
         vk_check(
             vma.FlushAllocation(
@@ -348,9 +470,13 @@ vk_buffer_flush_mapped_ranges :: proc(
             ),
         )
     } else {
-        base_offset := vk.DeviceSize(impl.gpu_allocation.offset) + vk.DeviceSize(offset)
-        aligned_offset := base_offset & ~mask
-        aligned_size := (vk.DeviceSize(size) + mask) & ~mask
+        // The internal allocator exposes the device-memory allocation, so the
+        // range is shifted by the suballocation's offset before alignment.
+        range_start := vk.DeviceSize(impl.gpu_allocation.offset) + vk.DeviceSize(offset)
+        range_end := range_start + vk.DeviceSize(size)
+        aligned_offset := range_start & ~mask
+        aligned_end := (range_end + mask) & ~mask
+        aligned_size := aligned_end - aligned_offset
 
         range := vk.MappedMemoryRange {
             sType  = .MAPPED_MEMORY_RANGE,
@@ -362,28 +488,20 @@ vk_buffer_flush_mapped_ranges :: proc(
     }
 }
 
-vk_buffer_get_mapped_range_active :: proc(
-    impl: ^VK_Buffer_Impl,
-    offset: uint = 0,
-    range_size: u64,
-    loc := #caller_location,
-) -> rawptr {
-    #partial switch &state in impl.map_state {
-    case Buffer_Map_State_Active:
-        ensure(offset <= uint(state.range.end), "out of bounds start offset overrun", loc)
-        ensure(offset >= uint(state.range.start), "out of bounds start offset underrun", loc)
-        ensure(
-            uint(range_size) <= uint(state.range.end) - offset,
-            "out of bounds end offset overrun",
-            loc,
-        )
-        relative_offset := offset - uint(state.range.start)
-        return rawptr(uintptr(state.ptr) + uintptr(relative_offset))
-    case:
-        unreachable()
-    }
-}
+/*
+Returns a read-only pointer into the currently mapped range.
 
+This is the `writable = false` path of
+`vk_buffer_get_mapped_range_checked`; it returns `nil` when the buffer is not
+mapped or the range is invalid.
+
+Inputs:
+
+- `buffer`: Mapped buffer to read.
+- `offset`: Byte offset into the buffer; defaults to the mapping start.
+- `size`: Byte length; `WHOLE_MAP_SIZE` or zero means to the end of the buffer.
+- `loc`: Caller location for validation reports.
+*/
 vk_buffer_get_const_mapped_range :: proc(
     buffer: Buffer,
     offset: uint = 0,
@@ -397,6 +515,27 @@ vk_buffer_get_const_mapped_range :: proc(
     return ptr
 }
 
+/*
+Validates a mapped-range request and returns its host pointer.
+
+Creation mappings live in the staging buffer, a pending mapping is refused, and
+an active mapping exposes the recorded range and mode. Alignment and bounds are
+validated before the pointer is offset; an unspecified size extends to the end
+of the buffer's application-visible size.
+
+Inputs:
+
+- `buffer`: Buffer to address.
+- `offset`: Byte offset from the start of the buffer.
+- `size`: Byte length, or `WHOLE_MAP_SIZE` / zero for the rest of the buffer.
+- `writable`: Whether the caller needs write access; read-only mappings reject
+  this.
+- `loc`: Caller location for validation reports.
+
+Returns:
+
+- The pointer at `offset` and `true`, or `nil` and `false` when rejected.
+*/
 @(require_results)
 vk_buffer_get_mapped_range_checked :: proc(
     buffer: Buffer,
@@ -420,11 +559,14 @@ vk_buffer_get_mapped_range_checked :: proc(
         return nil, false
     }
 
+    // Record the region the mapping actually covers, then check requests
+    // against it below.
     mapped_start, mapped_end: u64
     base: rawptr
     switch &state in impl.map_state {
     case Buffer_Map_State_Init:
-        // Mapped-at-creation buffers are always writable.
+        // A creation mapping without Map_Write exposes the staging buffer over
+        // the application-visible range; it is always writable.
         mapped_start = 0
         mapped_end = impl.visible_size
         base = state.staging_buffer.ptr
@@ -452,6 +594,7 @@ vk_buffer_get_mapped_range_checked :: proc(
         return nil, false
     }
 
+    // Alignment rules mirror WebGPU's mapped-range contract.
     valid := true
     valid &= gpu_validate(
         buffer.device,
@@ -485,9 +628,25 @@ vk_buffer_get_mapped_range_checked :: proc(
         return nil, false
     }
 
+    // Offset from the mapping's base pointer, which is recorded at the start of
+    // the mapped range rather than at offset zero.
     return rawptr(uintptr(base) + uintptr(u64(offset) - mapped_start)), true
 }
 
+/*
+Returns a read/write pointer into the currently mapped range.
+
+This is the `writable = true` path of `vk_buffer_get_mapped_range_checked`; it
+returns `nil` when the buffer is not mapped for writing, is not mapped at all,
+or the requested range is invalid.
+
+Inputs:
+
+- `buffer`: Mapped buffer to write.
+- `offset`: Byte offset into the buffer; defaults to the mapping start.
+- `size`: Byte length; `WHOLE_MAP_SIZE` or zero means to the end of the buffer.
+- `loc`: Caller location for validation reports.
+*/
 vk_buffer_get_mapped_range :: proc(
     buffer: Buffer,
     offset: uint = 0,
@@ -501,7 +660,17 @@ vk_buffer_get_mapped_range :: proc(
     return ptr
 }
 
+/*
+Returns the public mapping state of `buffer`.
+
+An `Init` staging mapping and an `Active` mapping both report `.Mapped`; a
+pending `map_async` request reports `.Pending`; an unknown or idle handle
+reports `.Unmapped`.
+*/
 vk_buffer_get_map_state :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Map_State {
+    if buffer == {} {
+        return .Unmapped
+    }
     device_impl := vk_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(&device_impl.buffers, unpack_handle(VK_Buffer_Handle, buffer.handle))
     if impl == nil {
@@ -520,20 +689,50 @@ vk_buffer_get_map_state :: proc(buffer: Buffer, loc := #caller_location) -> Buff
     return .Unmapped
 }
 
+/*
+Returns the application-visible size of `buffer` in bytes.
+
+This is the size requested at creation, without the internal alignment padding
+or the extra vertex-buffer byte.
+*/
 vk_buffer_get_size :: proc(buffer: Buffer, loc := #caller_location) -> u64 {
     impl := vk_buffer_get_impl(buffer, loc)
     return impl.visible_size
 }
 
+/*
+Returns the usage flags the application requested for `buffer`.
+
+The internal usage set also carries backend-only bits such as the implicit
+`Copy_Dst` used for initialization, so the public mask is stored separately and
+returned here unchanged.
+*/
 vk_buffer_get_usage :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Usages {
     impl := vk_buffer_get_impl(buffer, loc)
-    return unmap_buffer_usage(impl.usage)
+    return impl.public_usage
 }
 
-// Makes every device write tracked for this buffer visible to a following host
-// read mapping. A fence wait only orders execution; the HOST_READ dependency
-// needs a submitted barrier whose source access covers the buffer's prior
-// device-write uses.
+/*
+Records a barrier that makes prior device writes to `buffer` visible to a
+following host read mapping.
+
+A fence wait only orders execution; the HOST_READ dependency needs a submitted
+barrier whose source access covers every write use the buffer can have
+(`Copy_Dst`, `Storage_Read_Write`, query resolve and acceleration-structure
+accesses). One empty command buffer is submitted for the barrier, so the next
+wait covers it.
+
+Inputs:
+
+- `device_impl`: Device owning the buffer and submit context.
+- `buffer`: Buffer that is about to be mapped for reading.
+- `loc`: Caller location forwarded to encoder and barrier helpers.
+
+Note:
+
+- Does nothing when the submitter has never submitted work, since no device
+  write can predate the host read.
+*/
 @(private = "file")
 vk_buffer_record_host_read_barrier :: proc(
     device_impl: ^VK_Device_Impl,
@@ -544,6 +743,8 @@ vk_buffer_record_host_read_barrier :: proc(
         return
     }
 
+    // Collect the source uses that can have written this buffer; Copy_Dst is
+    // always present internally for buffers that can be read back.
     buffer_impl := vk_buffer_get_impl(buffer, loc)
     src_uses := Buffer_Uses{.Copy_Dst}
     if .Storage_Read_Write in buffer_impl.usage {
@@ -559,6 +760,8 @@ vk_buffer_record_host_read_barrier :: proc(
         src_uses += {.Acceleration_Structure_Query}
     }
 
+    // Encode the barrier into a throwaway encoder and submit it directly; the
+    // mapping wait follows the resulting submission handle.
     device := Device(device_impl)
     encoder := vk_create_command_encoder(device, {}, loc)
     encoder_impl := vk_command_encoder_get_impl(encoder, loc)
@@ -578,6 +781,33 @@ vk_buffer_record_host_read_barrier :: proc(
     vk_command_encoder_release(encoder, loc)
 }
 
+/*
+Starts an asynchronous mapping of `buffer` and returns a future for it.
+
+The request is validated against the buffer's usages, current mapping state,
+alignment and bounds. Pending queue writes to the buffer are flushed first; a
+read mapping also submits a host-read barrier so the wait observes device writes.
+The buffer enters the pending state and resolves when the future is waited on,
+at which point the requested range becomes host-visible.
+
+Inputs:
+
+- `buffer`: Buffer to map; must not be destroyed, mapped or pending.
+- `mode`: `.Read` requires `Map_Read`; `.Write` requires `Map_Write`.
+- `offset`: Byte offset, which must be a multiple of `MAP_ALIGNMENT`.
+- `size`: Byte length, a multiple of 4, or zero/`WHOLE_MAP_SIZE` for the rest of
+  the buffer.
+- `callback_info`: Optional callback invoked when the mapping resolves.
+- `loc`: Caller location for validation and diagnostics.
+
+Returns:
+
+- A future identifying the pending mapping, or `{}` when validation fails.
+
+Note:
+
+- A rejected request does not invoke the callback.
+*/
 @(require_results)
 vk_buffer_map_async :: proc(
     buffer: Buffer,
@@ -616,6 +846,7 @@ vk_buffer_map_async :: proc(
         )
     }
 
+    // Only an unmapped buffer with no pending request can map again.
     #partial switch _ in impl.map_state {
     case Buffer_Map_State_Idle:
     case:
@@ -627,6 +858,7 @@ vk_buffer_map_async :: proc(
         )
     }
 
+    // Match WebGPU's alignment and range rules before touching the queue.
     valid &= gpu_validate(
         buffer.device,
         offset % 8 == 0,
@@ -667,10 +899,12 @@ vk_buffer_map_async :: proc(
 
     id := intr.atomic_add(&instance_impl.current_future_id, 1)
 
+    // Publish the pending state before registering the future so a concurrent
+    // state query or a second map request sees the reservation.
     impl.map_state = Buffer_Pending_Mapping {
-        range = {u64(offset), u64(offset) + resolved_size},
-        op = {mode = mode},
-        future_id = id,
+        range         = {u64(offset), u64(offset) + resolved_size},
+        op            = {mode = mode},
+        future_id     = id,
         parent_buffer = buffer,
     }
     intr.atomic_add(&device_impl.mapped_buffers, 1)
@@ -696,9 +930,24 @@ vk_buffer_map_async :: proc(
     return {id}
 }
 
-// Waits for the queue to finish the work that may still be using the buffer. The
-// `last_submit_handle` covers the pending-write flush performed by
-// `vk_buffer_map_async` and any later submission.
+/*
+Advances a pending asynchronous map future.
+
+The wait covers pending queue work through the latest submission handle, so a
+read mapping does not hand out memory before earlier GPU writes have completed.
+On success the future is marked ready for
+`vk_instance_wait_any` to resolve and run its callback.
+
+Inputs:
+
+- `userdata`: Future data; other future kinds return `false`.
+- `timeout_ns`: Maximum time to wait for the queue work, in nanoseconds.
+
+Returns:
+
+- `true` when the queue work is complete and the future can resolve, or `false`
+  on timeout or for an unrelated future kind.
+*/
 vk_buffer_map_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
@@ -725,6 +974,16 @@ vk_buffer_map_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     return false
 }
 
+/*
+Resolves a ready asynchronous buffer-map future.
+
+The queue ordering was already established by the wait path, so this only maps
+the requested range and invokes the user callback with `.Success`.
+
+Inputs:
+
+- `userdata`: Future data carrying the buffer, map arguments and callback.
+*/
 vk_buffer_map_sync_resolve :: proc(userdata: Future_Data) {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
@@ -744,11 +1003,27 @@ vk_buffer_map_sync_resolve :: proc(userdata: Future_Data) {
     }
 }
 
-// Maps host-visible memory and returns the pointer.
-//
-// Assumes any queue work whose result has to be visible has already completed:
-// this runs inside the mapping futures' resolve path, where waiting again would
-// re-enter the submitter.
+/*
+Maps host-visible memory for `buffer` and returns the pointer to the range.
+
+The caller is responsible for having waited for queue work whose results must
+be visible: this runs inside the mapping future resolve path, where waiting again
+would re-enter the submitter. The function resolves an unspecified size, maps the
+allocation through VMA or the internal allocator, invalidates non-coherent reads,
+and records the active mapping state.
+
+Inputs:
+
+- `buffer`: Live, unmapped buffer.
+- `mode`: Access mode recorded on the active mapping.
+- `offset`: Byte offset of the range inside the buffer.
+- `size`: Requested length, or zero/`WHOLE_MAP_SIZE` for the rest of the buffer.
+- `loc`: Caller location for invariant checks.
+
+Returns:
+
+- The pointer at the start of the mapped range.
+*/
 @(private)
 vk_buffer_map_range :: proc(
     buffer: Buffer,
@@ -771,22 +1046,28 @@ vk_buffer_map_range :: proc(
     resolved_size := size
     if resolved_size == WHOLE_MAP_SIZE || resolved_size == 0 {
         ensure(u64(offset) <= impl.visible_size, "offset out of bounds", loc)
-        resolved_size = uint(impl.visible_size) - offset
+        resolved_size = uint(impl.visible_size - u64(offset))
     }
 
+    // Map the allocation and point `mapped_ptr` at the requested byte offset.
+    // The Active state's `ptr` is the start of the mapped range, so every
+    // getter and the synchronous map helper offset from the same base.
+    base: rawptr
     when USE_VMA {
-        vk_check(vma.MapMemory(device_impl.vma_allocator, impl.vma_allocation, &impl.mapped_ptr))
+        vk_check(vma.MapMemory(device_impl.vma_allocator, impl.vma_allocation, &base))
     } else {
         ensure(
             impl.gpu_allocation.mapped_ptr != nil,
             "buffer's memory is not host-visible/mapped",
             loc,
         )
-        impl.mapped_ptr = rawptr(uintptr(impl.gpu_allocation.mapped_ptr) + uintptr(offset))
+        base = impl.gpu_allocation.mapped_ptr
     }
+    impl.mapped_ptr = rawptr(uintptr(base) + uintptr(offset))
 
-    if mode == .Read && !impl.is_coherent {
+    if mode == .Read && !impl.is_coherent && resolved_size > 0 {
         when USE_VMA {
+            // The whole allocation is invalidated; VMA clips to its size.
             vk_check(
                 vma.InvalidateAllocation(
                     device_impl.vma_allocator,
@@ -796,10 +1077,14 @@ vk_buffer_map_range :: proc(
                 ),
             )
         } else {
+            // Align the start down and the end up so the range covers the
+            // mapping even when the offset is not atom-aligned.
             mask := device_impl.non_coherent_atom_size_mask
-            base_offset := vk.DeviceSize(impl.gpu_allocation.offset) + vk.DeviceSize(offset)
-            aligned_offset := base_offset & ~mask
-            aligned_size := (vk.DeviceSize(resolved_size) + mask) & ~mask
+            range_start := vk.DeviceSize(impl.gpu_allocation.offset) + vk.DeviceSize(offset)
+            range_end := range_start + vk.DeviceSize(resolved_size)
+            aligned_offset := range_start & ~mask
+            aligned_end := (range_end + mask) & ~mask
+            aligned_size := aligned_end - aligned_offset
 
             range := vk.MappedMemoryRange {
                 sType  = .MAPPED_MEMORY_RANGE,
@@ -829,13 +1114,31 @@ vk_buffer_map_range :: proc(
     return impl.mapped_ptr
 }
 
-// Blocks until the mapping is ready, then hands out the pointer.
-//
-// A read mapping must observe work already queued against this buffer, so
-// pending host writes are flushed and the submission carrying them is awaited;
-// `buffer_map_async` gets the same ordering from `vk_buffer_map_wait`. A write
-// mapping only needs host access, so it skips the queue drain - waiting there
-// would put every staging upload behind the GPU.
+/*
+Blocks until the mapping is ready, then hands out the pointer.
+
+A read mapping must observe earlier device writes and pending staged host writes.
+It flushes staged writes for this buffer, submits a full-buffer device-to-host
+barrier, waits for that submission, and purges completed submission state;
+`buffer_map_async` gets the same ordering through `vk_buffer_map_wait`.
+
+A write mapping skips that GPU readback ordering: it only flushes and waits on
+staged writes targeting this buffer so they cannot overwrite the new mapping
+later. Active or creation mappings return their existing pointer, while pending
+mappings are rejected.
+
+Inputs:
+
+- `buffer`: Buffer to map; must not be destroyed or pending.
+- `mode`: Access mode for the new mapping.
+- `offset`: Byte offset of the range inside the buffer.
+- `size`: Requested length, or zero/`WHOLE_MAP_SIZE` for the rest of the buffer.
+- `loc`: Caller location for validation reports.
+
+Returns:
+
+- The pointer to the mapped range, or `nil` when rejected.
+*/
 vk_buffer_map_sync :: proc(
     buffer: Buffer,
     mode: Map_Mode,
@@ -843,20 +1146,51 @@ vk_buffer_map_sync :: proc(
     size: uint,
     loc := #caller_location,
 ) -> rawptr {
-    impl := vk_buffer_get_impl(buffer, loc)
-    assert(!impl.destroyed, "buffer has been destroyed", loc)
+    if buffer == {} {
+        return nil
+    }
+    device_impl := vk_device_get_impl(buffer.device, loc)
+    impl := dhm_get_if_valid(&device_impl.buffers, unpack_handle(VK_Buffer_Handle, buffer.handle))
+    if impl == nil {
+        gpu_report_validation_error(buffer.device, "buffer is not a live handle", loc)
+        return nil
+    }
+    if impl.destroyed {
+        gpu_report_validation_error(buffer.device, "buffer has been destroyed", loc)
+        return nil
+    }
 
-    #partial switch _ in impl.map_state {
+    #partial switch state in impl.map_state {
     case Buffer_Map_State_Active:
-        return impl.mapped_ptr
+        return state.ptr
+    case Buffer_Map_State_Init:
+        // A creation mapping in the staging state is already mapped for writes.
+        return state.staging_buffer.ptr
+    case Buffer_Pending_Mapping:
+        gpu_report_validation_error(buffer.device, "buffer is waiting on a pending mapping", loc)
+        return nil
+    case Buffer_Map_State_Idle:
     }
 
     if mode == .Read {
-        device_impl := vk_device_get_impl(impl.device, loc)
-
+        // Flush pending staged host writes first so the barrier wait below
+        // covers them too.
         _, _ = vk_queue_flush_writes_for_buffer(buffer.device, buffer, loc)
+
+        // Make earlier device writes visible to the host. The helper updates
+        // `last_submit_handle` to the barrier submission when there is work.
         vk_buffer_record_host_read_barrier(device_impl, buffer, loc)
+
+        // An empty handle means the queue never had work to wait for.
         if handle := device_impl.submitter.last_submit_handle; handle != {} {
+            _ = vk_submit_context_wait_timeout(&device_impl.submitter, handle, max(u64), loc)
+            vk_submit_context_purge(&device_impl.submitter, loc)
+        }
+    } else {
+        // Pending staged writes to this buffer must finish before the host
+        // overwrites its contents; unrelated GPU work does not need waiting.
+        handle, flushed := vk_queue_flush_writes_for_buffer(buffer.device, buffer, loc)
+        if flushed && handle != {} {
             _ = vk_submit_context_wait_timeout(&device_impl.submitter, handle, max(u64), loc)
             vk_submit_context_purge(&device_impl.submitter, loc)
         }
@@ -865,6 +1199,24 @@ vk_buffer_map_sync :: proc(
     return vk_buffer_map_range(buffer, mode, offset, size, loc)
 }
 
+/*
+Copies bytes out of a mapped buffer range into `data`.
+
+The source range is validated through `vk_buffer_get_mapped_range_checked`, so
+read-only mappings and creation mappings are both accepted.
+
+Inputs:
+
+- `buffer`: Mapped buffer to read from.
+- `offset`: Start offset of the source range.
+- `data`: Destination host pointer.
+- `size`: Number of bytes to copy.
+- `loc`: Caller location for validation reports.
+
+Returns:
+
+- `.Success` after copying, or `.Error` when the range is not accessible.
+*/
 @(require_results)
 vk_buffer_read_mapped_range :: proc(
     buffer: Buffer,
@@ -881,12 +1233,25 @@ vk_buffer_read_mapped_range :: proc(
     return .Success
 }
 
+/*
+Returns the debug label stored for `buffer`.
+
+The label is owned by the device's label store and stays valid until it is
+changed or the buffer is released.
+*/
 vk_buffer_get_label :: proc(buffer: Buffer, loc := #caller_location) -> string {
     impl := vk_buffer_get_impl(buffer, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     return vk_label_get(&device_impl.labels, .Buffer, pack_handle(impl.handle))
 }
 
+/*
+Sets `buffer`'s debug label and updates its Vulkan debug object name.
+
+The label table keeps its own copy, so the caller may release `label` right
+after this call. Validation layers and debuggers receive the name through
+`VK_EXT_debug_utils` when available.
+*/
 vk_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_location) {
     impl := vk_buffer_get_impl(buffer, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
@@ -894,7 +1259,23 @@ vk_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_locati
     vk_utils_set_debug_object_name(&device_impl.fp, .BUFFER, impl.vk_buffer, label, loc)
 }
 
+/*
+Ends the current mapping of `buffer`.
+
+An active mapping is flushed and unmapped; a creation mapping flushes its
+staging buffer and queues an internal copy into the buffer; a pending mapping
+is abandoned and its pending future is removed. In every non-idle case the
+mapped-buffer count is decremented and the map state becomes idle.
+
+Inputs:
+
+- `buffer`: Buffer to unmap; zero, stale or destroyed handles are ignored.
+- `loc`: Caller location forwarded to deferred-write helpers.
+*/
 vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
+    if buffer == {} {
+        return
+    }
     device_impl := vk_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(&device_impl.buffers, unpack_handle(VK_Buffer_Handle, buffer.handle))
     if impl == nil {
@@ -1002,9 +1383,40 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
             // no-op: the memory block stays persistently mapped for its lifetime;
             // vk_memory_block_destroy is the only thing that unmaps it.
         }
+        if state.mode == .Write {
+            // Host writes become visible to later GPU work only through a
+            // HOST_WRITE dependency. Leave the device tracker in the write-map
+            // state so the next submission using the buffer emits that barrier.
+            sync.guard(&device_impl.trackers_mtx)
+            device_buffer_tracker_insert_single(
+                t      = &device_impl.trackers.buffers,
+                index  = impl.tracker_index,
+                buffer = buffer,
+                uses   = {.Map_Write},
+            )
+        }
     }
 }
 
+/*
+Copies bytes from `data` into a mapped buffer range and flushes the write.
+
+The destination range is validated as writable, so a read-only mapping or an
+invalid range returns `.Error`. Non-coherent writes are flushed over the
+affected atom-aligned range.
+
+Inputs:
+
+- `buffer`: Mapped buffer to write to.
+- `offset`: Start offset of the destination range.
+- `data`: Source host pointer.
+- `size`: Number of bytes to copy.
+- `loc`: Caller location for validation reports.
+
+Returns:
+
+- `.Success` after copying and flushing, or `.Error` when not writable.
+*/
 vk_buffer_write_mapped_range :: proc(
     buffer: Buffer,
     offset: uint,
@@ -1021,13 +1433,20 @@ vk_buffer_write_mapped_range :: proc(
     return .Success
 }
 
+/*
+Increments the reference count of `buffer`.
+*/
 vk_buffer_add_ref :: proc(buffer: Buffer, loc := #caller_location) {
     impl := vk_buffer_get_impl(buffer, loc)
     add_ref(impl, loc)
 }
 
-// A buffer is usable by a submission or a queue write only when no map is
-// active, pending or created-with-mapping.
+/*
+Reports whether `buffer_impl` is in the idle, unmapped state.
+
+A buffer is usable by a submission or a queue write only when no map is active,
+pending or created-with-mapping.
+*/
 vk_buffer_is_unmapped :: proc(impl: ^VK_Buffer_Impl) -> bool {
     #partial switch _ in impl.map_state {
     case Buffer_Map_State_Idle:
@@ -1037,11 +1456,41 @@ vk_buffer_is_unmapped :: proc(impl: ^VK_Buffer_Impl) -> bool {
     }
 }
 
+/*
+Drops one reference from `buffer` and tears it down when none remain.
+
+Before dropping the last application reference the buffer is unmapped so a
+creation mapping can queue its deferred copy while a reference is still alive.
+A release that leaves only deferred-write holds marks the buffer logically
+destroyed while keeping the handle until the flush drops those holds. Once the
+last reference is gone, the Vulkan resources are queued for deferred destruction
+and the label and handle entry are removed.
+
+Inputs:
+
+- `buffer`: Buffer to release; a zero handle is ignored.
+- `loc`: Caller location forwarded to unmapping and deletion.
+*/
 vk_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
+    if buffer == {} {
+        return
+    }
     vk_buffer_release_impl(buffer, {}, false, loc)
 }
 
-// Releases a buffer whose last use is the submission named by `wait_on`.
+/*
+Releases a buffer whose last use is the submission named by `wait_on`.
+
+The caller has already added one deferred-write hold and reference to the
+buffer; this drops the hold and releases that reference, pinning the deferred
+destruction to the known submission instead of guessing the next one.
+
+Inputs:
+
+- `buffer`: Live buffer held by a deferred-write batch.
+- `wait_on`: Submission that consumed the buffer's staged copy.
+- `loc`: Caller location forwarded to the release path.
+*/
 @(private)
 vk_buffer_release_after :: proc(
     buffer: Buffer,
@@ -1053,6 +1502,23 @@ vk_buffer_release_after :: proc(
     vk_buffer_release_impl(buffer, wait_on, true, loc)
 }
 
+/*
+Shared reference-release body for `vk_buffer_release` and
+`vk_buffer_release_after`.
+
+Unmapping happens before the reference count is decremented because unmapping a
+creation buffer may queue a deferred copy and take a new hold that needs a live
+reference. The `have_wait_on` flag distinguishes the final hold release, which
+already knows its submission, from an application release, which may mark the
+buffer logically destroyed while holds remain.
+
+Inputs:
+
+- `buffer`: Buffer handle to release.
+- `wait_on`: Submission to pin destruction to when `have_wait_on` is set.
+- `have_wait_on`: Whether this call is completing a deferred-write hold.
+- `loc`: Caller location for lookup assertions and deferred destruction.
+*/
 @(private = "file")
 vk_buffer_release_impl :: proc(
     buffer: Buffer,
@@ -1088,18 +1554,22 @@ vk_buffer_release_impl :: proc(
 
     // A public release that leaves only deferred-write holds still means the
     // application is done with the buffer. Mark it destroyed for validation;
-    // the handle survives until the flush drops the holds.
-    if !have_wait_on &&
-       !impl.destroyed &&
-       intr.atomic_load_explicit(&impl.ref, .Acquire) ==
-           intr.atomic_load_explicit(&impl.deferred_holds, .Acquire) {
-        impl.destroyed = true
-        intr.atomic_add(&device_impl.destroyed_resources, 1)
+    // the handle survives until the flush drops the holds. A plain last release
+    // ends with both counters at zero and is not a logical destroy.
+    if !have_wait_on && !impl.destroyed {
+        remaining_holds := intr.atomic_load_explicit(&impl.deferred_holds, .Acquire)
+        if remaining_holds > 0 &&
+           intr.atomic_load_explicit(&impl.ref, .Acquire) == remaining_holds {
+            impl.destroyed = true
+            intr.atomic_add(&device_impl.destroyed_resources, 1)
+        }
     }
 
     if last {
         if !impl.destroy_enqueued {
             if !impl.destroyed {
+                // Unmap here when the last owner did not unmap above, e.g. a
+                // reference-counted path where the owner check did not match.
                 if !did_unmap && intr.atomic_load_explicit(&impl.ref, .Acquire) > 0 {
                     switch _ in impl.map_state {
                     case Buffer_Map_State_Init, Buffer_Map_State_Active, Buffer_Pending_Mapping:
@@ -1142,16 +1612,42 @@ vk_buffer_release_impl :: proc(
     }
 }
 
+/*
+Validated, padded form of a `Buffer_Descriptor` shared by the buffer backends.
+
+`size` is the allocation size after alignment and the optional vertex extra
+byte, while `visible_size` is the requested application size. `tail_start` is
+where padding past the visible range begins, and `usage` is the internal usage
+set with implicit copy and query bits already included.
+*/
 Buffer_Descriptor_Impl :: struct {
-    label:              string,
     size:               u64,
     visible_size:       u64,
     tail_start:         u64,
     usage:              Buffer_Uses,
-    memory_flags:       Memory_Flags,
     mapped_at_creation: bool,
 }
 
+/*
+Validates a buffer descriptor and derives the backend creation parameters.
+
+The checks cover empty or unknown usage bits, the Map_Read/Map_Write conflict,
+the device size limit, feature gates for ray-tracing and unrestricted index
+buffers, and the mapping-versus-copy restrictions when
+`Mappable_Primary_Buffers` is unavailable. On success it adds implicit usages
+and computes the aligned allocation size and padding tail.
+
+Inputs:
+
+- `device`: Device the buffer will be created on.
+- `descriptor`: Application buffer descriptor.
+- `loc`: Caller location for validation reports.
+
+Returns:
+
+- The derived `Buffer_Descriptor_Impl` and `true`, or a zero descriptor and
+  `false` when validation failed.
+*/
 @(require_results)
 pre_device_create_buffer :: proc(
     device: Device,
@@ -1163,6 +1659,8 @@ pre_device_create_buffer :: proc(
 ) {
     assert(device != {}, "invalid device", loc)
 
+    // Basic usage validation: at least one bit, no conflicting map modes and no
+    // bits outside the public enum.
     valid := true
     valid &= gpu_validate(device, descriptor.usage != {}, "buffer usage cannot be empty", loc)
     valid &= gpu_validate(
@@ -1192,6 +1690,7 @@ pre_device_create_buffer :: proc(
         loc,
     )
 
+    // Acceleration-structure input buffers need one of the ray-tracing features.
     if buffer_usage_intersects(descriptor.usage, {.Blas_Input, .Tlas_Input}) {
         valid &= gpu_validate(
             device,
@@ -1201,6 +1700,7 @@ pre_device_create_buffer :: proc(
         )
     }
 
+    // Attribute buffers that also act as index buffers need the relaxed feature.
     if .Index in descriptor.usage &&
        buffer_usage_intersects(descriptor.usage, {.Vertex, .Uniform, .Indirect, .Storage}) {
         valid &= gpu_validate(
@@ -1211,6 +1711,8 @@ pre_device_create_buffer :: proc(
         )
     }
 
+    // Without the primary-mappable feature, mapping usages may only pair with
+    // the copy usage that initialization and readback need.
     if !has_features(device_impl.features[:], {.Mappable_Primary_Buffers}) {
         write_mismatch :=
             .Map_Write in descriptor.usage && descriptor.usage &~ {.Map_Write, .Copy_Src} != {}
@@ -1230,6 +1732,8 @@ pre_device_create_buffer :: proc(
         )
     }
 
+    // Build the internal tracked usage set; extra bits drive initialization
+    // clears and query formatting without changing the public usage mask.
     usage := map_buffer_usage(descriptor.usage)
 
     if .Indirect in descriptor.usage {
@@ -1241,6 +1745,8 @@ pre_device_create_buffer :: proc(
     }
 
     if descriptor.mapped_at_creation {
+        // Mapped-at-creation sizes must be copy-aligned so the unmap copy and
+        // initialization tracker work in complete units.
         valid &= gpu_validate(
             device,
             is_multiple_of(descriptor.size, COPY_BUFFER_ALIGNMENT),
@@ -1279,23 +1785,43 @@ pre_device_create_buffer :: proc(
         actual_size = descriptor.size
     }
 
-    // round UP, from actual_size
+    // Round the allocation size up and derive where the padding tail starts from
+    // the original requested size rounded down.
     actual_size = align_size(actual_size, COPY_BUFFER_ALIGNMENT)
-    // round DOWN, from ORIGINAL descriptor.size
     tail_start := descriptor.size &~ (COPY_BUFFER_ALIGNMENT - 1)
     assert(actual_size - 4 <= tail_start)
 
     return {
-            label              = descriptor.label,
             size               = actual_size,
             visible_size       = descriptor.size,
             usage              = usage,
             tail_start         = tail_start,
             mapped_at_creation = descriptor.mapped_at_creation,
-            memory_flags       = {},
         }, true
 }
 
+/*
+Finishes buffer creation by setting up contents, mapping state and tracking.
+
+The allocation must already exist and be bound. A host-visible buffer is zeroed
+immediately through a mapping and marked initialized. A non-visible buffer with
+allocation padding queues a deferred zero-fill for the tail; the rest is cleared
+on demand when first read. Mapped-at-creation buffers either zero and map their
+visible range directly (`Map_Write`) or keep a staging buffer until unmap. The
+device buffer tracker entry is installed with the initial usage state.
+
+Inputs:
+
+- `device`: Device owning the buffer.
+- `buffer`: Newly created and bound buffer handle.
+- `descriptor`: Validated descriptor from `pre_device_create_buffer`.
+- `loc`: Caller location for reports and helper calls.
+
+Returns:
+
+- `true` on success, or `false` after reporting an out-of-memory error for the
+  staging buffer.
+*/
 post_device_create_buffer :: proc(
     device: Device,
     buffer: Buffer,
@@ -1315,10 +1841,9 @@ post_device_create_buffer :: proc(
     zero_buffer_mapping :: proc(buffer: Buffer, buffer_impl: ^VK_Buffer_Impl, size: u64) {
         ptr := buffer_map_sync(buffer, .Write, 0, uint(size))
         assert(ptr != nil)
-        mem.set(ptr, 0, int(size))
-        if !buffer_impl.is_coherent {
-            buffer_flush_mapped_ranges(buffer, 0, uint(size))
-        }
+        mem.zero(ptr, int(size))
+        // Unmapping flushes the writes on non-coherent memory and records the
+        // host-write state for the next submission.
         buffer_unmap(buffer)
         buffer_init_tracker_mark_initialized(&buffer_impl.init, 0, size)
     }
@@ -1330,6 +1855,9 @@ post_device_create_buffer :: proc(
     if !descriptor.mapped_at_creation {
         if .Map_Write in descriptor.usage || .Map_Read in descriptor.usage {
             zero_buffer_mapping(buffer, buffer_impl, actual_size)
+            // The allocation was zeroed through a host mapping; later GPU
+            // work needs a HOST_WRITE dependency on these bytes.
+            buffer_use = {.Map_Write}
         } else if tail_start != descriptor.size {
             queue := device_get_queue(device, loc)
             defer queue_release(queue)
@@ -1364,23 +1892,20 @@ post_device_create_buffer :: proc(
         // portion separately, don't expose the tail to the app.
         zero_buffer_mapping(buffer, buffer_impl, actual_size)
         map_size := descriptor.visible_size
-        mapping: Buffer_Mapping
         if map_size == 0 {
-            mapping = {
+            // No mapping call below to count the transition, so count it here.
+            buffer_impl.map_state = Buffer_Map_State_Active {
                 ptr         = nil,
                 is_coherent = true,
-            } // dangling
-            // No mapping call below to count the transition, so count it here.
+                range       = {0, 0},
+                mode        = .Write,
+            }
             intr.atomic_add(&vk_device_get_impl(device, loc).mapped_buffers, 1)
         } else {
-            // `buffer_map_sync` counts the `Idle` -> `Active` transition.
-            mapping.ptr = buffer_map_sync(buffer, .Write, 0, uint(map_size))
-        }
-        buffer_impl.map_state = Buffer_Map_State_Active {
-            ptr         = mapping.ptr,
-            is_coherent = mapping.is_coherent,
-            range       = {0, map_size},
-            mode        = .Write,
+            // `buffer_map_sync` builds the Active state and counts the
+            // `Idle` -> `Active` transition.
+            ptr := buffer_map_sync(buffer, .Write, 0, uint(map_size))
+            ensure(ptr != nil, "failed to map the application-visible range", loc)
         }
         buffer_use = {.Map_Write}
     } else {

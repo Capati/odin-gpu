@@ -46,7 +46,7 @@ test_bind_group :: proc(index: gpu.Tracker_Index) -> gpu.Bind_Group {
 
 @(private = "file")
 test_blas :: proc(index: u32) -> gpu.Blas {
-    return gpu.Blas(rawptr(uintptr(index)))
+    return gpu.new_handle_packed(gpu.Blas, gpu.Device(nil), gpu.Handle_Packed(u64(u32(index))))
 }
 
 @(private = "file")

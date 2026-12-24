@@ -499,6 +499,124 @@ test_vk_surface_backend_options_mapping :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_color_space_conversion :: proc(t: ^testing.T) {
+    rows := [?]struct {
+        color_space: gpu.Surface_Color_Space,
+        expected:    vk.ColorSpaceKHR,
+    } {
+        {.Srgb, .SRGB_NONLINEAR},
+        {.Extended_Srgb_Linear, .EXTENDED_SRGB_LINEAR_EXT},
+        {.Extended_Srgb, .EXTENDED_SRGB_NONLINEAR_EXT},
+        {.Display_P3, .DISPLAY_P3_NONLINEAR_EXT},
+        {.Extended_Display_P3, .DISPLAY_P3_LINEAR_EXT},
+        {.Bt2100_Pq, .HDR10_ST2084_EXT},
+        {.Bt2100_Hlg, .HDR10_HLG_EXT},
+    }
+    for row in rows {
+        testing.expect_value(t, gpu.vk_conv_to_color_space(row.color_space), row.expected)
+        actual, ok := gpu.vk_conv_from_color_space(row.expected)
+        testing.expectf(
+            t,
+            ok,
+            "Vulkan color space %v was not recognized",
+            row.expected,
+        )
+        testing.expect_value(t, actual, row.color_space)
+    }
+    _, ok := gpu.vk_conv_from_color_space(.DCI_P3_NONLINEAR_EXT)
+    testing.expect(t, !ok, "unsupported Vulkan color space was accepted")
+}
+
+@(test)
+test_vk_image_usage_flags_conversion :: proc(t: ^testing.T) {
+    public := gpu.Texture_Usages {
+        .Copy_Src,
+        .Copy_Dst,
+        .Texture_Binding,
+        .Storage_Binding,
+        .Render_Attachment,
+        .Transient_Attachment,
+    }
+    expected_public := vk.ImageUsageFlags {
+        .TRANSFER_SRC,
+        .TRANSFER_DST,
+        .SAMPLED,
+        .STORAGE,
+        .COLOR_ATTACHMENT,
+        .TRANSIENT_ATTACHMENT,
+    }
+    testing.expect_value(
+        t,
+        gpu.vk_conv_to_image_usage_flags(public, .RGBA8_Unorm),
+        expected_public,
+    )
+
+    depth := vk.ImageUsageFlags {
+        .DEPTH_STENCIL_ATTACHMENT,
+        .SAMPLED,
+    }
+    testing.expect_value(
+        t,
+        gpu.vk_conv_from_image_usage_flags(depth),
+        gpu.Texture_Usages{.Render_Attachment, .Texture_Binding},
+    )
+
+    semantic := gpu.Texture_Uses {
+        .Copy_Src,
+        .Resource,
+        .Depth_Write,
+        .Storage_Atomic,
+        .Transient,
+    }
+    expected_semantic := vk.ImageUsageFlags {
+        .TRANSFER_SRC,
+        .SAMPLED,
+        .DEPTH_STENCIL_ATTACHMENT,
+        .STORAGE,
+        .TRANSIENT_ATTACHMENT,
+    }
+    testing.expect_value(
+        t,
+        gpu.vk_conv_to_image_usage_flags(semantic),
+        expected_semantic,
+    )
+}
+
+@(test)
+test_vk_buffer_usage_flags_conversion :: proc(t: ^testing.T) {
+    usage := gpu.Buffer_Uses {
+        .Copy_Src,
+        .Query_Resolve,
+        .Uniform,
+        .Storage_Read_Write,
+        .Index,
+        .Vertex,
+        .Indirect,
+        .Acceleration_Structure_Scratch,
+        .Bottom_Level_Acceleration_Structure_Input,
+        .Ray_Tracing_Pipeline_Shader_Data,
+    }
+    expected := vk.BufferUsageFlags {
+        .TRANSFER_SRC,
+        .TRANSFER_DST,
+        .UNIFORM_BUFFER,
+        .STORAGE_BUFFER,
+        .INDEX_BUFFER,
+        .VERTEX_BUFFER,
+        .INDIRECT_BUFFER,
+        .SHADER_DEVICE_ADDRESS,
+        .ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+        .SHADER_BINDING_TABLE_KHR,
+    }
+    testing.expect_value(t, gpu.vk_conv_to_buffer_usage_flags(usage), expected)
+    testing.expect_value(
+        t,
+        gpu.vk_conv_to_buffer_usage_flags(gpu.Buffer_Uses{.Map_Read}),
+        vk.BufferUsageFlags{},
+    )
+}
+
+@(test)
 test_vk_surface_present_submit_decision :: proc(t: ^testing.T) {
     Row :: struct {
         state:       gpu.Texture_Uses,

@@ -39,7 +39,7 @@ vk_create_sampler :: proc(
         sType                   = .SAMPLER_CREATE_INFO,
         magFilter               = vk_conv_to_filter(descriptor.mag_filter),
         minFilter               = vk_conv_to_filter(descriptor.min_filter),
-        mipmapMode              = vk_cont_to_sampler_filter_mode(descriptor.mipmap_filter),
+        mipmapMode              = vk_conv_to_sampler_filter_mode(descriptor.mipmap_filter),
         addressModeU            = vk_conv_to_sampler_address_mode(descriptor.address_mode_u),
         addressModeV            = vk_conv_to_sampler_address_mode(descriptor.address_mode_v),
         addressModeW            = vk_conv_to_sampler_address_mode(descriptor.address_mode_w),

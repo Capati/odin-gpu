@@ -478,7 +478,7 @@ vk_surface_configure :: proc(
     }
 
     image_format := vk_conv_to_format(adapter_impl.caps, config.format)
-    image_color_space := vk_conv_to_color_space(config.color_space, loc)
+    image_color_space := vk_conv_to_color_space(config.color_space)
     image_extent := find_extent(surface_capabilities, config.width, config.height)
     // Zero extent can't back a swapchain; keep old, report Outdated.
     if image_extent.width == 0 || image_extent.height == 0 {
@@ -969,10 +969,7 @@ vk_surface_fill_capabilities :: proc(
     }
 
     // Usage flags.
-    caps.usages = vk_conv_from_image_usage_flags(
-        adapter_impl.caps,
-        surface_caps.supportedUsageFlags,
-    )
+    caps.usages = vk_conv_from_image_usage_flags(surface_caps.supportedUsageFlags)
 
     caps.formats = formats[:]
     caps.format_capabilities = format_capabilities[:]

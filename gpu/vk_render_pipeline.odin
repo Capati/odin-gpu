@@ -501,7 +501,7 @@ vk_create_render_pipeline :: proc(
             append(&vertex_bindings, vk.VertexInputBindingDescription {
                 binding   = u32(binding),
                 stride    = u32(buffer.array_stride),
-                inputRate = vk_conv_to_vertex_step_mode(buffer.step_mode, loc),
+                inputRate = vk_conv_to_vertex_step_mode(buffer.step_mode),
             })
 
             reserve(&vertex_attributes, len(vertex_attributes) + len(buffer.attributes))
@@ -524,7 +524,7 @@ vk_create_render_pipeline :: proc(
     primitive := descriptor.primitive
     vk_input_assembly := vk.PipelineInputAssemblyStateCreateInfo {
         sType                  = .PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        topology               = vk_conv_to_primitive_topology(primitive.topology, loc),
+        topology               = vk_conv_to_primitive_topology(primitive.topology),
         primitiveRestartEnable = primitive.strip_index_format != .Undefined,
     }
 
@@ -541,8 +541,8 @@ vk_create_render_pipeline :: proc(
         flags                   = {},
         depthClampEnable        = b32(primitive.unclipped_depth),
         rasterizerDiscardEnable = false,
-        cullMode                = vk_conv_to_cull_mode_flags(primitive.cull_mode, loc),
-        frontFace               = vk_conv_to_front_face(primitive.front_face, loc),
+        cullMode                = vk_conv_to_cull_mode_flags(primitive.cull_mode),
+        frontFace               = vk_conv_to_front_face(primitive.front_face),
         lineWidth               = 1.0,
     }
 
@@ -583,10 +583,10 @@ vk_create_render_pipeline :: proc(
             state: Stencil_Face_State,
             loc := #caller_location,
         ) {
-            fail_op := vk_conv_to_stencil_op(state.fail_op, loc)
-            pass_op := vk_conv_to_stencil_op(state.pass_op, loc)
-            depth_fail_op := vk_conv_to_stencil_op(state.depth_fail_op, loc)
-            compare_op := vk_conv_to_compare_op(state.compare, loc)
+            fail_op := vk_conv_to_stencil_op(state.fail_op)
+            pass_op := vk_conv_to_stencil_op(state.pass_op)
+            depth_fail_op := vk_conv_to_stencil_op(state.depth_fail_op)
+            compare_op := vk_conv_to_compare_op(state.compare)
 
             stencil_test_enable :=
                 self.stencilTestEnable ||
@@ -614,7 +614,7 @@ vk_create_render_pipeline :: proc(
             sType                 = .PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
             depthTestEnable       = b32(ds.depth_compare != .Always || ds.depth_write_enabled),
             depthWriteEnable      = b32(ds.depth_write_enabled),
-            depthCompareOp        = vk_conv_to_compare_op(ds.depth_compare, loc),
+            depthCompareOp        = vk_conv_to_compare_op(ds.depth_compare),
             depthBoundsTestEnable = false,
             stencilTestEnable     = false,
             minDepthBounds        = 0.0,
@@ -705,13 +705,13 @@ vk_create_render_pipeline :: proc(
                 attachment.blendEnable = true
                 attachment.srcColorBlendFactor = vk_conv_to_blend_factor(color.src_factor, loc)
                 attachment.dstColorBlendFactor = vk_conv_to_blend_factor(color.dst_factor, loc)
-                attachment.colorBlendOp = vk_conv_to_blend_op(color.operation, loc)
+                attachment.colorBlendOp = vk_conv_to_blend_op(color.operation)
                 attachment.srcAlphaBlendFactor = vk_conv_to_blend_factor(alpha.src_factor, loc)
                 attachment.dstAlphaBlendFactor = vk_conv_to_blend_factor(alpha.dst_factor, loc)
-                attachment.alphaBlendOp = vk_conv_to_blend_op(alpha.operation, loc)
+                attachment.alphaBlendOp = vk_conv_to_blend_op(alpha.operation)
             }
 
-            attachment.colorWriteMask = vk_conv_to_color_component_flags(target.write_mask, loc)
+            attachment.colorWriteMask = vk_conv_to_color_component_flags(target.write_mask)
 
             attachment_format := vk_conv_to_format(adapter_impl.caps, target.format)
 

@@ -236,7 +236,7 @@ vk_create_buffer :: proc(
         masked_requirements.memoryTypeBits = selection.primary_bits
 
         alloc_desc := gpua.VK_Allocation_Create_Desc {
-            name              = desc.label,
+            name              = descriptor.label,
             requirements      = masked_requirements,
             location          = selection.location,
             linear            = true, // buffers are always linear

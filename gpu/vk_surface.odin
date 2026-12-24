@@ -4,6 +4,7 @@ package gpu
 // Core
 import "base:runtime"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:time"
 
@@ -75,6 +76,9 @@ vk_surface_failed_configure_status :: proc(
 
 VK_Surface_Impl :: struct {
     using base:           _Surface_Impl,
+    // Debug label owned by the surface; mirrored to the device label store
+    // and debug-utils object name while configured.
+    label:                string,
     swapchain_textures:   [dynamic; VK_MAX_SWAPCHAIN_IMAGES]Texture,
     acquire_slots:        [dynamic; VK_MAX_ACQUIRE_SLOTS]VK_Acquire_Slot,
     vk_swapchain:         vk.SwapchainKHR,
@@ -648,8 +652,11 @@ vk_surface_configure :: proc(
     if impl.device != {} {
         assert(impl.device == config.device, "surface reconfigure with different device", loc)
     } else {
+        // The first configuration pins the device; mirror a label supplied at
+        // surface creation or before configuration into the device label store.
         impl.device = config.device
         vk_device_add_ref(impl.device)
+        vk_surface_apply_label_locked(impl, impl.label, loc)
     }
     old_swapchain := impl.vk_swapchain
     info.oldSwapchain = old_swapchain
@@ -1288,17 +1295,22 @@ vk_surface_present :: proc(surface: Surface, loc := #caller_location) -> Status 
 
 vk_surface_get_label :: proc(surface: Surface, loc := #caller_location) -> string {
     impl := vk_surface_get_impl(surface, loc)
-    // The label store lives on the device, which only exists once configured.
-    if impl.device == {} {
-        return ""
-    }
-    device_impl := vk_device_get_impl(impl.device, loc)
-    return vk_label_get(&device_impl.labels, .Surface, u64(impl.vk_surface))
+    return impl.label
 }
 
-vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {
-    impl := vk_surface_get_impl(surface, loc)
-    // The label store lives on the device, which only exists once configured.
+/*
+Copies `label` into the configured device's label table and debug-utils object
+name.
+
+The caller holds `impl.mtx`. Does nothing before a device is pinned.
+*/
+@(private = "file")
+vk_surface_apply_label_locked :: proc(
+    impl: ^VK_Surface_Impl,
+    label: string,
+    loc := #caller_location,
+) {
+    // Before configuration there is no device label store or device vtable yet.
     if impl.device == {} {
         return
     }
@@ -1307,6 +1319,24 @@ vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_loc
     // surface's whole lifetime and unique among live surfaces.
     vk_label_set(&device_impl.labels, .Surface, u64(impl.vk_surface), label)
     vk_utils_set_debug_object_name(device_impl.fp, .SURFACE_KHR, impl.vk_surface, label, loc)
+}
+
+vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {
+    impl := vk_surface_get_impl(surface, loc)
+    // Serialize the stored label with configure/unconfigure, which may apply
+    // or remove the device-side copy.
+    sync.guard(&impl.mtx)
+
+    // Clone before freeing the old string so passing the current label back in
+    // remains valid.
+    new_label := label != "" ? strings.clone(label, impl.allocator) : ""
+    if impl.label != "" {
+        delete(impl.label, impl.allocator)
+    }
+    impl.label = new_label
+
+    // Update the device-side label and debug name if a device is pinned.
+    vk_surface_apply_label_locked(impl, impl.label, loc)
 }
 
 vk_swapchain_destroy_resources :: proc(impl: ^VK_Surface_Impl, loc := #caller_location) {
@@ -1462,6 +1492,9 @@ vk_surface_unconfigure_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_loc
             // swapchain; still release the present pools and reset state.
             vk_surface_present_pools_destroy(impl, device_impl, loc)
         }
+        // Disarm the surface label on the device before dropping the device ref;
+        // the surface keeps its own copy for a later configuration.
+        vk_label_remove(&device_impl.labels, .Surface, u64(impl.vk_surface))
         vk_device_release(device, loc)
         impl.device = {}
     }
@@ -1480,20 +1513,17 @@ vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
     if release_ref(impl, loc) {
         context.allocator = impl.allocator
         instance_impl := vk_instance_get_impl(impl.instance, loc)
-        // Unconfigure drops the device reference and clears `impl.device`, so the
-        // label has to go first.
         {
             sync.guard(&impl.mtx)
-            if impl.device != {} {
-                device_impl := vk_device_get_impl(impl.device, loc)
-                vk_label_remove(&device_impl.labels, .Surface, u64(impl.vk_surface))
-            }
             if !vk_surface_wait_for_present_timeout_locked(impl) {
                 vk_surface_abandon_frame_locked(impl, loc)
             }
             if impl.vk_swapchain != {} || impl.device != {} {
                 vk_surface_unconfigure_locked(impl, loc)
             }
+        }
+        if impl.label != "" {
+            delete(impl.label, impl.allocator)
         }
         vk.DestroySurfaceKHR(instance_impl.vk_instance, impl.vk_surface, nil)
         vk_instance_release(impl.instance, loc)

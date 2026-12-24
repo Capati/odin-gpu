@@ -351,6 +351,19 @@ vk_create_shader_module_spirv :: proc(
 }
 
 @(require_results)
+vk_create_shader_module_trusted :: proc(
+    device: Device,
+    descriptor: Shader_Module_Descriptor,
+    runtime_checks: Shader_Runtime_Checks,
+    loc := #caller_location,
+) -> Shader_Module {
+    // SPIR-V has no translator-side runtime checks to configure; keep the
+    // shared creation path so validation and reflection stay identical.
+    _ = runtime_checks
+    return vk_create_shader_module_internal(device, descriptor, nil, loc)
+}
+
+@(require_results)
 vk_shader_module_get_compilation_info :: proc(
     shader_module: Shader_Module,
     callback_info: Compilation_Info_Callback_Info,

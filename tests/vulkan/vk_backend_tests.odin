@@ -1679,6 +1679,31 @@ test_vk_async_pipeline_status_and_ownership :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_device_create_shader_module_trusted :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    descriptor := gpu.Shader_Module_Descriptor {
+        source = gpu.Shader_Source_SPIRV {
+            code = COMPUTE_TEST_SPIRV,
+        },
+    }
+    module := gpu.device_create_shader_module_trusted(
+        fixture.device,
+        descriptor,
+        {.Bounds_Checks},
+    )
+    testing.expect(t, module != {}, "trusted shader module creation failed")
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+}
+
+@(test)
 test_vk_pipeline_creation_failure_keeps_device_usable :: proc(t: ^testing.T) {
     fixture, ok := vk_test_fixture()
     if !ok {
@@ -2280,6 +2305,51 @@ test_vk_adapter_label_roundtrip :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_surface_label_before_configure :: proc(t: ^testing.T) {
+    allocator := context.allocator
+    impl := new(gpu.VK_Surface_Impl, allocator)
+    impl.allocator = allocator
+    defer free(impl, allocator)
+
+    surface := cast(gpu.Surface)impl
+    testing.expect_value(t, gpu.vk_surface_get_label(surface), "")
+
+    gpu.vk_surface_set_label(surface, "offscreen")
+    testing.expect_value(t, gpu.vk_surface_get_label(surface), "offscreen")
+
+    // Passing the current label back must clone before freeing the old value.
+    gpu.vk_surface_set_label(surface, gpu.vk_surface_get_label(surface))
+    testing.expect_value(t, gpu.vk_surface_get_label(surface), "offscreen")
+
+    gpu.vk_surface_set_label(surface, "")
+    testing.expect_value(t, gpu.vk_surface_get_label(surface), "")
+}
+
+@(test)
+test_vk_instance_label_roundtrip :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    testing.expect_value(t, gpu.instance_get_label(fixture.instance), "")
+
+    gpu.instance_set_label(fixture.instance, "test instance")
+    testing.expect_value(t, gpu.instance_get_label(fixture.instance), "test instance")
+
+    gpu.instance_set_label(fixture.instance, "renamed")
+    testing.expect_value(t, gpu.instance_get_label(fixture.instance), "renamed")
+
+    // Passing the current label back must clone before freeing the old value.
+    gpu.instance_set_label(fixture.instance, gpu.instance_get_label(fixture.instance))
+    testing.expect_value(t, gpu.instance_get_label(fixture.instance), "renamed")
+
+    gpu.instance_set_label(fixture.instance, "")
+    testing.expect_value(t, gpu.instance_get_label(fixture.instance), "")
+}
+
+@(test)
 test_vk_queue_submit_for_index :: proc(t: ^testing.T) {
     fixture, ok := vk_test_fixture()
     if !ok {
@@ -2376,6 +2446,82 @@ test_vk_instance_wait_any_work_done :: proc(t: ^testing.T) {
     status := gpu.instance_wait_any(fixture.instance, wait_ptrs[:])
     testing.expect_value(t, status, gpu.Wait_Status.Success)
     testing.expect(t, wait_info[0].completed, "the waited future was not completed")
+}
+
+@(test)
+test_vk_instance_wait_any_lost_and_work_done :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+    defer gpu.device_destroy(fixture.device)
+
+    queue := gpu.device_get_queue(fixture.device)
+    defer gpu.queue_release(queue)
+
+    size := u64(64 << 20)
+    src := gpu.device_create_buffer(fixture.device, {
+        size  = size,
+        usage = {.Copy_Src},
+    })
+    if src == {} {
+        return
+    }
+    defer gpu.buffer_release(src)
+    dst := gpu.device_create_buffer(fixture.device, {
+        size  = size,
+        usage = {.Copy_Dst},
+    })
+    if dst == {} {
+        return
+    }
+    defer gpu.buffer_release(dst)
+
+    encoder := gpu.device_create_command_encoder(fixture.device)
+    if encoder == {} {
+        return
+    }
+    defer gpu.command_encoder_release(encoder)
+
+    gpu.command_encoder_copy_buffer_to_buffer(encoder, src, 0, dst, 0, size)
+    command_buffer := gpu.command_encoder_finish(encoder)
+    if command_buffer != {} {
+        defer gpu.command_buffer_release(command_buffer)
+    }
+
+    lost_future := gpu.device_get_lost_future(fixture.device)
+    testing.expect(t, lost_future.id != 0, "the device lost future was not registered")
+    if lost_future.id == 0 {
+        return
+    }
+
+    gpu.queue_submit(queue, {command_buffer})
+    work_future := gpu.queue_on_submitted_work_done(queue, {})
+    if work_future.id == 0 {
+        return
+    }
+
+    // Put the blocking lost-device wait first: wait_any must not sleep behind it
+    // and miss the work-done future on the same device.
+    wait_info := [2]gpu.Future_Wait_Info {
+        {
+            future = lost_future,
+        },
+        {
+            future = work_future,
+        },
+    }
+    wait_ptrs := [2]^gpu.Future_Wait_Info{&wait_info[0], &wait_info[1]}
+    start := time.tick_now()
+    status := gpu.instance_wait_any(fixture.instance, wait_ptrs[:], u64(10 * time.Second))
+    testing.expect_value(t, status, gpu.Wait_Status.Success)
+    testing.expect(t, wait_info[1].completed, "the work-done future was not completed")
+    testing.expect(
+        t,
+        time.tick_since(start) < 5 * time.Second,
+        "wait_any blocked behind the lost-device future",
+    )
 }
 
 Lost_Destroy_Job :: struct {

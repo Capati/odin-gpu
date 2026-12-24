@@ -945,3 +945,148 @@ test_vk_render_pass_write_timestamp_inside_pass :: proc(t: ^testing.T) {
     testing.expectf(t, value != 0, "timestamp written inside the pass resolved to 0")
     gpu.buffer_unmap(readback)
 }
+
+@(test)
+test_vk_compute_pass_write_timestamp_inside_pass :: proc(t: ^testing.T) {
+    instance, adapter, device, ok := vk_mem_test_make_device([]gpu.Feature_Name {
+        .Timestamp_Query,
+        .Timestamp_Query_Inside_Encoders,
+        .Timestamp_Query_Inside_Passes,
+    })
+    if !ok {
+        return
+    }
+    defer gpu.instance_release(instance)
+    defer gpu.adapter_release(adapter)
+    defer gpu.device_release(device)
+
+    queue := gpu.device_get_queue(device)
+    defer gpu.queue_release(queue)
+
+    query_set := gpu.device_create_query_set(device, {
+        type  = .Timestamp,
+        count = 1,
+    })
+    if query_set == {} {
+        return
+    }
+    defer gpu.query_set_release(query_set)
+
+    query_buffer := gpu.device_create_buffer(device, {
+        size  = 8,
+        usage = {.Query_Resolve, .Copy_Src},
+    })
+    readback := gpu.device_create_buffer(device, {
+        size  = 8,
+        usage = {.Map_Read, .Copy_Dst},
+    })
+    if query_buffer == {} || readback == {} {
+        return
+    }
+    defer gpu.buffer_release(query_buffer)
+    defer gpu.buffer_release(readback)
+
+    encoder := gpu.device_create_command_encoder(device)
+    if encoder == {} {
+        return
+    }
+    defer gpu.command_encoder_release(encoder)
+
+    pass := gpu.command_encoder_begin_compute_pass(encoder)
+    gpu.compute_pass_write_timestamp(pass, query_set, 0)
+    gpu.compute_pass_end(pass)
+    gpu.compute_pass_release(pass)
+
+    gpu.command_encoder_resolve_query_set(encoder, query_set, 0, 1, query_buffer, 0)
+    gpu.command_encoder_copy_buffer_to_buffer(encoder, query_buffer, 0, readback, 0, 8)
+    cmdbuf := gpu.command_encoder_finish(encoder)
+    if cmdbuf == {} {
+        return
+    }
+    defer gpu.command_buffer_release(cmdbuf)
+    gpu.queue_submit(queue, {cmdbuf})
+
+    bytes, mapped := vk_mem_test_wait_map(t, instance, readback, 8)
+    if !mapped {
+        return
+    }
+    value :=
+        u64(bytes[0]) |
+        (u64(bytes[1]) << 8) |
+        (u64(bytes[2]) << 16) |
+        (u64(bytes[3]) << 24) |
+        (u64(bytes[4]) << 32) |
+        (u64(bytes[5]) << 40) |
+        (u64(bytes[6]) << 48) |
+        (u64(bytes[7]) << 56)
+    testing.expectf(t, value != 0, "timestamp written inside the compute pass resolved to 0")
+    gpu.buffer_unmap(readback)
+}
+
+@(test)
+test_vk_compute_pass_pipeline_statistics_queries :: proc(t: ^testing.T) {
+    instance, adapter, device, ok := vk_mem_test_make_device(
+        []gpu.Feature_Name{.Pipeline_Statistics_Query},
+    )
+    if !ok {
+        return
+    }
+    defer gpu.instance_release(instance)
+    defer gpu.adapter_release(adapter)
+    defer gpu.device_release(device)
+
+    queue := gpu.device_get_queue(device)
+    defer gpu.queue_release(queue)
+
+    query_set := gpu.device_create_query_set(device, {
+        type                = .Pipeline_Statistics,
+        count               = 1,
+        pipeline_statistics = []gpu.Pipeline_Statistics_Types{.Compute_Shader_Invocations},
+    })
+    if query_set == {} {
+        return
+    }
+    defer gpu.query_set_release(query_set)
+
+    query_buffer := gpu.device_create_buffer(device, {
+        size  = 8,
+        usage = {.Query_Resolve, .Copy_Src},
+    })
+    readback := gpu.device_create_buffer(device, {
+        size  = 8,
+        usage = {.Map_Read, .Copy_Dst},
+    })
+    if query_buffer == {} || readback == {} {
+        return
+    }
+    defer gpu.buffer_release(query_buffer)
+    defer gpu.buffer_release(readback)
+
+    encoder := gpu.device_create_command_encoder(device)
+    if encoder == {} {
+        return
+    }
+    defer gpu.command_encoder_release(encoder)
+
+    pass := gpu.command_encoder_begin_compute_pass(encoder)
+    gpu.compute_pass_begin_pipeline_statistics_query(pass, query_set, 0)
+    gpu.compute_pass_end_pipeline_statistics_query(pass)
+    gpu.compute_pass_end(pass)
+    gpu.compute_pass_release(pass)
+
+    gpu.command_encoder_resolve_query_set(encoder, query_set, 0, 1, query_buffer, 0)
+    gpu.command_encoder_copy_buffer_to_buffer(encoder, query_buffer, 0, readback, 0, 8)
+    cmdbuf := gpu.command_encoder_finish(encoder)
+    if cmdbuf == {} {
+        return
+    }
+    defer gpu.command_buffer_release(cmdbuf)
+    gpu.queue_submit(queue, {cmdbuf})
+
+    bytes, mapped := vk_mem_test_wait_map(t, instance, readback, 8)
+    if !mapped {
+        return
+    }
+    testing.expectf(t, len(bytes) == 8, "pipeline statistics result size is %d", len(bytes))
+    gpu.buffer_unmap(readback)
+}

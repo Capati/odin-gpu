@@ -223,7 +223,10 @@ vk_loader_get_mutex :: #force_inline proc "contextless" () -> ^sync.Mutex {
   declaration.
 - Inside a block, prose starts at column 0; do not prefix lines with `*`.
   Write in plain, natural English: say what the thing does first, then the
-  details.
+  details. Keep the tone relaxed and easy to follow for a human reader; it
+  should read like explaining the code to a teammate, not like a formal API
+  spec. Avoid stiff boilerplate openings, and explain why a behavior matters
+  when that helps it make sense.
 - Section headings (`Inputs:`, `Returns:`, `Note:`, `Example:`, `Output:`)
   have one blank line before the heading and one blank line after it, before
   the content. Lists use entries like `- name: description`.

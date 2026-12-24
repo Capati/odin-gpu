@@ -5,12 +5,31 @@ package gpu
 import "base:runtime"
 import "core:log"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:time"
 
 // Vendor
 import vk "vendor:vulkan"
 
+/*
+Everything the Vulkan backend needs from an instance: creating it, querying
+what it supports, discovering adapters, creating surfaces, waiting on futures
+and filling in the public callback table.
+
+The instance keeps the `VkInstance`, the debug messenger and the shared
+future list. Adapters and surfaces hold references back to it, and devices and
+queues reach it through their adapter.
+*/
+
+/*
+Points the public API callbacks at the Vulkan implementations.
+
+Every public function this backend supports is wired to its `vk_*` version,
+along with the private hooks the rest of the library uses. These function
+pointers live in globals, so this runs once the loader is ready and again
+whenever an instance loads its instance-level functions.
+*/
 vk_set_procedures :: proc "contextless" () {
     // -----------------------------------------------------------------------------
     // Global procedures
@@ -153,9 +172,11 @@ vk_set_procedures :: proc "contextless" () {
     // Procedures of Compute_Pass_Encoder
     // -----------------------------------------------------------------------------
 
+    compute_pass_begin_pipeline_statistics_query = vk_compute_pass_begin_pipeline_statistics_query
     compute_pass_dispatch_workgroups = vk_compute_pass_dispatch_workgroups
     compute_pass_dispatch_workgroups_indirect = vk_compute_pass_dispatch_workgroups_indirect
     compute_pass_end = vk_compute_pass_end
+    compute_pass_end_pipeline_statistics_query = vk_compute_pass_end_pipeline_statistics_query
     compute_pass_get_label = vk_compute_pass_get_label
     compute_pass_insert_debug_marker = vk_compute_pass_insert_debug_marker
     compute_pass_pop_debug_group = vk_compute_pass_pop_debug_group
@@ -164,6 +185,7 @@ vk_set_procedures :: proc "contextless" () {
     compute_pass_set_immediates = vk_compute_pass_set_immediates
     compute_pass_set_label = vk_compute_pass_set_label
     compute_pass_set_pipeline = vk_compute_pass_set_pipeline
+    compute_pass_write_timestamp = vk_compute_pass_write_timestamp
     compute_pass_add_ref = vk_compute_pass_add_ref
     compute_pass_release = vk_compute_pass_release
 
@@ -240,6 +262,7 @@ vk_set_procedures :: proc "contextless" () {
     device_create_tlas = vk_create_tlas
     device_create_shader_module = vk_device_create_shader_module
     device_create_shader_module_spirv = vk_device_create_shader_module_spirv
+    device_create_shader_module_trusted = vk_device_create_shader_module_trusted
     device_create_texture = vk_device_create_texture
     device_start_graphics_debugger_capture = vk_device_start_graphics_debugger_capture
     device_stop_graphics_debugger_capture = vk_device_stop_graphics_debugger_capture
@@ -286,6 +309,8 @@ vk_set_procedures :: proc "contextless" () {
     instance_wait_any = vk_instance_wait_any
     instance_backend = vk_instance_backend
     instance_is_embedded = vk_instance_is_embedded
+    instance_get_label = vk_instance_get_label
+    instance_set_label = vk_instance_set_label
     instance_add_ref = vk_instance_add_ref
     instance_release = vk_instance_release
     generate_report = vk_generate_report
@@ -514,9 +539,41 @@ vk_set_procedures :: proc "contextless" () {
     _texture_view_get_internal_impl = vk_texture_view_get_internal_impl
 }
 
-// Default validations
+/*
+The validation layer we ask for when the `Validation` flag is set.
+*/
 VK_VALIDATION_LAYER_NAME :: "VK_LAYER_KHRONOS_validation"
 
+/*
+Creates the Vulkan instance and takes one reference on the shared loader.
+
+It asks for the newest API version the loader offers (capped at 1.3) and
+turns on the surface, portability, debug, wide-gamut and
+physical-device-properties extensions that are available. Validation is only
+turned on when the Khronos validation layer is actually installed; if it is
+missing, we log a warning and keep going without it.
+
+Inputs:
+
+- `allocator`: Allocator for the instance state, its future map and its copied
+  debug label.
+- `descriptor`: Instance flags, backend options and memory-budget settings.
+- `loc`: Caller location used by allocation helpers and backend setup.
+
+Returns:
+
+- The new `Instance`, or `nil` if the loader cannot start, allocation fails,
+  or `vkCreateInstance` rejects the setup.
+
+Note:
+
+- `GPU_Based_Validation` also turns on `Validation`.
+- A successful call holds one reference on the process-wide loader;
+  `vk_instance_release` releases it when the instance is destroyed.
+- A missing validation layer only logs warnings; it does not stop creation.
+- Validation callbacks can run on any thread, so the instance saves the
+  caller's context when it is created.
+*/
 vk_create_instance :: proc(
     allocator: runtime.Allocator,
     descriptor: Instance_Descriptor = {},
@@ -524,72 +581,86 @@ vk_create_instance :: proc(
 ) -> (
     out: Instance,
 ) {
-    // Alias to the temporary allocator
+    // Keep all temporary Vulkan query storage on the temporary allocator.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
-    // Vulkan backend options
+    // Resolve the command-pool trim window from options and the environment.
     options := descriptor.backend_options.vulkan
     command_pool_trim_window := vk_resolve_command_pool_trim_window(
         options.command_pool_trim_window,
         os.get_env("GPU_VULKAN_COMMAND_POOL_TRIM_WINDOW", ta),
     )
 
-    // Get the vkGetInstanceProcAddr or null
+    // Accept a host-provided resolver for embedded loaders such as MoltenVK.
     get_instance_proc_addr: vk.ProcGetInstanceProcAddr
     if options.get_instance_proc_addr != nil {
         get_instance_proc_addr = auto_cast options.get_instance_proc_addr
     }
 
-    // Init the Vulkan library using the instance options
+    // Acquire one process-wide loader reference before touching Vulkan globals.
     if vk_initialization(.Init, get_instance_proc_addr) != .SUCCESS {
         return nil
     }
+    // Any failure path that does not return an instance drops that reference.
     defer if out == nil {
         _ = vk_initialization(.Uninit)
     }
 
-    impl := new_clone(VK_Instance_Impl {
+    // GPU-based validation implies validation at the public API boundary.
+    instance_flags := descriptor.flags
+    if .GPU_Based_Validation in instance_flags {
+        instance_flags |= {.Validation}
+    }
+
+    // Allocate persistent instance state with its saved context and allocator.
+    impl := new_clone(
+        VK_Instance_Impl {
             ctx                      = context,
             allocator                = allocator,
-            flags                    = descriptor.flags,
+            flags                    = instance_flags,
             current_future_id        = 1,
             backend                  = .Vulkan,
             is_embedded              = false,
             command_pool_trim_window = command_pool_trim_window,
-        }, allocator)
+        },
+        allocator,
+    )
+    if impl == nil {
+        return nil
+    }
     init_ref(impl)
-    defer if out == nil {free(impl, allocator)}
+    // Free the instance storage unless the function returns it to the caller.
+    defer if out == nil {
+        free(impl, allocator)
+    }
 
+    // Future ids and future map nodes use the instance allocator.
     impl.pending_futures.allocator = impl.allocator
 
-    // Query the highest Vulkan instance version supported by the
-    // implementation. Vulkan 1.0 implementations may not expose
-    // vk.EnumerateInstanceVersion.
+    // Vulkan 1.0 loaders may not expose EnumerateInstanceVersion; start there
+    // and cap the requested API version to 1.3 when a newer loader exists.
     impl.instance_version = vk.API_VERSION_1_0
-
     if vk.EnumerateInstanceVersion != nil {
         if vk.EnumerateInstanceVersion(&impl.instance_version) != .SUCCESS {
             impl.instance_version = vk.API_VERSION_1_0
         }
     }
-
-    // We only require Vulkan 1.0, but prefer Vulkan 1.3 when available
     impl.instance_version = min(impl.instance_version, vk.API_VERSION_1_3)
 
-    // Query instance layers
+    // Query installed layers and probe for the Khronos validation layer.
     layer_count: u32
     vk_check(vk.EnumerateInstanceLayerProperties(&layer_count, nil))
     layer_properties := make([dynamic]vk.LayerProperties, layer_count, ta)
     vk_check(vk.EnumerateInstanceLayerProperties(&layer_count, raw_data(layer_properties)))
-
-    // Check if validation layer is enabled
     validation_layer_available := vk_has_layer_property(
         layer_properties[:],
         VK_VALIDATION_LAYER_NAME,
     )
+    validation_requested := .Validation in instance_flags
 
-    // Query instance extensions
+    // Query loader and driver extensions before merging extensions supplied by
+    // an enabled validation layer.
     extension_count: u32
     vk_check(vk.EnumerateInstanceExtensionProperties(nil, &extension_count, nil))
     instance_extensions := make([dynamic]vk.ExtensionProperties, extension_count, ta)
@@ -601,12 +672,11 @@ vk_create_instance :: proc(
         ),
     )
 
-    // Determine if VK_EXT_validation_features is available, so we can enable
-    // GPU assisted validation and synchronization validation.
-    validation_features_available: bool
-
-    // Get all the instance extension properties from the validation layer
-    if validation_layer_available {
+    // VK_EXT_validation_features is provided by the validation layer itself;
+    // query the layer's extension list only when that layer will be enabled.
+    validation_active := validation_requested && validation_layer_available
+    validation_features_available := false
+    if validation_active {
         property_count: u32
         vk_check(
             vk.EnumerateInstanceExtensionProperties(
@@ -616,16 +686,17 @@ vk_create_instance :: proc(
             ),
         )
         if property_count > 0 {
-            exts := make([]vk.ExtensionProperties, property_count, ta)
+            layer_extensions := make([]vk.ExtensionProperties, property_count, ta)
             vk_check(
                 vk.EnumerateInstanceExtensionProperties(
                     VK_VALIDATION_LAYER_NAME,
                     &property_count,
-                    raw_data(exts),
+                    raw_data(layer_extensions),
                 ),
             )
-            for &layer_ext in exts {
-                // Check for duplicates before the append
+            // Merge layer-provided extensions so the availability checks below
+            // can see validation-specific extensions.
+            for &layer_ext in layer_extensions {
                 ext_name := byte_arr_str(&layer_ext.extensionName)
                 if vk_has_extension(instance_extensions, ext_name) {
                     continue
@@ -633,24 +704,23 @@ vk_create_instance :: proc(
                 append(&instance_extensions, layer_ext)
             }
         }
-
         validation_features_available = vk_has_extension(
             instance_extensions,
             vk.EXT_VALIDATION_FEATURES_EXTENSION_NAME,
         )
     }
 
-    // Required instance extensions to enable
+    // Extensions to enable on the new VkInstance.
     extensions := make([dynamic]cstring, ta)
 
-    // VK_KHR_surface
+    // VK_KHR_surface is the base of every window-system integration.
     if vk_has_extension(instance_extensions, vk.KHR_SURFACE_EXTENSION_NAME) {
         append(&extensions, vk.KHR_SURFACE_EXTENSION_NAME)
     }
 
     has_portability_enumeration: bool
 
-    // Platform-specific WSI extensions
+    // Platform-specific WSI extensions.
     when ODIN_OS == .Linux {
         // VK_KHR_xlib_surface
         if vk_has_extension(instance_extensions, vk.KHR_XLIB_SURFACE_EXTENSION_NAME) {
@@ -685,8 +755,10 @@ vk_create_instance :: proc(
         append(&extensions, vk.KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)
     }
 
+    // VK_EXT_debug_utils is enabled only when debugging was requested and the
+    // loader exposes the extension.
     debug_utils_enabled :=
-        .Debug in descriptor.flags &&
+        .Debug in instance_flags &&
         vk_has_extension(instance_extensions, vk.EXT_DEBUG_UTILS_EXTENSION_NAME)
 
     // VK_EXT_debug_utils
@@ -694,12 +766,12 @@ vk_create_instance :: proc(
         append(&extensions, vk.EXT_DEBUG_UTILS_EXTENSION_NAME)
     }
 
-    // VK_EXT_swapchain_colorspace for wide color gamut
+    // VK_EXT_swapchain_colorspace for wide color gamut.
     if vk_has_extension(instance_extensions, vk.EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) {
         append(&extensions, vk.EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)
     }
 
-    // VK_KHR_get_physical_device_properties2
+    // VK_KHR_get_physical_device_properties2 for Vulkan 1.0 drivers.
     if vk_has_extension(
         instance_extensions,
         vk.KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
@@ -707,11 +779,16 @@ vk_create_instance :: proc(
         append(&extensions, vk.KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)
     }
 
-    // Required instance layers to enable
-    layers := make([dynamic]cstring, ta)
+    // Validation features is a layer extension; enabling it requires listing the
+    // extension next to the validation layer itself.
+    if validation_features_available {
+        append(&extensions, vk.EXT_VALIDATION_FEATURES_EXTENSION_NAME)
+    }
 
-    // Request validation layer if asked.
-    if .Validation in descriptor.flags {
+    // Request the validation layer only when asked; warn and continue without
+    // it when the SDK layer is not installed.
+    layers := make([dynamic]cstring, ta)
+    if validation_requested {
         if validation_layer_available {
             append(&layers, VK_VALIDATION_LAYER_NAME)
         } else {
@@ -727,15 +804,14 @@ vk_create_instance :: proc(
         }
     }
 
+    // Ask the loader to enumerate incomplete Vulkan implementations when the
+    // portability-enumeration extension is available.
     flags: vk.InstanceCreateFlags
-
-    // Only ask the instance to enumerate incomplete Vulkan implementations
-    // (which we need on Mac) if we managed to find the extension that provides
-    // the flag.
     if has_portability_enumeration {
         flags |= {.ENUMERATE_PORTABILITY_KHR}
     }
 
+    // Identify the application and request the selected API version.
     app_info := vk.ApplicationInfo {
         sType              = .APPLICATION_INFO,
         pApplicationName   = "Odin/Vulkan",
@@ -745,6 +821,7 @@ vk_create_instance :: proc(
         apiVersion         = impl.instance_version,
     }
 
+    // Properties2 is core in Vulkan 1.1 and available as an extension on 1.0.
     impl.has_properties2 =
         impl.instance_version >= vk.API_VERSION_1_1 ||
         vk_has_extension(
@@ -752,51 +829,64 @@ vk_create_instance :: proc(
             vk.KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
         )
 
+    // Instance creation parameters for the probed layers and extensions.
     create_info := vk.InstanceCreateInfo {
         sType                   = .INSTANCE_CREATE_INFO,
         flags                   = flags,
         pApplicationInfo        = &app_info,
+        // Count and pointer pairs point at temporary arrays that stay alive
+        // until `vk.CreateInstance` returns.
         enabledLayerCount       = u32(len(layers)),
         ppEnabledLayerNames     = raw_data(layers),
         enabledExtensionCount   = u32(len(extensions)),
         ppEnabledExtensionNames = raw_data(extensions),
     }
 
+    // Build the pNext chain for instance-creation-time debug output and
+    // validation features.
     pnext_chain := make([dynamic]^vk.BaseOutStructure, ta)
 
     dbg_create_info := vk.DebugUtilsMessengerCreateInfoEXT {
         sType = .DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
     }
     if debug_utils_enabled {
+        // Start at errors and open up to the level the active logger can print.
         severity: vk.DebugUtilsMessageSeverityFlagsEXT = {.ERROR}
 
         // `log.Level` is ordered least-verbose-first (.Debug is the lowest
         // value), so a more verbose logger must compare `<=`, not `>=`.
         log_priority := context.logger.lowest_level
-
-        if log_priority <= .Debug {severity |= {.VERBOSE}}
-        if log_priority <= .Info {severity |= {.INFO}}
-        if log_priority <= .Warning {severity |= {.WARNING}}
+        if log_priority <= .Debug {
+            severity |= {.VERBOSE}
+        }
+        if log_priority <= .Info {
+            severity |= {.INFO}
+        }
+        if log_priority <= .Warning {
+            severity |= {.WARNING}
+        }
 
         dbg_create_info.messageSeverity = severity
         dbg_create_info.messageType = {.GENERAL, .VALIDATION, .PERFORMANCE}
         dbg_create_info.pfnUserCallback = vk_debug_callback
+        // The callback restores the instance context from this pointer.
         dbg_create_info.pUserData = impl
-
         append(&pnext_chain, cast(^vk.BaseOutStructure)&dbg_create_info)
     }
 
+    // Optional validation-feature selection, enabled only when both the
+    // validation layer and its extension were found above.
     validation_features_list: [dynamic; 3]vk.ValidationFeatureEnableEXT
-
     validation_features := vk.ValidationFeaturesEXT {
         sType = .VALIDATION_FEATURES_EXT,
     }
     if validation_features_available {
-        // Always enable synchronization validation
+        // Always enable synchronization validation.
         append(&validation_features_list, vk.ValidationFeatureEnableEXT.SYNCHRONIZATION_VALIDATION)
 
-        // Only enable GPU assisted validation if requested
-        if .GPU_Based_Validation in descriptor.flags {
+        // GPU-assisted validation also reserves one binding slot for its
+        // internal validation descriptors.
+        if .GPU_Based_Validation in instance_flags {
             append(&validation_features_list, vk.ValidationFeatureEnableEXT.GPU_ASSISTED)
             append(
                 &validation_features_list,
@@ -804,15 +894,18 @@ vk_create_instance :: proc(
             )
         }
 
+        // Count and pointer describe the list of enabled validation features.
         validation_features.enabledValidationFeatureCount = u32(len(validation_features_list))
         validation_features.pEnabledValidationFeatures = raw_data(validation_features_list[:])
-
         append(&pnext_chain, cast(^vk.BaseOutStructure)&validation_features)
     }
 
+    // Link the optional structures after the create-info; the last entry keeps a
+    // nil `pNext` and only `create_info.pNext` receives the head.
     vk_setup_pnext_chain(&create_info, pnext_chain[:])
 
-    // Create the Vulkan Instance
+    // Create the Vulkan instance; failures leave the loader cleanup defer to
+    // release its reference.
     if res := vk.CreateInstance(&create_info, nil, &impl.vk_instance); res != .SUCCESS {
         log.errorf("Vulkan: vk.CreateInstance failed: %v", res)
         return nil
@@ -834,6 +927,9 @@ vk_create_instance :: proc(
     }
 
     if debug_utils_enabled {
+        // `vk_setup_pnext_chain` linked the creation-time structures through
+        // this struct's `pNext`; the standalone messenger needs its own nil tail.
+        dbg_create_info.pNext = nil
         vk_check(
             vk.CreateDebugUtilsMessengerEXT(
                 impl.vk_instance,
@@ -844,54 +940,90 @@ vk_create_instance :: proc(
         )
     }
 
+    // Success: hand ownership to the caller and keep the loader reference.
     out = Instance(impl)
-
     return
 }
 
+/*
+Lists the instance-level features Vulkan supports.
+
+Timed waits, SPIR-V shaders and multiple devices per adapter are all there, so
+this simply returns every `Instance_Feature_Name`.
+*/
 vk_get_instance_features :: proc(loc := #caller_location) -> Instance_Features {
-    // supports all instance features
+    // Advertise the complete set of backend-level instance features.
     return {.Timed_Wait_Any, .Shader_Source_SPIRV, .Multiple_Devices_Per_Adapter}
 }
 
+/*
+Reports the instance limits for Vulkan.
+
+Timed waits have no practical limit, so `timed_wait_any_max_count` is set to
+`max(uint)`.
+*/
 vk_get_instance_limits :: proc(loc := #caller_location) -> (limits: Instance_Limits) {
-    limits.timed_wait_any_max_count = max(uint) // unlimited
+    limits.timed_wait_any_max_count = max(uint)
     return
 }
 
+/*
+Always returns `true`: Vulkan supports every feature in
+`Instance_Feature_Name`.
+*/
 @(require_results)
 vk_has_instance_feature :: proc(feature: Instance_Feature_Name, loc := #caller_location) -> bool {
-    return true // supports all instance features
+    return true
 }
 
+/*
+The real object behind a Vulkan `Instance` handle.
+
+`_Instance_Impl` holds the common backend pieces (tag, saved context, flags,
+allocator and refcount). The fields below add the Vulkan instance itself, its
+debug messenger and the future bookkeeping shared by adapters, surfaces and
+devices.
+*/
 VK_Instance_Impl :: struct {
-    // base #subtype
+    // Common header (`backend`, `ctx`, `flags`, `allocator`, `ref`).
     using base: _Instance_Impl,
 
-    // Backend
+    // Futures registered against this instance. `future_mtx` guards the map
+    // and `future_cond` wakes waiters on readiness and device loss.
     pending_futures:              map[u64]Future_Impl,
     future_mtx:                   sync.Mutex,
-    // Signalled whenever any future becomes ready. `instance_wait_any` waits
+    // Signaled whenever any future becomes ready. `instance_wait_any` waits
     // here instead of blocking behind one future when the wait spans devices.
     future_cond:                  sync.Cond,
+    // Vulkan handle destroyed when the last reference is released.
     vk_instance:                  vk.Instance,
+    // Debug-utils messenger created for this instance, or zero when debugging
+    // is disabled or `VK_EXT_debug_utils` is unavailable.
     vk_debug_messenger:           vk.DebugUtilsMessengerEXT,
     // Cached because `load_proc_addresses_instance` rewrites the global table.
     fp_destroy_debug_messenger:   vk.ProcDestroyDebugUtilsMessengerEXT,
+    // Monotonic counter used to allocate nonzero future identifiers.
     current_future_id:            u64,
+    // API version requested for this instance (Vulkan 1.0 through 1.3).
     instance_version:             u32,
-    khr_validation_version:       u32,
-    has_mvk_macos_surface:        bool,
-    validation_layers_available:  bool,
-    debug_utils_available:        bool,
-    has_ext_swapchain_colorspace: bool,
-    // True when vkGetPhysicalDeviceProperties2/Features2 may be used, either
-    // because the instance is Vulkan 1.1+ or because the KHR extension was
-    // enabled on a Vulkan 1.0 instance.
+    // True when `vkGetPhysicalDeviceProperties2` and
+    // `vkGetPhysicalDeviceFeatures2` may be used, either because the instance
+    // is Vulkan 1.1+ or because the KHR extension was enabled on a Vulkan 1.0
+    // instance.
     has_properties2:              bool,
+    // Command-encoder resets observed before idle spare command buffers are
+    // trimmed from the pool.
     command_pool_trim_window:     u32,
+    // Optional debug label copied with the instance allocator.
+    label:                        string,
 }
 
+/*
+Gives generic backend code the shared `_Instance_Impl` part of an `Instance`.
+
+Useful when a helper only needs the common fields, like flags or the
+allocator, and does not care which backend owns the instance.
+*/
 @(require_results)
 vk_instance_get_internal_impl :: #force_inline proc "contextless" (
     instance: Instance,
@@ -900,6 +1032,11 @@ vk_instance_get_internal_impl :: #force_inline proc "contextless" (
     return vk_instance_get_impl(instance, loc)
 }
 
+/*
+Casts an `Instance` handle to its Vulkan implementation.
+
+Panics if `instance` is `nil`; callers always pass a live instance.
+*/
 @(require_results)
 vk_instance_get_impl :: #force_inline proc "contextless" (
     instance: Instance,
@@ -909,21 +1046,89 @@ vk_instance_get_impl :: #force_inline proc "contextless" (
     return cast(^VK_Instance_Impl)instance
 }
 
+/*
+Tells which backend owns the instance. Here that is always
+`Backend_Type.Vulkan`.
+*/
 vk_instance_backend :: proc(instance: Instance, loc := #caller_location) -> Backend_Type {
     impl := vk_instance_get_impl(instance, loc)
     return impl.backend
 }
 
+/*
+Returns `false`: the Vulkan backend never runs as an embedded in-process
+implementation.
+*/
 vk_instance_is_embedded :: proc(instance: Instance, loc := #caller_location) -> bool {
     impl := vk_instance_get_impl(instance, loc)
     return impl.is_embedded
 }
 
+/*
+Returns the instance's debug label.
+
+The string belongs to the instance and stays valid until the label is replaced
+or the instance is released.
+*/
+vk_instance_get_label :: proc(instance: Instance, loc := #caller_location) -> string {
+    impl := vk_instance_get_impl(instance, loc)
+    return impl.label
+}
+
+/*
+Copies `label` into the instance, replacing any previous label.
+
+The caller can free their own copy right away. Replacing the label frees the
+older copy using the instance allocator.
+*/
+vk_instance_set_label :: proc(instance: Instance, label: string, loc := #caller_location) {
+    impl := vk_instance_get_impl(instance, loc)
+    // Clone before freeing the old value so passing the current label back in
+    // remains valid.
+    new_label := label != "" ? strings.clone(label, impl.allocator) : ""
+    if impl.label != "" {
+        delete(impl.label, impl.allocator)
+    }
+    impl.label = new_label
+}
+
+/*
+Returns resource registry counts for the instance.
+
+The Vulkan backend does not keep those counters, so the report is all zeros.
+*/
 vk_generate_report :: proc(instance: Instance, loc := #caller_location) -> Global_Report {
     // Registry bookkeeping is not tracked by this backend.
     return {}
 }
 
+/*
+Creates a native presentation surface for this instance.
+
+Pick the `descriptor.source` variant that matches the platform you are on:
+Wayland, XCB or Xlib on Linux, an HWND on Windows, or a Metal layer on Darwin.
+The matching WSI extension must also have been enabled when the instance was
+created. A non-empty `descriptor.label` is copied and later attached to the
+device labels and debug-utils object name once the surface is configured. The
+returned surface holds one reference to itself and one to the instance; free
+it with `vk_surface_release`.
+
+Inputs:
+
+- `instance`: Vulkan instance whose `VkInstance` owns the new surface.
+- `descriptor`: Native surface handles and an optional debug label.
+- `loc`: Caller location reported if validation or allocation fails.
+
+Returns:
+
+- A new `Surface`, or a zero handle if the native surface or its backing
+  allocation could not be created.
+
+Note:
+
+- Bad source handles, a missing WSI extension, an unsupported platform or the
+  wrong source variant will panic.
+*/
 @(require_results)
 vk_instance_create_surface :: proc(
     instance: Instance,
@@ -932,13 +1137,20 @@ vk_instance_create_surface :: proc(
 ) -> Surface {
     impl := vk_instance_get_impl(instance, loc)
 
+    // Filled by the platform-specific creation call below.
     vk_surface: vk.SurfaceKHR
 
     when ODIN_OS == .Linux {
         #partial switch source in descriptor.source {
         case Surface_Source_Wayland_Surface:
+            // Wayland requires both the compositor display and its surface.
             assert(source.surface != nil, "VULKAN: Invalid Wayland surface", loc)
             assert(source.display != nil, "VULKAN: Invalid Wayland display", loc)
+            ensure(
+                vk.CreateWaylandSurfaceKHR != nil,
+                "VULKAN: VK_KHR_wayland_surface is not enabled by this instance",
+                loc,
+            )
             ci := vk.WaylandSurfaceCreateInfoKHR {
                 sType   = .WAYLAND_SURFACE_CREATE_INFO_KHR,
                 surface = auto_cast source.surface,
@@ -946,8 +1158,14 @@ vk_instance_create_surface :: proc(
             }
             vk_check(vk.CreateWaylandSurfaceKHR(impl.vk_instance, &ci, nil, &vk_surface))
         case Surface_Source_XCB_Window:
+            // XCB needs the server connection and a nonzero window id.
             assert(source.connection != nil, "VULKAN: Invalid XCB connection", loc)
             assert(source.window != 0, "VULKAN: Invalid XCB window", loc)
+            ensure(
+                vk.CreateXcbSurfaceKHR != nil,
+                "VULKAN: VK_KHR_xcb_surface is not enabled by this instance",
+                loc,
+            )
             ci := vk.XcbSurfaceCreateInfoKHR {
                 sType      = .XCB_SURFACE_CREATE_INFO_KHR,
                 connection = auto_cast source.connection,
@@ -955,8 +1173,14 @@ vk_instance_create_surface :: proc(
             }
             vk_check(vk.CreateXcbSurfaceKHR(impl.vk_instance, &ci, nil, &vk_surface))
         case Surface_Source_Xlib_Window:
+            // Xlib uses the display pointer and the X window id.
             assert(source.display != nil, "VULKAN: Invalid Xlib display", loc)
             assert(source.window != 0, "VULKAN: Invalid Xlib window", loc)
+            ensure(
+                vk.CreateXlibSurfaceKHR != nil,
+                "VULKAN: VK_KHR_xlib_surface is not enabled by this instance",
+                loc,
+            )
             ci := vk.XlibSurfaceCreateInfoKHR {
                 sType  = .XLIB_SURFACE_CREATE_INFO_KHR,
                 dpy    = auto_cast source.display,
@@ -969,7 +1193,13 @@ vk_instance_create_surface :: proc(
     } else when ODIN_OS == .Windows {
         #partial switch source in descriptor.source {
         case Surface_Source_Windows_HWND:
+            // Windows surfaces wrap an HWND; the module instance is optional.
             assert(source.hwnd != nil, "VULKAN: Invalid Windows HWND", loc)
+            ensure(
+                vk.CreateWin32SurfaceKHR != nil,
+                "VULKAN: VK_KHR_win32_surface is not enabled by this instance",
+                loc,
+            )
             ci := vk.Win32SurfaceCreateInfoKHR {
                 sType     = .WIN32_SURFACE_CREATE_INFO_KHR,
                 hinstance = auto_cast source.hinstance,
@@ -982,7 +1212,13 @@ vk_instance_create_surface :: proc(
     } else when ODIN_OS == .Darwin {
         #partial switch source in descriptor.source {
         case Surface_Source_Metal_Layer:
+            // MoltenVK presents through a CAMetalLayer.
             assert(source.layer != nil, "VULKAN: Invalid Darwin metal layer", loc)
+            ensure(
+                vk.CreateMetalSurfaceEXT != nil,
+                "VULKAN: VK_EXT_metal_surface is not enabled by this instance",
+                loc,
+            )
             ci := vk.MetalSurfaceCreateInfoEXT {
                 sType  = .METAL_SURFACE_CREATE_INFO_EXT,
                 pLayer = auto_cast source.layer,
@@ -995,33 +1231,64 @@ vk_instance_create_surface :: proc(
         #panic("VULKAN: Unsupported platform")
     }
 
+    // A successful creation must yield a usable native handle.
     ensure(vk_surface != {}, "VULKAN: Failed to create vk.SurfaceKHR", loc)
 
-    surface_impl := new_clone(VK_Surface_Impl {
+    // The surface keeps its instance alive and starts with a small submit-history
+    // reservation for latency tracking.
+    surface_impl := new_clone(
+        VK_Surface_Impl {
             instance       = instance,
             allocator      = impl.allocator,
             vk_surface     = vk_surface,
             get_next_image = true,
-        }, impl.allocator)
+        },
+        impl.allocator,
+    )
+    if surface_impl == nil {
+        // Allocation failure rolls back the native object created above.
+        vk.DestroySurfaceKHR(impl.vk_instance, vk_surface, nil)
+        return {}
+    }
     init_ref(surface_impl)
+    // Copy the optional label now that the surface storage is live; it is
+    // applied to the device label store and debug object once configured.
+    if descriptor.label != "" {
+        surface_impl.label = strings.clone(descriptor.label, impl.allocator)
+    }
     surface_impl.submit_history.allocator = impl.allocator
     reserve(&surface_impl.submit_history, 4)
     vk_instance_add_ref(instance, loc)
-
     return Surface(surface_impl)
 }
 
+/*
+Returns the WGSL language extensions Vulkan can compile.
+
+The set is fixed in `WGSL_LANGUAGE_FEATURES_VULKAN`. The returned slice is
+allocated with the current context allocator; free it with
+`supported_wgsl_language_features_free_members`.
+*/
 vk_instance_get_wgsl_language_features :: proc(
     instance: Instance,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features {
+    // The feature set is backend-wide and does not depend on the instance.
     _ = instance
     _ = loc
     features := make([]WGSL_Language_Feature_Name, len(WGSL_LANGUAGE_FEATURES_VULKAN))
     copy(features, WGSL_LANGUAGE_FEATURES_VULKAN)
-    return Supported_WGSL_Language_Features{features = features}
+    return Supported_WGSL_Language_Features {
+        features = features,
+    }
 }
 
+/*
+Checks whether Vulkan supports one WGSL language extension.
+
+Looks for `feature` in `WGSL_LANGUAGE_FEATURES_VULKAN`; unknown names return
+`false`.
+*/
 @(require_results)
 vk_instance_has_wgsl_language_feature :: proc(
     instance: Instance,
@@ -1038,11 +1305,45 @@ vk_instance_has_wgsl_language_feature :: proc(
     return false
 }
 
+/*
+Does nothing for Vulkan.
+
+Work here is synchronous, and future callbacks run from `vk_instance_wait_any`
+or queue completion, so there is no separate event loop to pump.
+*/
 vk_instance_process_events :: proc(instance: Instance, loc := #caller_location) {
     // Vulkan work is synchronous here and callbacks are resolved by
     // `instance_wait_any`, so there is nothing to pump.
 }
 
+/*
+Picks the best Vulkan physical device for `options` and wraps it as an
+`Adapter`.
+
+Devices that fail `vk_create_adapter`'s capability checks are skipped. The
+rest are scored by `force_fallback_adapter`, then power preference, then
+`maxImageDimension2D`; candidates that lose release their resources and
+instance reference right away. If `options.compatible_surface` is set, it has
+to belong to this instance and each candidate has to be able to present to
+it.
+
+Inputs:
+
+- `instance`: Vulkan instance whose physical devices are enumerated.
+- `options`: Hard filters (`backend_type`, `force_fallback_adapter`,
+  `compatible_surface`) plus the advisory `power_preference` ranking.
+- `loc`: Caller location used for surface validation and adapter creation.
+
+Returns:
+
+- The highest-scoring suitable adapter, or `{}` if none match or allocating
+  the winning adapter fails.
+
+Note:
+
+- `force_fallback_adapter` rejects every device whose Vulkan device type is
+  not `.CPU`; if the machine has no CPU device, this returns `{}`.
+*/
 vk_instance_create_adapter :: proc(
     instance: Instance,
     options: Request_Adapter_Options = {},
@@ -1050,25 +1351,39 @@ vk_instance_create_adapter :: proc(
 ) -> Adapter {
     impl := vk_instance_get_impl(instance, loc)
 
+    // Reject backends other than Vulkan before enumerating devices.
     if options.backend_type != .Undefined && options.backend_type != .Vulkan {
         return {}
     }
 
+    // A compatible surface must belong to this instance so its `VkSurfaceKHR`
+    // can be queried against this instance's physical devices.
+    if options.compatible_surface != {} {
+        surface_impl := vk_surface_get_impl(options.compatible_surface, loc)
+        if surface_impl.instance != instance {
+            log.errorf("VULKAN: compatible_surface belongs to another instance", location = loc)
+            return {}
+        }
+    }
+
+    // Score one physical device; zero means the device is filtered out.
     rate_physical_device :: proc(pd: vk.PhysicalDevice, options: Request_Adapter_Options) -> u32 {
         properties: vk.PhysicalDeviceProperties
         vk.GetPhysicalDeviceProperties(pd, &properties)
 
+        // Every suitable device gets at least the base score.
         score: u32 = 1
 
-        // Rate the preferred device type
+        // Rate the preferred device type.
         if options.force_fallback_adapter {
-            // Force software/CPU renderer: lowest priority device type
+            // Force a software/CPU renderer; other device types are rejected.
             if properties.deviceType != .CPU {
                 return 0
             }
         } else {
             #partial switch options.power_preference {
             case .High_Performance:
+                // Prefer discrete GPUs, then integrated, virtual and software.
                 #partial switch properties.deviceType {
                 case .DISCRETE_GPU:
                     score += 1000
@@ -1082,6 +1397,7 @@ vk_instance_create_adapter :: proc(
                     score += 1
                 }
             case .Low_Power:
+                // Prefer integrated GPUs, then virtual, software and discrete.
                 switch properties.deviceType {
                 case .INTEGRATED_GPU:
                     score += 1000
@@ -1095,20 +1411,26 @@ vk_instance_create_adapter :: proc(
                     score += 1
                 }
             case:
-                // No preference, just pick discrete over integrated, no strong bias
-                if properties.deviceType == .DISCRETE_GPU {score += 100}
-                if properties.deviceType == .INTEGRATED_GPU {score += 50}
+                // No preference: gently favor discrete over integrated.
+                if properties.deviceType == .DISCRETE_GPU {
+                    score += 100
+                }
+                if properties.deviceType == .INTEGRATED_GPU {
+                    score += 50
+                }
             }
         }
 
+        // Larger 2D image limits break ties between same-class devices.
         score += properties.limits.maxImageDimension2D
-
         return score
     }
 
+    // Temporary storage for the physical-device list.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Query the physical-device count first, then fill a temporary slice.
     device_count: u32
     res := vk.EnumeratePhysicalDevices(impl.vk_instance, &device_count, nil)
     if res != .SUCCESS {
@@ -1122,6 +1444,7 @@ vk_instance_create_adapter :: proc(
         return {}
     }
 
+    // Track the best candidate while owning every candidate's resources.
     suitable_device: VK_Adapter_Impl
     has_suitable_device := false
     best_score: u32
@@ -1132,35 +1455,59 @@ vk_instance_create_adapter :: proc(
             continue
         }
 
+        // A zero score is a hard filter (currently force_fallback_adapter).
         score := rate_physical_device(pd, options)
-        if score > best_score || !has_suitable_device {
+        if score == 0 {
+            vk_adapter_release_internal(&adapter)
+            continue
+        }
+
+        if !has_suitable_device || score > best_score {
+            // Replace the previous best and release its resources.
             if has_suitable_device {
-                vk_adapter_release_internal(&suitable_device) // free the previous best
+                vk_adapter_release_internal(&suitable_device)
             }
             best_score = score
             suitable_device = adapter
             has_suitable_device = true
         } else {
-            vk_adapter_release_internal(&adapter) // free this losing candidate immediately
+            // Free this losing candidate immediately.
+            vk_adapter_release_internal(&adapter)
         }
     }
 
     if !has_suitable_device {
-        log.error("No suitable adapter found")
+        log.error("VULKAN: no suitable adapter found")
         return {}
     }
 
+    // Move the winning stack candidate to persistent storage.
     adapter_impl := new_clone(suitable_device, impl.allocator)
+    if adapter_impl == nil {
+        // The winning candidate still owns its allocations and instance ref.
+        vk_adapter_release_internal(&suitable_device)
+        return {}
+    }
     init_ref(adapter_impl)
-
-    // Success
     return Adapter(adapter_impl)
 }
 
-// Readiness slice used when a wait-any spans multiple devices: no single
-// fence can represent the whole set, so wake periodically and re-scan.
-VK_FUTURE_MIXED_DEVICE_WAIT_SLICE :: time.Millisecond
+/*
+How long a wait-any waits between re-polls when it cannot block on one future.
 
+If pending futures live on different devices or several are pending on one
+device, no single wait covers all of them. The loop wakes after at most this
+delay and checks again.
+*/
+VK_FUTURE_REPOLL_WAIT_SLICE :: time.Millisecond
+
+/*
+Gets the device that owns a future, so wait-any can tell when a wait spans
+devices.
+
+Work-done, lost-device and async map futures all carry a device; anything else
+returns a zero device and `false`.
+*/
 @(require_results)
 vk_future_wait_device :: proc(userdata: Future_Data) -> (device: Device, ok: bool) {
     switch data in userdata {
@@ -1174,6 +1521,37 @@ vk_future_wait_device :: proc(userdata: Future_Data) -> (device: Device, ok: boo
     return {}, false
 }
 
+/*
+Waits until at least one future in `futures` finishes or `timeout_ns` runs
+out.
+
+Callers pass each entry with `completed` set to `false`; this function flips
+it to `true` for every future that resolves, including entries with id zero or
+ones no longer in the instance future map. Resolution callbacks run after
+`future_mtx` is released, so they can safely call back into the API.
+
+Inputs:
+
+- `instance`: Instance that owns the future map and condition variable.
+- `futures`: Wait entries to check; `nil` entries are skipped.
+- `timeout_ns`: How long to wait, in nanoseconds. `0` checks once,
+  `max(u64)` waits forever, and anything else requires the `Timed_Wait_Any`
+  feature and must respect `vk_get_instance_limits`.
+- `loc`: Caller location forwarded to feature checks.
+
+Returns:
+
+- `.Success` if at least one future completed.
+- `.Timed_Out` if nothing completed in time or no futures are left pending.
+- `.Error` if timed waits are unsupported or over the limit, or a pending
+  future has no wait callback.
+
+Note:
+
+- A single pending future sleeps for the whole remaining timeout. With
+  multiple pending futures, or futures on different devices, wait-any
+  re-polls on `VK_FUTURE_REPOLL_WAIT_SLICE` so another future can win first.
+*/
 vk_instance_wait_any :: proc(
     instance: Instance,
     futures: []^Future_Wait_Info,
@@ -1182,6 +1560,8 @@ vk_instance_wait_any :: proc(
 ) -> Wait_Status {
     impl := vk_instance_get_impl(instance, loc)
 
+    // Any finite timeout other than zero requires timed-wait support and must
+    // respect the advertised maximum future count.
     if timeout_ns != 0 && timeout_ns != max(u64) {
         if !vk_has_instance_feature(.Timed_Wait_Any, loc) {
             return .Error
@@ -1192,6 +1572,7 @@ vk_instance_wait_any :: proc(
         }
     }
 
+    // Scratch lists live for the duration of this call only.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
@@ -1200,6 +1581,7 @@ vk_instance_wait_any :: proc(
     to_wait := make([dynamic]Future_Impl, 0, len(futures), ta)
 
     for {
+        // Reset the per-pass scratch lists and wait classification.
         clear(&to_resolve)
         clear(&to_wait)
         resolved := false
@@ -1208,9 +1590,14 @@ vk_instance_wait_any :: proc(
         have_wait_device := false
 
         {
+            // Collect completions and still-pending poll futures atomically
+            // with respect to producers updating the future map.
             sync.guard(&impl.future_mtx)
             for f in futures {
-                if f.completed {continue}
+                // Nil entries cannot be waited on; completed entries are done.
+                if f == nil || f.completed {
+                    continue
+                }
                 id := f.future.id
                 if id == 0 {
                     // No operation: already complete.
@@ -1226,6 +1613,8 @@ vk_instance_wait_any :: proc(
                     continue
                 }
                 if pending.poll && !pending.ready {
+                    // Poll futures resolve only after their producer marks them
+                    // ready. Track whether the pending set spans devices.
                     if dev, has_device := vk_future_wait_device(pending.userdata); has_device {
                         if !have_wait_device {
                             wait_device = dev
@@ -1237,12 +1626,15 @@ vk_instance_wait_any :: proc(
                     append(&to_wait, pending)
                     continue
                 }
+
+                // Producer-marked-ready and non-poll futures resolve now.
                 delete_key(&impl.pending_futures, id)
                 f.completed = true
                 resolved = true
                 append(&to_resolve, pending)
             }
         }
+
         // Callbacks may call back into the API; never run them under future_mtx.
         for pending in to_resolve {
             if pending.resolve != nil {
@@ -1256,6 +1648,7 @@ vk_instance_wait_any :: proc(
             return .Timed_Out
         }
 
+        // Compute the remaining timeout once all ready futures are ruled out.
         remaining := timeout_ns
         if timeout_ns != max(u64) {
             elapsed := u64(time.tick_since(start))
@@ -1277,30 +1670,69 @@ vk_instance_wait_any :: proc(
             continue
         }
 
-        if mixed_devices {
-            wait_slice := VK_FUTURE_MIXED_DEVICE_WAIT_SLICE
-            if remaining < u64(wait_slice) {
-                wait_slice = time.Duration(remaining)
-            }
-            sync.mutex_lock(&impl.future_mtx)
-            sync.cond_wait_with_timeout(&impl.future_cond, &impl.future_mtx, wait_slice)
-            sync.mutex_unlock(&impl.future_mtx)
-            continue
-        }
-
         first := to_wait[0]
         if first.wait == nil {
             return .Error
         }
+
+        // Blocking only on the first future can hide another pending future on
+        // the same device, and a cross-device set has no single wait primitive.
+        // Re-poll on a short slice in those cases instead.
+        if mixed_devices || len(to_wait) > 1 {
+            wait_slice := VK_FUTURE_REPOLL_WAIT_SLICE
+            if remaining < u64(wait_slice) {
+                wait_slice = time.Duration(remaining)
+            }
+            if mixed_devices {
+                // Wait for a producer wake-up or the next poll slice.
+                sync.mutex_lock(&impl.future_mtx)
+                sync.cond_wait_with_timeout(&impl.future_cond, &impl.future_mtx, wait_slice)
+                sync.mutex_unlock(&impl.future_mtx)
+            } else {
+                // Bound the first future's wait so the others are re-polled.
+                _ = first.wait(first.userdata, u64(wait_slice))
+            }
+            continue
+        }
+
+        // A single pending future can block for the full remaining timeout.
         _ = first.wait(first.userdata, remaining)
     }
 }
 
+/*
+Adds one reference to the instance.
+
+Adapters, surfaces and devices each keep a reference to their instance, so it
+is only destroyed when the last one goes away.
+*/
 vk_instance_add_ref :: proc(instance: Instance, loc := #caller_location) {
     impl := vk_instance_get_impl(instance, loc)
     add_ref(impl, loc)
 }
 
+/*
+Lists every Vulkan physical device as an `Adapter`.
+
+The returned slice is allocated with `allocator` and holds one reference per
+adapter; release each adapter with `vk_adapter_release` and free the slice with
+`delete(adapters, allocator)`. An empty `options.backends` or a set containing
+`.Vulkan` lists this backend; any other filter returns `nil`. A device that
+cannot be wrapped, or whose adapter allocation fails, is skipped and its
+temporary candidate is released.
+
+Inputs:
+
+- `instance`: Vulkan instance whose physical devices are enumerated.
+- `options`: Backend filter for the returned adapters.
+- `allocator`: Allocator for the returned slice of adapter handles.
+- `loc`: Caller location passed through to adapter creation.
+
+Returns:
+
+- A caller-owned slice of adapters, or `nil` if enumeration fails or the
+  backend filter excludes Vulkan.
+*/
 vk_instance_enumerate_adapters :: proc(
     instance: Instance,
     options: Instance_Enumerate_Adapter_Options,
@@ -1309,13 +1741,16 @@ vk_instance_enumerate_adapters :: proc(
 ) -> []Adapter {
     impl := vk_instance_get_impl(instance, loc)
 
+    // An empty backend set means all backends; otherwise Vulkan must be listed.
     if options.backends != {} && .Vulkan not_in options.backends {
         return nil
     }
 
+    // Temporary storage for the physical-device list.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Query the count first, then fill a temporary slice of handles.
     device_count: u32
     res := vk.EnumeratePhysicalDevices(impl.vk_instance, &device_count, nil)
     if res != .SUCCESS {
@@ -1329,6 +1764,8 @@ vk_instance_enumerate_adapters :: proc(
         return nil
     }
 
+    // Build the caller-owned adapter list; losers are released on allocation
+    // failure so they do not leak their instance reference.
     adapters := make([dynamic]Adapter, 0, device_count, allocator)
     for pd in physical_devices {
         adapter, ok := vk_create_adapter(pd, instance, {}, loc)
@@ -1337,6 +1774,10 @@ vk_instance_enumerate_adapters :: proc(
         }
 
         adapter_impl := new_clone(adapter, impl.allocator)
+        if adapter_impl == nil {
+            vk_adapter_release_internal(&adapter)
+            continue
+        }
         init_ref(adapter_impl)
         append(&adapters, Adapter(adapter_impl))
     }
@@ -1344,16 +1785,32 @@ vk_instance_enumerate_adapters :: proc(
     return adapters[:]
 }
 
+/*
+Drops one reference to the instance.
+
+When the last reference goes away, this warns about any futures that never
+resolved, frees the future map, label and instance storage, destroys the debug
+messenger and `VkInstance`, and releases the process-wide loader reference. If
+anything still holds a reference, nothing is destroyed.
+*/
 vk_instance_release :: proc(instance: Instance, loc := #caller_location) {
     impl := vk_instance_get_impl(instance, loc)
     if release_ref(impl, loc) {
+        // Use the instance allocator for all frees below.
         context.allocator = impl.allocator
 
+        // Warn about futures whose producers never resolved them.
         if len(impl.pending_futures) > 0 {
             log.warnf("Leaked [%d] pending futures", len(impl.pending_futures))
         }
         delete(impl.pending_futures)
 
+        if impl.label != "" {
+            delete(impl.label, impl.allocator)
+        }
+
+        // Prefer the per-instance destroy function captured at creation, then
+        // fall back to the current global table if it was unavailable.
         if impl.vk_debug_messenger != {} {
             if impl.fp_destroy_debug_messenger != nil {
                 impl.fp_destroy_debug_messenger(impl.vk_instance, impl.vk_debug_messenger, nil)
@@ -1361,18 +1818,21 @@ vk_instance_release :: proc(instance: Instance, loc := #caller_location) {
                 vk.DestroyDebugUtilsMessengerEXT(impl.vk_instance, impl.vk_debug_messenger, nil)
             }
         }
+
+        // Destroy the Vulkan instance before dropping the loader reference, so
+        // the loader remains loaded for the call.
         vk.DestroyInstance(impl.vk_instance, nil)
-
         _ = vk_initialization(.Uninit)
-
         free(impl)
     }
 }
 
-// -----------------------------------------------------------------------------
-// Procedures of Supported_Instance_Features
-// -----------------------------------------------------------------------------
+/*
+Frees the feature-name slice with `allocator`.
 
+This is the release hook paired with `vk_get_instance_features`; pass the
+same allocator that was active when the slice was created.
+*/
 vk_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
     allocator := context.allocator,
@@ -1381,10 +1841,11 @@ vk_supported_instance_features_free_members :: proc(
     delete(features, allocator)
 }
 
-// -----------------------------------------------------------------------------
-// Procedures of Supported_WGSL_Language_Features
-// -----------------------------------------------------------------------------
+/*
+Frees the slice returned by `vk_instance_get_wgsl_language_features`.
 
+Pass the same allocator that was active when the slice was created.
+*/
 vk_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
     allocator := context.allocator,

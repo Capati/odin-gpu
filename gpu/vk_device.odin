@@ -1097,6 +1097,8 @@ vk_device_create_shader_module_spirv :: vk_create_shader_module_spirv
 
 vk_device_create_shader_module :: vk_create_shader_module
 
+vk_device_create_shader_module_trusted :: vk_create_shader_module_trusted
+
 vk_device_create_texture :: vk_create_texture
 
 vk_device_destroy :: proc(device: Device, loc := #caller_location) {

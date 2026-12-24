@@ -5,6 +5,7 @@ package gpu
 import "base:runtime"
 import hm "core:container/handle_map"
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
 // Vendor
@@ -12,22 +13,70 @@ import vk "vendor:vulkan"
 
 import shader_reflect "shader/reflect"
 
+/*
+Creates, tracks and destroys Vulkan shader modules.
+
+A module starts as raw SPIR-V words or WGSL source compiled in-tree. WGSL
+modules keep their `Wgsl_Compile_Result` alive so reflection and the IR
+module's strings stay valid until release, while raw SPIR-V modules can carry
+per-entry-point subgroup-size metadata. Handles map to per-device
+`VK_Shader_Module_Impl` entries; releasing the last reference frees host-side
+data immediately and defers `vkDestroyShaderModule` through the device's
+deferred deletion queues.
+*/
+
+/*
+Handle type for entries in a Vulkan device's shader module table.
+
+It wraps an `hm.Handle64` so the slot index and generation stay paired, and is
+distinct from the public `Shader_Module` handle.
+*/
 VK_Shader_Module_Handle :: distinct hm.Handle64
 
+/*
+Backend state for one Vulkan shader module.
+
+The embedded `base` carries the device and reference count shared by every
+backend. The native `vk_shader_module` and host-side metadata live together
+until the last reference drops; `compiled` is populated only for WGSL modules,
+while `entry_points` holds cloned passthrough metadata for raw SPIR-V.
+*/
 VK_Shader_Module_Impl :: struct {
+    // Shared device and reference count fields.
     using base:       _Shader_Module_Impl,
+    // Native Vulkan module created from the SPIR-V words.
     vk_shader_module: vk.ShaderModule,
     // Populated for WGSL modules compiled in-process; zero for raw SPIR-V.
     // Keeps the IR module alive because reflection strings reference it.
     compiled:         Wgsl_Compile_Result,
     // Validated passthrough entry point metadata supplied with raw SPIR-V.
     entry_points:     []Passthrough_Shader_Entry_Point,
+    // Handle assigned by the device's shader module table.
     handle:           VK_Shader_Module_Handle,
 }
 
-// Resolves the effective subgroup size for an entry point option. `ok` is
-// false when a non-auto option cannot be satisfied by the adapter's
-// `[min_size, max_size]` range.
+/*
+Resolves a subgroup size option against an adapter's supported range.
+
+`Auto` leaves the choice to the implementation, so it resolves to zero with no
+control requirement. `Full` picks the adapter's maximum subgroup size and
+`Fixed` uses the requested size; both need the `Subgroup_Size_Control` feature.
+A concrete size must be a non-zero power of two inside `[min_size, max_size]`.
+
+Inputs:
+
+- `option`: Subgroup size requirement to resolve.
+- `min_size`: Smallest subgroup size the adapter supports.
+- `max_size`: Largest subgroup size the adapter supports.
+
+Returns:
+
+- `effective_size`: Resolved subgroup size, or zero when `ok` is false or for
+  `Auto`.
+- `requires_control`: Whether the option needs the `Subgroup_Size_Control`
+  feature.
+- `ok`: False when a non-auto size is invalid or out of range.
+*/
 @(require_results)
 vk_subgroup_size_resolve :: proc(
     option: Subgroup_Size_Option,
@@ -37,25 +86,37 @@ vk_subgroup_size_resolve :: proc(
     requires_control: bool,
     ok: bool,
 ) {
+    // Only Full and Fixed map to a concrete size; Auto returns immediately.
     size: u32
     switch option.mode {
     case .Auto:
+        // Let the implementation pick a size; no feature or range check needed.
         return 0, false, true
     case .Full:
+        // Full subgroups use the largest subgroup size the adapter advertises.
         size = max_size
         requires_control = true
     case .Fixed:
+        // Caller requests an exact size from `option.size`.
         size = option.size
         requires_control = true
     case:
+        // Unknown modes are rejected instead of silently acting like Auto.
         return 0, true, false
     }
-    if size == 0 || (size & (size - 1)) != 0 || size < min_size || size > max_size {
+    // The resolved size must be a power of two within the adapter's range.
+    if !math.is_power_of_two(int(size)) || size < min_size || size > max_size {
         return 0, requires_control, false
     }
     return size, requires_control, true
 }
 
+/*
+Reports whether a subgroup size option can be used in a shader stage.
+
+`Auto` works everywhere. `Full` is supported in compute, task and mesh stages,
+while a fixed required size is only wired up for compute.
+*/
 @(require_results)
 vk_subgroup_size_stage_supported :: proc(
     option: Subgroup_Size_Option,
@@ -63,30 +124,49 @@ vk_subgroup_size_stage_supported :: proc(
 ) -> bool {
     switch option.mode {
     case .Auto:
+        // Letting the implementation choose never needs stage-specific flags.
         return true
     case .Full:
+        // Full subgroups are valid for compute and mesh-pipeline stages.
         return stage == .Compute || stage == .Task || stage == .Mesh
     case .Fixed:
+        // Required subgroup size is only set up for compute pipelines.
         return stage == .Compute
     }
+    // Reject unknown modes.
     return false
 }
 
+/*
+Checks that an entry point's x workgroup size fits a required subgroup size.
+
+The x dimension must be a non-zero multiple of the effective subgroup size so
+full subgroups divide evenly across the workgroup; zero sizes are invalid too.
+*/
 @(require_results)
 vk_subgroup_entry_workgroup_ok :: proc(workgroup_size_x, effective_size: u32) -> bool {
     return workgroup_size_x != 0 && effective_size != 0 && workgroup_size_x % effective_size == 0
 }
 
+/*
+Copies passthrough entry point metadata into a module-owned slice.
+
+Each non-empty entry point name is cloned with `allocator`; callers free the
+result with `vk_shader_module_entry_points_destroy`. An empty input returns
+`nil` without allocating.
+*/
 @(private = "file")
 vk_shader_module_entry_points_clone :: proc(
     entries: []Passthrough_Shader_Entry_Point,
     allocator := context.allocator,
 ) -> []Passthrough_Shader_Entry_Point {
+    // No metadata means nothing to own; keep the slice nil.
     if len(entries) == 0 {
         return nil
     }
     result := make([]Passthrough_Shader_Entry_Point, len(entries), allocator)
     for entry, i in entries {
+        // Copy the fixed fields first, then give the name its own allocation.
         result[i] = entry
         if entry.name != "" {
             result[i].name = strings.clone(entry.name, allocator)
@@ -95,11 +175,18 @@ vk_shader_module_entry_points_clone :: proc(
     return result
 }
 
+/*
+Frees metadata returned by `vk_shader_module_entry_points_clone`.
+
+`entries` and every non-empty entry point name must have been allocated with
+`allocator`. Passing a `nil` slice is safe.
+*/
 @(private = "file")
 vk_shader_module_entry_points_destroy :: proc(
     entries: []Passthrough_Shader_Entry_Point,
     allocator: runtime.Allocator,
 ) {
+    // Only non-empty names were cloned, so only those need to be freed.
     for entry in entries {
         if entry.name != "" {
             delete(entry.name, allocator)
@@ -108,26 +195,46 @@ vk_shader_module_entry_points_destroy :: proc(
     delete(entries, allocator)
 }
 
-// Returns the reflection attached to a directly compiled WGSL module, or nil
-// for raw SPIR-V modules (which require explicit pipeline layouts).
+/*
+Returns the reflection for a module compiled from WGSL in-process.
+
+Raw SPIR-V modules have no in-tree reflection metadata, so this returns `nil`
+for them and callers know to fall back to explicit pipeline layouts.
+*/
 @(require_results)
 vk_shader_module_get_reflection :: proc(
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^shader_reflect.Reflection {
     impl := vk_shader_module_get_impl(shader_module, loc)
+    // `compiled` is zero for raw SPIR-V, so its `reflection` field is nil.
     return impl.compiled.reflection
 }
 
+/*
+Resolves a public shader module handle to its Vulkan backend entry.
+
+The handle is looked up in its owning device's shader module table. An invalid
+handle traps with `loc` through `get_handle_impl`, matching the other resource
+getters.
+*/
 @(require_results)
 vk_shader_module_get_impl :: #force_inline proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^VK_Shader_Module_Impl {
+    // The public handle names the device that owns the lookup table.
     device_impl := vk_device_get_impl(shader_module.device, loc)
     return get_handle_impl(&device_impl.shader_modules, shader_module.handle, loc)
 }
 
+/*
+Looks up passthrough metadata for one entry point name.
+
+The search is a linear scan over the module's validated metadata slice, which
+stays fixed after creation. A zero module handle or an entry point that was not
+described returns no match. The returned `entry.name` stays owned by the module.
+*/
 @(require_results)
 vk_shader_module_find_entry_point :: proc(
     shader_module: Shader_Module,
@@ -136,10 +243,12 @@ vk_shader_module_find_entry_point :: proc(
     entry: Passthrough_Shader_Entry_Point,
     found: bool,
 ) {
+    // A zero handle has no metadata table to search.
     if shader_module == {} {
         return
     }
     impl := vk_shader_module_get_impl(shader_module)
+    // Entry point lists are tiny, so a linear scan beats hashing.
     for candidate in impl.entry_points {
         if candidate.name == entry_point {
             return candidate, true
@@ -148,6 +257,13 @@ vk_shader_module_find_entry_point :: proc(
     return
 }
 
+/*
+Returns the adapter's supported subgroup size range.
+
+When the subgroup-size-control properties are present, they provide separate
+minimum and maximum sizes; otherwise the core subgroup property's single size
+is used for both. Missing properties report `0, 0`, which range checks reject.
+*/
 @(require_results)
 vk_adapter_subgroup_size_range :: proc(
     device_impl: ^VK_Device_Impl,
@@ -157,15 +273,27 @@ vk_adapter_subgroup_size_range :: proc(
     max_size: u32,
 ) {
     adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
+    // Prefer the size-control range when the adapter filled it in.
     if props, props_ok := adapter_impl.vk_properties.subgroup_size_control.?; props_ok {
         return props.minSubgroupSize, props.maxSubgroupSize
     }
+    // Older devices only expose one fixed subgroup size.
     if props, props_ok := adapter_impl.vk_properties.subgroup.?; props_ok {
         return props.subgroupSize, props.subgroupSize
     }
+    // Without subgroup information, leave the range at zero so validation fails.
     return
 }
 
+/*
+Validates passthrough entry point metadata before a SPIR-V module is created.
+
+One entry point name cannot appear with different subgroup sizes, and a non-auto
+subgroup size needs the `Subgroup_Size_Control` feature plus a power-of-two
+size supported by the adapter. The x workgroup dimension must also be a
+non-zero multiple of the resolved size. Invalid metadata is reported through
+the device validation path and returns `false`.
+*/
 @(require_results)
 vk_passthrough_entry_points_validate :: proc(
     device: Device,
@@ -175,6 +303,7 @@ vk_passthrough_entry_points_validate :: proc(
     device_impl := vk_device_get_impl(device, loc)
     min_size, max_size := vk_adapter_subgroup_size_range(device_impl, loc)
     for entry, i in entries {
+        // A repeated name is ambiguous once its subgroup size differs.
         for previous in entries[:i] {
             if previous.name == entry.name && previous.subgroup_size != entry.subgroup_size {
                 gpu_report_validation_error(
@@ -188,9 +317,11 @@ vk_passthrough_entry_points_validate :: proc(
                 return false
             }
         }
+        // Auto asks for no control and needs no range or workgroup check.
         if entry.subgroup_size.mode == .Auto {
             continue
         }
+        // Full and Fixed options require the device feature to be enabled.
         if !device_has_feature(device, .Subgroup_Size_Control) {
             gpu_report_validation_error(
                 device,
@@ -199,6 +330,7 @@ vk_passthrough_entry_points_validate :: proc(
             )
             return false
         }
+        // Resolve Full to the maximum size and Fixed to its requested size.
         effective, _, size_ok := vk_subgroup_size_resolve(entry.subgroup_size, min_size, max_size)
         if !size_ok {
             gpu_report_validation_error(
@@ -213,6 +345,7 @@ vk_passthrough_entry_points_validate :: proc(
             )
             return false
         }
+        // The x workgroup dimension must hold a whole number of subgroups.
         if !vk_subgroup_entry_workgroup_ok(entry.workgroup_size[0], effective) {
             gpu_report_validation_error(
                 device,
@@ -230,15 +363,24 @@ vk_passthrough_entry_points_validate :: proc(
     return true
 }
 
+/*
+Resolves a module handle to its shared base without panicking when it is dead.
+
+The public `_shader_module_get_internal_impl` hook uses this to report refcount
+state to generic code. A zero handle, a stale handle or a slot that is no
+longer live returns `nil`.
+*/
 @(require_results)
 vk_shader_module_get_internal_impl :: proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^_Shader_Module_Impl {
+    // Zero handles are the API's null value and never resolve.
     if shader_module == {} {
         return nil
     }
     device_impl := vk_device_get_impl(shader_module.device, loc)
+    // Avoid the panicking lookup so validation paths can handle dead handles.
     impl := dhm_get_if_valid(
         &device_impl.shader_modules,
         unpack_handle(VK_Shader_Module_Handle, shader_module.handle),
@@ -246,9 +388,31 @@ vk_shader_module_get_internal_impl :: proc "contextless" (
     if impl == nil {
         return nil
     }
-    return impl
+    return &impl.base
 }
 
+/*
+Creates a Vulkan shader module from WGSL or SPIR-V and registers it on `device`.
+
+Optional `entry_points` describe passthrough subgroup metadata for raw SPIR-V;
+they are validated up front and cloned into the module entry. WGSL source is
+compiled in-tree with the device's dot-product and workgroup zero-init
+capabilities, and compilation failures are reported through the device
+validation path. On success the module entry owns the compiled result, native
+Vulkan module and copied entry point metadata. A failed `vkCreateShaderModule`
+call is reported with `vk_try` and returns an invalid handle.
+
+Inputs:
+
+- `device`: Device that owns the new module and its resource table.
+- `descriptor`: Label and source for the module.
+- `entry_points`: Passthrough metadata to validate and copy, or `nil`.
+- `loc`: Caller location forwarded to validation and error reporting.
+
+Returns:
+
+- The new `Shader_Module`, or `{}` when validation or creation fails.
+*/
 @(require_results)
 vk_create_shader_module_internal :: proc(
     device: Device,
@@ -257,6 +421,7 @@ vk_create_shader_module_internal :: proc(
     loc := #caller_location,
 ) -> Shader_Module {
     impl := vk_device_get_impl(device, loc)
+    // Validate metadata before allocating or compiling anything.
     if len(entry_points) > 0 && !vk_passthrough_entry_points_validate(device, entry_points, loc) {
         return {}
     }
@@ -264,11 +429,13 @@ vk_create_shader_module_internal :: proc(
     code: []u32
     compiled: Wgsl_Compile_Result
 
+    // Pick the SPIR-V words to hand to Vulkan; WGSL is compiled in-process.
     #partial switch source in descriptor.source {
     case Shader_Source_SPIRV:
         if !gpu_validate(device, len(source.code) > 0, "shader code is empty", loc) {
             return {}
         }
+        // A SPIR-V module starts with a five-word header.
         if !gpu_validate(
             device,
             len(source.code) >= 5,
@@ -277,11 +444,13 @@ vk_create_shader_module_internal :: proc(
         ) {
             return {}
         }
+        // Raw words go straight to `vkCreateShaderModule`.
         code = source.code
     case Shader_Source_WGSL:
         if !gpu_validate(device, len(source.code) > 0, "shader code is empty", loc) {
             return {}
         }
+        // Compile WGSL to SPIR-V using the device's allowed generator options.
         compiled = compile_wgsl_module(
             source.code,
             {
@@ -295,72 +464,106 @@ vk_create_shader_module_internal :: proc(
             },
         )
         if !wgsl_compile_result_ok(&compiled) {
+            // Format diagnostics with the device allocator and report them.
             err := wgsl_compile_format_errors(
                 source.code,
                 compiled.diagnostics[:],
                 allocator = impl.allocator,
             )
-            if err != "" {
-                gpu_report_validation_error(device, err, loc)
-                delete(err, impl.allocator)
-            } else {
-                gpu_report_validation_error(device, "WGSL compilation failed", loc)
-            }
+            gpu_report_validation_error(device, err, loc)
+            delete(err, impl.allocator)
             wgsl_compile_result_destroy(&compiled)
             return {}
         }
+        // The compiled words stay owned by `compiled` until moved below.
         code = compiled.spirv_words
     case:
+        // Other source kinds belong to the browser, GLES or D3D11 backends.
         gpu_report_validation_error(device, "unsupported shader module source", loc)
         return {}
     }
 
     create_info := vk.ShaderModuleCreateInfo {
         sType    = .SHADER_MODULE_CREATE_INFO,
+        // Vulkan expects a byte count even though the input is a word slice.
         codeSize = len(code) * size_of(u32),
         pCode    = raw_data(code),
     }
 
+    // Vulkan writes the new module here only when creation succeeds.
     vk_shader_module: vk.ShaderModule
     if res := impl.fp.CreateShaderModule(impl.vk_device, &create_info, nil, &vk_shader_module);
        res != .SUCCESS {
+        // Drop compiled WGSL data before reporting the failed Vulkan call.
         wgsl_compile_result_destroy(&compiled)
         vk_try(device, res, "vkCreateShaderModule", loc)
         return {}
     }
 
+    // Transfer the native module and metadata into the device's table.
     _, shader_module_handle := add_impl(&impl.shader_modules, VK_Shader_Module_Impl {
         device           = device,
         vk_shader_module = vk_shader_module,
+        // Ownership of `compiled` (when present) moves into the entry.
         compiled         = compiled,
+        // Clone the metadata so callers can free their descriptor arrays.
         entry_points     = vk_shader_module_entry_points_clone(entry_points, impl.allocator),
     })
+    // Labels are cloned into the device store, so `descriptor.label` is borrowed.
     vk_label_set(&impl.labels, .Shader_Module, pack_handle(shader_module_handle), descriptor.label)
 
     return new_handle(Shader_Module, device, shader_module_handle)
 }
 
+/*
+Creates a shader module from WGSL or SPIR-V through the shared creation path.
+
+The descriptor's source selects the path; passthrough entry point metadata is
+not supplied here.
+*/
 @(require_results)
 vk_create_shader_module :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     loc := #caller_location,
 ) -> Shader_Module {
+    // No passthrough metadata is supplied through the plain descriptor.
     return vk_create_shader_module_internal(device, descriptor, nil, loc)
 }
 
+/*
+Creates a shader module from SPIR-V words and optional passthrough metadata.
+
+This adapts `Shader_Module_Descriptor_SpirV` into the shared descriptor shape
+and forwards its `entry_points` for validation and cloning.
+*/
 @(require_results)
 vk_create_shader_module_spirv :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor_SpirV,
     loc := #caller_location,
 ) -> Shader_Module {
-    return vk_create_shader_module_internal(device, {
+    // Forward the label and metadata through the shared creation path.
+    return vk_create_shader_module_internal(
+        device,
+        {
             label = descriptor.label,
-            source = Shader_Source_SPIRV{code = descriptor.source},
-        }, descriptor.entry_points, loc)
+            source = Shader_Source_SPIRV {
+                code = descriptor.source,
+            },
+        },
+        descriptor.entry_points,
+        loc,
+    )
 }
 
+/*
+Creates a shader module from source the caller already trusts.
+
+`runtime_checks` is accepted for API compatibility, but this backend has no
+translator-side runtime-check instrumentation, so the flags are ignored and
+creation goes through `vk_create_shader_module_internal` like any other module.
+*/
 @(require_results)
 vk_create_shader_module_trusted :: proc(
     device: Device,
@@ -368,34 +571,61 @@ vk_create_shader_module_trusted :: proc(
     runtime_checks: Shader_Runtime_Checks,
     loc := #caller_location,
 ) -> Shader_Module {
-    // SPIR-V has no translator-side runtime checks to configure; keep the
-    // shared creation path so validation and reflection stay identical.
+    // Runtime checks are a translator option; the shared path consumes both
+    // WGSL and raw SPIR-V without extra instrumentation.
     _ = runtime_checks
     return vk_create_shader_module_internal(device, descriptor, nil, loc)
 }
 
+/*
+Requests compilation messages for a shader module.
+
+Vulkan validates shader modules when pipelines are created rather than when the
+module is created, so there are no messages to report here. The callback runs
+immediately with an empty `Compilation_Info` and `.Success` when provided, and
+the returned empty `Future` is already complete.
+*/
 @(require_results)
 vk_shader_module_get_compilation_info :: proc(
     shader_module: Shader_Module,
     callback_info: Compilation_Info_Callback_Info,
     loc := #caller_location,
 ) -> Future {
-    // SPIR-V is validated by the Vulkan implementation when a pipeline is created,
-    // not when the module is; there are no compilation messages to report. An
-    // empty future id is already complete (`instance_wait_any` completes ids it
-    // does not know).
+    // Resolve the module first so a stale handle fails like other accessors.
+    _ = vk_shader_module_get_impl(shader_module, loc)
+
+    // The backend has no deferred compilation messages; report success now.
+    info := Compilation_Info{}
+    if callback_info.callback != nil {
+        callback_info.callback(.Success, &info, callback_info.userdata1, callback_info.userdata2)
+    }
+    // Empty future ids are treated as already resolved by `instance_wait_any`.
     return {}
 }
 
+/*
+Returns the debug label stored for a shader module.
+
+The returned string is borrowed from the device's label store and stays valid
+until the label is replaced or removed, or the device is released.
+*/
 vk_shader_module_get_label :: proc(
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> string {
     impl := vk_shader_module_get_impl(shader_module, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
+    // Labels live on the owning device, keyed by module handle generation.
     return vk_label_get(&device_impl.labels, .Shader_Module, pack_handle(impl.handle))
 }
 
+/*
+Replaces a shader module's debug label and mirrors it onto the Vulkan object.
+
+The label store clones `label` with the device allocator, so the caller can
+release its copy right away. When debug utils are available, the native
+`VkShaderModule` is renamed too.
+*/
 vk_shader_module_set_label :: proc(
     shader_module: Shader_Module,
     label: string,
@@ -403,7 +633,9 @@ vk_shader_module_set_label :: proc(
 ) {
     impl := vk_shader_module_get_impl(shader_module, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
+    // The helper clones `label` before replacing the stored string.
     vk_label_set(&device_impl.labels, .Shader_Module, pack_handle(impl.handle), label)
+    // Mirror the label onto the native object when debug utils are available.
     vk_utils_set_debug_object_name(
         &device_impl.fp,
         .SHADER_MODULE,
@@ -413,21 +645,36 @@ vk_shader_module_set_label :: proc(
     )
 }
 
+/*
+Increments a shader module's reference count.
+*/
 vk_shader_module_add_ref :: proc(shader_module: Shader_Module, loc := #caller_location) {
     impl := vk_shader_module_get_impl(shader_module, loc)
+    // Every live handle owns at least one reference.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a shader module.
+
+Host-side compiled data and entry point metadata are freed as soon as the last
+reference drops. The native `VkShaderModule` goes to the device's deferred
+deletion queue so submissions that still reference it can finish first, then
+the label entry and handle slot are retired.
+*/
 vk_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_location) {
     impl := vk_shader_module_get_impl(shader_module, loc)
     if release_ref(impl, loc) {
         device_impl := vk_device_get_impl(impl.device, loc)
+        // Free CPU-side ownership now; pipelines keep no reflection pointers.
         wgsl_compile_result_destroy(&impl.compiled)
         vk_shader_module_entry_points_destroy(impl.entry_points, device_impl.allocator)
+        // Defer the native object until earlier submissions have retired.
         resource: VK_Deferred_Resource = VK_Deferred_Shader_Module {
             module = impl.vk_shader_module,
         }
         vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
+        // Release the label and slot only after scheduling destruction.
         vk_label_remove(&device_impl.labels, .Shader_Module, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.shader_modules, impl.handle)
     }

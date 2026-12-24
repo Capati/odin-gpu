@@ -1,6 +1,6 @@
 # Examples
 
-Live WebGPU demos of every example: <https://capati.github.io/odin-gpu/>
+Live WebGPU demos of every example: <https://capati.github.io/odin-gpu/examples/>
 
 Small examples ordered by complexity. Run any of them natively with:
 

@@ -1,0 +1,32 @@
+---
+import { REPO_URL, SITE_NAME, sitePath } from "../lib/site";
+
+interface Props {
+  current?: "examples" | "docs" | "getting-started";
+}
+
+const { current } = Astro.props;
+const linkClass = (active: boolean) =>
+  `transition-colors ${active ? "text-ink" : "text-dim hover:text-ink"}`;
+---
+
+<header class="mx-auto flex w-full max-w-[68.75rem] flex-wrap items-center justify-between gap-4 px-5 py-5">
+  <a
+    href={sitePath("")}
+    class="flex items-center gap-2.5 text-base font-semibold tracking-tight text-ink transition-colors hover:text-link"
+  >
+    <span
+      aria-hidden="true"
+      class="inline-block h-3 w-3 rotate-45 rounded-[0.125rem] bg-link shadow-[0_0_1.125rem_rgba(122,162,255,0.55)]"
+    ></span>
+    {SITE_NAME}
+  </a>
+  <nav aria-label="Main navigation" class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+    <a href={sitePath("examples/")} class={linkClass(current === "examples")}>Examples</a>
+    <a href={sitePath("docs/")} class={linkClass(current === "docs")}>Docs</a>
+    <a href={sitePath("getting-started/")} class={linkClass(current === "getting-started")}>
+      Get started
+    </a>
+    <a href={REPO_URL} class={linkClass(false)}>GitHub</a>
+  </nav>
+</header>

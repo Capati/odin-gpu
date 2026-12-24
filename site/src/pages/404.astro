@@ -1,0 +1,28 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import SiteHeader from "../components/SiteHeader.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import { sitePath } from "../lib/site";
+---
+
+<BaseLayout
+  title="Page not found — odin-gpu"
+  description="The requested page does not exist."
+  canonicalPath="404/"
+  noindex
+>
+  <div class="flex min-h-screen flex-col">
+    <SiteHeader />
+    <main class="mx-auto w-full max-w-[68.75rem] flex-1 px-5 pt-10">
+      <p class="text-xs font-semibold uppercase tracking-[0.18em] text-link">404</p>
+      <h1 class="mt-2 text-3xl font-semibold tracking-tight text-ink">Page not found</h1>
+      <p class="mt-3 max-w-[35rem] text-sm leading-[1.6] text-dim">
+        That demo or page does not exist. Try the{" "}
+        <a class="text-link hover:underline" href={sitePath("examples/")}>examples gallery</a> or
+        head back to the{" "}
+        <a class="text-link hover:underline" href={sitePath("")}>odin-gpu landing page</a>.
+      </p>
+    </main>
+    <SiteFooter />
+  </div>
+</BaseLayout>

@@ -1,0 +1,70 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import SiteHeader from "../../components/SiteHeader.astro";
+import SiteFooter from "../../components/SiteFooter.astro";
+import CapabilityCheck from "../../components/CapabilityCheck";
+import GalleryGrid from "../../components/GalleryGrid";
+import { getExamples } from "../../lib/examples";
+import { REPO_URL } from "../../lib/site";
+
+const examples = getExamples().map(
+  ({ name, title, excerpt, screenshot, source, web, category }) => ({
+    name,
+    title,
+    excerpt,
+    screenshot,
+    source,
+    web: web !== false,
+    category,
+  }),
+);
+const live = examples.filter((example) => example.web).length;
+const total = examples.length;
+---
+
+<BaseLayout
+  title="Examples — odin-gpu"
+  description={`${live} live WebGPU demos built with odin-gpu, from a minimal clear screen to compute, render bundles, glTF viewers and UI renderers.`}
+  canonicalPath="examples/"
+>
+  <div class="flex min-h-screen flex-col">
+    <SiteHeader current="examples" />
+    <main class="mx-auto w-full max-w-[68.75rem] flex-1 px-5 pb-[3.75rem] pt-3">
+      <div class="flex flex-wrap items-start justify-between gap-4 border-b border-line/60 pb-8">
+        <div class="max-w-[48rem]">
+          <p class="text-xs font-semibold uppercase tracking-[0.18em] text-link">Showcase</p>
+          <h1 class="mt-2 text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+            Examples
+          </h1>
+          <p class="mt-3 text-[0.9375rem] leading-[1.7] text-dim">
+            {live} live WebGPU demos, each built from a runnable example under{" "}
+            <code class="rounded bg-chip px-1.5 py-px text-[0.8125rem] text-ink">examples/</code>.
+            Start with a full-screen quad, then explore rendering, compute, queries, UI, assets and
+            more.
+          </p>
+          <div class="mt-4 flex flex-wrap gap-2 text-[0.8125rem] text-dim">
+            <span class="rounded-full border border-line bg-panel px-3 py-1">
+              <strong class="font-semibold text-ink">{live}</strong> live demos
+            </span>
+            <span class="rounded-full border border-line bg-panel px-3 py-1">
+              <strong class="font-semibold text-ink">{total}</strong> examples
+            </span>
+            <span class="rounded-full border border-line bg-panel px-3 py-1">
+              WGSL shaders
+            </span>
+          </div>
+        </div>
+        <a
+          href={`${REPO_URL}/tree/main/examples`}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-chip px-4 py-2 text-sm font-medium text-ink transition-colors hover:border-dim hover:bg-btn"
+        >
+          Examples source
+          <span aria-hidden="true">&nearr;</span>
+        </a>
+      </div>
+      <CapabilityCheck client:load />
+      <GalleryGrid client:load examples={examples} />
+    </main>
+    <SiteFooter />
+  </div>
+</BaseLayout>

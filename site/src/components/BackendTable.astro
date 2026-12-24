@@ -1,0 +1,39 @@
+---
+import { BACKENDS, type BackendStatus } from "../lib/site";
+
+const STATUS_STYLES: Record<BackendStatus, string> = {
+  implemented: "border-[#3fb950]/30 bg-[#3fb950]/10 text-[#7ee787]",
+  progress: "border-[#d29922]/30 bg-[#d29922]/10 text-[#e3b341]",
+  planned: "border-line bg-chip text-dim",
+  parked: "border-line bg-chip text-dim",
+};
+---
+
+<div class="overflow-hidden rounded-xl border border-line bg-panel">
+  <div class="overflow-x-auto">
+    <table class="w-full border-collapse text-left text-sm">
+      <thead class="bg-well/60 text-[0.6875rem] uppercase tracking-[0.14em] text-dim">
+        <tr>
+          <th scope="col" class="px-4 py-3 font-medium">Backend</th>
+          <th scope="col" class="px-4 py-3 font-medium">Status</th>
+          <th scope="col" class="px-4 py-3 font-medium">Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {BACKENDS.map((backend, index) => (
+          <tr class={index === 0 ? "" : "border-t border-line/60"}>
+            <th scope="row" class="whitespace-nowrap px-4 py-3 font-medium text-ink">
+              {backend.name}
+            </th>
+            <td class="whitespace-nowrap px-4 py-3">
+              <span class={`inline-flex rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium ${STATUS_STYLES[backend.status]}`}>
+                {backend.label}
+              </span>
+            </td>
+            <td class="px-4 py-3 text-[0.8125rem] leading-[1.5] text-dim">{backend.note}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+</div>

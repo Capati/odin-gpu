@@ -1,0 +1,15 @@
+---
+import { Code } from "astro:components";
+
+interface Props {
+  code: string;
+  lang?: "odin" | "wgsl" | "shell";
+  preClass?: string;
+}
+
+const { code, lang = "odin", preClass } = Astro.props;
+const shikiLang = lang === "shell" ? "shellscript" : lang;
+const props = preClass ? { class: preClass } : {};
+---
+
+<Code code={code} lang={shikiLang} theme="material-theme-palenight" {...props} />

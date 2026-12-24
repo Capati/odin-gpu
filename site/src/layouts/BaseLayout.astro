@@ -1,0 +1,66 @@
+---
+import "../styles/global.css";
+import {
+  SITE_NAME,
+  SITE_TAGLINE,
+  SITE_DESCRIPTION,
+  canonicalURL,
+  sitePath,
+} from "../lib/site";
+
+interface Props {
+  title?: string;
+  description?: string;
+  canonicalPath?: string;
+  imagePath?: string;
+  noindex?: boolean;
+}
+
+const {
+  title = `${SITE_NAME} — ${SITE_TAGLINE}`,
+  description = SITE_DESCRIPTION,
+  canonicalPath = "",
+  imagePath = "shared/android-chrome-512x512.png",
+  noindex = false,
+} = Astro.props;
+
+const canonical = canonicalURL(canonicalPath);
+const image = canonicalURL(imagePath);
+---
+
+<!doctype html>
+<html lang="en" class="h-full">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="generator" content={Astro.generator} />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex" />}
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={sitePath("shared/favicon.ico")} sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href={sitePath("shared/favicon-32x32.png")} />
+    <link rel="icon" type="image/png" sizes="16x16" href={sitePath("shared/favicon-16x16.png")} />
+    <link rel="apple-touch-icon" href={sitePath("shared/apple-touch-icon.png")} />
+    <link rel="manifest" href={sitePath("shared/site.webmanifest")} />
+    <meta name="theme-color" content="#0b0e14" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:alt" content={`${SITE_NAME} icon`} />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={image} />
+
+    <slot name="head" />
+  </head>
+  <body id="body" class="min-h-full bg-page text-ink antialiased">
+    <slot />
+  </body>
+</html>

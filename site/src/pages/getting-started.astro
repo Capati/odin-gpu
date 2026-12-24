@@ -1,0 +1,149 @@
+---
+import DocLayout from "../layouts/DocLayout.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import { ODIN_URL, REPO_URL, sitePath } from "../lib/site";
+
+const toc = [
+  { id: "requirements", label: "Requirements" },
+  { id: "add-library", label: "Add the library" },
+  { id: "first-program", label: "Your first program" },
+  { id: "run-examples", label: "Run the examples" },
+  { id: "next-steps", label: "Next steps" },
+];
+
+const copyImport = `import "path/to/gpu"`;
+const collectionBuild = `odin build . -collection:libs=<path-to-this-repo>`;
+const collectionImport = `import "libs:gpu"`;
+const shaderExample = `@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.2, 0.6, 1.0, 1.0);
+}`;
+const nativeRun = `python examples/build.py minimal run`;
+const webCommands = `node site/tools/prep_examples.mjs --assets skip
+python site/tools/build_web_all.py release only minimal
+npm --prefix site run dev`;
+const frameExample = `encoder := gpu.device_create_command_encoder(device)
+defer gpu.command_encoder_release(encoder)
+
+render_pass := gpu.command_encoder_begin_render_pass(encoder, render_pass_descriptor)
+defer gpu.render_pass_release(render_pass)
+
+gpu.render_pass_set_pipeline(render_pass, render_pipeline)
+gpu.render_pass_draw(render_pass, 6, 1, 0, 0)
+gpu.render_pass_end(render_pass)
+
+command_buffer := gpu.command_encoder_finish(encoder)
+defer gpu.command_buffer_release(command_buffer)
+
+gpu.queue_submit(queue, {command_buffer})
+gpu.surface_texture_present(frame)`;
+---
+
+<DocLayout
+  title="Getting started — odin-gpu"
+  description="Add odin-gpu to an Odin project, write WGSL shaders and run your first graphics or compute program."
+  eyebrow="Get started"
+  canonicalPath="getting-started/"
+  current="getting-started"
+  toc={toc}
+>
+  <section id="requirements">
+    <h2>Requirements</h2>
+    <p>
+      <strong>odin-gpu</strong> is tested with Odin <code>dev-2026-12</code>. Install a recent
+      Odin compiler from <a href={ODIN_URL}>odin-lang.org</a> and make sure <code>odin</code> is on
+      your <code>PATH</code>.
+    </p>
+    <p>
+      No external SDKs or build systems are required to use the package. Native backends use the
+      vendored bindings under <code>gpu/lib</code>; the browser backend uses the WebGPU JavaScript
+      runtime in <code>wasm/</code>.
+    </p>
+  </section>
+
+  <section id="add-library">
+    <h2>Add the library to your project</h2>
+    <p>
+      Only the <code>gpu/</code> folder is required. Copy it next to your project and import it:
+    </p>
+    <CodeBlock code={copyImport} lang="odin" />
+    <p>
+      Alternatively, register the repository root as an Odin collection so every project can use
+      the same stable import path:
+    </p>
+    <CodeBlock code={collectionBuild} lang="shell" />
+    <CodeBlock code={collectionImport} lang="odin" />
+    <div class="doc-callout">
+      The <code>examples/</code>, <code>utils/</code>, <code>tests/</code> and <code>site/</code>{" "}
+      folders are not needed by consuming projects. They are reference material and tooling for
+      this repository.
+    </div>
+  </section>
+
+  <section id="first-program">
+    <h2>Your first program</h2>
+    <p>
+      Shaders are written in <strong>WGSL</strong> and compiled by the library for each backend.
+      Start with a small fragment shader file next to your Odin source:
+    </p>
+    <CodeBlock code={shaderExample} lang="wgsl" />
+    <p>
+      On the Odin side, the library follows the WebGPU object model: create an instance, request an
+      adapter, create a device, build shader modules and pipelines, then encode and submit commands
+      every frame.
+    </p>
+    <p>
+      The smallest complete program in this repository is{" "}
+      <a href={`${REPO_URL}/blob/main/examples/minimal/minimal.odin`}>
+        <code>examples/minimal/minimal.odin</code>
+      </a>
+      , with its companion{" "}
+      <a href={`${REPO_URL}/blob/main/examples/minimal/minimal.wgsl`}>
+        <code>minimal.wgsl</code>
+      </a>
+      . It shows the full lifecycle: shader loading, render pipeline creation, per-frame command
+      encoding, queue submission and present.
+    </p>
+    <p>
+      A single frame is encoded with the same explicit handle style as WebGPU:
+    </p>
+    <CodeBlock code={frameExample} lang="odin" />
+  </section>
+
+  <section id="run-examples">
+    <h2>Run the examples</h2>
+    <p>
+      The examples build with the Python helper in <code>examples/build.py</code>. From the
+      repository root, build and run a native example with:
+    </p>
+    <CodeBlock code={nativeRun} lang="shell" />
+    <p>
+      To run the browser demos locally, stage the site manifest and build one example to
+      WebAssembly:
+    </p>
+    <CodeBlock code={webCommands} lang="shell" />
+    <p>
+      Open <code>http://localhost:4321/examples/</code> after the dev server starts. WebGPU and JSPI
+      are required in the browser; Chrome or Edge on desktop is recommended.
+    </p>
+  </section>
+
+  <section id="next-steps">
+    <h2>Next steps</h2>
+    <ul>
+      <li>
+        Browse the <a href={sitePath("examples/")}>live examples</a> or inspect the{" "}
+        <a href={`${REPO_URL}/tree/main/examples`}>examples/ directory</a> to see each feature in
+        context.
+      </li>
+      <li>
+        Read the <a href={sitePath("docs/")}>documentation overview</a> for the API model, WGSL
+        compiler, backend status, pipeline layouts and configuration options.
+      </li>
+      <li>
+        Check the <a href={REPO_URL}>repository README</a> for the current implementation status
+        and release notes.
+      </li>
+    </ul>
+  </section>
+</DocLayout>

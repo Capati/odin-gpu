@@ -1,0 +1,233 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import SiteHeader from "../components/SiteHeader.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import BackendTable from "../components/BackendTable.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import { getExamples, type ExampleEntry } from "../lib/examples";
+import {
+  FEATURES,
+  FEATURED_EXAMPLES,
+  REPO_URL,
+  SITE_DESCRIPTION,
+  sitePath,
+} from "../lib/site";
+
+const manifest = getExamples();
+const featured = FEATURED_EXAMPLES
+  .map((name) => manifest.find((example) => example.name === name))
+  .filter((example): example is ExampleEntry => example !== undefined);
+
+const frameSnippet = `// examples/minimal — encode one frame
+encoder := gpu.device_create_command_encoder(ctx.device)
+defer gpu.command_encoder_release(encoder)
+
+rpass := gpu.command_encoder_begin_render_pass(
+    encoder,
+    state.rpass.descriptor,
+)
+defer gpu.render_pass_release(rpass)
+
+gpu.render_pass_set_pipeline(rpass, state.render_pipeline)
+gpu.render_pass_draw(rpass, 6, 1, 0, 0)
+gpu.render_pass_end(rpass)
+
+cmdbuf := gpu.command_encoder_finish(encoder)
+defer gpu.command_buffer_release(cmdbuf)
+
+gpu.queue_submit(ctx.queue, {cmdbuf})
+gpu.surface_texture_present(frame)`;
+---
+
+<BaseLayout description={SITE_DESCRIPTION} canonicalPath="">
+  <div class="flex min-h-screen flex-col">
+    <SiteHeader />
+    <main class="mx-auto w-full max-w-[68.75rem] flex-1 px-5 pb-20">
+      <section class="relative isolate grid grid-cols-1 items-center gap-10 pb-20 pt-8 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:gap-12 lg:pb-24 lg:pt-14">
+        <div
+          aria-hidden="true"
+          class="pointer-events-none absolute -inset-x-12 -top-24 bottom-0 -z-10 bg-[radial-gradient(ellipse_at_center,rgba(122,162,255,0.13),transparent_64%)]"
+        >
+        </div>
+
+        <div class="min-w-0">
+          <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-line bg-chip px-3 py-1 text-xs text-dim">
+            <span class="h-1.5 w-1.5 rounded-full bg-[#d29922]"></span>
+            Work in progress &middot; Odin dev-2026-12
+          </div>
+          <h1 class="text-4xl font-bold tracking-tight text-ink sm:text-5xl lg:text-6xl">
+            odin-gpu
+          </h1>
+          <p class="mt-4 max-w-[35rem] text-xl leading-snug text-ink sm:text-2xl">
+            A modern graphics API for <span class="text-link">Odin</span>.
+          </p>
+          <p class="mt-5 max-w-[35rem] text-[0.9375rem] leading-[1.7] text-dim">
+            One WebGPU-shaped API across native backends and the browser. Write shaders in a
+            single WGSL language and let the built-in compiler target SPIR-V, HLSL or GLSL ES
+            while WebGPU consumes it directly.
+          </p>
+          <div class="mt-7 flex flex-wrap items-center gap-3">
+            <a
+              href={sitePath("getting-started/")}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-link px-4 py-2 text-sm font-semibold text-page transition-colors hover:bg-[#9bb8ff]"
+            >
+              Get started
+              <span aria-hidden="true">&rarr;</span>
+            </a>
+            <a
+              href={sitePath("examples/")}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-line bg-chip px-4 py-2 text-sm font-medium text-ink transition-colors hover:border-dim hover:bg-btn"
+            >
+              Browse examples
+            </a>
+          </div>
+        </div>
+
+        <div class="min-w-0 max-w-full overflow-hidden rounded-xl border border-line bg-panel shadow-[0_1.5rem_5rem_rgba(0,0,0,0.35)]">
+          <div class="flex items-center justify-between border-b border-line/80 px-4 py-3">
+            <span class="font-mono text-xs text-dim">minimal.odin</span>
+            <span class="rounded border border-line bg-chip px-2 py-0.5 text-[0.625rem] font-medium uppercase tracking-wider text-dim">
+              Odin
+            </span>
+          </div>
+          <CodeBlock
+            code={frameSnippet}
+            lang="odin"
+            preClass="hero-code overflow-x-auto p-4 text-[0.75rem] leading-[1.75] text-ink sm:text-[0.78125rem]"
+          />
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 bg-pre/60 px-4 py-3 text-xs text-dim">
+            <span>One WGSL shader runs on every backend.</span>
+            <span class="font-mono text-[0.6875rem] text-link">gpu/</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" aria-labelledby="features-heading">
+        <div class="flex flex-col gap-2">
+          <p class="text-xs font-semibold uppercase tracking-[0.18em] text-link">Why odin-gpu</p>
+          <h2 id="features-heading" class="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+            Built around WebGPU, made for Odin.
+          </h2>
+        </div>
+        <div class="mt-7 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {FEATURES.map((feature) => (
+            <article class="rounded-xl border border-line bg-panel p-5 transition-colors hover:border-dim">
+              <p class="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-link">
+                {feature.tag}
+              </p>
+              <h3 class="mt-2 text-base font-semibold text-ink">{feature.title}</h3>
+              <p class="mt-2 text-[0.84375rem] leading-[1.65] text-dim">{feature.description}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section id="backends" class="mt-20" aria-labelledby="backends-heading">
+        <div class="flex flex-col gap-2">
+          <p class="text-xs font-semibold uppercase tracking-[0.18em] text-link">Backends</p>
+          <h2 id="backends-heading" class="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+            Implementation status
+          </h2>
+        </div>
+        <div
+          role="note"
+          class="mt-5 flex items-start gap-3 rounded-xl border border-[#d29922]/30 bg-[#d29922]/10 px-4 py-3 text-xs leading-relaxed text-dim"
+        >
+          <span
+            aria-hidden="true"
+            class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#d29922]/40 bg-[#d29922]/10 text-[0.6875rem] font-semibold text-[#e3b341]"
+          >
+            !
+          </span>
+          <p>
+            <strong class="font-semibold text-[#e3b341]">Work in progress.</strong>{" "}
+            The API is still stabilizing and may change without notice.{" "}
+            <a class="text-link hover:underline" href={`${sitePath("docs/")}#backends`}>
+              More backend details in the docs
+            </a>
+            .
+          </p>
+        </div>
+        <div class="mt-6">
+          <BackendTable />
+        </div>
+      </section>
+
+      <section id="examples" class="mt-20" aria-labelledby="examples-heading">
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div class="flex flex-col gap-2">
+            <p class="text-xs font-semibold uppercase tracking-[0.18em] text-link">Showcase</p>
+            <h2 id="examples-heading" class="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+              See it in motion
+            </h2>
+          </div>
+          <a href={sitePath("examples/")} class="text-sm font-medium text-link hover:underline">
+            View all examples <span aria-hidden="true">&rarr;</span>
+          </a>
+        </div>
+        <div class="mt-7 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {featured.map((example) => (
+            <article class="group flex flex-col overflow-hidden rounded-[0.625rem] border border-line bg-panel transition-colors hover:border-dim">
+              <a
+                href={sitePath(`examples/${example.name}/`)}
+                class="block aspect-[16/9] overflow-hidden bg-well"
+                aria-label={`Open ${example.title} demo`}
+              >
+                {example.screenshot ? (
+                  <img
+                    class="block h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                    src={sitePath(`examples/${example.name}/${example.screenshot}`)}
+                    alt={`${example.title} screenshot`}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                ) : (
+                  <span class="flex h-full w-full items-center justify-center text-[0.8125rem] text-dim">
+                    No screenshot
+                  </span>
+                )}
+              </a>
+              <div class="flex flex-1 flex-col gap-1.5 px-3.5 pb-3.5 pt-3">
+                <h3 class="text-sm font-semibold text-ink">
+                  <a class="transition-colors hover:text-link" href={sitePath(`examples/${example.name}/`)}>
+                    {example.title}
+                  </a>
+                </h3>
+                <p class="line-clamp-2 text-[0.78125rem] leading-[1.5] text-dim">
+                  {example.excerpt}
+                </p>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section class="mt-20 rounded-xl border border-line bg-chip/70 p-6 sm:flex sm:items-center sm:justify-between sm:gap-6">
+        <div>
+          <h2 class="text-xl font-semibold tracking-tight text-ink">Drop it into your project.</h2>
+          <p class="mt-1.5 max-w-[40rem] text-sm leading-[1.6] text-dim">
+            Only the <code class="rounded bg-code px-1.5 py-px text-[0.75rem] text-ink">gpu/</code>{" "}
+            folder is required. Copy it next to your project, or add it as an Odin collection,
+            then import it.
+          </p>
+        </div>
+        <div class="mt-4 flex shrink-0 flex-wrap items-center gap-3 sm:mt-0">
+          <a
+            href={sitePath("docs/")}
+            class="inline-flex items-center gap-1.5 rounded-lg bg-link px-4 py-2 text-sm font-semibold text-page transition-colors hover:bg-[#9bb8ff]"
+          >
+            Read the docs
+            <span aria-hidden="true">&rarr;</span>
+          </a>
+          <a
+            href={REPO_URL}
+            class="inline-flex items-center gap-1.5 rounded-lg border border-line bg-panel px-4 py-2 text-sm font-medium text-ink transition-colors hover:border-dim"
+          >
+            GitHub
+          </a>
+        </div>
+      </section>
+    </main>
+    <SiteFooter />
+  </div>
+</BaseLayout>

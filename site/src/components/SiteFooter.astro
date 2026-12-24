@@ -1,0 +1,21 @@
+---
+import { ASTRO_URL, ODIN_URL, REPO_URL, sitePath } from "../lib/site";
+---
+
+<footer class="border-t border-line/60">
+  <div class="mx-auto flex w-full max-w-[68.75rem] flex-wrap items-center justify-between gap-3 px-5 py-6 text-[0.8125rem] text-dim">
+    <p>
+      MIT licensed &middot; Built with{" "}
+      <a class="text-link hover:underline" href={ODIN_URL}>Odin</a> and{" "}
+      <a class="text-link hover:underline" href={ASTRO_URL}>Astro</a>
+    </p>
+    <nav aria-label="Footer" class="flex flex-wrap items-center gap-4">
+      <a class="transition-colors hover:text-ink" href={sitePath("docs/")}>Docs</a>
+      <a class="transition-colors hover:text-ink" href={sitePath("getting-started/")}>
+        Get started
+      </a>
+      <a class="transition-colors hover:text-ink" href={sitePath("examples/")}>Examples</a>
+      <a class="transition-colors hover:text-ink" href={REPO_URL}>GitHub</a>
+    </nav>
+  </div>
+</footer>

@@ -6,14 +6,14 @@
 #
 # How it works:
 #
-#   1. node tools/prep_examples.mjs stages the Next.js site source in site/
+#   1. node tools/prep_examples.mjs stages the Astro site content in site/
 #      (examples.json manifest from each README.md, screenshots, shared JS,
 #      assets submodule).
 #   2. tools/build_web_all.py builds each example with examples/build.py
 #      ("web release", same flags as local `build.py <name> web release`) and
-#      stages app.wasm into site/public/e/<name>/.
-#   3. Next.js static export renders the gallery homepage + one page per
-#      example into site/out/; public/ files pass through untouched.
+#      stages app.wasm into site/public/examples/<name>/.
+#   3. Astro's static build renders the library landing page, gallery and one
+#      page per example into site/out/; public/ files pass through untouched.
 #   4. site/out/ is uploaded and deployed; no binaries are committed to git.
 #
 # Odin version: installed from the prebuilt monthly release tested by this repo
@@ -81,11 +81,11 @@ jobs:
       - name: Build all examples for web
         run: python3 site/tools/build_web_all.py release --out site
 
-      - name: Render site (Next.js static export)
+      - name: Render site (Astro static build)
         run: npm run build
         working-directory: site
         env:
-          NEXT_BASE_PATH: /odin-gpu
+          SITE_BASE_PATH: /odin-gpu
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

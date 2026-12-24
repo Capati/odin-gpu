@@ -1,0 +1,31 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import ExampleBoot from "../../components/ExampleBoot";
+import { getExamples, type ExampleEntry } from "../../lib/examples";
+import { sitePath } from "../../lib/site";
+
+export function getStaticPaths() {
+  return getExamples()
+    .filter((example) => example.web)
+    .map((example) => ({
+      params: { name: example.name },
+      props: { example },
+    }));
+}
+
+const { example } = Astro.props as { example: ExampleEntry };
+---
+
+<BaseLayout
+  title={`${example.title} · odin-gpu examples`}
+  description={example.excerpt || `Live WebGPU demo: ${example.title}.`}
+  canonicalPath={`examples/${example.name}/`}
+>
+  <script is:inline src={sitePath("shared/third-party/stats.js")}></script>
+  <script is:inline src={sitePath("shared/odin.js")}></script>
+  <script is:inline src={sitePath("shared/webgpu.js")}></script>
+  <script is:inline src={sitePath("shared/utils.js")}></script>
+  <div class="h-screen w-screen overflow-hidden">
+    <ExampleBoot client:load />
+  </div>
+</BaseLayout>

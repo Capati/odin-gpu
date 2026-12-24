@@ -141,7 +141,7 @@ export default function ExampleBoot() {
       {notice && (
         <div
           id="notice"
-          className="fixed inset-x-0 top-0 z-20 border-b border-line bg-warnbg px-3 py-2 text-[13px] text-warn"
+          className="fixed inset-x-0 top-0 z-20 border-b border-line bg-warnbg px-3 py-2 text-[0.8125rem] text-warn"
         >
           {notice}
         </div>

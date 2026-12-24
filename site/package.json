@@ -1,24 +1,27 @@
 {
-  "name": "odin-gpu-examples-site",
+  "name": "odin-gpu-site",
   "private": true,
   "version": "1.0.0",
-  "description": "Showcase site for the odin-gpu WebGPU examples (Next.js static export)",
+  "description": "Landing page and WebGPU showcase for the odin-gpu library",
   "type": "module",
   "scripts": {
     "prep": "node ./tools/prep_examples.mjs",
-    "build": "next build",
-    "dev": "next dev"
+    "build": "astro build",
+    "dev": "astro dev",
+    "preview": "astro preview"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.3",
-    "@types/node": "^26.6.5",
-    "@types/react": "^19.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2"
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2"
   },
   "dependencies": {
-    "next": "^16.4.0",
+    "@astrojs/react": "^7.1.11",
+    "@astrojs/sitemap": "^3.7.8",
+    "astro": "^7.5.3",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   }

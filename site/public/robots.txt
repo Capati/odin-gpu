@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://capati.github.io/odin-gpu/sitemap-index.xml

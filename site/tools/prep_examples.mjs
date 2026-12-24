@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Stage everything the Next.js site needs to build the showcase.
+// Stage everything the Astro site needs to build the landing page and showcase.
 //
 // Reads each runnable example in examples/*/ (title + description from its
 // README.md, thumbnail from its *.png) and stages, under site/:
 //
 //   site/data/examples.json    manifest (title, excerpt, screenshot, source,
 //                              web flag)
-//   site/public/e/<name>/*.png screenshots next to their page + app.wasm
+//   site/public/examples/<name>/*.png screenshots next to their page + app.wasm
 //   site/public/shared/        odin.js, webgpu.js, utils.js, third-party/, icons
 //   site/public/assets/        from examples/build/assets (needs the submodule)
 //
@@ -39,14 +39,15 @@ const REPO_URL = "https://github.com/Capati/odin-gpu";
 
 // Gallery order, matching examples/README.md table of contents.
 // "info" is intentionally excluded: console-only, nothing to showcase.
+// "threaded_upload" is intentionally omitted from the showcase gallery.
 const ORDER = [
   "minimal", "clear_screen", "triangle", "square", "blend",
   "vertex_buffer", "coordinate_system", "cube", "rotating_cube", "two_cubes",
   "instanced_cube", "textured_cube", "fractal_cube", "cubemap", "texture_3d",
   "points", "prng", "out_of_bounds_viewport", "stencil_triangles",
   "pristine_grid", "compute_shader", "game_of_life", "timestamp_query",
-  "occlusion_query", "render_bundles", "microui", "imgui", "threaded_upload",
-  "gltf_cube", "obj_model", "gltf_viewer",
+  "occlusion_query", "render_bundles", "mesh_shader", "ray_traced_triangle",
+  "microui", "imgui", "gltf_cube", "obj_model", "gltf_viewer",
 ];
 
 const SHARED_FILES = ["odin.js", "webgpu.js", "utils.js"];
@@ -193,13 +194,14 @@ function main(argv) {
 
   copyShared();
   copyAssets(assetsMode);
+  rmSync(path.join(SITE_PUBLIC, "e"), { recursive: true, force: true });
 
   const entries = [];
   for (const dir of dirs) {
     const name = path.basename(dir);
     const { title, excerpt } = parseReadme(dir);
     const web = !isNativeOnly(dir, name);
-    const dest = path.join(SITE_PUBLIC, "e", name);
+    const dest = path.join(SITE_PUBLIC, "examples", name);
     mkdirSync(dest, { recursive: true });
     let shot = null;
     const pngs = readdirSync(dir).filter((f) => IMAGE_EXT.test(f)).sort();
@@ -209,7 +211,7 @@ function main(argv) {
     }
     if (shot === null && pngs.length > 0) shot = pngs[0];
     if (web && !existsSync(path.join(dest, "app.wasm"))) {
-      console.log(`note: site/public/e/${name}/app.wasm missing (run tools/build_web_all to build it)`);
+      console.log(`note: site/public/examples/${name}/app.wasm missing (run site/tools/build_web_all.py to build it)`);
     }
     entries.push({
       name,

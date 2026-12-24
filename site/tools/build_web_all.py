@@ -11,7 +11,7 @@ Examples:
 Requires: odin on PATH, and staged site files
 (`node site/tools/prep_examples.mjs`). Each example is built with
 `examples/build.py <name> web [release]`, then examples/build/app.wasm is moved
-to <out>/public/e/<name>/app.wasm.
+to <out>/public/examples/<name>/app.wasm.
 """
 
 import shutil
@@ -112,7 +112,7 @@ def main():
             failed.append(name)
             continue
 
-        dest_dir = site_dir / "public" / "e" / name
+        dest_dir = site_dir / "public" / "examples" / name
         dest = dest_dir / "app.wasm"
         try:
             dest_dir.mkdir(parents=True, exist_ok=True)
@@ -125,7 +125,7 @@ def main():
             continue
 
         built += 1
-        print(f"[SITE] --- Staged public/e/{name}/app.wasm")
+        print(f"[SITE] --- Staged public/examples/{name}/app.wasm")
 
     print(f"[SITE] --- Done: {built} built, {len(failed)} failed.")
     if failed:

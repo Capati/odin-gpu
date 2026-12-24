@@ -10,21 +10,6 @@ const DOT: Record<Status, string> = {
   fail: "bg-[#f85149]",
 };
 
-function checkWasm(): boolean {
-  try {
-    if (
-      typeof WebAssembly !== "object" ||
-      typeof WebAssembly.validate !== "function"
-    ) {
-      return false;
-    }
-    // Smallest valid module: magic + version, no sections.
-    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
-  } catch {
-    return false;
-  }
-}
-
 function checkJspi(): boolean {
   try {
     if (typeof WebAssembly !== "object") return false;
@@ -56,11 +41,9 @@ interface Row {
 
 export default function CapabilityCheck() {
   const [gpu, setGpu] = useState<Status>("checking");
-//   const [wasm, setWasm] = useState<Status>("checking");
   const [jspi, setJspi] = useState<Status>("checking");
 
   useEffect(() => {
-    // setWasm(checkWasm() ? "ok" : "fail");
     setJspi(checkJspi() ? "ok" : "fail");
     checkWebGpu().then((ok) => setGpu(ok ? "ok" : "fail"));
   }, []);
@@ -77,17 +60,6 @@ export default function CapabilityCheck() {
             ? "Unavailable — use Chrome or Edge on desktop with hardware acceleration enabled, over HTTPS or localhost."
             : "Checking for a GPU adapter…",
     },
-    // {
-    //   key: "wasm",
-    //   label: "WebAssembly",
-    //   status: wasm,
-    //   detail:
-    //     wasm === "ok"
-    //       ? "Supported — demo binaries can run."
-    //       : wasm === "fail"
-    //         ? "Not supported by this browser — the demos cannot run here."
-    //         : "Checking…",
-    // },
     {
       key: "jspi",
       label: "JSPI",
@@ -104,22 +76,20 @@ export default function CapabilityCheck() {
   return (
     <div
       id="notice"
-      className="mt-[14px] rounded-lg border border-line bg-chip px-[14px] py-[10px] text-[13px] text-dim"
+      className="mt-5 flex flex-wrap items-start gap-x-6 gap-y-2 rounded-xl border border-line bg-panel px-4 py-3 text-[0.8125rem] leading-[1.5] text-dim"
     >
-      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-        {rows.map((row) => (
-          <li key={row.key} className="flex items-start gap-2">
-            <span
-              aria-hidden="true"
-              title={row.status}
-              className={`mt-[3px] inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[row.status]}`}
-            />
-            <span>
-              <strong className="font-semibold text-ink">{row.label}</strong> — {row.detail}
-            </span>
-          </li>
-        ))}
-      </ul>
+      {rows.map((row) => (
+        <div key={row.key} className="flex items-start gap-2">
+          <span
+            aria-hidden="true"
+            title={row.status}
+            className={`mt-[0.1875rem] inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[row.status]}`}
+          />
+          <span>
+            <strong className="font-semibold text-ink">{row.label}</strong> — {row.detail}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

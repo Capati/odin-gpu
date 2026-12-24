@@ -18,12 +18,11 @@ node_modules
 /temp
 __pycache__
 
-# Next.js showcase site (generated; source is site/app + tools/prep_examples.mjs)
+# Astro showcase site (generated; source is site/src + tools/prep_examples.mjs)
 /site/out/
-/site/.next/
-/site/next-env.d.ts
+/site/.astro/
 /site/data/examples.json
-/site/public/e/
+/site/public/examples/
 /site/public/shared/
 /site/public/assets/
 /site/public/.nojekyll

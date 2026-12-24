@@ -1,3 +1,5 @@
+/// <reference types="astro/client" />
+
 // Globals provided by plain <script> tags (wasm/third-party runtime), not modules.
 declare class Stats {
   showPanel(n: number): void;

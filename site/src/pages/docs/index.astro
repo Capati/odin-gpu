@@ -1,0 +1,222 @@
+---
+import DocLayout from "../../layouts/DocLayout.astro";
+import BackendTable from "../../components/BackendTable.astro";
+import CodeBlock from "../../components/CodeBlock.astro";
+import { REPO_URL, WGSL_CLI_URL, sitePath } from "../../lib/site";
+
+const toc = [
+  { id: "overview", label: "Overview" },
+  { id: "api-model", label: "API model" },
+  { id: "shaders", label: "Shaders and WGSL" },
+  { id: "backends", label: "Backends" },
+  { id: "pipelines", label: "Pipelines and layouts" },
+  { id: "configuration", label: "Configuration" },
+  { id: "thread-safety", label: "Thread safety" },
+];
+
+const frameExample = `encoder := gpu.device_create_command_encoder(device)
+defer gpu.command_encoder_release(encoder)
+
+render_pass := gpu.command_encoder_begin_render_pass(encoder, render_pass_descriptor)
+defer gpu.render_pass_release(render_pass)
+
+gpu.render_pass_set_pipeline(render_pass, render_pipeline)
+gpu.render_pass_draw(render_pass, 6, 1, 0, 0)
+gpu.render_pass_end(render_pass)
+
+command_buffer := gpu.command_encoder_finish(encoder)
+defer gpu.command_buffer_release(command_buffer)
+
+gpu.queue_submit(queue, {command_buffer})
+gpu.surface_texture_present(frame)`;
+
+const inferredLayoutExample = `render_pipeline := gpu.device_create_render_pipeline(device, {
+    label = "My Render Pipeline",
+    vertex = { /* ... */ },
+    fragment = &gpu.Fragment_State{ /* ... */ },
+    // layout left empty: use the shader's inferred bind group layouts
+})
+defer gpu.render_pipeline_release(render_pipeline)
+
+bind_group_layout := gpu.render_pipeline_get_bind_group_layout(render_pipeline, 0)
+defer gpu.bind_group_layout_release(bind_group_layout)`;
+
+const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
+---
+
+<DocLayout
+  title="Documentation — odin-gpu"
+  description="API model, WGSL shader compilation, backend status, pipeline layouts, configuration and threading rules for odin-gpu."
+  eyebrow="Docs"
+  canonicalPath="docs/"
+  current="docs"
+  toc={toc}
+>
+  <section id="overview">
+    <h2>Overview</h2>
+    <p>
+      <strong>odin-gpu</strong> is a modern graphics API wrapper for Odin, inspired by the{" "}
+      <a href="https://www.w3.org/TR/webgpu/">WebGPU specification</a>. It provides a one-to-one
+      object model over native backends and the browser, with WGSL as the primary shader language.
+    </p>
+    <div class="doc-callout">
+      The project is a work in progress. The API can change without notice while the backend
+      implementations and validation rules stabilize.
+    </div>
+    <p>
+      Start with the <a href={sitePath("getting-started/")}>getting started guide</a> for
+      installation and a first program, or browse the{" "}
+      <a href={sitePath("examples/")}>examples</a> for complete working applications.
+    </p>
+  </section>
+
+  <section id="api-model">
+    <h2>API model</h2>
+    <p>
+      The public API mirrors WebGPU object types: <code>Instance</code>,{" "}
+      <code>Adapter</code>, <code>Device</code>, <code>Queue</code>, <code>Surface</code>,{" "}
+      <code>Buffer</code>, <code>Texture</code>, <code>Texture_View</code>,{" "}
+      <code>Sampler</code>, bind group and pipeline layouts, pipelines, command encoders,
+      command buffers, query sets, render bundles and external textures.
+    </p>
+    <p>
+      Objects are explicit handles created through their descriptors and released with matching{" "}
+      <code>*_release</code> procedures. Use <code>defer</code> immediately after creation so
+      resources are released on every return path. Creation entry points report validation
+      failures through the device's uncaptured-error callback and return invalid handles rather
+      than aborting.
+    </p>
+    <CodeBlock code={frameExample} lang="odin" />
+    <p>
+      Adapter features and limits are queried explicitly and requested when creating a device.
+      Threading rules are described below; the full API surface lives in the{" "}
+      <a href={REPO_URL}><code>gpu/</code> package</a>.
+    </p>
+  </section>
+
+  <section id="shaders">
+    <h2>Shaders and WGSL</h2>
+    <p>
+      WGSL is the primary shader language. Each example ships a readable <code>.wgsl</code> file
+      at its root with all entry points, and no precompiled shader artifacts are checked in.
+    </p>
+    <p>
+      The compiler is <strong>in-tree</strong>: its WGSL frontend, validator, reflection pass and
+      SPIR-V/HLSL/GLSL ES backends live in <code>gpu/shader/</code> as Odin code shipped with the
+      package. Consuming projects do not need an external shader toolchain, and examples do not
+      check in generated artifacts.
+    </p>
+    <ul>
+      <li>
+        <strong>Vulkan:</strong> the in-tree compiler lowers WGSL to SPIR-V with reflection
+        metadata (stages, workgroup/subgroup sizes, overrides, resource bindings, acceleration
+        structure bindings).
+      </li>
+      <li>
+        <strong>DirectX 11:</strong> the in-tree HLSL backend emits HLSL for <code>D3DCompile</code>{" "}
+        (FXC SM 5.0), with a D3D12-ready metadata sidecar. Precompiled <code>.dxbc</code> artifacts
+        plus <code>.dxbc.bindings</code> sidecars are supported through{" "}
+        <code>device_create_shader_module_dxbc()</code> and{" "}
+        <code>device_create_shader_module_dxbc_from_file()</code>.
+      </li>
+      <li>
+        <strong>WebGPU:</strong> the browser consumes the same WGSL source directly; WGSL language
+        features are reported by the browser.
+      </li>
+      <li>
+        <strong>WebGL2 / GLES:</strong> the in-tree backend translates WGSL to GLSL ES 3.00.
+        Unsupported stages, operations and resource types are rejected explicitly.
+      </li>
+    </ul>
+    <p>
+      The compiler supports feature-gated extensions such as <code>binding_array</code>, ray
+      queries, mesh/task shaders, ray tracing pipelines, subgroups, cooperative matrices,
+      <code>debugPrintf</code> and dual-source blending. Unsupported extensions are explicitly
+      rejected per backend.
+    </p>
+    <p>
+      For offline tools, the <a href={WGSL_CLI_URL}><code>wgslc</code></a> command compiles WGSL to
+      SPIR-V, HLSL or GLSL ES together with the matching binding sidecar.
+    </p>
+  </section>
+
+  <section id="backends">
+    <h2>Backends</h2>
+    <p>
+      One <code>gpu</code> package selects a backend through the instance descriptor or the{" "}
+      <code>GPU_DEFAULT_BACKEND</code> config. Current implementation status:
+    </p>
+    <div class="my-5">
+      <BackendTable />
+    </div>
+    <p>
+      Vulkan is the primary native backend and carries the advanced features: ray tracing,
+      mesh shaders, bindless resources, multiview and explicit validation. DirectX 11 and
+      WebGL2/GLES are downlevel fallbacks still in progress, and WebGPU/WASM is also in
+      progress. Unsupported native features are rejected explicitly rather than silently
+      ignored.
+    </p>
+  </section>
+
+  <section id="pipelines">
+    <h2>Pipelines and bind group layouts</h2>
+    <p>
+      On Vulkan, a WGSL shader module carries reflection metadata, so a pipeline can infer its
+      default bind group layout when <code>Render_Pipeline_Descriptor.layout</code> or{" "}
+      <code>Compute_Pipeline_Descriptor.layout</code> is left empty. Retrieve the inferred layout
+      with <code>render_pipeline_get_bind_group_layout()</code> or{" "}
+      <code>compute_pipeline_get_bind_group_layout()</code> and use it to create bind groups:
+    </p>
+    <CodeBlock code={inferredLayoutExample} lang="odin" />
+    <p>
+      Explicit <code>Pipeline_Layout</code> and <code>Bind_Group_Layout</code> objects remain
+      supported and are validated against shader reflection: binding types, access, formats,
+      visibility, array counts, dynamic offsets and immediates. Raw SPIR-V modules have no
+      reflection metadata and require explicit layouts. Direct3D 11 and WebGL2 also require
+      explicit bind group layouts.
+    </p>
+  </section>
+
+  <section id="configuration">
+    <h2>Configuration</h2>
+    <p>
+      Backend and validation behavior can be configured at compile time with Odin's{" "}
+      <code>-define:</code> flags:
+    </p>
+    <ul>
+      <li>
+        <code>GPU_DEFAULT_BACKEND</code> — restrict instance creation to one backend, for example{" "}
+        <code>Vulkan</code>, <code>DX11</code>, <code>GL</code> or{" "}
+        <code>BrowserWebGPU</code>.
+      </li>
+      <li>
+        <code>GPU_DEBUG</code>, <code>GPU_VALIDATION</code>,{" "}
+        <code>GPU_STRICT_WEBGPU_COMPLIANCE</code> — debug and validation behavior;{" "}
+        <code>ODIN_DEBUG</code> also enables debug flags.
+      </li>
+      <li>
+        <code>GPU_USE_VMA</code>, <code>GPU_USE_D3D12MA</code> — optional allocator integrations
+        for Vulkan and DirectX 12.
+      </li>
+      <li>
+        <code>GPU_MAX_COMMAND_BUFFERS</code>, <code>GPU_MAX_COLOR_ATTACHMENTS</code> — core
+        compile-time limits.
+      </li>
+    </ul>
+    <CodeBlock code={backendExample} lang="shell" />
+  </section>
+
+  <section id="thread-safety">
+    <h2>Thread safety</h2>
+    <p>
+      All public <code>gpu</code> procedures may be called from any thread. Handles must not be
+      used after <code>*_release</code>, and a mutable object must not be used concurrently: do
+      not map or unmap one buffer from two threads, record into one command encoder from two
+      threads, or submit one command buffer twice.
+    </p>
+    <p>
+      <code>device_destroy</code> and <code>device_release</code> are the exception: no other
+      thread may be using the device while it is destroyed or released.
+    </p>
+  </section>
+</DocLayout>

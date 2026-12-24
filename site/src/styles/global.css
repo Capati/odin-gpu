@@ -1,0 +1,167 @@
+@import "tailwindcss";
+
+@theme {
+  --color-page: #0b0e14;
+  --color-panel: #141926;
+  --color-bar: #161a22;
+  --color-line: #2a3140;
+  --color-ink: #dbe2ef;
+  --color-dim: #8b94a7;
+  --color-link: #7aa2ff;
+  --color-btn: #232a3a;
+  --color-btnhover: #2c3549;
+  --color-chip: #1b2233;
+  --color-well: #0e121b;
+  --color-code: #232a3a;
+  --color-pre: #11141c;
+  --color-warnbg: #3a2b12;
+  --color-warn: #f2c879;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+/* On large desktop screens, scale the whole layout like a 125% browser zoom. */
+@media (min-width: 1700px) {
+  html {
+    font-size: 125%;
+  }
+}
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-link) 35%, transparent);
+}
+
+/* Explicit (Tailwind preflight already hides [hidden], this is belt-and-braces). */
+#notice[hidden] {
+  display: none;
+}
+#wrap.nocanvas {
+  display: none;
+}
+
+.doc-prose {
+  color: var(--color-dim);
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.doc-prose section {
+  scroll-margin-top: 1.5rem;
+}
+
+.doc-prose section + section {
+  margin-top: 2.5rem;
+}
+
+.doc-prose h2 {
+  margin: 0 0 0.75rem;
+  color: var(--color-ink);
+  font-size: 1.35rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.doc-prose h3 {
+  margin: 1.5rem 0 0.5rem;
+  color: var(--color-ink);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.doc-prose p {
+  margin: 0 0 0.9rem;
+}
+
+.doc-prose a {
+  color: var(--color-link);
+  text-decoration: none;
+}
+
+.doc-prose a:hover {
+  text-decoration: underline;
+}
+
+.doc-prose ul,
+.doc-prose ol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.5rem 0 1rem 1.25rem;
+  padding: 0;
+}
+
+.doc-prose ul {
+  list-style: disc;
+}
+
+.doc-prose ol {
+  list-style: decimal;
+}
+
+.doc-prose li {
+  line-height: 1.65;
+  padding-left: 0.15rem;
+}
+
+.doc-prose li::marker {
+  color: var(--color-dim);
+}
+
+.doc-prose strong {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.doc-prose code {
+  background: var(--color-code);
+  border-radius: 0.25rem;
+  color: var(--color-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  padding: 0.0625rem 0.3125rem;
+}
+
+.doc-prose pre {
+  background: var(--color-pre) !important;
+  border: 1px solid var(--color-line);
+  border-radius: 0.625rem;
+  color: var(--color-ink) !important;
+  font-size: 0.75rem;
+  line-height: 1.7;
+  margin: 0.75rem 0 1.25rem;
+  overflow-x: auto;
+  padding: 0.875rem 1rem;
+}
+
+pre.hero-code {
+  background: transparent !important;
+  color: var(--color-ink) !important;
+}
+
+.doc-prose pre code {
+  background: transparent;
+  font-size: inherit;
+  padding: 0;
+}
+
+.doc-callout {
+  background: var(--color-chip);
+  border: 1px solid var(--color-line);
+  border-radius: 0.625rem;
+  color: var(--color-dim);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  margin: 1rem 0;
+  padding: 0.75rem 0.875rem;
+}

@@ -11,7 +11,8 @@ import gpu "../../gpu"
 // private temp allocator, so it validates backend internals directly.
 @(test)
 test_vk_framebuffer_cache_nested_temp_guard :: proc(t: ^testing.T) {
-    device_impl: gpu.VK_Device_Impl
+    device_impl := new(gpu.VK_Device_Impl)
+    defer free(device_impl)
     buf := &device_impl.submitter.buffers[0]
     buf.framebuffer_cache.allocator = context.allocator
     defer delete(buf.framebuffer_cache)
@@ -33,7 +34,7 @@ test_vk_framebuffer_cache_nested_temp_guard :: proc(t: ^testing.T) {
     gpu.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     matched: [dynamic]vk.Framebuffer
     matched.allocator = ta
-    gpu.vk_framebuffer_cache_remove_view(&device_impl, view, &matched, owns_temp_guard = false)
+    gpu.vk_framebuffer_cache_remove_view(device_impl, view, &matched, owns_temp_guard = false)
 
     testing.expect_value(t, len(matched), 1)
     testing.expect_value(t, matched[0], expected)
@@ -99,7 +100,8 @@ test_vk_framebuffer_cache_retention_and_expiry :: proc(t: ^testing.T) {
 
 @(test)
 test_vk_framebuffer_key_distinguishes_view_identity_and_order :: proc(t: ^testing.T) {
-    device_impl: gpu.VK_Device_Impl
+    device_impl := new(gpu.VK_Device_Impl)
+    defer free(device_impl)
     buf := &device_impl.submitter.buffers[0]
     buf.framebuffer_cache.allocator = context.allocator
     defer delete(buf.framebuffer_cache)
@@ -129,30 +131,31 @@ test_vk_framebuffer_key_distinguishes_view_identity_and_order :: proc(t: ^testin
         key            = base,
         vk_framebuffer = vk.Framebuffer(uintptr(0x1000)),
     }
-    _, inserted := gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &base_entry)
+    _, inserted := gpu.vk_framebuffer_cache_insert_if_absent(device_impl, buf, &base_entry)
     testing.expect(t, inserted, "base framebuffer should insert")
     recycled_entry := gpu.VK_Framebuffer_Cache {
         key            = recycled_key,
         vk_framebuffer = vk.Framebuffer(uintptr(0x2000)),
     }
-    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &recycled_entry)
+    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(device_impl, buf, &recycled_entry)
     testing.expect(t, inserted, "a recycled view identity must miss the old entry")
     swapped_entry := gpu.VK_Framebuffer_Cache {
         key            = swapped_key,
         vk_framebuffer = vk.Framebuffer(uintptr(0x3000)),
     }
-    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(&device_impl, buf, &swapped_entry)
+    _, inserted = gpu.vk_framebuffer_cache_insert_if_absent(device_impl, buf, &swapped_entry)
     testing.expect(t, inserted, "swapped attachment order must miss the old entry")
     testing.expect_value(t, len(buf.framebuffer_cache), 3)
 
-    cached, found := gpu.vk_framebuffer_cache_lookup(&device_impl, buf, &base)
+    cached, found := gpu.vk_framebuffer_cache_lookup(device_impl, buf, &base)
     testing.expect(t, found)
     testing.expect_value(t, cached, vk.Framebuffer(uintptr(0x1000)))
 }
 
 @(test)
 test_vk_framebuffer_cache_removes_render_pass_from_all_slots :: proc(t: ^testing.T) {
-    device_impl: gpu.VK_Device_Impl
+    device_impl := new(gpu.VK_Device_Impl)
+    defer free(device_impl)
     device_impl.allocator = context.allocator
     first_buf := &device_impl.submitter.buffers[0]
     second_buf := &device_impl.submitter.buffers[1]
@@ -195,7 +198,7 @@ test_vk_framebuffer_cache_removes_render_pass_from_all_slots :: proc(t: ^testing
     matched: [dynamic]vk.Framebuffer
     matched.allocator = context.allocator
     defer delete(matched)
-    gpu.vk_framebuffer_cache_remove_render_pass_collect(&device_impl, removed_pass, &matched)
+    gpu.vk_framebuffer_cache_remove_render_pass_collect(device_impl, removed_pass, &matched)
 
     testing.expect_value(t, len(matched), 2)
     testing.expect_value(t, matched[0], vk.Framebuffer(uintptr(0x1000)))

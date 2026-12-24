@@ -88,24 +88,22 @@ check_file :: proc(path: string) -> bool {
     return true
 }
 
+/*
+Finds where the output stem ends before an extension in the last path segment.
+*/
+@(private = "file")
+output_stem_end :: proc(path: string) -> int {
+    slash := max(
+        strings.last_index_rune(path, '/'),
+        strings.last_index_rune(path, '\\'),
+    )
+    dot := strings.last_index_rune(path, '.')
+    return dot > slash ? dot : len(path)
+}
+
 @(private = "file")
 default_spirv_path :: proc(path: string) -> string {
-    slash := -1
-    for i := len(path) - 1; i >= 0; i -= 1 {
-        if path[i] == '/' || path[i] == '\\' {
-            slash = i
-            break
-        }
-    }
-    dot := -1
-    for i := len(path) - 1; i > slash; i -= 1 {
-        if path[i] == '.' {
-            dot = i
-            break
-        }
-    }
-    end := dot > slash ? dot : len(path)
-    return strings.concatenate({path[:end], ".spv"})
+    return strings.concatenate({path[:output_stem_end(path)], ".spv"})
 }
 
 @(private = "file")
@@ -186,22 +184,7 @@ compile_file_spirv :: proc(path: string, explicit_out: string) -> bool {
 
 @(private = "file")
 default_output_base :: proc(path: string) -> string {
-    slash := -1
-    for i := len(path) - 1; i >= 0; i -= 1 {
-        if path[i] == '/' || path[i] == '\\' {
-            slash = i
-            break
-        }
-    }
-    dot := -1
-    for i := len(path) - 1; i > slash; i -= 1 {
-        if path[i] == '.' {
-            dot = i
-            break
-        }
-    }
-    end := dot > slash ? dot : len(path)
-    return path[:end]
+    return path[:output_stem_end(path)]
 }
 
 @(private = "file")

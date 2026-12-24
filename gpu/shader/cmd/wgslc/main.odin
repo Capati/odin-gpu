@@ -17,7 +17,7 @@ import wgsl "../../wgsl"
 
 Options :: struct {
     check:          bool `usage:"Check shaders: parse, lower and validate (default behaviour)."`,
-    c:              bool `args:"name=c,hidden" usage:"Alias for --check."`,
+    c:              bool `args:"short=c,hidden" usage:"Alias for --check."`,
     spirv:          bool `usage:"Compile shaders to SPIR-V binaries (.spv)."`,
     glsl:           bool `usage:"Compile shaders to GLSL ES 3.00 (.glsl and .glsl.bindings)."`,
     hlsl:           bool `usage:"Compile shaders to HLSL (.hlsl and .bindings)."`,

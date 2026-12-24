@@ -56,7 +56,7 @@ D3D11_RENDER_TARGET_BLEND_DESC1_INIT :: D3D11_RENDER_TARGET_BLEND_DESC1 {
     DestBlendAlpha        = .ZERO,
     BlendOpAlpha          = .ADD,
     LogicOp               = .NOOP,
-    RenderTargetWriteMask = win32.UINT8(d3d11.COLOR_WRITE_ENABLE_ALL),
+    RenderTargetWriteMask = win32.UINT8(transmute(u32)d3d11.COLOR_WRITE_ENABLE_ALL),
 }
 
 D3D11_BLEND_DESC1 :: struct {

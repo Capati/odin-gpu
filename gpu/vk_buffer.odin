@@ -890,7 +890,7 @@ vk_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_locati
     impl := vk_buffer_get_impl(buffer, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Buffer, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .BUFFER, impl.vk_buffer, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .BUFFER, impl.vk_buffer, label, loc)
 }
 
 vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {

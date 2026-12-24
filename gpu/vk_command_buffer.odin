@@ -181,7 +181,7 @@ vk_command_buffer_init :: proc(
     )
     name_buffer: [64]u8
     vk_utils_set_debug_object_name(
-        device_impl.fp,
+        &device_impl.fp,
         .COMMAND_POOL,
         buf.vk_pool,
         fmt.bprintf(name_buffer[:], "command pool slot %d", buffer_index),
@@ -235,7 +235,7 @@ vk_command_buffer_init :: proc(
         VK_TEXTURE_ORDERED_USES_MASK,
     )
 
-    buf.vk_semaphore = vk_utils_create_semaphore(device_impl.fp, "Semaphore: submit-context", loc)
+    buf.vk_semaphore = vk_utils_create_semaphore(&device_impl.fp, "Semaphore: submit-context", loc)
 
     cmdbuf_allocate_info := vk.CommandBufferAllocateInfo {
         sType              = .COMMAND_BUFFER_ALLOCATE_INFO,
@@ -653,7 +653,7 @@ vk_command_buffer_set_label :: proc(
     cmdbuf := &device_impl.submitter.buffers[wrapper.buffer_index]
     // `vk_cmdbuf` is only live during recording; the allocation outlives it.
     vk_utils_set_debug_object_name(
-        device_impl.fp,
+        &device_impl.fp,
         .COMMAND_BUFFER,
         uintptr(cmdbuf.vk_cmdbuf_allocated),
         label,

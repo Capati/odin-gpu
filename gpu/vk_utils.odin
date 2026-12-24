@@ -638,14 +638,14 @@ cannot overrun it. The Vulkan call is checked with `vk_check`.
 
 Inputs:
 
-- `device`: Device vtable whose `SetDebugUtilsObjectNameEXT` is called.
+- `device`: Device vtable pointer whose `SetDebugUtilsObjectNameEXT` is called.
 - `type`: Vulkan object type matching `handle`.
 - `handle`: Non-dispatchable Vulkan handle to name.
 - `name`: Debug name to assign.
 - `loc`: Caller location used by `vk_check`.
 */
 vk_utils_set_debug_object_name :: proc(
-    device: VK_Device_VTable,
+    device: ^VK_Device_VTable,
     type: vk.ObjectType,
     #any_int handle: vk.NonDispatchableHandle,
     name: string,
@@ -677,7 +677,7 @@ Creation failure is fatal via `vk_check`. The returned semaphore is owned by
 the caller and starts unsignaled.
 */
 vk_utils_create_semaphore :: proc(
-    device: VK_Device_VTable,
+    device: ^VK_Device_VTable,
     debug_name: string,
     loc := #caller_location,
 ) -> (semaphore: vk.Semaphore) {
@@ -701,7 +701,7 @@ Creation failure is fatal via `vk_check`. The returned fence is owned by the
 caller.
 */
 vk_utils_create_fence :: proc(
-    device: VK_Device_VTable,
+    device: ^VK_Device_VTable,
     debug_name: string,
     signaled := false,
     loc := #caller_location,

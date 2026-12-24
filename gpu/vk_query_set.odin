@@ -139,7 +139,7 @@ vk_query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #call
     impl := vk_query_set_get_impl(query_set, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Query_Set, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .QUERY_POOL, impl.vk_query_pool, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .QUERY_POOL, impl.vk_query_pool, label, loc)
 }
 
 vk_query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {

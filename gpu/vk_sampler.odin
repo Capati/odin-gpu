@@ -111,7 +111,7 @@ vk_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_loc
     impl := vk_sampler_get_impl(sampler, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Sampler, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .SAMPLER, impl.vk_sampler, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .SAMPLER, impl.vk_sampler, label, loc)
 }
 
 vk_sampler_add_ref :: proc(sampler: Sampler, loc := #caller_location) {

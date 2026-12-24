@@ -619,7 +619,7 @@ vk_bind_group_layout_set_label :: proc(
     impl := vk_bind_group_layout_get_impl(bind_group_layout, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Bind_Group_Layout, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .DESCRIPTOR_SET_LAYOUT, impl.raw, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .DESCRIPTOR_SET_LAYOUT, impl.raw, label, loc)
 }
 
 vk_bind_group_layout_add_ref :: proc(

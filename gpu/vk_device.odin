@@ -865,7 +865,7 @@ vk_create_device :: proc(
     device_out := Device(device_impl)
 
     // For use with empty pipeline layouts
-    vk_create_empty_pipeline_layout :: proc(fp: VK_Device_VTable) -> vk.PipelineLayout {
+    vk_create_empty_pipeline_layout :: proc(fp: ^VK_Device_VTable) -> vk.PipelineLayout {
         layout_create_info := vk.PipelineLayoutCreateInfo {
             sType                  = .PIPELINE_LAYOUT_CREATE_INFO,
             setLayoutCount         = 0,
@@ -878,10 +878,10 @@ vk_create_device :: proc(
         return layout
     }
 
-    device_impl.vk_empty_pipeline_layout = vk_create_empty_pipeline_layout(device_impl.fp)
+    device_impl.vk_empty_pipeline_layout = vk_create_empty_pipeline_layout(&device_impl.fp)
 
     // Create empty layouts
-    vk_create_empty_descriptor_set_layout :: proc(fp: VK_Device_VTable) -> vk.DescriptorSetLayout {
+    vk_create_empty_descriptor_set_layout :: proc(fp: ^VK_Device_VTable) -> vk.DescriptorSetLayout {
         vk_info := vk.DescriptorSetLayoutCreateInfo {
             sType        = .DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             bindingCount = 0,
@@ -893,7 +893,7 @@ vk_create_device :: proc(
     }
 
     device_impl.vk_empty_descriptor_set_layout = vk_create_empty_descriptor_set_layout(
-        device_impl.fp,
+        &device_impl.fp,
     )
 
     buffer_device_address_enabled := false
@@ -1438,7 +1438,7 @@ vk_device_set_label :: proc(device: Device, label: string, loc := #caller_locati
             impl.label = strings.clone(label, impl.allocator)
         }
     }
-    vk_utils_set_debug_object_name(impl.fp, .DEVICE, uintptr(impl.vk_device), label, loc)
+    vk_utils_set_debug_object_name(&impl.fp, .DEVICE, uintptr(impl.vk_device), label, loc)
 }
 
 vk_device_add_ref :: proc(device: Device, loc := #caller_location) {

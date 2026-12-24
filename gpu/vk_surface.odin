@@ -196,7 +196,7 @@ vk_surface_take_pending_locked :: proc(
 vk_surface_present_pool_alloc_locked :: proc(
     surface: Surface,
     image: u32,
-    fp: VK_Device_VTable,
+    fp: ^VK_Device_VTable,
     loc := #caller_location,
 ) -> vk.Semaphore {
     impl := vk_surface_get_impl(surface, loc)
@@ -796,7 +796,7 @@ vk_surface_configure :: proc(
     for _ in 0 ..< num_acquire_slots {
         append(&impl.acquire_slots, VK_Acquire_Slot {
             semaphore = vk_utils_create_semaphore(
-                device_impl.fp,
+                &device_impl.fp,
                 "Semaphore: swapchain-acquire",
                 loc,
             ),
@@ -806,7 +806,7 @@ vk_surface_configure :: proc(
     // Windows-only acquire fence for DXGI pacing.
     when ODIN_OS == .Windows {
         impl.acquire_fence = vk_utils_create_fence(
-            device_impl.fp,
+            &device_impl.fp,
             "Fence: swapchain-acquire",
             loc = loc,
         )
@@ -1113,7 +1113,7 @@ vk_surface_get_current_texture :: proc(
         if adapter_impl.vk_properties.vendorID == VENDOR_INTEL && image_index > 0x100 {
             device_impl.fp.DestroySemaphore(device_impl.vk_device, slot.semaphore, nil)
             slot.semaphore = vk_utils_create_semaphore(
-                device_impl.fp,
+                &device_impl.fp,
                 "Semaphore: swapchain-acquire",
                 loc,
             )
@@ -1318,7 +1318,7 @@ vk_surface_apply_label_locked :: proc(
     // A surface has no handle of its own; the VkSurfaceKHR is stable for the
     // surface's whole lifetime and unique among live surfaces.
     vk_label_set(&device_impl.labels, .Surface, u64(impl.vk_surface), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .SURFACE_KHR, impl.vk_surface, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .SURFACE_KHR, impl.vk_surface, label, loc)
 }
 
 vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {

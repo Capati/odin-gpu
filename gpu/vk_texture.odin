@@ -440,7 +440,7 @@ vk_texture_set_label :: proc(texture: Texture, label: string, loc := #caller_loc
     impl := vk_texture_get_impl(texture, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Texture, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .IMAGE, impl.vk_image, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .IMAGE, impl.vk_image, label, loc)
 }
 
 vk_texture_add_ref :: proc(texture: Texture, loc := #caller_location) {

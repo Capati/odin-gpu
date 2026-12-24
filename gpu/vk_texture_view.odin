@@ -96,7 +96,7 @@ vk_texture_create_image_view :: proc(
         ),
         loc = loc,
     )
-    vk_utils_set_debug_object_name(device_impl.fp, .IMAGE_VIEW, vk_image_view, debug_name, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .IMAGE_VIEW, vk_image_view, debug_name, loc)
 
     return
 }
@@ -271,7 +271,7 @@ vk_texture_view_set_label :: proc(
     impl := vk_texture_view_get_impl(texture_view, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Texture_View, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .IMAGE_VIEW, impl.vk_image_view, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .IMAGE_VIEW, impl.vk_image_view, label, loc)
 }
 
 vk_texture_view_add_ref :: proc(texture_view: Texture_View, loc := #caller_location) {

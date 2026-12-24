@@ -405,7 +405,7 @@ vk_shader_module_set_label :: proc(
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Shader_Module, pack_handle(impl.handle), label)
     vk_utils_set_debug_object_name(
-        device_impl.fp,
+        &device_impl.fp,
         .SHADER_MODULE,
         impl.vk_shader_module,
         label,

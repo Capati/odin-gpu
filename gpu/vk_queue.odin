@@ -242,7 +242,7 @@ vk_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_location)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Queue, pack_handle(impl.handle), label)
     vk_utils_set_debug_object_name(
-        device_impl.fp,
+        &device_impl.fp,
         .QUEUE,
         uintptr(device_impl.queue.graphics_queue),
         label,
@@ -2257,7 +2257,7 @@ vk_submit_context_submit_extra :: proc(
         }
         vk_semaphore_list_push_signal(
             &signal_semaphores,
-            vk_surface_present_pool_alloc_locked(touch.surface, touch.image, device_impl.fp, loc),
+            vk_surface_present_pool_alloc_locked(touch.surface, touch.image, &device_impl.fp, loc),
         )
     }
     if self.last_submit_semaphore.semaphore != {} {

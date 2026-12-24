@@ -960,7 +960,7 @@ vk_render_pipeline_set_label :: proc(
     impl := vk_render_pipeline_get_impl(render_pipeline, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Render_Pipeline, pack_handle(impl.handle), label)
-    vk_utils_set_debug_object_name(device_impl.fp, .PIPELINE, impl.vk_pipeline, label, loc)
+    vk_utils_set_debug_object_name(&device_impl.fp, .PIPELINE, impl.vk_pipeline, label, loc)
 }
 
 vk_render_pipeline_add_ref :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {

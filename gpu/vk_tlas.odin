@@ -341,7 +341,7 @@ vk_tlas_set_label :: proc(tlas: Tlas, label: string, loc := #caller_location) {
     }
     impl.label = label != "" ? strings.clone(label, device_impl.allocator) : ""
     vk_utils_set_debug_object_name(
-        device_impl.fp,
+        &device_impl.fp,
         .ACCELERATION_STRUCTURE_KHR,
         impl.vk_acceleration,
         label,

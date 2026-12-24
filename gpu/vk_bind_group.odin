@@ -1544,7 +1544,7 @@ vk_bind_group_set_label :: proc(bind_group: Bind_Group, label: string, loc := #c
     device_impl := vk_device_get_impl(impl.device, loc)
     vk_label_set(&device_impl.labels, .Bind_Group, pack_handle(impl.handle), label)
     vk_utils_set_debug_object_name(
-        device_impl.fp,
+        &device_impl.fp,
         .DESCRIPTOR_SET,
         impl.descriptor_set.raw,
         label,

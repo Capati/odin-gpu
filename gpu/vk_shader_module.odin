@@ -2,6 +2,7 @@
 package gpu
 
 // Core
+import intr "base:intrinsics"
 import "base:runtime"
 import hm "core:container/handle_map"
 import "core:fmt"
@@ -367,8 +368,8 @@ vk_passthrough_entry_points_validate :: proc(
 Resolves a module handle to its shared base without panicking when it is dead.
 
 The public `_shader_module_get_internal_impl` hook uses this to report refcount
-state to generic code. A zero handle, a stale handle or a slot that is no
-longer live returns `nil`.
+state to generic code. A zero handle, a stale handle, a publicly released slot
+or a handle that is no longer live returns `nil`.
 */
 @(require_results)
 vk_shader_module_get_internal_impl :: proc "contextless" (
@@ -385,7 +386,7 @@ vk_shader_module_get_internal_impl :: proc "contextless" (
         &device_impl.shader_modules,
         unpack_handle(VK_Shader_Module_Handle, shader_module.handle),
     )
-    if impl == nil {
+    if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
         return nil
     }
     return &impl.base

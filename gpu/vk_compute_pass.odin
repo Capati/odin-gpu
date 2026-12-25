@@ -18,6 +18,9 @@ VK_Compute_Pass_Impl :: struct {
     cached_encoder: ^VK_Command_Encoder_Impl,
     cached_cmdbuf:  ^VK_Command_Buffer_Impl,
 
+    // Active pipeline and its layout. The pass keeps one reference on the
+    // pipeline while it is open so a reflected layout or explicit-layout
+    // borrow stays alive even when the caller releases the pipeline.
     layout:             Pipeline_Layout,
     bind_group_slots:   [MAX_BIND_GROUPS]VK_Bind_Group_Slot,
     // Revalidate bound groups only when the pipeline or a slot changed.
@@ -33,6 +36,23 @@ VK_Compute_Pass_Impl :: struct {
     // A tombstone for a refused `begin_compute_pass`; see the render pass.
     is_invalid:         bool,
     handle:             VK_Compute_Pass_Handle,
+}
+
+// Drops the pass's pipeline reference and cached layout. Safe when no
+// pipeline was ever bound.
+@(private = "file")
+vk_compute_pass_clear_pipeline :: proc(
+    impl: ^VK_Compute_Pass_Impl,
+    loc := #caller_location,
+) {
+    if impl.active_pipeline == {} {
+        impl.layout = {}
+        return
+    }
+    pipeline := impl.active_pipeline
+    impl.active_pipeline = {}
+    impl.layout = {}
+    vk_compute_pipeline_release(pipeline, loc)
 }
 
 // Record a query slot this pass used, so its reset is encoded before the pass.
@@ -309,11 +329,13 @@ vk_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_location)
         encoder_impl.invalid = true
         impl.is_computing = false
         encoder_impl.is_computing = false
+        vk_compute_pass_clear_pipeline(impl, loc)
         return
     }
 
     if !impl.is_computing {
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
+        vk_compute_pass_clear_pipeline(impl, loc)
         return
     }
 
@@ -399,6 +421,7 @@ vk_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_location)
 
     impl.is_computing = false
     encoder_impl.is_computing = false
+    vk_compute_pass_clear_pipeline(impl, loc)
 }
 
 // Debug markers and groups are accepted but not emitted; see the command encoder.
@@ -484,7 +507,18 @@ vk_compute_pass_set_bind_group :: proc(
 
     slot := &impl.bind_group_slots[group_index]
     slot.group = group
-    slot.dynamic_offsets = dynamic_offsets
+    // The caller owns `dynamic_offsets` only for this call; keep a copy in the
+    // command buffer's arena so the deferred bind flush reads live values.
+    slot.dynamic_offsets = nil
+    if len(dynamic_offsets) > 0 {
+        offsets := make(
+            []u32,
+            len(dynamic_offsets),
+            vk_command_buffer_arena_allocator(encoder_impl.command_buffer, loc),
+        )
+        copy(offsets, dynamic_offsets)
+        slot.dynamic_offsets = offsets
+    }
     slot.assigned = true
     slot.bound_layout = {}
     // See `VK_Bind_Group_Slot.descriptor_set`: the flush reads this instead of
@@ -511,15 +545,43 @@ vk_compute_pass_set_immediates :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
-    if impl.layout == {} || size == 0 {
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "no compute pipeline is set", loc)
+        return
+    }
+    if impl.layout == {} {
+        gpu_report_validation_error(
+            impl.device,
+            "compute pipeline has no pipeline layout",
+            loc,
+        )
+        return
+    }
+    layout_impl := vk_pipeline_layout_get_impl(impl.layout, loc)
+    if offset % IMMEDIATE_DATA_ALIGNMENT != 0 || size % IMMEDIATE_DATA_ALIGNMENT != 0 {
+        gpu_report_validation_error(impl.device, "immediate data must be 4-byte aligned", loc)
+        return
+    }
+    if u64(offset) + u64(size) > u64(layout_impl.immediate_size) {
+        gpu_report_validation_error(
+            impl.device,
+            "immediate data exceeds the pipeline layout size",
+            loc,
+        )
+        return
+    }
+    if size == 0 {
+        return
+    }
+    if data == nil {
+        gpu_report_validation_error(impl.device, "immediate data is null", loc)
         return
     }
 
-    layout_impl := vk_pipeline_layout_get_impl(impl.layout, loc)
     device_impl.fp.CmdPushConstants(
         encoder_impl.cmdbuf.current_cmdbuf,
         layout_impl.raw,
-        {.COMPUTE},
+        vk.ShaderStageFlags_ALL,
         offset,
         u32(size),
         data,
@@ -582,8 +644,16 @@ vk_compute_pass_set_pipeline :: proc(
         .COMPUTE,
         pipeline_impl.vk_pipeline,
     )
+    // The pass keeps the pipeline alive so its layout survives temporary
+    // caller releases while commands are still being recorded.
+    if impl.active_pipeline != pipeline {
+        vk_compute_pipeline_add_ref(pipeline, loc)
+        if impl.active_pipeline != {} {
+            vk_compute_pipeline_release(impl.active_pipeline, loc)
+        }
+        impl.active_pipeline = pipeline
+    }
     impl.layout = pipeline_impl.layout
-    impl.active_pipeline = pipeline
     impl.bind_groups_dirty = true
 }
 
@@ -720,6 +790,7 @@ vk_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_locat
             encoder_impl.is_computing = false
             encoder_impl.is_encoding = false
         }
+        vk_compute_pass_clear_pipeline(impl, loc)
         vk_command_encoder_release(impl.encoder, loc)
         device_impl := vk_device_get_impl(impl.device, loc)
         vk_label_remove(&device_impl.labels, .Compute_Pass, pack_handle(impl.handle))

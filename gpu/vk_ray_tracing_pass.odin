@@ -16,6 +16,8 @@ VK_Ray_Tracing_Pass_Impl :: struct {
     cached_encoder: ^VK_Command_Encoder_Impl,
     cached_cmdbuf:  ^VK_Command_Buffer_Impl,
 
+    // Active pipeline and its layout. The pass holds one reference on the
+    // pipeline while open so its layout stays alive across caller releases.
     layout:            Pipeline_Layout,
     bind_group_slots:  [MAX_BIND_GROUPS]VK_Bind_Group_Slot,
     bind_groups_dirty: bool,
@@ -24,6 +26,23 @@ VK_Ray_Tracing_Pass_Impl :: struct {
     debug_group_depth: u32,
     is_invalid:        bool,
     handle:            VK_Ray_Tracing_Pass_Handle,
+}
+
+// Drops the pass's pipeline reference and cached layout. Safe when no
+// pipeline was ever bound.
+@(private = "file")
+vk_ray_tracing_pass_clear_pipeline :: proc(
+    impl: ^VK_Ray_Tracing_Pass_Impl,
+    loc := #caller_location,
+) {
+    if impl.active_pipeline == {} {
+        impl.layout = {}
+        return
+    }
+    pipeline := impl.active_pipeline
+    impl.active_pipeline = {}
+    impl.layout = {}
+    vk_ray_tracing_pipeline_release(pipeline, loc)
 }
 
 @(private = "file")
@@ -389,10 +408,12 @@ vk_ray_tracing_pass_end :: proc(ray_tracing_pass: Ray_Tracing_Pass, loc := #call
         encoder_impl.invalid = true
         impl.is_ray_tracing = false
         encoder_impl.is_ray_tracing = false
+        vk_ray_tracing_pass_clear_pipeline(impl, loc)
         return
     }
     if !impl.is_ray_tracing {
         gpu_report_validation_error(impl.device, "ray tracing pass has ended", loc)
+        vk_ray_tracing_pass_clear_pipeline(impl, loc)
         return
     }
 
@@ -439,6 +460,7 @@ vk_ray_tracing_pass_end :: proc(ray_tracing_pass: Ray_Tracing_Pass, loc := #call
 
     impl.is_ray_tracing = false
     encoder_impl.is_ray_tracing = false
+    vk_ray_tracing_pass_clear_pipeline(impl, loc)
 }
 
 vk_ray_tracing_pass_insert_debug_marker :: proc(
@@ -521,7 +543,18 @@ vk_ray_tracing_pass_set_bind_group :: proc(
     }
     slot := &impl.bind_group_slots[group_index]
     slot.group = group
-    slot.dynamic_offsets = dynamic_offsets
+    // Copy caller-owned offsets into command-buffer storage so the deferred
+    // bind flush reads live values even after the caller drops its slice.
+    slot.dynamic_offsets = nil
+    if len(dynamic_offsets) > 0 {
+        offsets := make(
+            []u32,
+            len(dynamic_offsets),
+            vk_command_buffer_arena_allocator(encoder_impl.command_buffer, loc),
+        )
+        copy(offsets, dynamic_offsets)
+        slot.dynamic_offsets = offsets
+    }
     slot.assigned = true
     slot.bound_layout = {}
     slot.descriptor_set = bind_group_impl.descriptor_set.raw
@@ -545,14 +578,42 @@ vk_ray_tracing_pass_set_immediates :: proc(
         gpu_report_validation_error(impl.device, "ray tracing pass has ended", loc)
         return
     }
-    if impl.layout == {} || size == 0 {
+    if impl.active_pipeline == {} {
+        gpu_report_validation_error(impl.device, "no ray tracing pipeline is set", loc)
+        return
+    }
+    if impl.layout == {} {
+        gpu_report_validation_error(
+            impl.device,
+            "ray tracing pipeline has no pipeline layout",
+            loc,
+        )
         return
     }
     layout_impl := vk_pipeline_layout_get_impl(impl.layout, loc)
+    if offset % IMMEDIATE_DATA_ALIGNMENT != 0 || size % IMMEDIATE_DATA_ALIGNMENT != 0 {
+        gpu_report_validation_error(impl.device, "immediate data must be 4-byte aligned", loc)
+        return
+    }
+    if u64(offset) + u64(size) > u64(layout_impl.immediate_size) {
+        gpu_report_validation_error(
+            impl.device,
+            "immediate data exceeds the pipeline layout size",
+            loc,
+        )
+        return
+    }
+    if size == 0 {
+        return
+    }
+    if data == nil {
+        gpu_report_validation_error(impl.device, "immediate data is null", loc)
+        return
+    }
     device_impl.fp.CmdPushConstants(
         encoder_impl.cmdbuf.current_cmdbuf,
         layout_impl.raw,
-        {.RAYGEN_KHR, .MISS_KHR, .ANY_HIT_KHR, .CLOSEST_HIT_KHR},
+        vk.ShaderStageFlags_ALL,
         offset,
         u32(size),
         data,
@@ -596,8 +657,16 @@ vk_ray_tracing_pass_set_pipeline :: proc(
         .RAY_TRACING_KHR,
         pipeline_impl.vk_pipeline,
     )
+    // Keep a reference on the active pipeline for the pass so its layout
+    // survives caller releases until recording finishes.
+    if impl.active_pipeline != pipeline {
+        vk_ray_tracing_pipeline_add_ref(pipeline, loc)
+        if impl.active_pipeline != {} {
+            vk_ray_tracing_pipeline_release(impl.active_pipeline, loc)
+        }
+        impl.active_pipeline = pipeline
+    }
     impl.layout = pipeline_impl.layout
-    impl.active_pipeline = pipeline
     impl.bind_groups_dirty = true
 }
 
@@ -651,6 +720,7 @@ vk_ray_tracing_pass_release :: proc(ray_tracing_pass: Ray_Tracing_Pass, loc := #
             encoder_impl.is_ray_tracing = false
             encoder_impl.is_encoding = false
         }
+        vk_ray_tracing_pass_clear_pipeline(impl, loc)
         vk_command_encoder_release(impl.encoder, loc)
         device_impl := vk_device_get_impl(impl.device, loc)
         vk_label_remove(&device_impl.labels, .Ray_Tracing_Pass, pack_handle(impl.handle))

@@ -1,19 +1,21 @@
 #+build !js
 package gpu
 
-// Core
-import hm "core:container/handle_map"
+/*
+External-texture entry points for the Vulkan backend.
 
-// Vendor
-// import vk "vendor:vulkan"
+The Vulkan backend does not implement external textures: creation always
+reports a validation error and returns an empty handle, so the label and
+reference-count entry points below can never be reached with a live handle and
+are left as `unimplemented` traps.
+*/
 
-VK_External_Texture_Handle :: distinct hm.Handle64
+/*
+Rejects external-texture creation on the Vulkan backend.
 
-VK_External_Texture_Impl :: struct {
-    handle: VK_External_Texture_Handle,
-    ref:    Ref_Count_Type,
-}
-
+External textures are unsupported here, so every call reports a validation
+error through the device callback and returns `{}`; `descriptor` is not used.
+*/
 vk_device_create_external_texture :: proc(
     device: Device,
     descriptor: External_Texture_Descriptor,
@@ -28,6 +30,11 @@ vk_device_create_external_texture :: proc(
     return {}
 }
 
+/*
+Rejects setting a label on an external texture.
+
+Unreachable on this backend because external-texture creation always fails.
+*/
 vk_external_texture_set_label :: proc(
     external_texture: External_Texture,
     label: string,
@@ -36,10 +43,20 @@ vk_external_texture_set_label :: proc(
     unimplemented(loc = loc)
 }
 
+/*
+Rejects adding a reference to an external texture.
+
+Unreachable on this backend because external-texture creation always fails.
+*/
 vk_external_texture_add_ref :: proc(external_texture: External_Texture, loc := #caller_location) {
     unimplemented(loc = loc)
 }
 
+/*
+Rejects releasing an external texture.
+
+Unreachable on this backend because external-texture creation always fails.
+*/
 vk_external_texture_release :: proc(external_texture: External_Texture, loc := #caller_location) {
     unimplemented(loc = loc)
 }

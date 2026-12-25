@@ -46,7 +46,7 @@ still being worked on. See the
 
 ## Getting started
 
-Tested with Odin version `dev-2026-12`.
+Tested with Odin version `dev-2026-12a`.
 
 Only the `gpu/` folder is required to use the library. Copy it next to your
 project, then import it:
@@ -77,8 +77,10 @@ The smallest complete program is
 
 ```text
 ├── gpu            # Core API
+│   ├── allocator  # Backend memory allocators (Vulkan, D3D12, Metal)
 │   ├── lib        # Vendored library and bindings
-│   └── stash      # D3D11/D3D12/Metal/OpenGL backends, returning later
+│   ├── shader     # WGSL shader compiler (see gpu/shader/README.md)
+│   └── small_vec  # Small-vector container
 ├── examples       # Collection of examples to show usage
 │   └── build      # Examples output folder + assets submodule
 ├── site           # Landing page + showcase website (Astro)
@@ -91,9 +93,10 @@ The smallest complete program is
 │   ├── sdl2/sdl3  # Surface creation helpers for SDL
 │   ├── microui    # Micro UI renderer
 │   └── tobj       # OBJ loader
-├── tests          # Some harness tests
-├── tools          # Perf/allocation harnesses and the backend checklist
-├── wasm           # Browser shell (webgpu.js, index.html)
+├── tests          # Test suites (unit, Vulkan, D3D11, CTS, benchmarks)
+│   └── testdata   # Shader test corpora submodule
+├── tools          # Checks, doc coverage, VMA verification and guidelines
+├── wasm           # Browser shell (index.html, webgpu.js, odin.js, utils.js)
 ├── resources      # Vendored WebGPU headers
 └── CHANGELOG.md   # Release notes
 ```

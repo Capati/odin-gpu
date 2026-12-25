@@ -2,6 +2,7 @@
 package gpu
 
 // Core
+import intr "base:intrinsics"
 import "base:runtime"
 import hm "core:container/handle_map"
 import "core:strings"
@@ -66,19 +67,42 @@ vk_rt_stage_build :: proc(
     create_info: vk.PipelineShaderStageCreateInfo,
     ok: bool,
 ) {
-    if stage.module == {} ||
-       !dhm_is_valid(
-               &device_impl.shader_modules,
-               unpack_handle(VK_Shader_Module_Handle, stage.module.handle),
-           ) {
+    // Check the handle's device field before probing this device's table, then
+    // resolve it once without panicking on stale or recycled handles.
+    if stage.module == {} || stage.module.device == nil {
         gpu_report_validation_error(device, "ray tracing pipeline shader module is not live", loc)
         return
     }
-    module_impl := vk_shader_module_get_impl(stage.module, loc)
+    if stage.module.device != device {
+        gpu_report_validation_error(
+            device,
+            "ray tracing pipeline shader module belongs to another device",
+            loc,
+        )
+        return
+    }
+    module_impl := dhm_get_if_valid(
+        &device_impl.shader_modules,
+        unpack_handle(VK_Shader_Module_Handle, stage.module.handle),
+    )
+    if module_impl == nil {
+        gpu_report_validation_error(device, "ray tracing pipeline shader module is not live", loc)
+        return
+    }
     if module_impl.device != device {
         gpu_report_validation_error(
             device,
             "ray tracing pipeline shader module belongs to another device",
+            loc,
+        )
+        return
+    }
+    // A released module can stay live while something still holds it, but it
+    // cannot be used for a new pipeline.
+    if intr.atomic_load_explicit(&module_impl.ref, .Relaxed) == 0 {
+        gpu_report_validation_error(
+            device,
+            "ray tracing pipeline shader module has been released",
             loc,
         )
         return
@@ -121,16 +145,71 @@ vk_rt_stage_build :: proc(
 }
 
 @(private = "file")
+vk_rt_explicit_layout_ok :: proc(
+    device: Device,
+    device_impl: ^VK_Device_Impl,
+    layout: Pipeline_Layout,
+    loc: runtime.Source_Code_Location,
+) -> bool {
+    // An empty handle asks for an inferred layout or the shared empty layout.
+    if layout == {} {
+        return true
+    }
+    // A malformed handle with no device cannot name a live layout.
+    if layout.device == nil {
+        gpu_report_validation_error(device, "ray tracing pipeline layout is not live", loc)
+        return false
+    }
+    // Reject handles from other devices before touching this device's table.
+    if layout.device != device {
+        gpu_report_validation_error(
+            device,
+            "ray tracing pipeline layout belongs to another device",
+            loc,
+        )
+        return false
+    }
+    // Single lock and probe so liveness and lookup cannot race each other.
+    layout_impl := dhm_get_if_valid(
+        &device_impl.pipeline_layouts,
+        unpack_handle(VK_Pipeline_Layout_Handle, layout.handle),
+    )
+    if layout_impl == nil {
+        gpu_report_validation_error(device, "ray tracing pipeline layout is not live", loc)
+        return false
+    }
+    if layout_impl.device != device {
+        gpu_report_validation_error(
+            device,
+            "ray tracing pipeline layout belongs to another device",
+            loc,
+        )
+        return false
+    }
+    // A layout can stay live while another pipeline borrows it after its public
+    // references were released; it still must not be used for a new pipeline.
+    if intr.atomic_load_explicit(&layout_impl.ref, .Relaxed) == 0 {
+        gpu_report_validation_error(
+            device,
+            "ray tracing pipeline layout has been released",
+            loc,
+        )
+        return false
+    }
+    return true
+}
+
+@(private = "file")
 vk_rt_layout_cleanup :: proc(
     descriptor_layout: Pipeline_Layout,
     resolved_layout: Pipeline_Layout,
     owns_layout: bool,
-    use_fallback: bool,
+    borrow_taken: bool,
     loc: runtime.Source_Code_Location,
 ) {
     if owns_layout {
         vk_pipeline_layout_release(resolved_layout, loc)
-    } else if !use_fallback {
+    } else if borrow_taken {
         vk_pipeline_layout_drop_borrow(descriptor_layout, loc)
     }
 }
@@ -202,6 +281,11 @@ vk_create_ray_tracing_pipeline :: proc(
         "ray tracing pipeline has too many intersection groups",
         loc,
     ) {
+        return {}
+    }
+    // Validate an explicit layout before resolving reflection so stale,
+    // cross-device or released handles cannot panic inside the shared resolver.
+    if !vk_rt_explicit_layout_ok(device, impl, descriptor.layout, loc) {
         return {}
     }
 
@@ -320,6 +404,7 @@ vk_create_ray_tracing_pipeline :: proc(
     }
 
     vk_pipeline_layout: vk.PipelineLayout
+    layout_borrow_taken := false
     if use_fallback {
         vk_pipeline_layout = impl.vk_empty_pipeline_layout
     } else {
@@ -327,6 +412,7 @@ vk_create_ray_tracing_pipeline :: proc(
         vk_pipeline_layout = layout_impl.raw
         if !owns_layout {
             vk_pipeline_layout_borrow(descriptor.layout, loc)
+            layout_borrow_taken = true
         }
     }
 
@@ -354,7 +440,13 @@ vk_create_ray_tracing_pipeline :: proc(
         &vk_pipeline,
     )
     if res != .SUCCESS {
-        vk_rt_layout_cleanup(descriptor.layout, resolved_layout, owns_layout, use_fallback, loc)
+        vk_rt_layout_cleanup(
+            descriptor.layout,
+            resolved_layout,
+            owns_layout,
+            layout_borrow_taken,
+            loc,
+        )
         vk_try(device, res, "vkCreateRayTracingPipelinesKHR", loc)
         return {}
     }
@@ -380,11 +472,17 @@ vk_create_ray_tracing_pipeline :: proc(
     )
     if !gpu_validate(device, sbt_ok, "failed to allocate ray tracing shader binding table", loc) {
         impl.fp.DestroyPipeline(impl.vk_device, vk_pipeline, nil)
-        vk_rt_layout_cleanup(descriptor.layout, resolved_layout, owns_layout, use_fallback, loc)
+        vk_rt_layout_cleanup(
+            descriptor.layout,
+            resolved_layout,
+            owns_layout,
+            layout_borrow_taken,
+            loc,
+        )
         return {}
     }
 
-    base_address := vk_accel_buffer_device_address(impl, sbt.buffer)
+    base_address := vk_accel_buffer_device_address(impl, sbt.buffer, loc)
     if base_address == 0 {
         gpu_report_validation_error(
             device,
@@ -393,7 +491,13 @@ vk_create_ray_tracing_pipeline :: proc(
         )
         vk_accel_buffer_destroy(impl, &sbt, loc)
         impl.fp.DestroyPipeline(impl.vk_device, vk_pipeline, nil)
-        vk_rt_layout_cleanup(descriptor.layout, resolved_layout, owns_layout, use_fallback, loc)
+        vk_rt_layout_cleanup(
+            descriptor.layout,
+            resolved_layout,
+            owns_layout,
+            layout_borrow_taken,
+            loc,
+        )
         return {}
     }
     sbt_address := vk.DeviceAddress(vk_align_up_u64(u64(base_address), u64(base_alignment)))
@@ -433,7 +537,7 @@ vk_create_ray_tracing_pipeline :: proc(
                 descriptor.layout,
                 resolved_layout,
                 owns_layout,
-                use_fallback,
+                layout_borrow_taken,
                 loc,
             )
             return {}
@@ -488,6 +592,11 @@ vk_ray_tracing_pipeline_get_bind_group_layout :: proc(
     loc := #caller_location,
 ) -> Bind_Group_Layout {
     impl := vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
+    limits := _device_get_internal_impl(impl.device, loc).limits
+    if group_index >= min(limits.max_bind_groups, u32(MAX_BIND_GROUPS)) {
+        gpu_report_validation_error(impl.device, "bind group index exceeds max_bind_groups", loc)
+        return {}
+    }
     if impl.layout == {} {
         return {}
     }
@@ -530,21 +639,41 @@ vk_ray_tracing_pipeline_release :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) {
-    impl := vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
-    if release_ref(impl) {
-        device_impl := vk_device_get_impl(impl.device, loc)
+    // A zero handle names no live ray tracing pipeline.
+    if ray_tracing_pipeline == {} {
+        return
+    }
+    device_impl := vk_device_get_impl(ray_tracing_pipeline.device, loc)
+    // Probe once without panicking so a stale handle is treated as a no-op.
+    impl := dhm_get_if_valid(
+        &device_impl.ray_tracing_pipelines,
+        unpack_handle(VK_Ray_Tracing_Pipeline_Handle, ray_tracing_pipeline.handle),
+    )
+    if impl == nil {
+        return
+    }
+    if release_ref(impl, loc) {
+        // Queue the pipeline before releasing its layout so deferred teardown
+        // destroys the pipeline before the layout it references, even when the
+        // queue drains synchronously.
+        resource: VK_Deferred_Resource = impl.vk_pipeline
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource, loc)
+        sbt := impl.sbt
+
+        // Release an inferred layout or drop the explicit layout borrow now that
+        // the pipeline itself is already scheduled for deletion.
         if impl.owns_layout {
             vk_pipeline_layout_release(impl.layout, loc)
         } else if !impl.is_empty_layout {
-            vk_pipeline_layout_drop_borrow(impl.layout)
+            vk_pipeline_layout_drop_borrow(impl.layout, loc)
         }
-        resource: VK_Deferred_Resource = impl.vk_pipeline
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
+
+        // Park the shader binding table on the deferred queue as well.
         resource = VK_Deferred_Internal_Buffer {
-            buffer = impl.sbt,
+            buffer = sbt,
         }
-        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
+        vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource, loc)
         vk_label_remove(&device_impl.labels, .Ray_Tracing_Pipeline, pack_handle(impl.handle))
-        remove_handle_impl(&device_impl.ray_tracing_pipelines, impl.handle)
+        remove_handle_impl(&device_impl.ray_tracing_pipelines, impl.handle, loc)
     }
 }

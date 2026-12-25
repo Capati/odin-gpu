@@ -248,6 +248,8 @@ VK_Device_Impl :: struct {
     // or waiting on a map. Submission validation refuses any of those, so the
     // per-submit resource scan can be skipped while this is zero.
     mapped_buffers:      u64,
+    // Pending work-done futures that own one reference on this device.
+    work_done_refs:      Ref_Count_Type,
 
     // Staging rings and their reservation reclaim FIFO. `staging_mtx` guards
     // the arrays and every ring cursor. Order: submitter -> staging; ring
@@ -1994,6 +1996,204 @@ vk_device_clear_render_passes :: proc(device: Device, loc := #caller_location) {
 }
 
 /*
+Adds one reference held by a pending work-done future.
+
+The separate `work_done_refs` counter lets device release recognize when only
+futures keep it alive and cancel them so teardown can proceed.
+*/
+@(private)
+vk_device_add_work_done_ref :: proc(device: Device, loc := #caller_location) {
+    impl := vk_device_get_impl(device, loc)
+    add_ref(impl, loc)
+    intrinsics.atomic_add(&impl.work_done_refs, 1)
+}
+
+/*
+Releases the device reference owned by a resolved work-done future.
+
+The future's `owns_device_ref` flag must have been cleared first if the entry
+was canceled, so this runs exactly once per acquired reference.
+*/
+@(private)
+vk_device_release_work_done_ref :: proc(device: Device, loc := #caller_location) {
+    impl := vk_device_get_impl(device, loc)
+    intrinsics.atomic_sub(&impl.work_done_refs, 1)
+    if release_ref(impl, loc) {
+        vk_device_teardown(impl, loc)
+    }
+}
+
+/*
+Releases one temporary reference taken by a work-done wait in progress.
+*/
+@(private)
+vk_device_release_temp_ref :: proc(device: Device, loc := #caller_location) {
+    impl := vk_device_get_impl(device, loc)
+    if release_ref(impl, loc) {
+        vk_device_teardown(impl, loc)
+    }
+}
+
+/*
+Marks pending work-done futures owned by `impl` ready and clears their device
+reference bookkeeping.
+
+The future map entries stay in place so `instance_wait_any` still delivers
+their callbacks; with `owns_device_ref` cleared and `device` zeroed, resolution
+never touches the device again.
+*/
+@(private = "file")
+vk_device_cancel_work_done_futures :: proc(
+    impl: ^VK_Device_Impl,
+    loc := #caller_location,
+) -> Ref_Count_Type {
+    adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
+    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
+    device := Device(impl)
+    canceled: Ref_Count_Type
+
+    {
+        sync.guard(&instance_impl.future_mtx)
+        for _, &pending in instance_impl.pending_futures {
+            #partial switch &data in pending.userdata {
+            case Future_Data_For_Work_Done:
+                if data.device != device || !data.owns_device_ref {
+                    continue
+                }
+                // Keep the entry ready for the waiter but remove every device
+                // reference before the caller drops the held device refs.
+                pending.ready = true
+                data.device = {}
+                data.owns_device_ref = false
+                canceled += 1
+            }
+        }
+        if canceled > 0 {
+            sync.cond_broadcast(&instance_impl.future_cond)
+        }
+    }
+    return canceled
+}
+
+/*
+Destroys `impl` after its last reference is gone.
+
+Shared by public release, future-reference release and canceled work-done
+handoff so teardown runs exactly once.
+*/
+@(private = "file")
+vk_device_teardown :: proc(impl: ^VK_Device_Impl, loc := #caller_location) {
+    // Stop GPU work before touching any resource, buffer or cache.
+    vk_submit_context_device_wait_idle(&impl.submitter, loc)
+
+    // Use the allocator that created the device for every deferred cleanup.
+    context.allocator = impl.allocator
+
+    // Drop writes that were queued for the next submission; they can no
+    // longer be observed after the device is gone.
+    vk_queue_abandon_pending_writes(&impl.queue, loc)
+
+    // Command-buffer trackers own strong references to resources used by
+    // submitted work. Purge them while the framebuffer cache is still alive:
+    // releasing a tracked bind group may release a texture view, which
+    // invalidates matching framebuffer-cache entries.
+    vk_submit_context_wait_all(&impl.submitter, loc)
+
+    // Detach cached render passes and framebuffers, then free the map.
+    vk_device_clear_render_passes(Device(impl), loc)
+    {
+        sync.guard(&impl.render_pass_cache_mtx)
+        delete(impl.render_pass_cache)
+    }
+
+    // Staging rings and the shared zero buffer hold device-owned buffers.
+    vk_staging_uninit(impl, loc)
+    vk_accel_buffer_destroy(impl, &impl.zero_buffer, loc)
+
+    // Process every remaining deferred deletion before destroying caches
+    // and allocators that may back those resources.
+    vk_deferred_wait_and_process_all(&impl.deferred, &impl.submitter)
+
+    vk_sampler_cache_destroy(&impl.sampler_cache)
+    vk_label_store_destroy(&impl.labels)
+
+    // Free the device-owned strings and any error messages left in active
+    // scopes.
+    if impl.label != "" {
+        delete(impl.label, impl.allocator)
+    }
+    if impl.default_queue_label != "" {
+        delete(impl.default_queue_label, impl.allocator)
+    }
+    for scope in impl.error_scopes {
+        if scope.message != "" {
+            delete(scope.message, impl.allocator)
+        }
+    }
+    delete(impl.error_scopes)
+
+    // Tear down the subsystems in reverse creation order.
+    vk_deferred_uninit(&impl.deferred)
+    vk_submit_context_uninit(&impl.submitter)
+    vk_descriptor_allocator_destroy_all(&impl.descriptor, loc)
+    vk_descriptor_allocator_uninit(&impl.descriptor)
+
+    vk_queue_uninit(&impl.queue)
+
+    when USE_VMA {
+        vma.DestroyAllocator(impl.vma_allocator)
+    } else {
+        gpua.vk_allocator_uninit(&impl.gpu_allocator)
+    }
+
+    // Destroy shared layouts and the pipeline cache before the device.
+    impl.fp.DestroyPipelineLayout(impl.vk_device, impl.vk_empty_pipeline_layout, nil)
+    impl.fp.DestroyDescriptorSetLayout(
+        impl.vk_device,
+        impl.vk_empty_descriptor_set_layout,
+        nil,
+    )
+    if impl.pipeline_cache != {} {
+        impl.fp.DestroyPipelineCache(impl.vk_device, impl.pipeline_cache, nil)
+    }
+
+    vk.DestroyDevice(impl.vk_device, nil)
+    vk_adapter_release(impl.adapter, loc)
+
+    // Free resource-table storage, tombstones, trackers and the device
+    // implementation itself.
+    dhm_destroy(&impl.bind_groups)
+    dhm_destroy(&impl.blas_s)
+    dhm_destroy(&impl.tlas_s)
+    dhm_destroy(&impl.bind_group_layouts)
+    dhm_destroy(&impl.buffers)
+    dhm_destroy(&impl.command_buffers)
+    dhm_destroy(&impl.command_encoders)
+    dhm_destroy(&impl.compute_passes)
+    dhm_destroy(&impl.compute_pipelines)
+    dhm_destroy(&impl.ray_tracing_pipelines)
+    dhm_destroy(&impl.ray_tracing_passes)
+    dhm_destroy(&impl.pipeline_layouts)
+    dhm_destroy(&impl.queues)
+    dhm_destroy(&impl.render_passes)
+    dhm_destroy(&impl.render_pipelines)
+    dhm_destroy(&impl.samplers)
+    dhm_destroy(&impl.render_bundles)
+    dhm_destroy(&impl.render_bundle_encoders)
+    dhm_destroy(&impl.query_sets)
+    dhm_destroy(&impl.shader_modules)
+    dhm_destroy(&impl.texture_views)
+    dhm_destroy(&impl.textures)
+
+    delete(impl.destroyed_query_sets)
+
+    device_tracker_free(&impl.trackers)
+    tracker_index_allocators_uninit(&impl.tracker_indices)
+
+    free(impl)
+}
+
+/*
 Releases one reference to `device` and destroys it when the last reference goes away.
 
 Teardown waits for device idle and submitted work, releases tracked resources
@@ -2003,6 +2203,10 @@ the Vulkan device itself, then releases the adapter and frees the resource
 tables and trackers. The final allocations are freed with the device's saved
 allocator.
 
+When the last non-future owner goes away, pending work-done futures are marked
+ready and their device references are released so they cannot keep the device
+alive or later dereference freed state.
+
 Inputs:
 
 - `device`: Device handle whose reference is released.
@@ -2011,113 +2215,27 @@ Inputs:
 vk_device_release :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
     if release_ref(impl, loc) {
-        // Stop GPU work before touching any resource, buffer or cache.
-        vk_submit_context_device_wait_idle(&impl.submitter, loc)
+        vk_device_teardown(impl, loc)
+        return
+    }
 
-        // Use the allocator that created the device for every deferred cleanup.
-        context.allocator = impl.allocator
-
-        // Drop writes that were queued for the next submission; they can no
-        // longer be observed after the device is gone.
-        vk_queue_abandon_pending_writes(&impl.queue, loc)
-
-        // Command-buffer trackers own strong references to resources used by
-        // submitted work. Purge them while the framebuffer cache is still alive:
-        // releasing a tracked bind group may release a texture view, which
-        // invalidates matching framebuffer-cache entries.
-        vk_submit_context_wait_all(&impl.submitter, loc)
-
-        // Detach cached render passes and framebuffers, then free the map.
-        vk_device_clear_render_passes(device, loc)
-        {
-            sync.guard(&impl.render_pass_cache_mtx)
-            delete(impl.render_pass_cache)
+    // A pending work-done future takes a device reference so waits cannot
+    // outlive the device. Once the caller drops the last non-future reference,
+    // cancel those futures so teardown can run instead of leaking the device.
+    remaining := intrinsics.atomic_load_explicit(&impl.ref, .Acquire)
+    future_refs := intrinsics.atomic_load_explicit(&impl.work_done_refs, .Acquire)
+    if future_refs == 0 || remaining != future_refs {
+        return
+    }
+    canceled := vk_device_cancel_work_done_futures(impl, loc)
+    if canceled == 0 {
+        return
+    }
+    intrinsics.atomic_sub(&impl.work_done_refs, canceled)
+    for _ in 0 ..< canceled {
+        if release_ref(impl, loc) {
+            vk_device_teardown(impl, loc)
+            return
         }
-
-        // Staging rings and the shared zero buffer hold device-owned buffers.
-        vk_staging_uninit(impl, loc)
-        vk_accel_buffer_destroy(impl, &impl.zero_buffer, loc)
-
-        // Process every remaining deferred deletion before destroying caches
-        // and allocators that may back those resources.
-        vk_deferred_wait_and_process_all(&impl.deferred, &impl.submitter)
-
-        vk_sampler_cache_destroy(&impl.sampler_cache)
-        vk_label_store_destroy(&impl.labels)
-
-        // Free the device-owned strings and any error messages left in active
-        // scopes.
-        if impl.label != "" {
-            delete(impl.label, impl.allocator)
-        }
-        if impl.default_queue_label != "" {
-            delete(impl.default_queue_label, impl.allocator)
-        }
-        for scope in impl.error_scopes {
-            if scope.message != "" {
-                delete(scope.message, impl.allocator)
-            }
-        }
-        delete(impl.error_scopes)
-
-        // Tear down the subsystems in reverse creation order.
-        vk_deferred_uninit(&impl.deferred)
-        vk_submit_context_uninit(&impl.submitter)
-        vk_descriptor_allocator_destroy_all(&impl.descriptor, loc)
-        vk_descriptor_allocator_uninit(&impl.descriptor)
-
-        vk_queue_uninit(&impl.queue)
-
-        when USE_VMA {
-            vma.DestroyAllocator(impl.vma_allocator)
-        } else {
-            gpua.vk_allocator_uninit(&impl.gpu_allocator)
-        }
-
-        // Destroy shared layouts and the pipeline cache before the device.
-        impl.fp.DestroyPipelineLayout(impl.vk_device, impl.vk_empty_pipeline_layout, nil)
-        impl.fp.DestroyDescriptorSetLayout(
-            impl.vk_device,
-            impl.vk_empty_descriptor_set_layout,
-            nil,
-        )
-        if impl.pipeline_cache != {} {
-            impl.fp.DestroyPipelineCache(impl.vk_device, impl.pipeline_cache, nil)
-        }
-
-        vk.DestroyDevice(impl.vk_device, nil)
-        vk_adapter_release(impl.adapter, loc)
-
-        // Free resource-table storage, tombstones, trackers and the device
-        // implementation itself.
-        dhm_destroy(&impl.bind_groups)
-        dhm_destroy(&impl.blas_s)
-        dhm_destroy(&impl.tlas_s)
-        dhm_destroy(&impl.bind_group_layouts)
-        dhm_destroy(&impl.buffers)
-        dhm_destroy(&impl.command_buffers)
-        dhm_destroy(&impl.command_encoders)
-        dhm_destroy(&impl.compute_passes)
-        dhm_destroy(&impl.compute_pipelines)
-        dhm_destroy(&impl.ray_tracing_pipelines)
-        dhm_destroy(&impl.ray_tracing_passes)
-        dhm_destroy(&impl.pipeline_layouts)
-        dhm_destroy(&impl.queues)
-        dhm_destroy(&impl.render_passes)
-        dhm_destroy(&impl.render_pipelines)
-        dhm_destroy(&impl.samplers)
-        dhm_destroy(&impl.render_bundles)
-        dhm_destroy(&impl.render_bundle_encoders)
-        dhm_destroy(&impl.query_sets)
-        dhm_destroy(&impl.shader_modules)
-        dhm_destroy(&impl.texture_views)
-        dhm_destroy(&impl.textures)
-
-        delete(impl.destroyed_query_sets)
-
-        device_tracker_free(&impl.trackers)
-        tracker_index_allocators_uninit(&impl.tracker_indices)
-
-        free(impl)
     }
 }

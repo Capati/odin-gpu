@@ -41,10 +41,17 @@ Future_Data_For_Lost_Device :: struct #all_or_none {
 }
 
 // Resolves when all work submitted before the registration completes.
-Future_Data_For_Work_Done :: struct #all_or_none {
-    device:        Device,
-    value:         u64,
-    callback_info: Queue_Work_Done_Callback_Info,
+Future_Data_For_Work_Done :: struct {
+    device:          Device,
+    // Instance that owns the pending future map entry.
+    instance:        Instance,
+    // Map key the wait path revalidates before touching `device`.
+    future_id:       u64,
+    value:           u64,
+    callback_info:   Queue_Work_Done_Callback_Info,
+    // True while this payload owns one reference on `device`. Cancellation
+    // clears it before dropping that reference, preventing a double release.
+    owns_device_ref: bool,
 }
 
 Future_Data :: union #no_nil {

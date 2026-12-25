@@ -400,15 +400,21 @@ vk_queue_on_submitted_work_done :: proc(
     adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
     instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
     id := intrinsics.atomic_add(&instance_impl.current_future_id, 1)
+    // Keep the device alive while the future can still be waited on; device
+    // teardown cancels the entry and releases this reference.
+    vk_device_add_work_done_ref(impl.device, loc)
     {
         sync.guard(&instance_impl.future_mtx)
         instance_impl.pending_futures[id] = {
             resolve  = vk_queue_work_done_resolve,
             wait     = vk_queue_work_done_wait,
             userdata = Future_Data_For_Work_Done {
-                device        = impl.device,
-                value         = target,
-                callback_info = callback_info,
+                device          = impl.device,
+                instance        = adapter_impl.instance,
+                future_id       = id,
+                value           = target,
+                callback_info   = callback_info,
+                owns_device_ref = true,
             },
             poll     = true,
             ready    = false,
@@ -437,7 +443,8 @@ VK_Work_Done_Entry :: struct {
 Resolves a completed work-done future by invoking its registered callback.
 
 The callback runs outside the instance future lock, matching the synchronous
-completion path.
+completion path. If the payload still owns its device reference, it is dropped
+after the callback so the device cannot be freed while the callback runs.
 */
 vk_queue_work_done_resolve :: proc(userdata: Future_Data) {
     #partial switch data in userdata {
@@ -450,6 +457,9 @@ vk_queue_work_done_resolve :: proc(userdata: Future_Data) {
                 data.callback_info.userdata2,
             )
         }
+        if data.owns_device_ref {
+            vk_device_release_work_done_ref(data.device)
+        }
     case:
         unreachable()
     }
@@ -460,7 +470,10 @@ Advances a work-done future, waiting at most `timeout_ns` for its value.
 
 On completion, completed submissions are purged so the future is marked ready,
 staging rings are reclaimed and deferred resources are released. A lost device
-counts as complete through the submission fence wait.
+counts as complete through the submission fence wait. The pending entry is
+revalidated under the instance future lock and a temporary device reference is
+taken across the wait, so a concurrent device release cannot free the device
+under this call.
 
 Inputs:
 
@@ -469,12 +482,38 @@ Inputs:
 
 Returns:
 
-- `true` once the target value completed, `false` on timeout.
+- `true` once the target value completed or the future was canceled, `false`
+  on timeout.
 */
 vk_queue_work_done_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Work_Done:
+        temp_ref := false
+        // Revalidate the pending entry before touching `data.device`; a
+        // concurrent device teardown may have canceled this future already.
+        if data.instance != nil && data.future_id != 0 {
+            instance_impl := vk_instance_get_impl(data.instance)
+            {
+                sync.guard(&instance_impl.future_mtx)
+                if pending, ok := instance_impl.pending_futures[data.future_id]; ok {
+                    #partial switch pending_data in pending.userdata {
+                    case Future_Data_For_Work_Done:
+                        if pending_data.owns_device_ref &&
+                           pending_data.device == data.device {
+                            device_impl := vk_device_get_impl(data.device)
+                            add_ref(device_impl)
+                            temp_ref = true
+                        }
+                    }
+                }
+            }
+        }
+        if data.instance != nil && data.future_id != 0 && !temp_ref {
+            // The entry was canceled or resolved after wait-any copied it.
+            return true
+        }
         device_impl := vk_device_get_impl(data.device)
+        completed := false
         if vk_fence_wait_value(
             &device_impl.submitter.submission_fence,
             data.value,
@@ -482,8 +521,12 @@ vk_queue_work_done_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool 
             &device_impl.submitter.mtx,
         ) {
             vk_submit_context_purge(&device_impl.submitter)
-            return true
+            completed = true
         }
+        if temp_ref {
+            vk_device_release_temp_ref(data.device)
+        }
+        return completed
     }
     return false
 }

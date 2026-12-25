@@ -60,8 +60,8 @@ jobs:
         uses: laytan/setup-odin@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          release: dev-2026-11
-          branch: dev-2026-11
+          release: dev-2026-12a
+          branch: dev-2026-12a
           build-type: release
 
       - name: Set up Node

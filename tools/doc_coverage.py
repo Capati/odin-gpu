@@ -6,9 +6,9 @@ lines sits directly above it (attributes such as `@(private)` may sit between
 the comment and the declaration). Coverage is tracked per top-level
 declaration: procedures, types, constants and variables.
 
-By default it scans the production `gpu/` tree: `gpu/lib`, `gpu/stash`,
-`testdata` and `*_test.odin` files are skipped. Pass `--all` to include them,
-or give explicit files/directories as positional arguments.
+By default it scans the production `gpu/` tree: `gpu/lib`, `testdata` and
+`*_test.odin` files are skipped. Pass `--all` to include them, or give explicit
+files/directories as positional arguments.
 
 Examples:
     python tools/doc_coverage.py gpu/vk_state.odin
@@ -57,7 +57,7 @@ def is_excluded(path: Path, root: Path) -> bool:
     except ValueError:
         rel = path
     parts = rel.parts
-    if "lib" in parts or "stash" in parts or "testdata" in parts:
+    if "lib" in parts or "testdata" in parts:
         return True
     return "_test" in path.stem
 
@@ -167,7 +167,7 @@ def main() -> int:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Include gpu/lib, gpu/stash, testdata and *_test.odin files.",
+        help="Include gpu/lib, testdata and *_test.odin files.",
     )
     parser.add_argument(
         "--summary",

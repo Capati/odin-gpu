@@ -1451,10 +1451,10 @@ vk_create_adapter :: proc(
         }
     }
 
-    // VK_KHR_draw_indirect_count has no feature struct and enables the
-    // indirect-count commands through the extension on every API version, so
-    // require the extension itself rather than assuming Vulkan 1.2 provides it.
-    if vk_has_extension(exts, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) {
+    // VK_KHR_draw_indirect_count has no feature struct; it is available from
+    // Vulkan 1.2 core or the extension on older API versions.
+    if has_api_version_1_2 ||
+       vk_has_extension(exts, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) {
         append(&out.features, Feature_Name.Multi_Draw_Indirect_Count)
     }
 
@@ -1997,6 +1997,7 @@ vk_create_adapter :: proc(
 
     // Translate Vulkan's limits into the public `Limits` struct, clamping a
     // few values that WebGPU or the backend caps at 32-bit/WebGPU bounds.
+    max_groups := min(vk_limits.maxBoundDescriptorSets, u32(MAX_BIND_GROUPS))
     out.limits = {
         max_texture_dimension_1d                            = vk_limits.maxImageDimension1D,
         max_texture_dimension_2d                            =
@@ -2006,12 +2007,9 @@ vk_create_adapter :: proc(
             ),
         max_texture_dimension_3d                            = vk_limits.maxImageDimension3D,
         max_texture_array_layers                            = vk_limits.maxImageArrayLayers,
-        max_bind_groups                                     = vk_limits.maxBoundDescriptorSets,
+        max_bind_groups                                     = max_groups,
         max_bind_groups_plus_vertex_buffers                 =
-            max(
-                u32(max(vk_limits.maxVertexInputBindings, 0)) + vk_limits.maxBoundDescriptorSets,
-                vk_limits.maxBoundDescriptorSets,
-            ),
+            max_groups + max(u32(max(vk_limits.maxVertexInputBindings, 0)), u32(0)),
         max_bindings_per_bind_group                         = max(1000, max_per_set),
         max_dynamic_uniform_buffers_per_pipeline_layout     =
             min(vk_limits.maxDescriptorSetUniformBuffersDynamic, max_uniforms),

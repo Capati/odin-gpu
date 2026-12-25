@@ -700,10 +700,10 @@ vk_create_device :: proc(
         append(&extensions_to_enable, vk.EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME)
     }
 
-    // Require VK_KHR_draw_indirect_count whenever multi-draw indirect count is
-    // requested. The promoted extension is still the simplest way to enable the
-    // command on every API version this backend supports.
-    if has_features(required_features, {.Multi_Draw_Indirect_Count}) {
+    // VK_KHR_draw_indirect_count is core in Vulkan 1.2; older API versions need
+    // the extension enabled when multi-draw indirect count is requested.
+    if api_version < vk.API_VERSION_1_2 &&
+       has_features(required_features, {.Multi_Draw_Indirect_Count}) {
         append(&extensions_to_enable, vk.KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)
     }
 

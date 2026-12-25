@@ -1256,6 +1256,106 @@ test_vk_sampler_binding_array_update_after_bind :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_bind_group_descriptor_budget_failure_rolls_back :: proc(t: ^testing.T) {
+    fixture, ok := vk_test_fixture()
+    if !ok {
+        return
+    }
+    defer vk_test_fixture_destroy(fixture)
+
+    if !gpu.adapter_has_feature(fixture.adapter, .Texture_Binding_Array) {
+        return
+    }
+
+    limits := gpu.adapter_get_limits(fixture.adapter)
+    if limits.max_binding_array_sampler_elements_per_shader_stage < 4 {
+        return
+    }
+
+    descriptor := gpu.Device_Descriptor {
+        required_features = {.Texture_Binding_Array},
+        required_limits   = limits,
+    }
+    descriptor.uncaptured_error_callback_info = {
+        callback = vk_test_record_error,
+    }
+    device := gpu.adapter_create_device(fixture.adapter, descriptor)
+    if device == nil {
+        return
+    }
+    defer gpu.device_release(device)
+
+    entries := [1]gpu.Bind_Group_Layout_Entry {
+        {
+            binding    = 0,
+            visibility = {.Fragment},
+            type       = gpu.Sampler_Binding_Layout{},
+            count      = 4,
+        },
+    }
+    vk_test_error_message = ""
+    layout := gpu.device_create_bind_group_layout(device, {entries = entries[:]})
+    testing.expectf(
+        t,
+        layout != {},
+        "failed to create a sampler array layout: %s",
+        vk_test_error_message,
+    )
+    if layout == {} {
+        return
+    }
+    defer gpu.bind_group_layout_release(layout)
+
+    samplers: [4]gpu.Sampler
+    for &sampler in samplers {
+        sampler = gpu.device_create_sampler(device, gpu.DEFAULT_SAMPLER_DESCRIPTOR)
+        if sampler == {} {
+            return
+        }
+    }
+    defer for sampler in samplers {
+        gpu.sampler_release(sampler)
+    }
+
+    // Exhaust the update-after-bind descriptor budget so the next allocation
+    // fails before the bind group is published.
+    device_impl := gpu.vk_device_get_impl(device)
+    layout_impl := gpu.vk_bind_group_layout_get_impl(layout)
+    saved_max := device_impl.descriptor.max_update_after_bind
+    device_impl.descriptor.max_update_after_bind = device_impl.descriptor.update_after_bind
+    defer device_impl.descriptor.max_update_after_bind = saved_max
+
+    group_entries := [1]gpu.Bind_Group_Entry {
+        {binding = 0, resource = samplers[:]},
+    }
+    vk_test_error_message = ""
+    groups_before := gpu.dhm_len(&device_impl.bind_groups)
+    group := gpu.device_create_bind_group(device, {
+        layout  = layout,
+        entries = group_entries[:],
+    })
+    testing.expect(t, group == {}, "bind group creation should fail when the budget is exhausted")
+    testing.expect(
+        t,
+        strings.contains(vk_test_error_message, "budget exhausted"),
+        "the exhausted budget should be reported",
+    )
+    testing.expect_value(t, layout_impl.borrows, u32(0))
+    testing.expect_value(t, gpu.dhm_len(&device_impl.bind_groups), groups_before)
+
+    // With the budget restored, the unchanged layout must still create groups.
+    device_impl.descriptor.max_update_after_bind = saved_max
+    group = gpu.device_create_bind_group(device, {
+        layout  = layout,
+        entries = group_entries[:],
+    })
+    testing.expect(t, group != {}, "the layout stayed unusable after the failed creation")
+    if group != {} {
+        gpu.bind_group_release(group)
+    }
+}
+
+@(test)
 test_vk_queue_timestamp_period :: proc(t: ^testing.T) {
     fixture, ok := vk_test_fixture()
     if !ok {

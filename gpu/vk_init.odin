@@ -165,7 +165,7 @@ is walked per mip, array layer (or 3D slice) and aspect. Image dimensions are
 rounded up to whole texel blocks, wide rows are split into column chunks whose
 padded row fits the zero buffer, and tall chunks are split into row batches; any
 failure to obtain the shared zero buffer is reported as `.Out_Of_Memory` and
-returns without emitting clear copies.
+returns `false` without emitting clear copies.
 
 Inputs:
 
@@ -176,6 +176,10 @@ Inputs:
 - `aspect`: Aspect selector; multi-planar formats clear every plane slot it
   selects.
 - `loc`: Caller location used by helper lookups and the error report.
+
+Returns:
+
+- `true` when the copies were recorded, or `false` after an allocation failure.
 
 Note:
 
@@ -190,10 +194,12 @@ vk_init_clear_texture_via_zero_buffer :: proc(
     selector: Texture_Selector,
     aspect: Texture_Aspect,
     loc := #caller_location,
+) -> (
+    ok: bool,
 ) {
     // Make sure the shared zero buffer exists before recording any copy.
-    zero_buffer, zero_size, ok := vk_device_zero_buffer(device_impl, loc)
-    if !ok {
+    zero_buffer, zero_size, zero_ok := vk_device_zero_buffer(device_impl, loc)
+    if !zero_ok {
         // Allocation failure leaves the range uncleared; report it and bail out.
         gpu_report_error(
             device     = Device(device_impl),
@@ -201,7 +207,7 @@ vk_init_clear_texture_via_zero_buffer :: proc(
             message    = "failed to allocate the Vulkan zero buffer for texture clear",
             loc        = loc,
         )
-        return
+        return false
     }
 
     // Snapshot the descriptor and classify the format once for every mip.
@@ -341,6 +347,8 @@ vk_init_clear_texture_via_zero_buffer :: proc(
             }
         }
     }
+
+    return true
 }
 
 /*
@@ -364,6 +372,11 @@ Inputs:
   name one aspect.
 - `loc`: Caller location forwarded to the format and zero-buffer checks.
 
+Returns:
+
+- `true` when the clear was recorded, or `false` when the zero-buffer path
+  failed to allocate its source buffer.
+
 Note:
 
 - The caller must transition the cleared subresources to
@@ -377,13 +390,20 @@ vk_init_clear_texture_range :: proc(
     selector: Texture_Selector,
     aspect: Texture_Aspect,
     loc := #caller_location,
+) -> (
+    ok: bool,
 ) {
     // Image clear commands cannot address compressed or multi-planar formats.
     if texture_format_is_compressed(texture_impl.format) ||
        texture_format_is_multi_planar(texture_impl.format) {
-        vk_init_clear_texture_via_zero_buffer(
-            device_impl, cmdbuf, texture_impl, selector, aspect, loc)
-        return
+        return vk_init_clear_texture_via_zero_buffer(
+            device_impl,
+            cmdbuf,
+            texture_impl,
+            selector,
+            aspect,
+            loc,
+        )
     }
 
     // Build the Vulkan subresource range from the tracker selector.
@@ -411,7 +431,7 @@ vk_init_clear_texture_range :: proc(
             rangeCount    = 1,
             pRanges       = &range,
         )
-        return
+        return true
     }
 
     // Odin zero-initializes the local clear value to zero on every channel.
@@ -426,6 +446,7 @@ vk_init_clear_texture_range :: proc(
         rangeCount    = 1,
         pRanges       = &range,
     )
+    return true
 }
 
 // -----------------------------------------------------------------------------
@@ -451,6 +472,10 @@ Inputs:
 - `range`: Half-open subresource range to clear.
 - `aspect`: Aspect covered by the canceled discard.
 - `loc`: Caller location used for texture lookup and barrier emission.
+
+Returns:
+
+- `true` when the repair clear was recorded, or `false` when it failed.
 */
 @(private)
 vk_init_fixup_discarded_surface :: proc(
@@ -460,6 +485,8 @@ vk_init_fixup_discarded_surface :: proc(
     range: Texture_Init_Range,
     aspect: Texture_Aspect,
     loc := #caller_location,
+) -> (
+    ok: bool,
 ) {
     // Resolve the texture and its tracker range for the repair.
     texture_impl := vk_texture_get_impl(texture, loc)
@@ -476,8 +503,14 @@ vk_init_fixup_discarded_surface :: proc(
     vk_flush_pending_transitions(device_impl, cmdbuf, loc)
 
     // Clear the overlap so the later read observes defined zeros.
-    vk_init_clear_texture_range(
-        device_impl, cmdbuf.current_cmdbuf, texture_impl, selector, aspect, loc)
+    return vk_init_clear_texture_range(
+        device_impl,
+        cmdbuf.current_cmdbuf,
+        texture_impl,
+        selector,
+        aspect,
+        loc,
+    )
 }
 
 /*
@@ -527,8 +560,14 @@ vk_command_buffer_record_texture_init :: proc(
     // A read canceled a discard; encode the repair clears in recording order.
     device_impl := vk_device_get_impl(cmdbuf.device, loc)
     for fixup in fixups {
-        vk_init_fixup_discarded_surface(
-            device_impl, cmdbuf, fixup.texture, fixup.range, fixup.aspect, loc)
+        _ = vk_init_fixup_discarded_surface(
+            device_impl,
+            cmdbuf,
+            fixup.texture,
+            fixup.range,
+            fixup.aspect,
+            loc,
+        )
     }
 }
 
@@ -589,8 +628,14 @@ vk_render_pass_flush_discard_fixups :: proc(
 ) {
     // Encode each queued repair clear into the transit recording ahead of the pass.
     for fixup in impl.pending_discard_fixups {
-        vk_init_fixup_discarded_surface(
-            device_impl, cmdbuf, fixup.texture, fixup.range, fixup.aspect, loc)
+        _ = vk_init_fixup_discarded_surface(
+            device_impl,
+            cmdbuf,
+            fixup.texture,
+            fixup.range,
+            fixup.aspect,
+            loc,
+        )
     }
 
     // The queue has been consumed; do not retain stale ranges on the pass.
@@ -674,9 +719,109 @@ vk_apply_pending_init_actions_at_submit :: proc(
         cmdbuf.current_cmdbuf = clear_buffer^
     }
 
-    // Texture actions are applied in recording order against the resource's
-    // init tracker so later holes see the effect of earlier actions.
-    for action in cmdbuf.tracker.init_actions {
+    // Replay the actions in the order they were recorded. Trackers that were
+    // populated directly through the per-kind lists (rather than the record
+    // helpers) have no order log, so fall back to the old texture-first order.
+    has_unordered_actions :=
+        len(cmdbuf.tracker.init_actions) > 0 || len(cmdbuf.tracker.buffer_init_actions) > 0
+    if len(cmdbuf.tracker.init_action_order) == 0 && has_unordered_actions {
+        for i in 0 ..< len(cmdbuf.tracker.init_actions) {
+            append(
+                &cmdbuf.tracker.init_action_order,
+                Init_Action_Ref{index = u32(i)},
+            )
+        }
+        for i in 0 ..< len(cmdbuf.tracker.buffer_init_actions) {
+            append(
+                &cmdbuf.tracker.init_action_order,
+                Init_Action_Ref{is_buffer = true, index = u32(i)},
+            )
+        }
+    }
+
+    // Texture and buffer actions are applied in recording order against each
+    // resource's init tracker so later holes see the effect of earlier actions.
+    for action_ref in cmdbuf.tracker.init_action_order {
+        if action_ref.is_buffer {
+            action := cmdbuf.tracker.buffer_init_actions[action_ref.index]
+            buffer_impl := vk_buffer_get_impl(action.buffer, loc)
+
+            #partial switch action.kind {
+            case .Implicitly_Initialized:
+                // A write defined the byte range; update bookkeeping only.
+                buffer_init_tracker_mark_initialized(
+                    &buffer_impl.init,
+                    action.range.start,
+                    action.range.end,
+                )
+            case .Discarded:
+                // A discard made the byte range undefined again.
+                buffer_init_tracker_mark_uninitialized(
+                    &buffer_impl.init,
+                    action.range.start,
+                    action.range.end,
+                )
+            case .Needs_Initialized_Memory:
+                // A read needs every undefined byte hole zero-filled first.
+                clear(&cmdbuf.init_buffer_ranges)
+                buffer_init_tracker_drain_uninitialized(
+                    t     = &buffer_impl.init,
+                    start = action.range.start,
+                    end   = action.range.end,
+                    out   = &cmdbuf.init_buffer_ranges,
+                )
+                if len(cmdbuf.init_buffer_ranges) == 0 {
+                    // Every byte was already initialized; no fill is needed.
+                    continue
+                }
+
+                // Advance the device tracker to COPY_DST and collect the barrier
+                // that orders the fills after the range's previous use.
+                clear(&buffer_transitions)
+                {
+                    sync.guard(&device_impl.trackers_mtx)
+                    device_buffer_tracker_set_single(
+                        t      = &device_impl.trackers.buffers,
+                        index  = buffer_impl.tracker_index,
+                        buffer = action.buffer,
+                        uses   = BUFFER_USES_COPY_DST,
+                        out    = &buffer_transitions,
+                    )
+                }
+                // Ensure the clear recording exists before encoding the fill barrier.
+                begin_clear_recording(device_impl, cmdbuf, &clear_buffer, loc)
+                if len(buffer_transitions) > 0 {
+                    // Encode only when the range's previous use changed.
+                    vk_encode_barriers(device_impl, cmdbuf, nil, buffer_transitions[:], loc)
+                }
+
+                for hole in cmdbuf.init_buffer_ranges {
+                    // CmdFillBuffer works in 4-byte units; widen the hole to that
+                    // alignment and clamp the end to the allocation size.
+                    fill_start := hole.start & ~u64(3)
+                    fill_end := (hole.end + 3) & ~u64(3)
+                    if fill_end > u64(buffer_impl.vk_size) {
+                        fill_end = u64(buffer_impl.vk_size)
+                    }
+                    if fill_start >= fill_end {
+                        // The aligned hole lies outside the allocation.
+                        continue
+                    }
+                    // Zero the hole in the clear buffer.
+                    device_impl.fp.CmdFillBuffer(
+                        commandBuffer = cmdbuf.current_cmdbuf,
+                        dstBuffer     = buffer_impl.vk_buffer,
+                        dstOffset     = vk.DeviceSize(fill_start),
+                        size          = vk.DeviceSize(fill_end - fill_start),
+                        data          = 0,
+                    )
+                }
+                clear(&cmdbuf.init_buffer_ranges)
+            }
+            continue
+        }
+
+        action := cmdbuf.tracker.init_actions[action_ref.index]
         texture_impl := vk_texture_get_impl(action.texture, loc)
         // Each combined depth/stencil or multi-planar format tracks aspects
         // separately; expand the action's aspect into those tracker slots.
@@ -687,13 +832,19 @@ vk_apply_pending_init_actions_at_submit :: proc(
             // A write defined these ranges; update bookkeeping only.
             for i in 0 ..< aspects.count {
                 texture_init_tracker_mark_initialized(
-                    &texture_impl.init, action.range, aspects.slots[i])
+                    &texture_impl.init,
+                    action.range,
+                    aspects.slots[i],
+                )
             }
         case .Discarded:
             // A discard left the range undefined; no clear runs for it.
             for i in 0 ..< aspects.count {
                 texture_init_tracker_mark_uninitialized(
-                    &texture_impl.init, action.range, aspects.slots[i])
+                    &texture_impl.init,
+                    action.range,
+                    aspects.slots[i],
+                )
             }
         case .Needs_Initialized_Memory:
             // A read needs every sub-range the tracker still considers
@@ -704,7 +855,11 @@ vk_apply_pending_init_actions_at_submit :: proc(
                 // Drain the undefined holes for this aspect; the tracker marks
                 // them initialized immediately so later actions see them.
                 texture_init_tracker_drain_uninitialized(
-                    &texture_impl.init, action.range, &cmdbuf.init_texture_ranges, slot)
+                    &texture_impl.init,
+                    action.range,
+                    &cmdbuf.init_texture_ranges,
+                    slot,
+                )
                 // Resolve the slot back to the public aspect for the clear helper.
                 clear_aspect := init_aspect_for_slot(texture_impl.format, slot)
 
@@ -732,89 +887,24 @@ vk_apply_pending_init_actions_at_submit :: proc(
                         vk_encode_barriers(device_impl, cmdbuf, texture_transitions[:], nil, loc)
                     }
 
-                    // Record the zero clear in the clear buffer.
-                    vk_init_clear_texture_range(
+                    // Record the zero clear in the clear buffer. A failed clear
+                    // leaves the hole undefined so a later submit retries it.
+                    if !vk_init_clear_texture_range(
                         device_impl  = device_impl,
                         cmdbuf       = cmdbuf.current_cmdbuf,
                         texture_impl = texture_impl,
                         selector     = selector,
                         aspect       = clear_aspect,
                         loc          = loc,
-                    )
+                    ) {
+                        texture_init_tracker_mark_uninitialized(
+                            &texture_impl.init,
+                            missing,
+                            slot,
+                        )
+                    }
                 }
             }
-        }
-    }
-
-    // Buffer actions follow texture actions in recording order.
-    for action in cmdbuf.tracker.buffer_init_actions {
-        buffer_impl := vk_buffer_get_impl(action.buffer, loc)
-
-        #partial switch action.kind {
-        case .Implicitly_Initialized:
-            // A write defined the byte range; update bookkeeping only.
-            buffer_init_tracker_mark_initialized(
-                &buffer_impl.init, action.range.start, action.range.end)
-        case .Discarded:
-            // A discard made the byte range undefined again.
-            buffer_init_tracker_mark_uninitialized(
-                &buffer_impl.init, action.range.start, action.range.end)
-        case .Needs_Initialized_Memory:
-            // A read needs every undefined byte hole zero-filled first.
-            clear(&cmdbuf.init_buffer_ranges)
-            buffer_init_tracker_drain_uninitialized(
-                t     = &buffer_impl.init,
-                start = action.range.start,
-                end   = action.range.end,
-                out   = &cmdbuf.init_buffer_ranges,
-            )
-            if len(cmdbuf.init_buffer_ranges) == 0 {
-                // Every byte was already initialized; no fill is needed.
-                continue
-            }
-
-            // Advance the device tracker to COPY_DST and collect the barrier
-            // that orders the fills after the range's previous use.
-            clear(&buffer_transitions)
-            {
-                sync.guard(&device_impl.trackers_mtx)
-                device_buffer_tracker_set_single(
-                    t      = &device_impl.trackers.buffers,
-                    index  = buffer_impl.tracker_index,
-                    buffer = action.buffer,
-                    uses   = BUFFER_USES_COPY_DST,
-                    out    = &buffer_transitions,
-                )
-            }
-            // Ensure the clear recording exists before encoding the fill barrier.
-            begin_clear_recording(device_impl, cmdbuf, &clear_buffer, loc)
-            if len(buffer_transitions) > 0 {
-                // Encode only when the range's previous use changed.
-                vk_encode_barriers(device_impl, cmdbuf, nil, buffer_transitions[:], loc)
-            }
-
-            for hole in cmdbuf.init_buffer_ranges {
-                // CmdFillBuffer works in 4-byte units; widen the hole to that
-                // alignment and clamp the end to the allocation size.
-                fill_start := hole.start & ~u64(3)
-                fill_end := (hole.end + 3) & ~u64(3)
-                if fill_end > u64(buffer_impl.vk_size) {
-                    fill_end = u64(buffer_impl.vk_size)
-                }
-                if fill_start >= fill_end {
-                    // The aligned hole lies outside the allocation.
-                    continue
-                }
-                // Zero the hole in the clear buffer.
-                device_impl.fp.CmdFillBuffer(
-                    commandBuffer = cmdbuf.current_cmdbuf,
-                    dstBuffer     = buffer_impl.vk_buffer,
-                    dstOffset     = vk.DeviceSize(fill_start),
-                    size          = vk.DeviceSize(fill_end - fill_start),
-                    data          = 0,
-                )
-            }
-            clear(&cmdbuf.init_buffer_ranges)
         }
     }
 
@@ -839,6 +929,7 @@ vk_apply_pending_init_actions_at_submit :: proc(
     // The action lists have been consumed and must not replay on the next submit.
     clear(&cmdbuf.tracker.init_actions)
     clear(&cmdbuf.tracker.buffer_init_actions)
+    clear(&cmdbuf.tracker.init_action_order)
     clear(&cmdbuf.tracker.texture_discards)
     return
 }

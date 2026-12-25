@@ -34,6 +34,30 @@ VK_Framebuffer_Cache :: struct {
 
 VK_Framebuffer_Cache_Map :: map[VK_Framebuffer_Key]VK_Framebuffer_Cache
 
+/*
+Returns the depth/stencil aspects an attachment view selects.
+
+Combined depth/stencil textures expose both aspects for an `.All` view, while
+an aspect-specific view narrows the selected set to just depth or just stencil.
+The tracker and render-pass key use this to avoid touching the unselected aspect.
+*/
+vk_texture_view_depth_stencil_aspects :: proc(
+    view_impl: ^VK_Texture_View_Impl,
+) -> Format_Aspects {
+    format_aspects := texture_format_aspects_from(view_impl.format) & {.Depth, .Stencil}
+    switch view_impl.aspect {
+    case .All:
+        return format_aspects
+    case .Depth_Only:
+        return format_aspects & {.Depth}
+    case .Stencil_Only:
+        return format_aspects & {.Stencil}
+    case .Plane0, .Plane1, .Plane2:
+        return {}
+    }
+    return {}
+}
+
 // Keeps a recently used entry across a reset, expiring entries that sit idle
 // for too many resets and bounding the working set. Returns false when the
 // entry should be destroyed.
@@ -240,6 +264,9 @@ VK_Render_Pass_Impl :: struct {
     depth_texture:          Texture,
     depth_selector:         Texture_Selector,
     depth_uses:             Texture_Uses,
+    // Only one query may be active at a time. WebGPU's render pass encoder has a
+    // single `occlusionQueryActive` flag (the CTS nested-begin tests reject a
+    // second active query), and pipeline-statistics queries share that slot here.
     active_query_set:       Query_Set,
     active_query_index:     u32,
     used_queries:           [32]Query_Set_Write,
@@ -251,10 +278,11 @@ VK_Render_Pass_Impl :: struct {
     // defines the range, a discard makes it undefined again.
     color_attachments:      [MAX_ATTACHMENT_COUNT]Render_Pass_Color_Attachment,
     color_count:            u32,
-    // The load/store ops of each depth/stencil aspect, resolved at begin time.
-    // `.Undefined` means the aspect is absent or not written by this pass.
-    // Read-only aspects load as `.Load` and have an undefined store, so they
-    // request initialization without discarding their contents.
+    // The load/store ops of each depth/stencil aspect the attachment view
+    // selects, resolved at begin time. An undefined load means the view does
+    // not select that aspect. Read-only aspects load as `.Load` and have an
+    // undefined store, so they request initialization without discarding their
+    // contents.
     depth_load_op:          Load_Op,
     depth_store_op:         Store_Op,
     stencil_load_op:        Load_Op,
@@ -274,31 +302,45 @@ VK_Render_Pass_Impl :: struct {
 
 VK_RENDER_PASS_MAX_QUERY_USES :: 32
 
+/*
+Records one query slot in the pass's reset list.
+
+A duplicate slot is accepted without adding another entry. When the fixed list
+is full the call reports a validation error and returns `false` without
+touching the array or count, so direct (bypass) callers cannot panic or
+overflow.
+*/
 vk_render_pass_track_query_use :: proc(
     impl: ^VK_Render_Pass_Impl,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
+) -> (
+    ok: bool,
 ) {
     if query_set == {} {
-        return
+        return true
     }
     for i in 0 ..< impl.used_query_count {
         use := impl.used_queries[i]
         if use.query_set == query_set && use.index == query_index {
-            return
+            return true
         }
     }
-    ensure(
-        impl.used_query_count < VK_RENDER_PASS_MAX_QUERY_USES,
-        "too many query uses in one render pass",
-        loc,
-    )
+    if impl.used_query_count >= VK_RENDER_PASS_MAX_QUERY_USES {
+        gpu_report_validation_error(
+            impl.device,
+            "too many query uses in one render pass",
+            loc,
+        )
+        return false
+    }
     impl.used_queries[impl.used_query_count] = Query_Set_Write {
         query_set = query_set,
         index     = query_index,
     }
     impl.used_query_count += 1
+    return true
 }
 
 // Multiview mask actually used by the pass: an explicit mask wins; otherwise a

@@ -4827,6 +4827,15 @@ Query_Set_Write :: struct {
     index:     u32,
 }
 
+// One entry in the command buffer's combined texture/buffer init action order.
+// The per-kind lists stay separate for their own bookkeeping, while this log
+// preserves the order the caller recorded them so submit replays them
+// interleaved instead of running every texture action before every buffer one.
+Init_Action_Ref :: struct {
+    is_buffer: bool,
+    index:     u32,
+}
+
 // One command buffer's tracker: the stateful transcript plus the stateless
 // resources it referenced, and the memory-initialisation actions it recorded.
 //
@@ -4851,6 +4860,8 @@ Tracker :: struct {
     // The buffer counterpart: the byte ranges a command buffer defines, needs or
     // discards, in the order it recorded them.
     buffer_init_actions: [dynamic]Buffer_Init_Action,
+    // Interleaved recording order of `init_actions` and `buffer_init_actions`.
+    init_action_order:   [dynamic]Init_Action_Ref,
     // The query slots it wrote: what tells a resolve whether its results exist.
     query_set_writes:    [dynamic]Query_Set_Write,
     // Scratch projection of a bind group's buffers onto tracker indices, reused by
@@ -4879,12 +4890,14 @@ tracker_init :: proc(
     t.init_actions.allocator = allocator
     t.texture_discards.allocator = allocator
     t.buffer_init_actions.allocator = allocator
+    t.init_action_order.allocator = allocator
     t.query_set_writes.allocator = allocator
     t.scratch_indices.allocator = allocator
-    // A render pass records one action per attachment, so size the list for a
+    // A render pass records one action per attachment, so size the lists for a
     // full pass up front: growth then happens once, not per pass for the first
     // frames, which is what keeps this site out of the per-frame alloc count.
     reserve(&t.init_actions, MAX_ATTACHMENT_COUNT)
+    reserve(&t.init_action_order, MAX_ATTACHMENT_COUNT)
 }
 
 tracker_free :: proc(t: ^Tracker) {
@@ -4901,6 +4914,7 @@ tracker_free :: proc(t: ^Tracker) {
     delete(t.init_actions)
     delete(t.texture_discards)
     delete(t.buffer_init_actions)
+    delete(t.init_action_order)
     delete(t.query_set_writes)
     delete(t.scratch_indices)
     t^ = {}
@@ -4924,6 +4938,7 @@ tracker_clear :: proc(t: ^Tracker) {
     clear(&t.init_actions)
     clear(&t.texture_discards)
     clear(&t.buffer_init_actions)
+    clear(&t.init_action_order)
     clear(&t.query_set_writes)
     clear(&t.scratch_indices)
 }
@@ -5054,10 +5069,12 @@ tracker_record_init :: proc(
         }
     }
 
+    action_index := len(t.init_actions)
     append(
         &t.init_actions,
         Texture_Init_Action{texture = texture, range = range, kind = kind, aspect = aspect},
     )
+    append(&t.init_action_order, Init_Action_Ref{index = u32(action_index)})
 }
 
 // Record what this encoder did to a buffer's contents. Buffers are tracked per
@@ -5069,7 +5086,9 @@ tracker_record_buffer_init :: proc(
     range: Buffer_Init_Range,
     kind: Memory_Init_Kind,
 ) {
+    action_index := len(t.buffer_init_actions)
     append(&t.buffer_init_actions, Buffer_Init_Action{buffer = buffer, range = range, kind = kind})
+    append(&t.init_action_order, Init_Action_Ref{is_buffer = true, index = u32(action_index)})
 }
 
 // True when the latest action this encoder recorded for exactly `range` and

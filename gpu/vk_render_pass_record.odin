@@ -215,6 +215,10 @@ Starts an occlusion query at `query_index` using the pass's configured
 be inside the set and unused in this pass, and no other query may be active.
 The pass supports only one active query at a time, shared with pipeline
 statistics queries.
+
+WebGPU's render pass encoder has a single `occlusionQueryActive` flag, and the
+CTS nested-begin tests reject a second active query even on a different slot;
+sharing the active-query slot with pipeline statistics follows the same rule.
 */
 vk_render_pass_begin_occlusion_query :: proc(
     render_pass: Render_Pass,
@@ -354,7 +358,9 @@ vk_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #cal
 /*
 Starts a pipeline statistics query at `query_index` of `query_set`. The set
 must be a live pipeline-statistics set on this device with an in-range unused
-slot, and no other query may be active.
+slot, and no other query may be active. Pipeline-statistics queries share the
+pass's single active-query slot with occlusion queries, matching WebGPU's
+single-active occlusion query rule.
 */
 vk_render_pass_begin_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
@@ -2672,59 +2678,6 @@ vk_render_pass_set_viewport :: proc(
 }
 
 /*
-Walks a finished bundle's command stream once and checks every draw's bind
-groups against the pipeline layout active at that point. Returns whether all
-draws were valid; the encoder stores the verdict for `execute_bundles` to read.
-The iterator is rewound before returning so the caller can walk the commands.
-*/
-vk_render_bundle_bind_groups_validate :: proc(
-    device: Device,
-    bundle: ^VK_Render_Bundle_Impl,
-    loc := #caller_location,
-) -> bool {
-    slots: [MAX_BIND_GROUPS]VK_Bind_Group_Slot
-    pipeline_layout: Pipeline_Layout
-    pipeline_layout_impl: ^VK_Pipeline_Layout_Impl
-    valid := true
-    for curr in array_iterate_by_ptr(&bundle.commands.iterator) {
-        #partial switch &cmd in curr {
-        case Bundle_Set_Pipeline_Cmd:
-            pipeline_layout = vk_render_pipeline_get_impl(cmd.pipeline, loc).layout
-            pipeline_layout_impl =
-                pipeline_layout != {} ? vk_pipeline_layout_get_impl(pipeline_layout, loc) : nil
-        case Bundle_Set_Bind_Group_Cmd:
-            if cmd.index < MAX_BIND_GROUPS {
-                if cmd.bind_group == {} {
-                    slots[cmd.index] = {}
-                } else {
-                    slots[cmd.index] = VK_Bind_Group_Slot {
-                        group      = cmd.bind_group,
-                        group_impl = cmd.group_impl,
-                        assigned   = true,
-                    }
-                }
-            }
-        case Bundle_Draw_Cmd, Bundle_Draw_Indexed_Cmd, Bundle_Draw_Indirect_Cmd:
-            if !vk_pipeline_bind_groups_validate(
-                device,
-                pipeline_layout,
-                pipeline_layout_impl,
-                slots[:],
-                loc,
-            ) {
-                valid = false
-            }
-        }
-    }
-    // Leave the iterator rewound whether or not the walk finished early, so the
-    // caller can iterate the same commands afterwards. Callers must not rely on
-    // this as their *only* rewind: the iterator is shared state and the last
-    // walker owns it.
-    bundle_command_allocator_iterator_reset(&bundle.commands)
-    return valid
-}
-
-/*
 WebGPU clears pipeline, bind group, vertex-buffer and index-buffer state after
 executing bundles, including an empty bundle list.
 */
@@ -3104,11 +3057,12 @@ vk_attachment_init_ranges :: proc(
 
 /*
 Records the memory-initialisation actions the pass implies for its color,
-resolve, and depth/stencil attachments. Attachments are walked per aspect so a
-combined depth/stencil format records both sets of ops. Swapchain images are
-skipped because the presentation engine owns their contents, matching every
-other init path. The actions live on the command-buffer tracker and are applied
-at submit, so a discarded encoder leaves no mark.
+resolve, and depth/stencil attachments. Depth/stencil attachments are walked per
+selected aspect, so a combined format view that only selects depth or stencil
+records just that aspect. Swapchain images are skipped because the presentation
+engine owns their contents, matching every other init path. The actions live on
+the command-buffer tracker and are applied at submit, so a discarded encoder
+leaves no mark.
 */
 @(private)
 vk_render_pass_record_init_actions :: proc(
@@ -3181,8 +3135,10 @@ vk_render_pass_record_init_actions :: proc(
         impl.depth_selector,
         impl.multiview_mask,
     )
-    // Combined depth/stencil formats record each aspect with its own load/store ops.
-    if texture_format_has_depth_aspect(depth_texture_impl.format) {
+    // The view may select only one aspect of a combined depth/stencil texture;
+    // begin time leaves the unselected aspect's load op undefined so it gets no
+    // init action here.
+    if impl.depth_load_op != .Undefined {
         for range in depth_ranges[:depth_range_count] {
             vk_record_attachment_init(
                 impl,
@@ -3197,7 +3153,7 @@ vk_render_pass_record_init_actions :: proc(
             )
         }
     }
-    if texture_format_has_stencil_aspect(depth_texture_impl.format) {
+    if impl.stencil_load_op != .Undefined {
         for range in depth_ranges[:depth_range_count] {
             vk_record_attachment_init(
                 impl,

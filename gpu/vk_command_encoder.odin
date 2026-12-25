@@ -1156,9 +1156,11 @@ vk_render_pass_descriptor_validate :: proc(
         depth_view := descriptor.depth_stencil_attachment.view
         view_impl := vk_texture_view_get_impl(depth_view, loc)
         texture_impl := vk_texture_get_impl(view_impl.texture, loc)
-        ds_aspects := texture_format_aspects_from(view_impl.format)
+        ds_aspects := vk_texture_view_depth_stencil_aspects(view_impl)
+        depth_present := .Depth in ds_aspects
+        stencil_present := .Stencil in ds_aspects
         if .Transient_Attachment in texture_impl.public_usage {
-            if .Depth in ds_aspects &&
+            if depth_present &&
                (descriptor.depth_stencil_attachment.depth_ops.load != .Clear ||
                        descriptor.depth_stencil_attachment.depth_ops.store != .Discard) {
                 gpu_report_validation_error(
@@ -1168,7 +1170,7 @@ vk_render_pass_descriptor_validate :: proc(
                 )
                 valid = false
             }
-            if .Stencil in ds_aspects &&
+            if stencil_present &&
                (descriptor.depth_stencil_attachment.stencil_ops.load != .Clear ||
                        descriptor.depth_stencil_attachment.stencil_ops.store != .Discard) {
                 gpu_report_validation_error(
@@ -1264,9 +1266,11 @@ vk_render_pass_descriptor_validate :: proc(
 
         depth_ops := descriptor.depth_stencil_attachment.depth_ops
         stencil_ops := descriptor.depth_stencil_attachment.stencil_ops
-        depth_present := .Depth in ds_aspects
-        stencil_present := .Stencil in ds_aspects
 
+        // Only the aspects the view selects take part in the load/store rules;
+        // ops on an unselected aspect are ignored, matching the local CTS
+        // contract that lets a combined-format helper fill both op sets for a
+        // depth-only or stencil-only view.
         // A writable aspect needs explicit ops; a read-only aspect must not
         // provide any.
         if depth_present {
@@ -1427,8 +1431,48 @@ vk_command_encoder_begin_render_pass :: proc(
 
     // Resolve the public description into the concrete attachment lists and
     // dimensions, and fill in the implicit full multiview mask when layers
-    // imply one.
-    desc := _resolve_render_pass_descriptor(impl.device, descriptor, loc)
+    // imply one. The shared resolver works from the texture format and asserts
+    // full-format ops; mark an unselected depth/stencil aspect read-only in the
+    // copy it sees, then narrow the tracker uses below.
+    resolve_descriptor := descriptor
+    normalized_ds: Render_Pass_Depth_Stencil_Attachment
+    if ds_ptr := descriptor.depth_stencil_attachment; ds_ptr != nil {
+        ds_view_impl := vk_texture_view_get_impl(ds_ptr.view, loc)
+        selected := vk_texture_view_depth_stencil_aspects(ds_view_impl)
+        normalized_ds = ds_ptr^
+        if .Depth not_in selected {
+            normalized_ds.depth_read_only = true
+            normalized_ds.depth_ops = {}
+        }
+        if .Stencil not_in selected {
+            normalized_ds.stencil_read_only = true
+            normalized_ds.stencil_ops = {}
+        }
+        resolve_descriptor.depth_stencil_attachment = &normalized_ds
+    }
+    desc := _resolve_render_pass_descriptor(impl.device, resolve_descriptor, loc)
+    if ds, ds_ok := desc.depth_stencil_attachment.?; ds_ok {
+        // Work out the uses from the aspects this view actually selects.
+        ds_view_impl := vk_texture_view_get_impl(ds.view, loc)
+        selected := vk_texture_view_depth_stencil_aspects(ds_view_impl)
+        public_ds := descriptor.depth_stencil_attachment^
+        uses: Texture_Uses
+        if .Depth in selected {
+            if public_ds.depth_read_only {
+                uses |= {.Depth_Read}
+            } else {
+                uses |= {.Depth_Write}
+            }
+        }
+        if .Stencil in selected {
+            if public_ds.stencil_read_only {
+                uses |= {.Stencil_Read}
+            } else {
+                uses |= {.Stencil_Write}
+            }
+        }
+        desc.ds_uses = uses
+    }
     if effective_multiview := vk_render_pass_effective_multiview_mask(&desc, loc);
        effective_multiview != 0 {
         desc.multiview_mask = effective_multiview
@@ -1587,12 +1631,11 @@ vk_command_encoder_begin_render_pass :: proc(
         rpass_impl.depth_selector = ds_view_impl.selector
         rpass_impl.depth_uses = desc.ds_uses
 
-        // The store op of each writable aspect, using the same normalization
-        // the begin-time render pass key does: a read-only aspect is never
-        // written, so it records nothing; a writable one records whatever the
-        // caller chose.
-        ds_texture_impl := vk_texture_get_impl(ds_view_impl.texture, loc)
-        if texture_format_has_depth_aspect(ds_texture_impl.format) {
+        // Resolve the load/store ops only for the aspects the view selects;
+        // an unselected aspect keeps an undefined load so render_pass_end does
+        // not record initialization for it.
+        selected := vk_texture_view_depth_stencil_aspects(ds_view_impl)
+        if .Depth in selected {
             if ds.depth_read_only {
                 rpass_impl.depth_load_op = .Load
             } else {
@@ -1600,7 +1643,7 @@ vk_command_encoder_begin_render_pass :: proc(
                 rpass_impl.depth_store_op = ds.depth_ops.store
             }
         }
-        if texture_format_has_stencil_aspect(ds_texture_impl.format) {
+        if .Stencil in selected {
             if ds.stencil_read_only {
                 rpass_impl.stencil_load_op = .Load
             } else {
@@ -2068,7 +2111,7 @@ vk_command_encoder_clear_texture :: proc(
         {.Copy_Dst},
         loc,
     )
-    vk_init_clear_texture_range(
+    cleared := vk_init_clear_texture_range(
         device_impl,
         impl.cmdbuf.current_cmdbuf,
         texture_impl,
@@ -2076,6 +2119,12 @@ vk_command_encoder_clear_texture :: proc(
         range.aspect,
         loc,
     )
+    if !cleared {
+        // The clear helper already reported the allocation failure; leave the
+        // range uninitialized so a later request retries the clear instead of
+        // treating it as defined.
+        return
+    }
 
     // The clear defines every byte in the range, so record it as initialized.
     init_range := Texture_Init_Range {

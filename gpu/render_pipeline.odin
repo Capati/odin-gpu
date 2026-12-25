@@ -957,6 +957,14 @@ _validate_render_pipeline_descriptor :: proc(
                     "vertex attribute offset is not format-aligned",
                     loc,
                 )
+                // Backends store offsets as u32. A non-zero stride bounds the
+                // offset below, but a zero-stride buffer can carry a larger one.
+                valid &= gpu_validate(
+                    device,
+                    attribute.offset <= u64(max(u32)),
+                    "vertex attribute offset exceeds the u32 range",
+                    loc,
+                )
                 if buffer.array_stride != 0 {
                     offset_ok :=
                         attribute.offset <= max(u64) - u64(size) &&
@@ -986,11 +994,34 @@ _validate_render_pipeline_descriptor :: proc(
             loc,
         )
     }
+    #partial switch descriptor.primitive.polygon_mode {
+    case .Fill:
+    case .Line:
+        valid &= gpu_validate(
+            device,
+            device_has_feature(device, .Polygon_Mode_Line),
+            "polygon mode line requires the [Polygon_Mode_Line] feature",
+            loc,
+        )
+    case .Point:
+        valid &= gpu_validate(
+            device,
+            device_has_feature(device, .Polygon_Mode_Point),
+            "polygon mode point requires the [Polygon_Mode_Point] feature",
+            loc,
+        )
+    }
     if descriptor.primitive.conservative {
         valid &= gpu_validate(
             device,
             device_has_feature(device, .Conservative_Rasterization),
             "conservative rasterization requires the [Conservative_Rasterization] feature",
+            loc,
+        )
+        valid &= gpu_validate(
+            device,
+            descriptor.primitive.polygon_mode == .Fill,
+            "conservative rasterization requires fill polygon mode",
             loc,
         )
     }

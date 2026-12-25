@@ -362,62 +362,6 @@ vk_render_pipeline_polygon_mode :: proc "contextless" (mode: Polygon_Mode) -> vk
 }
 
 /*
-Checks the feature requirements of the public primitive rasterization state.
-
-Line and point polygon modes each require the matching feature, matching the
-public `Primitive_State` contract. Conservative rasterization is defined only
-for filled polygons, so requesting it with line or point mode is rejected
-before Vulkan sees a pipeline that chains the conservative state.
-
-Inputs:
-
-- `device`: Device used for feature checks and validation reports.
-- `primitive`: Public primitive state from the descriptor.
-- `loc`: Caller location attached to validation reports.
-
-Returns:
-
-- `true` when the primitive rasterization state is valid on `device`.
-*/
-@(private = "file")
-vk_render_pipeline_primitive_state_ok :: proc(
-    device: Device,
-    primitive: Primitive_State,
-    loc := #caller_location,
-) -> bool {
-    #partial switch primitive.polygon_mode {
-    case .Fill:
-    case .Line:
-        if !device_has_feature(device, .Polygon_Mode_Line) {
-            gpu_report_validation_error(
-                device,
-                "polygon mode line requires the [Polygon_Mode_Line] feature",
-                loc,
-            )
-            return false
-        }
-    case .Point:
-        if !device_has_feature(device, .Polygon_Mode_Point) {
-            gpu_report_validation_error(
-                device,
-                "polygon mode point requires the [Polygon_Mode_Point] feature",
-                loc,
-            )
-            return false
-        }
-    }
-    if primitive.conservative && primitive.polygon_mode != .Fill {
-        gpu_report_validation_error(
-            device,
-            "conservative rasterization requires fill polygon mode",
-            loc,
-        )
-        return false
-    }
-    return true
-}
-
-/*
 Safely validates an explicit pipeline layout before shared descriptor checks.
 
 The shared validator resolves a non-empty layout through the backend's
@@ -517,11 +461,6 @@ vk_create_render_pipeline :: proc(
         return {}
     }
     if !_validate_render_pipeline_descriptor(device, descriptor, loc) {
-        return {}
-    }
-    // Polygon mode and conservative rasterization have Vulkan-specific state
-    // requirements that the shared validator does not cover.
-    if !vk_render_pipeline_primitive_state_ok(device, descriptor.primitive, loc) {
         return {}
     }
 
@@ -824,18 +763,7 @@ vk_create_render_pipeline :: proc(
 
             reserve(&vertex_attributes, len(vertex_attributes) + len(buffer.attributes))
             for &attr in buffer.attributes {
-                // Vulkan stores attribute offsets as u32. Shared validation
-                // bounds an offset by the stride when the stride is non-zero,
-                // but a zero-stride buffer can carry a larger offset that would
-                // silently truncate here.
-                if attr.offset > u64(max(u32)) {
-                    gpu_report_validation_error(
-                        device,
-                        "vertex attribute offset exceeds the Vulkan backend limit",
-                        loc,
-                    )
-                    return {}
-                }
+                // Shared validation bounds attribute offsets to the u32 range.
                 append(&vertex_attributes, vk.VertexInputAttributeDescription {
                     location = attr.shader_location,
                     binding  = u32(binding),

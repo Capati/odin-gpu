@@ -439,6 +439,36 @@ _Render_Pass_Descriptor_Impl :: struct {
     height:                   u32,
 }
 
+// Resolves the tracked depth/stencil uses of a render pass attachment. Without
+// the [Read_Only_Depth_Stencil] feature, treat the attachment as fully writable
+// so every backend keeps safe combined layouts and conservative conflict rules.
+_render_pass_depth_stencil_uses :: proc(
+    device_impl: ^_Device_Impl,
+    ds: Render_Pass_Depth_Stencil_Attachment,
+    has_depth, has_stencil: bool,
+) -> (uses: Texture_Uses) {
+    if !(.Read_Only_Depth_Stencil in device_impl.dl_features) &&
+       (has_depth || has_stencil) {
+        return {.Depth_Write, .Stencil_Write}
+    }
+
+    if has_depth {
+        if ds.depth_read_only {
+            uses |= {.Depth_Read}
+        } else {
+            uses |= {.Depth_Write}
+        }
+    }
+    if has_stencil {
+        if ds.stencil_read_only {
+            uses |= {.Stencil_Read}
+        } else {
+            uses |= {.Stencil_Write}
+        }
+    }
+    return
+}
+
 _resolve_render_pass_descriptor :: proc(
     device: Device,
     descriptor: Render_Pass_Descriptor,
@@ -524,23 +554,8 @@ _resolve_render_pass_descriptor :: proc(
             rpass_data.sample_count = ds_texture_impl.sample_count
         }
 
-        ds_uses: Texture_Uses
-        if has_depth {
-            if ds.depth_read_only {
-                ds_uses |= {.Depth_Read}
-            } else {
-                ds_uses |= {.Depth_Write}
-            }
-        }
-        if has_stencil {
-            if ds.stencil_read_only {
-                ds_uses |= {.Stencil_Read}
-            } else {
-                ds_uses |= {.Stencil_Write}
-            }
-        }
-
-        rpass_data.ds_uses = ds_uses
+        rpass_data.ds_uses =
+            _render_pass_depth_stencil_uses(device_impl, ds, has_depth, has_stencil)
 
         if has_depth && !ds.depth_read_only {
             assert(

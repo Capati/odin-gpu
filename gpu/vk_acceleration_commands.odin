@@ -1,10 +1,27 @@
 #+build !js
 package gpu
 
-// Core
 // Vendor
 import vk "vendor:vulkan"
 
+/*
+Vulkan acceleration-structure build, copy and property-query recording.
+
+These commands record BLAS/TLAS builds (full builds, explicit updates and
+prefer-update refits), acceleration-structure copies (clone and compaction) and
+compacted-size property queries. The encoder state is checked before any
+Vulkan call so the commands stay outside passes and on an open encoder, and
+the shared validation in `vk_accel_resolve` and `vk_accel_lookup_buffer`
+accepts only live handles on the encoding device.
+*/
+
+/*
+Records a whole-command-buffer memory barrier for acceleration-structure work.
+
+A single memory barrier orders every previous memory access against the next
+stage; callers use it around builds, copies and property queries to order
+acceleration-structure reads, writes and shader accesses.
+*/
 @(private = "file")
 vk_accel_cmd_barrier :: proc(
     device_impl: ^VK_Device_Impl,
@@ -13,9 +30,7 @@ vk_accel_cmd_barrier :: proc(
     src_access: vk.AccessFlags,
     dst_stage: vk.PipelineStageFlags,
     dst_access: vk.AccessFlags,
-    loc := #caller_location,
 ) {
-    _ = loc
     barrier := vk.MemoryBarrier {
         sType         = .MEMORY_BARRIER,
         srcAccessMask = src_access,
@@ -24,17 +39,50 @@ vk_accel_cmd_barrier :: proc(
     device_impl.fp.CmdPipelineBarrier(cmd, src_stage, dst_stage, {}, 1, &barrier, 0, nil, 0, nil)
 }
 
+/*
+Resolved state for one `Blas` or `Tlas` handle used by an acceleration command.
+
+The union is resolved once per command entry so the copy and property-query
+paths can validate both the BLAS and TLAS cases through the same fields.
+*/
 VK_Accel_Resolved :: struct {
+    // Raw Vulkan acceleration structure handle.
     vk_acceleration: vk.AccelerationStructureKHR,
+    // Build flags recorded at creation.
     flags:           Acceleration_Structure_Flags,
+    // Storage buffer size in bytes.
     storage_size:    vk.DeviceSize,
+    // Whether a build or copy has marked the structure as populated.
     built:           bool,
+    // Whether the handle was created as a copy destination.
     copy_target:     bool,
+    // Whether the handle resolved to a BLAS (`blas` is set) or a TLAS.
     is_blas:         bool,
+    // Resolved BLAS impl, or `nil` for a TLAS.
     blas:            ^VK_Blas_Impl,
+    // Resolved TLAS impl, or `nil` for a BLAS.
     tlas:            ^VK_Tlas_Impl,
 }
 
+/*
+Resolves one `Acceleration_Structure` handle on `device`.
+
+The device ownership check runs before the table probe, and the single probe
+rejects stale handles without panicking. A structure from another device,
+destroyed, or released entry reports validation and returns `false`.
+
+Inputs:
+
+- `device`: Device the command is encoded on.
+- `device_impl`: Resolved impl of `device`, used for its BLAS/TLAS tables.
+- `structure`: Public BLAS or TLAS handle to resolve.
+- `loc`: Caller location attached to validation errors.
+
+Returns:
+
+- The resolved state and `true`, or a zero value and `false` when the handle
+  is not a live structure on `device`.
+*/
 @(private = "file")
 vk_accel_resolve :: proc(
     device: Device,
@@ -47,6 +95,7 @@ vk_accel_resolve :: proc(
 ) {
     switch s in structure {
     case Blas:
+        // Reject foreign devices before probing this device's table.
         blas_impl: ^VK_Blas_Impl
         if s != {} && s.device == device {
             blas_impl = dhm_get_if_valid(
@@ -70,6 +119,7 @@ vk_accel_resolve :: proc(
         return out, true
 
     case Tlas:
+        // Same single-probe, device-checked lookup for top-level structures.
         tlas_impl: ^VK_Tlas_Impl
         if s != {} && s.device == device {
             tlas_impl = dhm_get_if_valid(
@@ -91,27 +141,50 @@ vk_accel_resolve :: proc(
         }
         return out, true
     }
+
+    // The union has no other variant today.
     gpu_report_validation_error(device, "invalid acceleration structure", loc)
     return {}, false
 }
 
+/*
+Resolves a public buffer used as acceleration-structure input or property data.
+
+The buffer must be a live buffer on `device` whose public usage includes
+`usage`. The null handle, stale handle, foreign device and missing usage each
+report their own validation error and return `false`.
+
+Inputs:
+
+- `device_impl`: Resolved impl of `device`, used for its buffer table.
+- `device`: Device the command is encoded on.
+- `buffer`: Public buffer handle referenced by the geometry or instance data.
+- `usage`: Public buffer usage the operation requires.
+- `loc`: Caller location attached to validation errors.
+
+Returns:
+
+- The resolved buffer impl and `true`, or `nil` and `false` when the buffer
+  cannot be used.
+*/
 @(private = "file")
 vk_accel_lookup_buffer :: proc(
     device_impl: ^VK_Device_Impl,
     device: Device,
     buffer: Buffer,
     usage: Buffer_Usage,
-    what: string,
     loc := #caller_location,
 ) -> (
     ^VK_Buffer_Impl,
     bool,
 ) {
-    _ = what
     if buffer == {} {
         gpu_report_validation_error(device, "acceleration structure requires a buffer", loc)
         return nil, false
     }
+
+    // Single probe so a released or stale handle reports validation instead of
+    // panicking.
     buffer_impl := dhm_get_if_valid(
         &device_impl.buffers,
         unpack_handle(VK_Buffer_Handle, buffer.handle),
@@ -139,10 +212,21 @@ vk_accel_lookup_buffer :: proc(
     return buffer_impl, true
 }
 
-// Record that BLAS build reads `buffer` and move the command buffer transcript
-// to the BLAS-input usage. The caller flushes pending transitions before the
-// build command, so the buffer is transitioned from its previous state (and a
-// clear inserted at submit, if it was undefined) before the build reads it.
+/*
+Records that a BLAS build reads `buffer` and moves the command buffer transcript
+to the BLAS-input usage.
+
+The caller flushes pending transitions before the build command, so the buffer
+is transitioned from its previous state (and a clear inserted at submit, if it
+was undefined) before the build reads it.
+
+Inputs:
+
+- `tracker`: Command buffer tracker receiving the read range and usage.
+- `buffer`: Public input buffer the build reads.
+- `start`, `end`: Read byte range; an empty range records usage only.
+- `loc`: Caller location forwarded to the buffer lookup.
+*/
 @(private = "file")
 vk_accel_record_input_buffer :: proc(
     tracker: ^Tracker,
@@ -150,9 +234,14 @@ vk_accel_record_input_buffer :: proc(
     start, end: u64,
     loc := #caller_location,
 ) {
+    // Record the read range that may still need initialization before the
+    // build reads it.
     if end > start {
         vk_tracker_record_buffer_needs(tracker, buffer, start, end)
     }
+
+    // Mark the transcript so the transition flush moves the buffer to the
+    // BLAS-input usage.
     buffer_impl := vk_buffer_get_impl(buffer, loc)
     buffer_tracker_set_single(
         &tracker.buffers,
@@ -162,6 +251,31 @@ vk_accel_record_input_buffer :: proc(
     )
 }
 
+/*
+Builds the Vulkan geometry and range lists for one BLAS build entry.
+
+Each build geometry is checked against the geometry sizes recorded at creation
+so an update cannot change the structure's layout. Triangle geometries resolve
+their vertex, optional index and optional transform buffers, validate stride
+and offsets, and record their read ranges in `tracker`; AABB geometries resolve
+their AABB buffer and record the primitive range. The returned slices are
+allocated on the current temp allocator.
+
+Inputs:
+
+- `device`: Device reporting validation errors and required features.
+- `device_impl`: Resolved impl of `device`, used for buffer lookups and device
+  addresses.
+- `tracker`: Command buffer tracker that receives the input buffer reads.
+- `blas_impl`: Target BLAS whose creation geometry and flags are checked.
+- `entry`: Build entry with the geometry to encode.
+- `loc`: Caller location forwarded to validation and helper errors.
+
+Returns:
+
+- The Vulkan geometry list, the matching build range list, and `true`, or
+  `nil` lists and `false` when a geometry is invalid.
+*/
 @(private = "file")
 vk_accel_blas_build_geometry :: proc(
     device: Device,
@@ -177,6 +291,7 @@ vk_accel_blas_build_geometry :: proc(
 ) {
     ta := default_temp_allocator()
 
+    // The build must describe the same geometry count that sized the BLAS.
     if len(entry.geometry) != len(blas_impl.geometry_sizes) {
         gpu_report_validation_error(
             device,
@@ -193,6 +308,8 @@ vk_accel_blas_build_geometry :: proc(
         creation_geometry := blas_impl.geometry_sizes[i]
         #partial switch size in build_geometry {
         case Blas_Triangle_Geometry:
+            // The size-defining attributes must match what the BLAS was
+            // created with; only buffers, offsets and ranges vary per build.
             creation, creation_ok := creation_geometry.(Blas_Triangle_Geometry_Size)
             if !creation_ok ||
                size.vertex_format != creation.vertex_format ||
@@ -212,18 +329,20 @@ vk_accel_blas_build_geometry :: proc(
                 return nil, nil, false
             }
 
+            // Vertex data comes from a buffer with the BLAS-input usage and a
+            // device address.
             vertex_buffer, vertex_ok := vk_accel_lookup_buffer(
                 device_impl,
                 device,
                 size.vertex_buffer,
                 .Blas_Input,
-                "BLAS vertex buffer",
                 loc,
             )
             if !vertex_ok {
                 return nil, nil, false
             }
 
+            // The stride must cover the vertex format and stay 4-byte aligned.
             stride := size.vertex_stride
             min_stride := u64(max(vertex_format_size(size.vertex_format), 4))
             if stride < min_stride || stride % 4 != 0 {
@@ -251,13 +370,15 @@ vk_accel_blas_build_geometry :: proc(
                 indexType = .NONE_KHR,
             }
             range := vk.AccelerationStructureBuildRangeInfoKHR{}
+
+            // Indexed geometry also resolves the index buffer and bounds the
+            // index offset to the 32-bit build range field.
             if size.index_format != .Undefined {
                 index_buffer, index_ok := vk_accel_lookup_buffer(
                     device_impl,
                     device,
                     size.index_buffer,
                     .Blas_Input,
-                    "BLAS index buffer",
                     loc,
                 )
                 if !index_ok {
@@ -292,13 +413,14 @@ vk_accel_blas_build_geometry :: proc(
                 range.primitiveCount = size.vertex_count / 3
             }
 
+            // With `Use_Transform`, the geometry reads a 3x4 transform from
+            // the transform buffer at a 16-byte aligned offset.
             if .Use_Transform in blas_impl.flags {
                 transform_buffer, transform_ok := vk_accel_lookup_buffer(
                     device_impl,
                     device,
                     size.transform_buffer,
                     .Blas_Input,
-                    "BLAS transform buffer",
                     loc,
                 )
                 if !transform_ok {
@@ -308,6 +430,14 @@ vk_accel_blas_build_geometry :: proc(
                     gpu_report_validation_error(
                         device,
                         "BLAS transform offset must be 16-byte aligned",
+                        loc,
+                    )
+                    return nil, nil, false
+                }
+                if size.transform_buffer_offset > u64(max(u32)) {
+                    gpu_report_validation_error(
+                        device,
+                        "BLAS transform offset exceeds 32-bit range",
                         loc,
                     )
                     return nil, nil, false
@@ -330,6 +460,7 @@ vk_accel_blas_build_geometry :: proc(
                 range.transformOffset = u32(size.transform_buffer_offset)
             }
 
+            // Record every input range the build reads in the tracker.
             vk_accel_record_input_buffer(
                 tracker,
                 size.vertex_buffer,
@@ -367,6 +498,7 @@ vk_accel_blas_build_geometry :: proc(
             ranges[i] = range
 
         case Blas_Aabb_Geometry:
+            // AABB geometry must keep its creation primitive count and flags.
             creation, creation_ok := creation_geometry.(Blas_Aabb_Geometry_Size)
             if !creation_ok ||
                size.primitive_count != creation.primitive_count ||
@@ -378,6 +510,9 @@ vk_accel_blas_build_geometry :: proc(
                 )
                 return nil, nil, false
             }
+
+            // AABBs are 24 bytes; the stride and start offset must be 8-byte
+            // aligned.
             if size.stride < 24 || size.stride % 8 != 0 || size.primitive_offset % 8 != 0 {
                 gpu_report_validation_error(device, "BLAS AABB stride or offset is invalid", loc)
                 return nil, nil, false
@@ -387,7 +522,6 @@ vk_accel_blas_build_geometry :: proc(
                 device,
                 size.aabb_buffer,
                 .Blas_Input,
-                "BLAS AABB buffer",
                 loc,
             )
             if !aabb_ok {
@@ -428,6 +562,26 @@ vk_accel_blas_build_geometry :: proc(
     return geometries, ranges, true
 }
 
+/*
+Records BLAS and TLAS builds (or updates) into `command_encoder`.
+
+Validation runs first for every entry and invalid entries are skipped with a
+validation error, so one bad structure does not stop the rest of the batch.
+The encoder must be open and outside any pass. Each accepted entry records its
+input reads in the tracker, flushes pending transitions, and emits a build
+command with the device's pre-allocated scratch buffer. When `require_update`
+is true only updates are allowed and the inputs must match the previous build;
+otherwise `Prefer_Update` structures refit when their signature matches and
+rebuild from scratch when it does not.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the build commands.
+- `blas_builds`: BLAS build or update entries.
+- `tlas_builds`: TLAS build or update entries.
+- `require_update`: Whether the call is an explicit update request.
+- `loc`: Caller location forwarded to validation errors and barriers.
+*/
 @(private = "file")
 vk_command_encoder_build_acceleration_structures_impl :: proc(
     command_encoder: Command_Encoder,
@@ -436,12 +590,17 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
     require_update: bool,
     loc := #caller_location,
 ) {
+    // Nothing to record when both lists are empty.
     if len(blas_builds) == 0 && len(tlas_builds) == 0 {
         return
     }
-    ta := default_temp_allocator()
+
+    // The temp guard covers the geometry scratch allocated by
+    // `vk_accel_blas_build_geometry` below.
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     impl := vk_command_encoder_get_impl(command_encoder, loc)
+
+    // Builds can only be recorded on an open encoder outside any pass.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
@@ -454,6 +613,9 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         )
         return
     }
+
+    // The device must support acceleration structures and have the build
+    // entry point loaded.
     device_impl := vk_device_get_impl(impl.device, loc)
     if !device_supports_acceleration_structures(impl.device) {
         gpu_report_validation_error(
@@ -472,6 +634,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         return
     }
 
+    // Order earlier GPU work before the build reads inputs or writes
+    // acceleration structures.
     cmd := impl.cmdbuf.current_cmdbuf
     vk_accel_cmd_barrier(
         device_impl,
@@ -480,10 +644,10 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         {.MEMORY_READ, .MEMORY_WRITE, .ACCELERATION_STRUCTURE_WRITE_KHR},
         {.ACCELERATION_STRUCTURE_BUILD_KHR},
         {.ACCELERATION_STRUCTURE_READ_KHR, .ACCELERATION_STRUCTURE_WRITE_KHR, .SHADER_READ},
-        loc,
     )
 
     for entry in blas_builds {
+        // Resolve the target BLAS without panicking on stale handles.
         blas_impl: ^VK_Blas_Impl
         if entry.blas != {} && entry.blas.device == impl.device {
             blas_impl = dhm_get_if_valid(
@@ -499,6 +663,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             )
             continue
         }
+
+        // Copy destinations are filled only by copy commands.
         if blas_impl.copy_target {
             gpu_report_validation_error(
                 impl.device,
@@ -507,6 +673,9 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             )
             continue
         }
+
+        // An explicit update requires a submitted build, the Allow_Update
+        // flag and matching input layout.
         update_allowed := .Allow_Update in blas_impl.flags
         if require_update {
             if !blas_impl.built {
@@ -534,23 +703,18 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
                 continue
             }
         }
+
+        // Build the geometry and range lists, which also records the input
+        // buffer reads in the tracker.
         geometries, ranges, ok := vk_accel_blas_build_geometry(
-            impl.device,
-            device_impl,
-            &impl.cmdbuf.tracker,
-            blas_impl,
-            entry,
-            loc,
-        )
+            impl.device, device_impl, &impl.cmdbuf.tracker, blas_impl, entry, loc)
         if !ok {
             continue
         }
         vk_flush_pending_transitions(device_impl, impl.cmdbuf, loc)
-        geometries_copy := make([]vk.AccelerationStructureGeometryKHR, len(geometries), ta)
-        ranges_copy := make([]vk.AccelerationStructureBuildRangeInfoKHR, len(ranges), ta)
-        copy(geometries_copy, geometries)
-        copy(ranges_copy, ranges)
 
+        // Explicit updates always use UPDATE; otherwise Prefer_Update refits
+        // when the previous build is compatible and rebuilds otherwise.
         mode: vk.BuildAccelerationStructureModeKHR = .BUILD
         src_structure: vk.AccelerationStructureKHR
         if require_update {
@@ -570,12 +734,15 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             mode = mode,
             srcAccelerationStructure = src_structure,
             dstAccelerationStructure = blas_impl.vk_acceleration,
-            geometryCount = u32(len(geometries_copy)),
-            pGeometries = raw_data(geometries_copy),
+            geometryCount = u32(len(geometries)),
+            pGeometries = raw_data(geometries),
             scratchData = {deviceAddress = blas_impl.scratch_address},
         }
-        range_ptrs := [1][^]vk.AccelerationStructureBuildRangeInfoKHR{raw_data(ranges_copy)}
+        range_ptrs := [1][^]vk.AccelerationStructureBuildRangeInfoKHR{raw_data(ranges)}
         device_impl.fp.CmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, &range_ptrs[0])
+
+        // Record the build for future refits and remember it for invalidation
+        // if the command buffer is cancelled before submission.
         blas_impl.built = true
         if update_allowed {
             vk_blas_record_build_signature(blas_impl, entry.geometry)
@@ -584,9 +751,9 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         }
     }
 
+    // TLAS instance buffers are written by the host through coherent mapped
+    // memory. Order those writes before the build reads them.
     if len(tlas_builds) > 0 {
-        // TLAS instance buffers are written by the host through coherent mapped
-        // memory. Order those writes before the build reads them.
         vk_accel_cmd_barrier(
             device_impl,
             cmd,
@@ -594,11 +761,11 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             {.ACCELERATION_STRUCTURE_WRITE_KHR, .HOST_WRITE},
             {.ACCELERATION_STRUCTURE_BUILD_KHR},
             {.ACCELERATION_STRUCTURE_READ_KHR, .ACCELERATION_STRUCTURE_WRITE_KHR, .SHADER_READ},
-            loc,
         )
     }
 
     for entry in tlas_builds {
+        // Resolve the target TLAS without panicking on stale handles.
         tlas_impl: ^VK_Tlas_Impl
         if entry.tlas != {} && entry.tlas.device == impl.device {
             tlas_impl = dhm_get_if_valid(
@@ -614,6 +781,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             )
             continue
         }
+
+        // Copy destinations are filled only by copy commands.
         if tlas_impl.copy_target {
             gpu_report_validation_error(
                 impl.device,
@@ -622,6 +791,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             )
             continue
         }
+
+        // An explicit update requires a submitted build and Allow_Update.
         update_allowed := .Allow_Update in tlas_impl.flags
         if require_update {
             if !tlas_impl.built {
@@ -641,6 +812,9 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
                 continue
             }
         }
+
+        // The instance buffer was sized at creation and updates must keep the
+        // same instance count.
         if len(entry.instances) > int(tlas_impl.max_instances) {
             gpu_report_validation_error(
                 impl.device,
@@ -661,6 +835,9 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             gpu_report_validation_error(impl.device, "TLAS instance buffer is not mapped", loc)
             continue
         }
+
+        // Translate every instance into the mapped instance buffer. Any invalid
+        // instance skips the whole build so a partial TLAS is never submitted.
         instances := cast([^]vk.AccelerationStructureInstanceKHR)tlas_impl.instances.mapped
         valid := true
         for instance, i in entry.instances {
@@ -700,6 +877,9 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
                 valid = false
                 continue
             }
+
+            // Copy the 3x4 row-major transform straight into Vulkan's layout
+            // and fill the instance descriptor.
             vk_instance := &instances[i]
             vk_instance^ = {}
             vk_instance.transform.mat = [3][4]f32 {
@@ -734,6 +914,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             continue
         }
 
+        // Explicit updates always use UPDATE; otherwise Prefer_Update refits
+        // when the instance count matches the previous build.
         mode: vk.BuildAccelerationStructureModeKHR = .BUILD
         src_structure: vk.AccelerationStructureKHR
         if require_update {
@@ -746,6 +928,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             mode = .UPDATE
             src_structure = tlas_impl.vk_acceleration
         }
+
+        // The TLAS has one instances geometry pointing at the mapped buffer.
         instance_data := vk.AccelerationStructureGeometryInstancesDataKHR {
             sType = .ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
             arrayOfPointers = false,
@@ -772,6 +956,8 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         }
         range_ptrs := [1][^]vk.AccelerationStructureBuildRangeInfoKHR{&range}
         device_impl.fp.CmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, &range_ptrs[0])
+
+        // Record the build for future refits and invalidation.
         tlas_impl.built = true
         if update_allowed {
             vk_tlas_record_build_signature(tlas_impl, len(entry.instances))
@@ -780,6 +966,7 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         }
     }
 
+    // Make the finished builds visible to all following commands.
     vk_accel_cmd_barrier(
         device_impl,
         cmd,
@@ -792,13 +979,17 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
             .SHADER_READ,
             .MEMORY_READ,
         },
-        loc,
     )
 }
 
-// Forgets the recorded last-build inputs of updatable acceleration structures
-// touched by a recording that was not submitted. A later update must then be
-// preceded by a full build.
+/*
+Forgets the recorded last-build inputs of updatable acceleration structures
+touched by a recording that was not submitted.
+
+A later update must then be preceded by a full build, so the next update or
+`Prefer_Update` build falls back to a rebuild. The recorded list is cleared
+after the invalidation.
+*/
 vk_command_buffer_invalidate_acceleration_builds :: proc(
     buf: ^VK_Command_Buffer_Impl,
     loc := #caller_location,
@@ -807,6 +998,9 @@ vk_command_buffer_invalidate_acceleration_builds :: proc(
         return
     }
     device_impl := vk_device_get_impl(buf.device, loc)
+
+    // Invalidate every structure touched by the cancelled recording; missing
+    // or destroyed entries are ignored.
     for structure in buf.accel_builds {
         switch s in structure {
         case Blas:
@@ -830,6 +1024,19 @@ vk_command_buffer_invalidate_acceleration_builds :: proc(
     clear(&buf.accel_builds)
 }
 
+/*
+Records acceleration-structure builds into `command_encoder`.
+
+BLAS and TLAS entries are fully built from scratch or refit when their
+`update_mode` is `.Prefer_Update` and the previous build's layout matches.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the build commands.
+- `blas_builds`: BLAS build entries.
+- `tlas_builds`: TLAS build entries.
+- `loc`: Caller location forwarded to validation errors.
+*/
 vk_command_encoder_build_acceleration_structures :: proc(
     command_encoder: Command_Encoder,
     blas_builds: []Blas_Build_Entry = {},
@@ -845,6 +1052,13 @@ vk_command_encoder_build_acceleration_structures :: proc(
     )
 }
 
+/*
+Records acceleration-structure updates into `command_encoder`.
+
+Every entry must reference an already-built structure created with the
+`Allow_Update` flag, and its input layout must match the previous build; an
+invalid entry is skipped with a validation error.
+*/
 vk_command_encoder_update_acceleration_structures :: proc(
     command_encoder: Command_Encoder,
     blas_updates: []Blas_Build_Entry = {},
@@ -860,6 +1074,24 @@ vk_command_encoder_update_acceleration_structures :: proc(
     )
 }
 
+/*
+Records a copy of one acceleration structure into a copy destination.
+
+Both handles must be the same kind, the source must be built, and the
+destination must have been created with `device_create_blas_copy` or
+`device_create_tlas_copy` and not be built yet. `.Clone` requires the
+destination to be at least as large as the source; `.Compact` requires a
+source built with `Allow_Compaction` that is not itself a copy target. On
+success the destination is marked built.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy command.
+- `source`: Built structure to copy.
+- `destination`: Copy destination created by `device_create_*_copy`.
+- `mode`: Clone or compact copy.
+- `loc`: Caller location forwarded to validation errors.
+*/
 vk_command_encoder_copy_acceleration_structure :: proc(
     command_encoder: Command_Encoder,
     source: Acceleration_Structure,
@@ -868,6 +1100,8 @@ vk_command_encoder_copy_acceleration_structure :: proc(
     loc := #caller_location,
 ) {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
+
+    // Copies can only be recorded on an open encoder outside any pass.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
@@ -880,6 +1114,8 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         )
         return
     }
+
+    // The device needs acceleration structures and the copy entry point.
     device_impl := vk_device_get_impl(impl.device, loc)
     if !device_supports_acceleration_structures(impl.device) {
         gpu_report_validation_error(
@@ -898,6 +1134,7 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         return
     }
 
+    // Resolve both handles and validate the pair before emitting a command.
     src, src_ok := vk_accel_resolve(impl.device, device_impl, source, loc)
     if !src_ok {
         return
@@ -932,6 +1169,9 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         "acceleration structure copy destination is already built",
         loc,
     )
+
+    // Mode-specific constraints: clone needs enough destination storage, and
+    // compaction needs an uncopied source built with Allow_Compaction.
     switch mode {
     case .Clone:
         valid &= gpu_validate(
@@ -958,6 +1198,7 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         return
     }
 
+    // Order earlier work, perform the copy, then publish the result.
     cmd := impl.cmdbuf.current_cmdbuf
     vk_accel_cmd_barrier(
         device_impl,
@@ -966,7 +1207,6 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         {.MEMORY_READ, .MEMORY_WRITE, .ACCELERATION_STRUCTURE_WRITE_KHR},
         {.ACCELERATION_STRUCTURE_BUILD_KHR},
         {.ACCELERATION_STRUCTURE_READ_KHR, .ACCELERATION_STRUCTURE_WRITE_KHR},
-        loc,
     )
 
     vk_mode: vk.CopyAccelerationStructureModeKHR = .CLONE
@@ -988,9 +1228,9 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         {.ACCELERATION_STRUCTURE_WRITE_KHR},
         {.ALL_COMMANDS},
         {.ACCELERATION_STRUCTURE_READ_KHR, .SHADER_READ, .MEMORY_READ},
-        loc,
     )
 
+    // Mark the destination populated so it can be used by later builds.
     if dst.is_blas {
         dst.blas.built = true
     } else {
@@ -998,6 +1238,14 @@ vk_command_encoder_copy_acceleration_structure :: proc(
     }
 }
 
+/*
+Records compacted-size property queries for acceleration structures.
+
+Each structure must be built and the destination query set must be of type
+`Acceleration_Structure_Compacted_Size` with room for `len(structures)`
+results starting at `first_query`. The query pool range is reset before the
+property write so earlier results do not leak into the new query.
+*/
 vk_command_encoder_write_acceleration_structure_properties :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
@@ -1009,6 +1257,9 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
     impl := vk_command_encoder_get_impl(command_encoder, loc)
+
+    // Property queries can only be recorded on an open encoder outside any
+    // pass, and an empty list is a no-op.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
@@ -1025,6 +1276,8 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
         return
     }
 
+    // The device needs acceleration structures and the property-write entry
+    // point.
     device_impl := vk_device_get_impl(impl.device, loc)
     if !device_supports_acceleration_structures(impl.device) {
         gpu_report_validation_error(
@@ -1043,6 +1296,7 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
         return
     }
 
+    // Resolve the destination query set with a single probe.
     set_impl: ^VK_Query_Set_Impl
     if query_set != {} && query_set.device == impl.device {
         set_impl = dhm_get_if_valid(
@@ -1059,6 +1313,7 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
         return
     }
 
+    // Check the query set type and that the requested range fits the set.
     count := u32(len(structures))
     valid := true
     valid &= gpu_validate(
@@ -1077,6 +1332,7 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
         return
     }
 
+    // Resolve and check every structure before touching the query pool.
     vk_structures := make([]vk.AccelerationStructureKHR, len(structures), ta)
     for structure, i in structures {
         resolved, ok := vk_accel_resolve(impl.device, device_impl, structure, loc)
@@ -1094,6 +1350,8 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
         vk_structures[i] = resolved.vk_acceleration
     }
 
+    // Order prior work, reset the range being queried, then record the
+    // property write and its tracker bookkeeping.
     cmd := impl.cmdbuf.current_cmdbuf
     vk_accel_cmd_barrier(
         device_impl,
@@ -1102,7 +1360,6 @@ vk_command_encoder_write_acceleration_structure_properties :: proc(
         {.MEMORY_READ, .MEMORY_WRITE},
         {.ACCELERATION_STRUCTURE_BUILD_KHR},
         {.ACCELERATION_STRUCTURE_READ_KHR},
-        loc,
     )
 
     device_impl.fp.CmdResetQueryPool(cmd, set_impl.vk_query_pool, first_query, count)

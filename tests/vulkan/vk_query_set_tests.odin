@@ -333,6 +333,57 @@ test_vk_compute_pass_descriptor_timestamps :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_vk_query_set_rejects_duplicate_or_invalid_pipeline_statistics :: proc(t: ^testing.T) {
+    instance, adapter, device, device_ok := vk_query_test_make_device(
+        []gpu.Feature_Name{.Pipeline_Statistics_Query},
+    )
+    if !device_ok {
+        return
+    }
+    defer gpu.instance_release(instance)
+    defer gpu.adapter_release(adapter)
+    defer gpu.device_release(device)
+
+    duplicate := gpu.device_create_query_set(device, {
+        type = .Pipeline_Statistics,
+        count = 1,
+        pipeline_statistics = []gpu.Pipeline_Statistics_Types{
+            .Vertex_Shader_Invocations,
+            .Vertex_Shader_Invocations,
+        },
+    })
+    testing.expect(t, duplicate == {}, "duplicate pipeline statistics must be rejected")
+    if duplicate != {} {
+        gpu.query_set_release(duplicate)
+    }
+
+    invalid := gpu.device_create_query_set(device, {
+        type = .Pipeline_Statistics,
+        count = 1,
+        pipeline_statistics = []gpu.Pipeline_Statistics_Types{
+            cast(gpu.Pipeline_Statistics_Types)99,
+        },
+    })
+    testing.expect(t, invalid == {}, "unknown pipeline statistics must be rejected")
+    if invalid != {} {
+        gpu.query_set_release(invalid)
+    }
+
+    valid := gpu.device_create_query_set(device, {
+        type = .Pipeline_Statistics,
+        count = 1,
+        pipeline_statistics = []gpu.Pipeline_Statistics_Types{
+            .Vertex_Shader_Invocations,
+            .Compute_Shader_Invocations,
+        },
+    })
+    testing.expect(t, valid != {}, "unique pipeline statistics must be accepted")
+    if valid != {} {
+        gpu.query_set_release(valid)
+    }
+}
+
+@(test)
 test_vk_pass_timestamp_undefined_slot_is_skipped :: proc(t: ^testing.T) {
     instance, adapter, device, device_ok := vk_query_test_make_device(
         []gpu.Feature_Name{.Timestamp_Query},

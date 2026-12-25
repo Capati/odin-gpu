@@ -157,6 +157,34 @@ _resolve_query_set_descriptor :: proc(
         ) {
             return {}, false
         }
+        seen: [5]bool
+        for statistic in descriptor.pipeline_statistics {
+            index := -1
+            #partial switch statistic {
+            case .Vertex_Shader_Invocations:  index = 0
+            case .Clipper_Invocations:         index = 1
+            case .Clipper_Primitives_Out:      index = 2
+            case .Fragment_Shader_Invocations: index = 3
+            case .Compute_Shader_Invocations:  index = 4
+            }
+            if !gpu_validate(
+                device,
+                index >= 0,
+                "pipeline-statistics entry is invalid",
+                loc,
+            ) {
+                return {}, false
+            }
+            if !gpu_validate(
+                device,
+                !seen[index],
+                "pipeline-statistics entries must be unique",
+                loc,
+            ) {
+                return {}, false
+            }
+            seen[index] = true
+        }
         results_per_query = u32(len(descriptor.pipeline_statistics))
     }
     if descriptor.type == .Acceleration_Structure_Compacted_Size {

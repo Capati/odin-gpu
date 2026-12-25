@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -32,7 +33,7 @@ format_wgsl_glsl_errors :: proc(
     fallback: string,
     allocator := context.allocator,
 ) -> string {
-    sb := strings.builder_make()
+    sb := strings.builder_make(allocator)
     defer strings.builder_destroy(&sb)
     for message in diagnostics {
         if message.severity != .Error {

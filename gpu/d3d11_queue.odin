@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -771,7 +772,7 @@ d3d11_queue_state_uninit :: proc(impl: ^D3D11_Device_Impl, loc := #caller_locati
     delete(state.pending_copies)
     for write in state.pending_texture_writes {
         if write.data != nil {
-            delete(write.data)
+            delete(write.data, state.allocator)
         }
         d3d11_texture_release(write.dst.texture, loc)
     }
@@ -851,7 +852,7 @@ d3d11_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_locati
     device_impl := d3d11_device_get_impl(impl.device, loc)
     context.allocator = device_impl.allocator
     if impl.label != "" {
-        delete(impl.label)
+        delete(impl.label, device_impl.allocator)
     }
     impl.label = ""
     if label != "" {
@@ -877,7 +878,7 @@ d3d11_queue_release :: proc(queue: Queue, loc := #caller_location) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
         context.allocator = device_impl.allocator
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, device_impl.allocator)
         }
         remove_handle_impl(&device_impl.queues, impl.handle)
     }

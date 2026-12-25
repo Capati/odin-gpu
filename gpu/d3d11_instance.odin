@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -489,11 +490,14 @@ d3d11_instance_process_events :: proc(instance: Instance, loc := #caller_locatio
 
 d3d11_instance_get_wgsl_language_features :: proc(
     instance: Instance,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features {
-    _ = instance
-    _ = loc
-    features := make([]WGSL_Language_Feature_Name, len(WGSL_LANGUAGE_FEATURES_D3D11))
+    features := make(
+        []WGSL_Language_Feature_Name,
+        len(WGSL_LANGUAGE_FEATURES_D3D11),
+        allocator,
+    )
     copy(features, WGSL_LANGUAGE_FEATURES_D3D11)
     return Supported_WGSL_Language_Features{features = features}
 }
@@ -531,7 +535,7 @@ d3d11_instance_set_label :: proc(instance: Instance, label: string, loc := #call
     impl := d3d11_instance_get_impl(instance, loc)
     context.allocator = impl.allocator
     if impl.label != "" {
-        delete(impl.label)
+        delete(impl.label, impl.allocator)
     }
     impl.label = ""
     if label != "" {
@@ -555,13 +559,13 @@ d3d11_instance_release :: proc(instance: Instance, loc := #caller_location) {
         delete(impl.pending_futures)
 
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, impl.allocator)
         }
         if impl.dxgi_factory != nil {
             impl.dxgi_factory->Release()
         }
 
-        free(impl)
+        free(impl, impl.allocator)
     }
 }
 

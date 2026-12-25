@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Handle to a command queue on a device.

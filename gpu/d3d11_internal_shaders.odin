@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Internal D3D11 helper shaders are authored in WGSL and compiled at runtime

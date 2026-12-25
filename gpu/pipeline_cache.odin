@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Handle to a pipeline cache, which is used to accelerate creating

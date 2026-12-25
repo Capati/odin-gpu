@@ -1,4 +1,5 @@
 #+build !js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -2059,7 +2060,7 @@ vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
 
         // Free submit history; other arrays are inline.
         delete(impl.submit_history)
-        free(impl)
+        free(impl, impl.allocator)
     }
 }
 

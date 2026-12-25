@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Limits the total number of command buffers that can be active concurrently.

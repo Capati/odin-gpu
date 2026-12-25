@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 import "core:mem"

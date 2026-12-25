@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -703,10 +704,11 @@ instance_create_surface: proc(
 
 // Returns the WGSL language extensions supported by the instance.
 //
-// The returned slice is owned by the backend; release it with
-// `supported_wgsl_language_features_free_members()`.
+// The returned slice is allocated with `allocator`; release it with
+// `supported_wgsl_language_features_free_members()` using the same allocator.
 instance_get_wgsl_language_features: proc(
     instance: Instance,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features
 
@@ -766,9 +768,12 @@ supported_instance_features_free_members: proc(
     loc := #caller_location,
 )
 // Frees the slice inside a `Supported_WGSL_Language_Features` value.
+//
+// Pass the same allocator that was passed to
+// `instance_get_wgsl_language_features()`.
 supported_wgsl_language_features_free_members: proc(
     features: []WGSL_Language_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 )
 

@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 import hm "core:container/handle_map"

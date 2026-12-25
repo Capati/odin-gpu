@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Pre-prepared reusable bundle of GPU operations.

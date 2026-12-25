@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Handle to an external texture on the GPU.

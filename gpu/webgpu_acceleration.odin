@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // WebGPU does not expose acceleration structures or ray queries through this

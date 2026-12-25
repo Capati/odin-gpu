@@ -1,4 +1,5 @@
 #+build !js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -2648,13 +2649,10 @@ vk_adapter_get_info :: proc(
 ) {
     impl := vk_adapter_get_impl(adapter, loc)
 
-    // Every string allocated below belongs to the caller's allocator.
-    context.allocator = allocator
-
     props := impl.vk_properties.properties
 
     // Copy the fixed-size device name into a caller-owned string.
-    info.name = strings.clone(byte_arr_str(&props.deviceName))
+    info.name = strings.clone(byte_arr_str(&props.deviceName), allocator)
 
     info.vendor = props.vendorID
     info.device = props.deviceID
@@ -2676,13 +2674,19 @@ vk_adapter_get_info :: proc(
     // PCI bus info uses the conventional domain:bus:device.function spelling.
     if props, props_ok := impl.vk_properties.pci_bus_info.?; props_ok {
         info.device_pci_bus_id = fmt.aprintf(
-            "%04x:%02x:%02x.%d", props.pciDomain, props.pciBus, props.pciDevice, props.pciFunction)
+            "%04x:%02x:%02x.%d",
+            props.pciDomain,
+            props.pciBus,
+            props.pciDevice,
+            props.pciFunction,
+            allocator = allocator,
+        )
     }
 
     // Driver name and version strings are optional as well.
     if props, props_ok := impl.vk_properties.driver.?; props_ok {
-        info.driver = strings.clone(byte_arr_str(&props.driverName))
-        info.driver_info = strings.clone(byte_arr_str(&props.driverInfo))
+        info.driver = strings.clone(byte_arr_str(&props.driverName), allocator)
+        info.driver_info = strings.clone(byte_arr_str(&props.driverInfo), allocator)
     }
 
     info.backend = .Vulkan

@@ -1,6 +1,8 @@
 #+build !js
+#+vet explicit-allocators
 package gpu
 
+import "base:runtime"
 import "core:mem"
 import "core:strings"
 
@@ -180,8 +182,12 @@ has_error_diagnostic :: proc(diagnostics: []diag.Diagnostic) -> bool {
 }
 
 @(private = "file")
-format_wgsl_errors :: proc(src: string, diagnostics: []diag.Diagnostic) -> string {
-    return wgsl_compile_format_errors(src, diagnostics)
+format_wgsl_errors :: proc(
+    src: string,
+    diagnostics: []diag.Diagnostic,
+    allocator: runtime.Allocator,
+) -> string {
+    return wgsl_compile_format_errors(src, diagnostics, "WGSL compilation failed", allocator)
 }
 
 // Formats compiler diagnostics using the current allocator. Returns an owned
@@ -192,7 +198,7 @@ wgsl_compile_format_errors :: proc(
     fallback := "WGSL compilation failed",
     allocator := context.allocator,
 ) -> string {
-    sb := strings.builder_make()
+    sb := strings.builder_make(allocator)
     defer strings.builder_destroy(&sb)
     for message in diagnostics {
         if message.severity != .Error {
@@ -282,11 +288,11 @@ compile_wgsl_to_spirv :: proc(src: string) -> (words: []u32, err: string) {
     defer wgsl_compile_result_destroy(&result)
     if !wgsl_compile_result_ok(&result) {
         if len(result.diagnostics) > 0 {
-            return nil, format_wgsl_errors(src, result.diagnostics)
+            return nil, format_wgsl_errors(src, result.diagnostics, context.allocator)
         }
-        return nil, strings.clone("SPIR-V compilation failed")
+        return nil, strings.clone("SPIR-V compilation failed", context.allocator)
     }
-    words = make([]u32, len(result.spirv_words))
+    words = make([]u32, len(result.spirv_words), context.allocator)
     copy(words, result.spirv_words)
     return words, ""
 }
@@ -329,13 +335,13 @@ wgsl_compile_to_hlsl_entries :: proc(
     parsed := wgsl.parse(src)
     defer wgsl.parse_result_destroy(&parsed)
     if !wgsl.parse_ok(&parsed) {
-        return nil, format_wgsl_errors(src, parsed.diagnostics)
+        return nil, format_wgsl_errors(src, parsed.diagnostics, allocator)
     }
 
     lowered := lower.lower(parsed.unit, src)
     defer lower.result_destroy(&lowered)
     if has_error_diagnostic(lowered.diagnostics) {
-        return nil, format_wgsl_errors(src, lowered.diagnostics)
+        return nil, format_wgsl_errors(src, lowered.diagnostics, allocator)
     }
 
     checked := valid.validate(lowered.module, valid.Options {
@@ -343,7 +349,7 @@ wgsl_compile_to_hlsl_entries :: proc(
     })
     defer valid.result_destroy(&checked)
     if !valid.result_ok(&checked) {
-        return nil, format_wgsl_errors(src, checked.diagnostics[:])
+        return nil, format_wgsl_errors(src, checked.diagnostics[:], allocator)
     }
 
     if len(lowered.module.entry_points) == 0 {
@@ -360,7 +366,7 @@ wgsl_compile_to_hlsl_entries :: proc(
             uav_slot_count = uav_slot_count,
         })
         if !hlslgen.result_ok(&compiled) || len(compiled.outputs) == 0 {
-            err_text := format_wgsl_errors(src, compiled.diagnostics[:])
+            err_text := format_wgsl_errors(src, compiled.diagnostics[:], allocator)
             if len(err_text) == 0 || err_text == "WGSL compilation failed" {
                 delete(err_text, allocator)
                 err_text = strings.clone("HLSL compilation failed", allocator)

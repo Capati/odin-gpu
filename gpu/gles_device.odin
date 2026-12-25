@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -236,7 +237,7 @@ gles_create_device :: proc(
         gl.delete_framebuffer(impl.copy_fbo)
         gl.delete_vertex_array(impl.main_vao)
         gles_device_destroy_maps(impl)
-        free(impl)
+        free(impl, impl.allocator)
         return nil
     }
     impl.default_queue = queue
@@ -553,12 +554,12 @@ gles_device_release :: proc(device: Device, loc := #caller_location) {
         }
         delete(impl.error_scopes)
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, impl.allocator)
         }
         tracker_index_allocators_uninit(&impl.tracker_indices)
         gles_device_destroy_maps(impl)
         adapter := impl.adapter
-        free(impl)
+        free(impl, impl.allocator)
         gles_adapter_release(adapter, loc)
     }
 }

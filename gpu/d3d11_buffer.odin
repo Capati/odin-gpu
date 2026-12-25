@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -1836,7 +1837,7 @@ d3d11_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_loc
     device_impl := d3d11_device_get_impl(impl.device, loc)
     context.allocator = device_impl.allocator
     if impl.label != "" {
-        delete(impl.label)
+        delete(impl.label, device_impl.allocator)
     }
     impl.label = ""
     if label != "" {
@@ -1896,7 +1897,7 @@ d3d11_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
             impl.tracker_index,
         )
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, device_impl.allocator)
         }
         delete(impl.srv_cache)
         delete(impl.uav_cache)

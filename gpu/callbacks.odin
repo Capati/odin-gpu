@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Generic function pointer type (no arguments, no return value).

@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Features that are not guaranteed to be supported.

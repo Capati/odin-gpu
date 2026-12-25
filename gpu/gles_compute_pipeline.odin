@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 Gles_Compute_Pipeline_Impl :: struct {

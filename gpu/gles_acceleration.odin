@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // WebGL2 does not implement acceleration structures or ray queries. The public

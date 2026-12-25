@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // How edges should be handled in texture addressing.

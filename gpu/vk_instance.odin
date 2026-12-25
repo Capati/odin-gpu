@@ -1,4 +1,5 @@
 #+build !js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -1266,17 +1267,20 @@ vk_instance_create_surface :: proc(
 Returns the WGSL language extensions Vulkan can compile.
 
 The set is fixed in `WGSL_LANGUAGE_FEATURES_VULKAN`. The returned slice is
-allocated with the current context allocator; free it with
-`supported_wgsl_language_features_free_members`.
+allocated with `allocator`; free it with
+`supported_wgsl_language_features_free_members` using the same allocator.
 */
 vk_instance_get_wgsl_language_features :: proc(
     instance: Instance,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features {
     // The feature set is backend-wide and does not depend on the instance.
-    _ = instance
-    _ = loc
-    features := make([]WGSL_Language_Feature_Name, len(WGSL_LANGUAGE_FEATURES_VULKAN))
+    features := make(
+        []WGSL_Language_Feature_Name,
+        len(WGSL_LANGUAGE_FEATURES_VULKAN),
+        allocator,
+    )
     copy(features, WGSL_LANGUAGE_FEATURES_VULKAN)
     return Supported_WGSL_Language_Features {
         features = features,
@@ -1823,7 +1827,7 @@ vk_instance_release :: proc(instance: Instance, loc := #caller_location) {
         // the loader remains loaded for the call.
         vk.DestroyInstance(impl.vk_instance, nil)
         _ = vk_initialization(.Uninit)
-        free(impl)
+        free(impl, impl.allocator)
     }
 }
 

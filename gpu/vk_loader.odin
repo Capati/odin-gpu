@@ -1,4 +1,5 @@
 #+build !js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -149,36 +150,36 @@ vk_initialization :: proc(
         // No resolver supplied and no library loaded yet: try the platform
         // loader names in order.
         when ODIN_OS == .Windows {
-            lib.library, lib.loaded = dynlib.load_library("vulkan-1.dll")
+            lib.library, lib.loaded = dynlib.load_library("vulkan-1.dll", allocator = context.temp_allocator)
         } else when ODIN_OS == .Darwin {
             // Try the plain and versioned dylibs first, then the Vulkan SDK
             // location and the MoltenVK dylib/frameworks.
-            lib.library, lib.loaded = dynlib.load_library("libvulkan.dylib")
+            lib.library, lib.loaded = dynlib.load_library("libvulkan.dylib", allocator = context.temp_allocator)
             if !lib.loaded {
-                lib.library, lib.loaded = dynlib.load_library("libvulkan.1.dylib")
+                lib.library, lib.loaded = dynlib.load_library("libvulkan.1.dylib", allocator = context.temp_allocator)
             }
             // modern versions of macOS don't search /usr/local/lib automatically contrary to
             // what man dlopen says; the Vulkan SDK uses this as the system-wide
             // installation location, so fall back to it if all else fails
             if !lib.loaded {
-                lib.library, lib.loaded = dynlib.load_library("/usr/local/lib/libvulkan.dylib")
+                lib.library, lib.loaded = dynlib.load_library("/usr/local/lib/libvulkan.dylib", allocator = context.temp_allocator)
             }
             if !lib.loaded {
-                lib.library, lib.loaded = dynlib.load_library("libMoltenVK.dylib")
+                lib.library, lib.loaded = dynlib.load_library("libMoltenVK.dylib", allocator = context.temp_allocator)
             }
             // store rules for iOS strictly enforce no .dylib's. If they aren't
             // found it just falls through
             if !lib.loaded {
-                lib.library, lib.loaded = dynlib.load_library("vulkan.framework/vulkan")
+                lib.library, lib.loaded = dynlib.load_library("vulkan.framework/vulkan", allocator = context.temp_allocator)
             }
             if !lib.loaded {
-                lib.library, lib.loaded = dynlib.load_library("MoltenVK.framework/MoltenVK")
+                lib.library, lib.loaded = dynlib.load_library("MoltenVK.framework/MoltenVK", allocator = context.temp_allocator)
             }
         } else {
             // Linux/other Unix: prefer the SONAME, then the unversioned name.
-            lib.library, lib.loaded = dynlib.load_library("libvulkan.so.1")
+            lib.library, lib.loaded = dynlib.load_library("libvulkan.so.1", allocator = context.temp_allocator)
             if !lib.loaded {
-                lib.library, lib.loaded = dynlib.load_library("libvulkan.so")
+                lib.library, lib.loaded = dynlib.load_library("libvulkan.so", allocator = context.temp_allocator)
             }
         }
 
@@ -190,7 +191,11 @@ vk_initialization :: proc(
 
         // Resolve the loader entry point from the library we just opened.
         INSTANCE_PROC_ADDR_STR :: "vkGetInstanceProcAddr"
-        if fp, found := dynlib.symbol_address(lib.library, INSTANCE_PROC_ADDR_STR); found {
+        if fp, found := dynlib.symbol_address(
+            lib.library,
+            INSTANCE_PROC_ADDR_STR,
+            allocator = context.temp_allocator,
+        ); found {
             lib.proc_addr = vk.ProcGetInstanceProcAddr(fp)
         } else {
             log.error("Vulkan: Failed to get symbol address " + INSTANCE_PROC_ADDR_STR)

@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // Encodes a series of GPU operations into a reusable "render bundle".

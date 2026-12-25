@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 package gpu
 
 // In-progress recording of a render pass: a list of render commands in a

@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -121,7 +122,7 @@ d3d11_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_
     device_impl := d3d11_device_get_impl(impl.device, loc)
     context.allocator = device_impl.allocator
     if impl.label != "" {
-        delete(impl.label)
+        delete(impl.label, device_impl.allocator)
     }
     impl.label = ""
     if label != "" {
@@ -157,7 +158,7 @@ d3d11_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
             impl.d3d_sampler_state = nil
         }
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, device_impl.allocator)
         }
         remove_handle_impl(&device_impl.samplers, impl.handle)
     }

@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Compile-time ABI contract for `wasm/webgpu.js`.

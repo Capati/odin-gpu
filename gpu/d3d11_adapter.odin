@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -632,7 +633,7 @@ d3d11_adapter_set_label :: proc(adapter: Adapter, label: string, loc := #caller_
     impl := d3d11_adapter_get_impl(adapter, loc)
     context.allocator = impl.allocator
     if impl.label != "" {
-        delete(impl.label)
+        delete(impl.label, impl.allocator)
     }
     impl.label = ""
     if label != "" {
@@ -651,12 +652,12 @@ d3d11_adapter_release :: proc(adapter: Adapter, loc := #caller_location) {
         context.allocator = impl.allocator
 
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, impl.allocator)
         }
         d3d11_adapter_uninit(impl, loc)
         d3d11_instance_release(impl.instance, loc)
 
-        free(impl)
+        free(impl, impl.allocator)
     }
 }
 

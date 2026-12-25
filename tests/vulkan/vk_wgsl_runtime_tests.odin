@@ -34,8 +34,8 @@ test_vk_wgsl_runtime_module_default_layout_and_overrides :: proc(t: ^testing.T) 
     if instance == nil {return}
     defer gpu.instance_release(instance)
 
-    features := gpu.instance_get_wgsl_language_features(instance)
-    defer gpu.supported_wgsl_language_features_free_members(features.features)
+    features := gpu.instance_get_wgsl_language_features(instance, context.allocator)
+    defer gpu.supported_wgsl_language_features_free_members(features.features, context.allocator)
     found_buffer_view := false
     found_fragment_depth := false
     found_subgroup_size := false

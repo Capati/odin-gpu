@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -311,10 +312,10 @@ gles_adapter_release :: proc(adapter: Adapter, loc := #caller_location) {
     if release_ref(impl, loc) {
         context.allocator = impl.allocator
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, impl.allocator)
         }
         instance := impl.instance
-        free(impl)
+        free(impl, impl.allocator)
         gles_instance_release(instance, loc)
     }
 }

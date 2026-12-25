@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Direct3D 11 does not implement acceleration structures or ray queries. The

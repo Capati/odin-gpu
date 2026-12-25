@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -123,13 +124,13 @@ gles_instance_release :: proc(instance: Instance, loc := #caller_location) {
         }
         delete(impl.pending_futures)
         if impl.selector != "" {
-            delete(impl.selector)
+            delete(impl.selector, impl.allocator)
         }
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, impl.allocator)
         }
         owns := impl.owns_context
-        free(impl)
+        free(impl, impl.allocator)
         if owns {
             gles_web_deinit_context()
         }
@@ -166,11 +167,14 @@ gles_instance_process_events :: proc(instance: Instance, loc := #caller_location
 
 gles_instance_get_wgsl_language_features :: proc(
     instance: Instance,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features {
-    _ = instance
-    _ = loc
-    features := make([]WGSL_Language_Feature_Name, len(WGSL_LANGUAGE_FEATURES_GLES))
+    features := make(
+        []WGSL_Language_Feature_Name,
+        len(WGSL_LANGUAGE_FEATURES_GLES),
+        allocator,
+    )
     copy(features, WGSL_LANGUAGE_FEATURES_GLES)
     return Supported_WGSL_Language_Features{features = features}
 }

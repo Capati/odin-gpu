@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -1099,10 +1100,10 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
         context.allocator = impl.allocator
 
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, impl.allocator)
         }
         if impl.default_queue_label != "" {
-            delete(impl.default_queue_label)
+            delete(impl.default_queue_label, impl.allocator)
         }
         for scope in impl.error_scopes {
             if scope.message != "" {
@@ -1185,6 +1186,6 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
         }
 
         d3d11_adapter_release(impl.adapter, loc)
-        free(impl)
+        free(impl, impl.allocator)
     }
 }

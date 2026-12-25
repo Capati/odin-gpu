@@ -1,4 +1,5 @@
 #+build windows
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -408,7 +409,7 @@ d3d11_texture_view_set_label :: proc(
     device_impl := d3d11_device_get_impl(impl.device, loc)
     context.allocator = device_impl.allocator
     if impl.label != "" {
-        delete(impl.label)
+        delete(impl.label, device_impl.allocator)
     }
     impl.label = ""
     if label != "" {
@@ -453,7 +454,7 @@ d3d11_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_lo
 
         context.allocator = device_impl.allocator
         if impl.label != "" {
-            delete(impl.label)
+            delete(impl.label, device_impl.allocator)
         }
         delete(impl.rtv_slices)
         d3d11_texture_release_ref(impl.texture, loc)

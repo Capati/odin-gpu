@@ -1,4 +1,5 @@
 #+build !js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -2190,7 +2191,7 @@ vk_device_teardown :: proc(impl: ^VK_Device_Impl, loc := #caller_location) {
     device_tracker_free(&impl.trackers)
     tracker_index_allocators_uninit(&impl.tracker_indices)
 
-    free(impl)
+    free(impl, impl.allocator)
 }
 
 /*

@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -527,7 +528,7 @@ gles_surface_release :: proc(surface: Surface, loc := #caller_location) {
         if impl.label != "" {
             delete(impl.label, impl.base.allocator)
         }
-        free(impl)
+        free(impl, impl.base.allocator)
         gles_instance_release(instance, loc)
     }
 }

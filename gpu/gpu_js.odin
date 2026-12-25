@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -16,7 +17,7 @@ js_init_allocator :: proc "contextless" () {
 @(private = "file", export)
 js_alloc :: proc "contextless" (size: i32) -> [^]byte {
     context = g_js_context
-    bytes, err := runtime.mem_alloc(int(size), 16)
+    bytes, err := runtime.mem_alloc(int(size), 16, g_js_context.allocator)
     assert(err == nil, "js_alloc failed")
     return raw_data(bytes)
 }
@@ -24,6 +25,6 @@ js_alloc :: proc "contextless" (size: i32) -> [^]byte {
 @(private = "file", export)
 js_free :: proc "contextless" (ptr: rawptr) {
     context = g_js_context
-    err := free(ptr)
+    err := free(ptr, g_js_context.allocator)
     assert(err == nil, "js_free failed")
 }

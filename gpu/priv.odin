@@ -1,3 +1,4 @@
+#+vet explicit-allocators
 // #+build !js
 #+private
 package gpu

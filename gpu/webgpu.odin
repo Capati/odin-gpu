@@ -1,4 +1,5 @@
 #+build js
+#+vet explicit-allocators
 package gpu
 
 // Core
@@ -1840,11 +1841,18 @@ webgpu_instance_create_surface :: proc(
 
 webgpu_instance_get_wgsl_language_features :: proc(
     instance: Instance,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     features: Supported_WGSL_Language_Features,
 ) {
-    webgpuInstanceGetWGSLLanguageFeatures(instance, &features)
+    // The shim fills a JS-heap list; copy it into the caller's allocator so
+    // the returned slice follows the same ownership contract as other backends.
+    raw: Supported_WGSL_Language_Features
+    webgpuInstanceGetWGSLLanguageFeatures(instance, &raw)
+    defer webgpuSupportedWGSLLanguageFeaturesFreeMembers(raw)
+    features.features = make([]WGSL_Language_Feature_Name, len(raw.features), allocator)
+    copy(features.features, raw.features)
     return
 }
 

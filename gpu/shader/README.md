@@ -17,29 +17,81 @@ messages and reflection data (what a shader expects to be bound).
 | GLSL ES 3.00 | WebGL2 |
 | WGSL | Round-trip from the compiler's internal representation |
 
-In the browser, WebGPU receives the WGSL directly.
+In the browser, WebGPU receives the WGSL directly. On native builds,
+`gpu/wgsl_compile.odin` wraps parse, lower, validate and generate for the
+example loaders (`gpu.compile_wgsl_to_spirv` and
+`gpu.wgsl_compile_to_hlsl_entries`); the Vulkan shader module path compiles WGSL
+in-process to SPIR-V with reflection, the D3D11 path compiles the emitted HLSL
+with `D3DCompile`, and WebGL2 uses the GLSL ES backend.
 
-This package has no dependency on the gpu` package.`
+The compiler packages are standalone: they do not import the `gpu` package.
+
+## Layout
+
+```
+gpu/shader/
+  diag/       shared source spans, diagnostics and formatting
+  features/   WGSL extension registry and directive/diagnostic scoping
+  wgsl/       lexer, tokens, AST, parser
+  ir/         typed IR
+  lower/      AST -> IR lowering
+  valid/      WGSL validation rules
+  reflect/    reflection data extracted from the IR (package `shader_reflect`)
+  back/       code generators: wgsl, spirv, glsl (`glslgen`), hlsl (`hlslgen`)
+  cmd/wgslc/  command line driver
+```
 
 ## Command line
 
 ```sh
 odin build gpu/shader/cmd/wgslc
 
-wgslc --check shader.wgsl    # validate only
-wgslc --spirv shader.wgsl    # SPIR-V
-wgslc --glsl shader.wgsl     # GLSL ES + binding files
-wgslc --hlsl shader.wgsl     # HLSL + metadata files
+wgslc --check shader.wgsl    # validate only (default)
+wgslc --spirv shader.wgsl    # SPIR-V (.spv)
+wgslc --glsl shader.wgsl     # GLSL ES + .glsl.bindings sidecars
+wgslc --hlsl shader.wgsl     # HLSL + .bindings metadata
 ```
 
-# What's left
+`--check` parses, lowers to IR and validates. `-o` sets the output path for a
+single input, and `--entry` selects one entry point for `--glsl` and `--hlsl`.
+`--hlsl` also accepts `--shader-model` (default `5_0`), `--compiler` (`fxc`,
+`dxc_2018`, `dxc_2021`) and `--binding-spaces` for D3D12-style register spaces
+per bind group.
 
-The planned compiler milestones from previous history are all marked complete.
-The items below are still open.
+## Running the tests
 
-## 1. Major missing pieces
+The corpus tests use the `tests/testdata` submodule:
 
-### D3D12 runtime
+```sh
+git submodule update --init tests/testdata
+```
+
+```sh
+odin test gpu/shader/wgsl -vet
+odin test gpu/shader/ir -vet
+odin test gpu/shader/lower -vet
+odin test gpu/shader/valid -vet
+odin test gpu/shader/reflect -vet
+odin test gpu/shader/back/wgsl -vet
+odin test gpu/shader/back/spirv -vet
+odin test gpu/shader/back/glsl -vet
+odin test gpu/shader/back/hlsl -vet
+```
+
+The SPIR-V tests use `spirv-val` when it is on `PATH`; the GLSL ES and HLSL
+tests use `glslangValidator` and FXC/DXC respectively. `odin test tests/d3d11
+-vet` covers the D3D11 runtime path that consumes the HLSL output, and
+`tools/check.py` runs the release, debug and JS strict checks.
+
+## What's left
+
+The compiler front end, reflection, WGSL extensions, the four output backends
+and the Vulkan runtime integration are implemented. The items below are still
+open.
+
+### Major missing pieces
+
+#### D3D12 runtime
 
 The shader side is prepared, but there is no runtime to use it.
 
@@ -58,23 +110,22 @@ What the HLSL backend already gives you:
   maximum bind group count plus 4)
 - A metadata file describing bindings, from which the root signature can be built
 
-### Metal
+#### Metal
 
 There is no Metal support yet. The current code layout has no Metal shader
 generator, so expect to need both that and the runtime backend.
 
-## 2. Gaps in features that already exist
+### Gaps in features that already exist
 
-- **Subgroup size control has no effect on the GPU.** `@subgroup_size` is
-    parsed, validated and reflected, but the SPIR-V output leaves out the
-    requested size. Vulkan 1.2 rejects it without an extra capability.
-- **Subgroup size limits for overrides.** When the size comes from an override,
-    the min/max check is left to pipeline creation. The plan doesn't say
-    whether the runtime does it.
+- **Override-dependent `@subgroup_size`.** Fixed sizes and full subgroups work
+  on Vulkan through `VK_EXT_subgroup_size_control` (fixed sizes on compute,
+  full subgroups also on task/mesh), but a `@subgroup_size` expression that
+  depends on an override is rejected at pipeline creation instead of being
+  resolved against the adapter's limits.
 - **64-bit floats with FXC.** Math functions on `f64` may silently run at
-    `float` precision.
+  `float` precision.
 
-## 3. Shader features missing from HLSL and GLSL ES
+### Shader features missing from HLSL and GLSL ES
 
 These work through SPIR-V (Vulkan). HLSL and GLSL ES report a clear error
 instead.

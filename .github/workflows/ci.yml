@@ -18,8 +18,8 @@ jobs:
         uses: laytan/setup-odin@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          release: dev-2026-12
-          branch: dev-2026-12
+          release: dev-2026-12a
+          branch: dev-2026-12a
           build-type: release
 
       - name: Verify VMA native libraries
@@ -53,8 +53,8 @@ jobs:
         uses: laytan/setup-odin@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          release: dev-2026-12
-          branch: dev-2026-12
+          release: dev-2026-12a
+          branch: dev-2026-12a
           build-type: release
 
       - name: Build benchmark with default VMA allocator

@@ -9,30 +9,65 @@ import gpua "allocator"
 import "lib/vma"
 import vk "vendor:vulkan"
 
-// Internal buffer used by acceleration structures (storage, scratch and TLAS
-// instance data). It is not exposed as a public `Buffer` handle.
+/*
+Vulkan acceleration-structure helpers.
+
+These are the shared pieces behind BLAS and TLAS creation and recording: the
+internal acceleration buffer (storage, scratch, TLAS instance data and shader
+binding tables), device-address lookups, the public-to-Vulkan flag
+conversions, and the scratch alignment applied when a build address is handed
+to Vulkan. `VK_Accel_Buffer` is private to the backend and never exposed as a
+public `Buffer` handle.
+*/
+
+/*
+Internal buffer used by acceleration structures (storage, scratch and TLAS
+instance data). It is not exposed as a public `Buffer` handle.
+
+The buffer records which allocator owns it so destruction goes through the
+same path without re-probing the creation options. `mapped` is non-nil only
+for host-visible buffers.
+*/
 VK_Accel_Buffer :: struct {
+    // Raw Vulkan buffer handle; zero when the struct hold no allocation.
     buffer:         vk.Buffer,
+    // Allocated size in bytes.
     size:           vk.DeviceSize,
+    // Host mapping for host-visible buffers, or `nil`.
     mapped:         rawptr,
+    // VMA allocation used when `USE_VMA` is enabled.
     vma_allocation: vma.Allocation,
+    // Internal allocator allocation used when `USE_VMA` is disabled.
     gpu_allocation: gpua.VK_Allocation,
 }
 
+/*
+Destroys an acceleration buffer and resets it to zero.
+
+The allocation is released through the backend that created it: VMA unmaps
+the host mapping when present and destroys the buffer, while the internal
+allocator destroys the Vulkan buffer and frees the tracked memory range. Zero
+handles are ignored, so repeated cleanup is harmless.
+*/
 vk_accel_buffer_destroy :: proc(
     device_impl: ^VK_Device_Impl,
     buffer: ^VK_Accel_Buffer,
     loc := #caller_location,
 ) {
+    // Nothing to release when the buffer was never created.
     if buffer.buffer == {} {
         return
     }
+
     when USE_VMA {
+        // Unmap the mapping made at creation before freeing the allocation.
         if buffer.mapped != nil {
             vma.UnmapMemory(device_impl.vma_allocator, buffer.vma_allocation)
         }
         vma.DestroyBuffer(device_impl.vma_allocator, buffer.buffer, buffer.vma_allocation)
     } else {
+        // The internal allocator owns the memory range separately from the
+        // Vulkan buffer.
         device_impl.fp.DestroyBuffer(device_impl.vk_device, buffer.buffer, nil)
         if err := gpua.vk_allocator_free(&device_impl.gpu_allocator, &buffer.gpu_allocation);
            err != .None {
@@ -46,6 +81,29 @@ vk_accel_buffer_destroy :: proc(
     buffer^ = {}
 }
 
+/*
+Creates an internal acceleration buffer of `size` bytes for `usage`.
+
+Host-visible buffers are requested with a coherent mapping and exposed through
+`out.mapped`, while device-only buffers stay in device-local memory. A zero
+size is bumped to 16 bytes because Vulkan requires a non-zero buffer size.
+The allocation goes through VMA or the internal Vulkan allocator depending on
+`USE_VMA`.
+
+Inputs:
+
+- `device`: Device reporting validation errors.
+- `device_impl`: Resolved impl of `device` that owns the allocators.
+- `size`: Requested size in bytes; zero is treated as 16.
+- `usage`: Vulkan buffer usage flags for the buffer.
+- `host_visible`: Whether the buffer should be mapped for host access.
+- `label`: Name stored on the allocation for memory reports.
+- `loc`: Caller location forwarded to error reports.
+
+Returns:
+
+- The created buffer and `true`, or a zero value and `false` on failure.
+*/
 vk_accel_buffer_create :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
@@ -58,6 +116,7 @@ vk_accel_buffer_create :: proc(
     out: VK_Accel_Buffer,
     ok: bool,
 ) {
+    // Vulkan rejects zero-sized buffers; keep the minimum allocation size.
     buffer_size := size
     if buffer_size == 0 {
         buffer_size = 16
@@ -69,6 +128,8 @@ vk_accel_buffer_create :: proc(
         sharingMode = .EXCLUSIVE,
     }
 
+    // Host-visible buffers need coherent host memory; everything else stays in
+    // device-local memory.
     mem_flags: vk.MemoryPropertyFlags
     if host_visible {
         mem_flags = {.HOST_VISIBLE, .HOST_COHERENT}
@@ -78,6 +139,8 @@ vk_accel_buffer_create :: proc(
 
     vk_buffer: vk.Buffer
     when USE_VMA {
+        // Create through VMA with the device's valid memory type mask; host
+        // buffers ask for random access and a persistent mapping.
         alloc_info: vma.AllocationCreateInfo
         alloc_info.usage = .AUTO
         alloc_info.requiredFlags = mem_flags
@@ -102,6 +165,9 @@ vk_accel_buffer_create :: proc(
         out.buffer = vk_buffer
         out.size = buffer_size
         out.vma_allocation = vma_allocation
+
+        // Map host-visible memory; a failed mapping destroys the buffer that
+        // was just created.
         if host_visible {
             mapped: rawptr
             if res := vma.MapMemory(device_impl.vma_allocator, vma_allocation, &mapped);
@@ -114,6 +180,8 @@ vk_accel_buffer_create :: proc(
         }
         return out, true
     } else {
+        // Create the raw buffer first, then allocate memory for its
+        // requirements from the internal allocator.
         if res := device_impl.fp.CreateBuffer(device_impl.vk_device, &vk_info, nil, &vk_buffer);
            res != .SUCCESS {
             vk_try(device, res, "vkCreateBuffer", loc)
@@ -133,6 +201,9 @@ vk_accel_buffer_create :: proc(
             )
             return {}, false
         }
+
+        // Host-visible buffers prefer CPU-to-GPU memory; the allocator maps
+        // the range for host access.
         alloc_desc := gpua.VK_Allocation_Create_Desc {
             name              = label,
             requirements      = masked,
@@ -144,6 +215,9 @@ vk_accel_buffer_create :: proc(
         gpua.gpu_alloc_check(
             gpua.vk_allocator_allocate(&device_impl.gpu_allocator, alloc_desc, &allocation, loc),
         )
+
+        // Bind the memory at the allocation's offset; a failure rolls back
+        // both the Vulkan buffer and the memory allocation.
         if res := device_impl.fp.BindBufferMemory(
             device_impl.vk_device,
             vk_buffer,
@@ -158,6 +232,8 @@ vk_accel_buffer_create :: proc(
         out.buffer = vk_buffer
         out.size = buffer_size
         out.gpu_allocation = allocation
+
+        // Host-visible memory must have been mapped by the allocator.
         if host_visible {
             out.mapped = allocation.mapped_ptr
             if out.mapped == nil {
@@ -174,6 +250,13 @@ vk_accel_buffer_create :: proc(
     }
 }
 
+/*
+Returns the device address of a Vulkan buffer.
+
+Prefers the `VK_KHR_buffer_device_address` entry point and falls back to the
+Vulkan 1.2 core `vkGetBufferDeviceAddress`. A missing entry point logs an
+error and returns zero so callers never build with a null address by accident.
+*/
 vk_accel_buffer_device_address :: proc(
     device_impl: ^VK_Device_Impl,
     raw_buffer: vk.Buffer,
@@ -183,6 +266,8 @@ vk_accel_buffer_device_address :: proc(
         sType  = .BUFFER_DEVICE_ADDRESS_INFO,
         buffer = raw_buffer,
     }
+
+    // Prefer the extension entry point; fall back to the core 1.2 function.
     if device_impl.fp.GetBufferDeviceAddressKHR != nil {
         return device_impl.fp.GetBufferDeviceAddressKHR(device_impl.vk_device, &info)
     }
@@ -193,6 +278,12 @@ vk_accel_buffer_device_address :: proc(
     return 0
 }
 
+/*
+Returns the device address of an acceleration structure.
+
+The entry point is only loaded with the ray tracing extensions; when it is
+missing the function returns zero.
+*/
 vk_accel_structure_device_address :: proc(
     device_impl: ^VK_Device_Impl,
     acceleration_structure: vk.AccelerationStructureKHR,
@@ -201,83 +292,68 @@ vk_accel_structure_device_address :: proc(
         sType                 = .ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
         accelerationStructure = acceleration_structure,
     }
+
+    // Without the extension there is no address to query.
     if device_impl.fp.GetAccelerationStructureDeviceAddressKHR == nil {
         return 0
     }
     return device_impl.fp.GetAccelerationStructureDeviceAddressKHR(device_impl.vk_device, &info)
 }
 
-vk_conv_acceleration_structure_flags :: proc(
-    flags: Acceleration_Structure_Flags,
-) -> vk.BuildAccelerationStructureFlagsKHR {
-    out: vk.BuildAccelerationStructureFlagsKHR
-    if .Allow_Update in flags {
-        out += {.ALLOW_UPDATE}
-    }
-    if .Allow_Compaction in flags {
-        out += {.ALLOW_COMPACTION}
-    }
-    if .Prefer_Fast_Trace in flags {
-        out += {.PREFER_FAST_TRACE}
-    }
-    if .Prefer_Fast_Build in flags {
-        out += {.PREFER_FAST_BUILD}
-    }
-    if .Low_Memory in flags {
-        out += {.LOW_MEMORY}
-    }
-    return out
-}
+/*
+Returns the device's required scratch-buffer offset alignment.
 
-vk_conv_acceleration_geometry_flags :: proc(
-    flags: Acceleration_Structure_Geometry_Flags,
-) -> vk.GeometryFlagsKHR {
-    out: vk.GeometryFlagsKHR
-    if .Opaque in flags {
-        out += {.OPAQUE}
-    }
-    if .No_Duplicate_Any_Hit_Invocation in flags {
-        out += {.NO_DUPLICATE_ANY_HIT_INVOCATION}
-    }
-    return out
-}
-
-vk_conv_acceleration_instance_flags :: proc(
-    flags: Acceleration_Structure_Instance_Flags,
-) -> vk.GeometryInstanceFlagsKHR {
-    out: vk.GeometryInstanceFlagsKHR
-    if .Front_Face_CCW in flags {
-        out += {.TRIANGLE_FLIP_FACING}
-    }
-    if .Force_Opaque in flags {
-        out += {.FORCE_OPAQUE}
-    }
-    if .Force_No_Opaque in flags {
-        out += {.FORCE_NO_OPAQUE}
-    }
-    return out
-}
-
+The adapter property is read from the acceleration-structure properties; a
+missing property or a zero value falls back to 1 so aligned addresses still
+work.
+*/
 vk_accel_scratch_alignment :: proc(device_impl: ^VK_Device_Impl) -> u32 {
     adapter_impl := vk_adapter_get_impl(device_impl.adapter)
+
+    // Use the device's reported alignment when the properties are available.
     if props, ok := adapter_impl.vk_properties.acceleration_structure.?; ok {
         return max(props.minAccelerationStructureScratchOffsetAlignment, 1)
     }
     return 1
 }
 
+/*
+Returns the aligned device address of a scratch buffer.
+
+Scratch buffers are allocated with extra `alignment - 1` bytes so rounding the
+buffer's base address up to the device's scratch alignment still leaves a full
+scratch range.
+*/
 vk_accel_scratch_device_address :: proc(
     device_impl: ^VK_Device_Impl,
     scratch: VK_Accel_Buffer,
 ) -> vk.DeviceAddress {
     base := vk_accel_buffer_device_address(device_impl, scratch.buffer)
     alignment := u64(vk_accel_scratch_alignment(device_impl))
-    return vk.DeviceAddress((u64(base) + alignment - 1) & ~(alignment - 1))
+
+    // Round the base address up to the scratch offset alignment.
+    return vk.DeviceAddress(align_size(u64(base), alignment))
 }
 
-// Allocates the storage buffer and acceleration structure handle for `size`
-// bytes. Used by copy/compaction destinations, which bypass the build-size
-// query and take their size from an explicit descriptor or query result.
+/*
+Allocates the storage buffer and acceleration structure handle for `size`
+bytes. Used by copy/compaction destinations, which bypass the build-size
+query and take their size from an explicit descriptor or query result.
+
+Inputs:
+
+- `device`: Device reporting validation errors.
+- `device_impl`: Resolved impl of `device` that owns the Vulkan calls.
+- `type`: Whether the structure is a bottom-level or top-level structure.
+- `size`: Storage size in bytes, from the descriptor or a compaction query.
+- `label`: Name stored on the storage allocation for memory reports.
+- `loc`: Caller location forwarded to error reports and Vulkan calls.
+
+Returns:
+
+- The created acceleration structure handle, its storage buffer, and `true`,
+  or zero values and `false` on failure.
+*/
 vk_accel_create_structure :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
@@ -290,6 +366,8 @@ vk_accel_create_structure :: proc(
     storage: VK_Accel_Buffer,
     ok: bool,
 ) {
+    // The storage buffer needs both acceleration-structure and device-address
+    // usage.
     allocated, allocated_ok := vk_accel_buffer_create(
         device,
         device_impl,
@@ -308,6 +386,7 @@ vk_accel_create_structure :: proc(
         return {}, {}, false
     }
 
+    // Wrap the storage buffer in an acceleration structure handle.
     create_info := vk.AccelerationStructureCreateInfoKHR {
         sType  = .ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
         buffer = allocated.buffer,
@@ -321,6 +400,7 @@ vk_accel_create_structure :: proc(
         nil,
         &acceleration,
     ); res != .SUCCESS {
+        // Free the storage buffer when the handle cannot be created.
         vk_accel_buffer_destroy(device_impl, &allocated, loc)
         vk_try(device, res, "vkCreateAccelerationStructureKHR", loc)
         return {}, {}, false

@@ -2388,3 +2388,115 @@ vk_conv_component_swizzle :: proc(
         a = map_component(swizzle.a, is_depth_stencil, supports_swizzle_one),
     }
 }
+
+// -----------------------------------------------------------------------------
+// Acceleration structures
+// -----------------------------------------------------------------------------
+
+/*
+Converts the public build flags into Vulkan acceleration-structure build flags.
+
+`Use_Transform` is not a build flag (the BLAS geometry path applies the
+transform matrix itself), while `Allow_Ray_Hit_Vertex_Return` maps to
+`ALLOW_DATA_ACCESS` so ray-hit shaders can read triangle vertices.
+
+Inputs:
+
+- `flags`: Public acceleration-structure build flags.
+
+Returns:
+
+- The Vulkan build flags for a BLAS or TLAS build.
+*/
+vk_conv_acceleration_structure_flags :: proc(
+    flags: Acceleration_Structure_Flags,
+) -> vk.BuildAccelerationStructureFlagsKHR {
+    out: vk.BuildAccelerationStructureFlagsKHR
+
+    // Incremental updates and compaction are only valid when requested.
+    if .Allow_Update in flags {
+        out += {.ALLOW_UPDATE}
+    }
+    if .Allow_Compaction in flags {
+        out += {.ALLOW_COMPACTION}
+    }
+
+    // Build strategy hints.
+    if .Prefer_Fast_Trace in flags {
+        out += {.PREFER_FAST_TRACE}
+    }
+    if .Prefer_Fast_Build in flags {
+        out += {.PREFER_FAST_BUILD}
+    }
+    if .Low_Memory in flags {
+        out += {.LOW_MEMORY}
+    }
+
+    // Vertex-return requests need the data-access build flag on Vulkan.
+    if .Allow_Ray_Hit_Vertex_Return in flags {
+        out += {.ALLOW_DATA_ACCESS}
+    }
+    return out
+}
+
+/*
+Converts the public per-geometry flags into Vulkan geometry flags.
+
+Inputs:
+
+- `flags`: Public geometry flags for one BLAS geometry.
+
+Returns:
+
+- The Vulkan geometry flags for the geometry description.
+*/
+vk_conv_acceleration_geometry_flags :: proc(
+    flags: Acceleration_Structure_Geometry_Flags,
+) -> vk.GeometryFlagsKHR {
+    out: vk.GeometryFlagsKHR
+
+    // Opaque geometry skips any-hit shaders.
+    if .Opaque in flags {
+        out += {.OPAQUE}
+    }
+
+    // Opt out of duplicate any-hit invocations for the same primitive.
+    if .No_Duplicate_Any_Hit_Invocation in flags {
+        out += {.NO_DUPLICATE_ANY_HIT_INVOCATION}
+    }
+    return out
+}
+
+/*
+Converts the public per-instance flags into Vulkan geometry instance flags.
+
+`Front_Face_CCW` flips the Vulkan default winding to counter-clockwise, and
+the force flags override the BLAS geometry's opacity.
+
+Inputs:
+
+- `flags`: Public instance flags for one TLAS instance.
+
+Returns:
+
+- The Vulkan geometry instance flags for the instance description.
+*/
+vk_conv_acceleration_instance_flags :: proc(
+    flags: Acceleration_Structure_Instance_Flags,
+) -> vk.GeometryInstanceFlagsKHR {
+    out: vk.GeometryInstanceFlagsKHR
+
+    // Vulkan's default is clockwise, so CCW requests flip the facing.
+    if .Front_Face_CCW in flags {
+        out += {.TRIANGLE_FLIP_FACING}
+    }
+
+    // Override opacity regardless of the referenced BLAS geometry flags.
+    if .Force_Opaque in flags {
+        out += {.FORCE_OPAQUE}
+    }
+    if .Force_No_Opaque in flags {
+        out += {.FORCE_NO_OPAQUE}
+    }
+    return out
+}

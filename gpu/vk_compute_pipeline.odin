@@ -524,7 +524,9 @@ vk_compute_pipeline_release :: proc(compute_pipeline: Compute_Pipeline, loc := #
     if release_ref(impl) {
         // Queue the pipeline first: immediate teardown drains the queue before
         // the layout borrow below can destroy the layout it references.
-        resource: VK_Deferred_Resource = impl.vk_pipeline
+        resource: VK_Deferred_Resource = VK_Deferred_Compute_Pipeline {
+            pipeline = impl.vk_pipeline,
+        }
         vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
 
         // Release an inferred layout or drop the borrow protecting an explicit

@@ -149,6 +149,17 @@ VK_Deferred_Internal_Buffer :: struct {
 }
 
 /*
+Payload for a compute pipeline waiting on the deferred queue.
+
+Compute pipelines use their own release queue so they drain before the pipeline
+layouts they borrow, independently of render and ray-tracing pipelines.
+*/
+VK_Deferred_Compute_Pipeline :: struct {
+    // Vulkan compute pipeline to destroy.
+    pipeline: vk.Pipeline,
+}
+
+/*
 Tagged payload stored in a deferred release record.
 
 Structured variants carry the extra backend state needed to destroy the
@@ -166,6 +177,7 @@ VK_Deferred_Resource :: union {
     VK_Deferred_Shader_Module,
     VK_Deferred_Acceleration_Structure,
     VK_Deferred_Internal_Buffer,
+    VK_Deferred_Compute_Pipeline,
     // Raw handles whose destruction needs no saved state.
     vk.ImageView,
     vk.Pipeline,
@@ -273,6 +285,8 @@ vk_release_kind_for :: proc(resource: ^VK_Deferred_Resource) -> VK_Release_Kind 
         return .Acceleration_Structure
     case VK_Deferred_Internal_Buffer:
         return .Buffer
+    case VK_Deferred_Compute_Pipeline:
+        return .Compute_Pipeline
     case vk.ImageView:
         return .View
     case vk.Pipeline:
@@ -634,6 +648,9 @@ vk_deferred_destroy_resource :: proc(
 
     case vk.ImageView:
         device_impl.fp.DestroyImageView(device_impl.vk_device, res, nil)
+
+    case VK_Deferred_Compute_Pipeline:
+        device_impl.fp.DestroyPipeline(device_impl.vk_device, res.pipeline, nil)
 
     case vk.Pipeline:
         device_impl.fp.DestroyPipeline(device_impl.vk_device, res, nil)

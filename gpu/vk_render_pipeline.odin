@@ -10,8 +10,7 @@ import "core:strings"
 // Vendor
 import vk "vendor:vulkan"
 
-import ir "shader/ir"
-import shader_reflect "shader/reflect"
+import shader "shader"
 
 /*
 Vulkan render pipelines: creation, state translation and lifetime management.
@@ -81,7 +80,7 @@ Returns:
 @(private = "file")
 vk_render_pipeline_workgroup_limits_ok :: proc(
     device: Device,
-    entry: ^shader_reflect.Entry_Point_Info,
+    entry: ^shader.Reflect_Entry_Point_Info,
     limits: Limits,
     is_task: bool,
     loc := #caller_location,
@@ -154,8 +153,8 @@ Returns:
 @(private = "file")
 vk_render_pipeline_mesh_output_ok :: proc(
     device: Device,
-    reflection: ^shader_reflect.Reflection,
-    entry: ^shader_reflect.Entry_Point_Info,
+    reflection: ^shader.Reflect_Reflection,
+    entry: ^shader.Reflect_Entry_Point_Info,
     limits: Limits,
     loc := #caller_location,
 ) -> bool {
@@ -171,7 +170,7 @@ vk_render_pipeline_mesh_output_ok :: proc(
         return false
     }
     global := module.globals[int(mesh_handle)]
-    output, is_struct := ir.type_get(module, global.ty).inner.(ir.Struct_Type)
+    output, is_struct := shader.ir_type_get(module, global.ty).inner.(shader.Ir_Struct_Type)
     if !is_struct {
         gpu_report_validation_error(device, "mesh shader output variable is not a struct", loc)
         return false
@@ -190,14 +189,14 @@ vk_render_pipeline_mesh_output_ok :: proc(
         if !has_binding {
             continue
         }
-        builtin, is_builtin := binding.(ir.Io_Builtin)
+        builtin, is_builtin := binding.(shader.Ir_Io_Builtin)
         if !is_builtin {
             continue
         }
         #partial switch builtin.builtin {
         case .Vertices:
             // Vertices must be a fixed-size array of vertex output structs.
-            arr, is_arr := ir.type_get(module, member.ty).inner.(ir.Array_Type)
+            arr, is_arr := shader.ir_type_get(module, member.ty).inner.(shader.Ir_Array_Type)
             if !is_arr {
                 gpu_report_validation_error(
                     device,
@@ -206,7 +205,7 @@ vk_render_pipeline_mesh_output_ok :: proc(
                 )
                 return false
             }
-            size, is_const := arr.size.(ir.Array_Const)
+            size, is_const := arr.size.(shader.Ir_Array_Const)
             if !is_const {
                 gpu_report_validation_error(
                     device,
@@ -220,7 +219,7 @@ vk_render_pipeline_mesh_output_ok :: proc(
         case .Primitives:
             // Primitives form another fixed-size array; its element struct
             // carries the triangle, line or point index builtins.
-            arr, is_arr := ir.type_get(module, member.ty).inner.(ir.Array_Type)
+            arr, is_arr := shader.ir_type_get(module, member.ty).inner.(shader.Ir_Array_Type)
             if !is_arr {
                 gpu_report_validation_error(
                     device,
@@ -229,7 +228,7 @@ vk_render_pipeline_mesh_output_ok :: proc(
                 )
                 return false
             }
-            size, is_const := arr.size.(ir.Array_Const)
+            size, is_const := arr.size.(shader.Ir_Array_Const)
             if !is_const {
                 gpu_report_validation_error(
                     device,
@@ -240,14 +239,14 @@ vk_render_pipeline_mesh_output_ok :: proc(
             }
             max_primitives = size.count
             has_primitives = true
-            if primitive_st, primitive_ok := ir.type_get(module, arr.base).inner.(ir.Struct_Type);
+            if primitive_st, primitive_ok := shader.ir_type_get(module, arr.base).inner.(shader.Ir_Struct_Type);
                primitive_ok {
                 for primitive_member in primitive_st.members {
                     p_binding, p_has := primitive_member.binding.?
                     if !p_has {
                         continue
                     }
-                    p_builtin, p_is := p_binding.(ir.Io_Builtin)
+                    p_builtin, p_is := p_binding.(shader.Ir_Io_Builtin)
                     if p_is && p_builtin.builtin == .Point_Index {
                         has_point_output = true
                     }
@@ -312,7 +311,7 @@ Returns:
 @(private = "file")
 vk_render_pipeline_fragment_outputs_ok :: proc(
     device: Device,
-    entry: ^shader_reflect.Entry_Point_Info,
+    entry: ^shader.Reflect_Entry_Point_Info,
     alpha_to_coverage_enabled: bool,
     loc := #caller_location,
 ) -> bool {
@@ -322,7 +321,7 @@ vk_render_pipeline_fragment_outputs_ok :: proc(
     // A shader-written sample mask and alpha-to-coverage cannot both control
     // coverage at the same time.
     for output in entry.outputs {
-        builtin, is_builtin := output.binding.(ir.Io_Builtin)
+        builtin, is_builtin := output.binding.(shader.Ir_Io_Builtin)
         if is_builtin && builtin.builtin == .Sample_Mask {
             gpu_report_validation_error(
                 device,

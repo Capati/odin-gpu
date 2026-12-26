@@ -6,15 +6,7 @@ import "base:runtime"
 import "core:mem"
 import "core:strings"
 
-import hlslgen "shader/back/hlsl"
-import spirvgen "shader/back/spirv"
-import diag "shader/diag"
-import features "shader/features"
-import ir "shader/ir"
-import lower "shader/lower"
-import reflect "shader/reflect"
-import valid "shader/valid"
-import wgsl "shader/wgsl"
+import shader "shader"
 
 // Options for runtime WGSL compilation through `compile_wgsl_module`.
 //
@@ -22,8 +14,8 @@ import wgsl "shader/wgsl"
 // hardware-dependent language features against the device's enabled features.
 Wgsl_Compile_Options :: struct {
     device: Device,
-    limits: valid.Limits,
-    spirv:  spirvgen.Options,
+    limits: shader.Valid_Limits,
+    spirv:  shader.Spirv_Options,
 }
 
 // Result of `compile_wgsl_module`.
@@ -35,9 +27,9 @@ Wgsl_Compile_Options :: struct {
 Wgsl_Compile_Result :: struct {
     allocator:   mem.Allocator,
     spirv_words: []u32,
-    reflection:  ^reflect.Reflection,
-    diagnostics: []diag.Diagnostic,
-    module:      ^ir.Module,
+    reflection:  ^shader.Reflect_Reflection,
+    diagnostics: []shader.Diag_Diagnostic,
+    module:      ^shader.Ir_Module,
 }
 
 wgsl_compile_result_ok :: proc(result: ^Wgsl_Compile_Result) -> bool {
@@ -50,10 +42,10 @@ wgsl_compile_result_destroy :: proc(result: ^Wgsl_Compile_Result) {
     }
     allocator := result.allocator
     if result.reflection != nil {
-        reflect.reflection_destroy(result.reflection)
+        shader.reflect_destroy(result.reflection)
     }
     if result.module != nil {
-        ir.module_destroy(result.module)
+        shader.ir_module_destroy(result.module)
     }
     if result.spirv_words != nil {
         delete(result.spirv_words, allocator)
@@ -71,13 +63,13 @@ wgsl_compile_result_destroy :: proc(result: ^Wgsl_Compile_Result) {
 
 @(private = "file")
 clone_diagnostics :: proc(
-    diagnostics: []diag.Diagnostic,
+    diagnostics: []shader.Diag_Diagnostic,
     allocator: mem.Allocator,
-) -> []diag.Diagnostic {
+) -> []shader.Diag_Diagnostic {
     if len(diagnostics) == 0 {
         return nil
     }
-    out := make([]diag.Diagnostic, len(diagnostics), allocator)
+    out := make([]shader.Diag_Diagnostic, len(diagnostics), allocator)
     for message, i in diagnostics {
         out[i] = message
         if message.message != "" {
@@ -88,12 +80,12 @@ clone_diagnostics :: proc(
 }
 
 @(private = "file")
-features_from_wgsl_unit :: proc(unit: ^wgsl.Translation_Unit) -> valid.Features {
-    return features.from_unit(unit)
+features_from_wgsl_unit :: proc(unit: ^shader.Wgsl_Translation_Unit) -> shader.valid_Features {
+    return shader.features_from_unit(unit)
 }
 
 @(private = "file")
-filter_features_for_device :: proc(device: Device, f: ^features.Features) {
+filter_features_for_device :: proc(device: Device, f: ^shader.Features_Features) {
     if device == {} {
         return
     }
@@ -155,12 +147,12 @@ filter_features_for_device :: proc(device: Device, f: ^features.Features) {
 }
 
 @(private = "file")
-limits_for_device :: proc(device: Device, fallback: valid.Limits) -> valid.Limits {
+limits_for_device :: proc(device: Device, fallback: shader.Valid_Limits) -> shader.Valid_Limits {
     if device == {} {
         return fallback
     }
     limits := _device_get_internal_impl(device).limits
-    return valid.Limits {
+    return shader.Valid_Limits {
         max_compute_workgroup_size_x          = limits.max_compute_workgroup_size_x,
         max_compute_workgroup_size_y          = limits.max_compute_workgroup_size_y,
         max_compute_workgroup_size_z          = limits.max_compute_workgroup_size_z,
@@ -172,7 +164,7 @@ limits_for_device :: proc(device: Device, fallback: valid.Limits) -> valid.Limit
 
 
 @(private = "file")
-has_error_diagnostic :: proc(diagnostics: []diag.Diagnostic) -> bool {
+has_error_diagnostic :: proc(diagnostics: []shader.Diag_Diagnostic) -> bool {
     for message in diagnostics {
         if message.severity == .Error {
             return true
@@ -184,7 +176,7 @@ has_error_diagnostic :: proc(diagnostics: []diag.Diagnostic) -> bool {
 @(private = "file")
 format_wgsl_errors :: proc(
     src: string,
-    diagnostics: []diag.Diagnostic,
+    diagnostics: []shader.Diag_Diagnostic,
     allocator: runtime.Allocator,
 ) -> string {
     return wgsl_compile_format_errors(src, diagnostics, "WGSL compilation failed", allocator)
@@ -194,7 +186,7 @@ format_wgsl_errors :: proc(
 // string; free it with `delete` using the same allocator.
 wgsl_compile_format_errors :: proc(
     src: string,
-    diagnostics: []diag.Diagnostic,
+    diagnostics: []shader.Diag_Diagnostic,
     fallback := "WGSL compilation failed",
     allocator := context.allocator,
 ) -> string {
@@ -204,7 +196,7 @@ wgsl_compile_format_errors :: proc(
         if message.severity != .Error {
             continue
         }
-        diag.write_diagnostic(&sb, src, "", message)
+        shader.diag_write_diagnostic(&sb, src, "", message)
     }
     if strings.builder_len(sb) == 0 {
         return strings.clone(fallback, allocator)
@@ -225,41 +217,41 @@ compile_wgsl_module :: proc(
     result: Wgsl_Compile_Result
     result.allocator = context.allocator
 
-    parsed := wgsl.parse(src)
-    defer wgsl.parse_result_destroy(&parsed)
-    if !wgsl.parse_ok(&parsed) {
+    parsed := shader.wgsl_parse(src)
+    defer shader.wgsl_parse_result_destroy(&parsed)
+    if !shader.wgsl_parse_ok(&parsed) {
         result.diagnostics = clone_diagnostics(parsed.diagnostics, result.allocator)
         return result
     }
 
-    lowered := lower.lower(parsed.unit, src)
-    defer lower.result_destroy(&lowered)
+    lowered := shader.lower_module(parsed.unit, src)
+    defer shader.lower_result_destroy(&lowered)
     if has_error_diagnostic(lowered.diagnostics) {
         result.diagnostics = clone_diagnostics(lowered.diagnostics, result.allocator)
         return result
     }
 
-    compile_features := features.from_unit(parsed.unit)
+    compile_features := shader.features_from_unit(parsed.unit)
     if options.device != {} {
         filter_features_for_device(options.device, &compile_features)
     }
-    checked := valid.validate(lowered.module, valid.Options {
+    checked := shader.valid_module(lowered.module, shader.Valid_Options {
         features = compile_features,
         limits   = limits_for_device(options.device, options.limits),
     })
-    defer valid.result_destroy(&checked)
-    if !valid.result_ok(&checked) {
+    defer shader.valid_result_destroy(&checked)
+    if !shader.valid_result_ok(&checked) {
         result.diagnostics = clone_diagnostics(checked.diagnostics[:], result.allocator)
         return result
     }
 
-    compiled := spirvgen.compile(lowered.module, options.spirv)
-    defer spirvgen.result_destroy(&compiled)
-    if !spirvgen.result_ok(&compiled) || len(compiled.words) == 0 {
+    compiled := shader.spirv_compile(lowered.module, options.spirv)
+    defer shader.spirv_result_destroy(&compiled)
+    if !shader.spirv_result_ok(&compiled) || len(compiled.words) == 0 {
         diagnostics := compiled.diagnostics[:]
         if len(diagnostics) == 0 {
-            result.diagnostics = make([]diag.Diagnostic, 1, result.allocator)
-            result.diagnostics[0] = diag.Diagnostic {
+            result.diagnostics = make([]shader.Diag_Diagnostic, 1, result.allocator)
+            result.diagnostics[0] = shader.Diag_Diagnostic {
                 severity = .Error,
                 message  = strings.clone("SPIR-V compilation failed", result.allocator),
             }
@@ -273,7 +265,7 @@ compile_wgsl_module :: proc(
     copy(result.spirv_words, compiled.words)
     result.module = lowered.module
     lowered.module = nil
-    result.reflection = reflect.reflect_module(result.module, result.allocator)
+    result.reflection = shader.reflect_module(result.module, result.allocator)
     return result
 }
 
@@ -332,23 +324,23 @@ wgsl_compile_to_hlsl_entries :: proc(
     entries: []Wgsl_HLSL_Entry,
     err: string,
 ) {
-    parsed := wgsl.parse(src)
-    defer wgsl.parse_result_destroy(&parsed)
-    if !wgsl.parse_ok(&parsed) {
+    parsed := shader.wgsl_parse(src)
+    defer shader.wgsl_parse_result_destroy(&parsed)
+    if !shader.wgsl_parse_ok(&parsed) {
         return nil, format_wgsl_errors(src, parsed.diagnostics, allocator)
     }
 
-    lowered := lower.lower(parsed.unit, src)
-    defer lower.result_destroy(&lowered)
+    lowered := shader.lower_module(parsed.unit, src)
+    defer shader.lower_result_destroy(&lowered)
     if has_error_diagnostic(lowered.diagnostics) {
         return nil, format_wgsl_errors(src, lowered.diagnostics, allocator)
     }
 
-    checked := valid.validate(lowered.module, valid.Options {
+    checked := shader.valid_module(lowered.module, shader.Valid_Options {
         features = features_from_wgsl_unit(parsed.unit),
     })
-    defer valid.result_destroy(&checked)
-    if !valid.result_ok(&checked) {
+    defer shader.valid_result_destroy(&checked)
+    if !shader.valid_result_ok(&checked) {
         return nil, format_wgsl_errors(src, checked.diagnostics[:], allocator)
     }
 
@@ -359,19 +351,19 @@ wgsl_compile_to_hlsl_entries :: proc(
     out: [dynamic]Wgsl_HLSL_Entry
     out.allocator = allocator
     for ep in lowered.module.entry_points {
-        compiled := hlslgen.compile(lowered.module, hlslgen.Options {
+        compiled := shader.hlsl_compile(lowered.module, shader.Hlsl_Options {
             entry_point    = ep.name,
             shader_model   = .V5_0,
             compiler       = .Fxc,
             uav_slot_count = uav_slot_count,
         })
-        if !hlslgen.result_ok(&compiled) || len(compiled.outputs) == 0 {
+        if !shader.hlsl_result_ok(&compiled) || len(compiled.outputs) == 0 {
             err_text := format_wgsl_errors(src, compiled.diagnostics[:], allocator)
             if len(err_text) == 0 || err_text == "WGSL compilation failed" {
                 delete(err_text, allocator)
                 err_text = strings.clone("HLSL compilation failed", allocator)
             }
-            hlslgen.result_destroy(&compiled)
+            shader.hlsl_result_destroy(&compiled)
             free_wgsl_hlsl_entries(out[:], allocator)
             return nil, err_text
         }
@@ -392,7 +384,7 @@ wgsl_compile_to_hlsl_entries :: proc(
                 bindings    = strings.clone(output.bindings, allocator),
             })
         }
-        hlslgen.result_destroy(&compiled)
+        shader.hlsl_result_destroy(&compiled)
     }
     return out[:], ""
 }

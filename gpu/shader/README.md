@@ -24,21 +24,23 @@ example loaders (`gpu.compile_wgsl_to_spirv` and
 in-process to SPIR-V with reflection, the D3D11 path compiles the emitted HLSL
 with `D3DCompile`, and WebGL2 uses the GLSL ES backend.
 
-The compiler packages are standalone: they do not import the `gpu` package.
+The shader package is standalone: it does not import the `gpu` package.
 
 ## Layout
 
 ```
-gpu/shader/
-  diag/       shared source spans, diagnostics and formatting
-  features/   WGSL extension registry and directive/diagnostic scoping
-  wgsl/       lexer, tokens, AST, parser
-  ir/         typed IR
-  lower/      AST -> IR lowering
-  valid/      WGSL validation rules
-  reflect/    reflection data extracted from the IR (package `shader_reflect`)
-  back/       code generators: wgsl, spirv, glsl (`glslgen`), hlsl (`hlslgen`)
-  cmd/wgslc/  command line driver
+gpu/shader/               package shader (files grouped by filename prefix)
+  diag.odin, features.odin
+  wgsl_*.odin             lexer, tokens, AST, parser
+  ir_*.odin               typed IR
+  lower_*.odin            AST -> IR lowering
+  valid_*.odin            WGSL validation rules
+  reflect.odin            reflection data extracted from the IR
+  back_wgsl_*.odin        WGSL round-trip generator
+  back_spirv_*.odin       SPIR-V generator
+  back_glsl_*.odin        GLSL ES generator
+  back_hlsl_*.odin        HLSL generator
+  cmd/wgslc/              command line driver (separate `main` package)
 ```
 
 ## Command line
@@ -67,15 +69,7 @@ git submodule update --init tests/testdata
 ```
 
 ```sh
-odin test gpu/shader/wgsl -vet
-odin test gpu/shader/ir -vet
-odin test gpu/shader/lower -vet
-odin test gpu/shader/valid -vet
-odin test gpu/shader/reflect -vet
-odin test gpu/shader/back/wgsl -vet
-odin test gpu/shader/back/spirv -vet
-odin test gpu/shader/back/glsl -vet
-odin test gpu/shader/back/hlsl -vet
+odin test gpu/shader -vet
 ```
 
 The SPIR-V tests use `spirv-val` when it is on `PATH`; the GLSL ES and HLSL

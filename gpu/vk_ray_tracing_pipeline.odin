@@ -11,7 +11,7 @@ import "core:strings"
 // Vendor
 import vk "vendor:vulkan"
 
-import ir "shader/ir"
+import shader "shader"
 
 VK_Ray_Tracing_Pipeline_Handle :: distinct hm.Handle64
 
@@ -40,7 +40,7 @@ vk_align_up_u64 :: proc(value, alignment: u64) -> u64 {
 }
 
 @(private = "file")
-vk_rt_stage_flags :: proc(expected: ir.Shader_Stage) -> (flags: vk.ShaderStageFlags) {
+vk_rt_stage_flags :: proc(expected: shader.Ir_Shader_Stage) -> (flags: vk.ShaderStageFlags) {
     #partial switch expected {
     case .Ray_Generation:
         return {.RAYGEN_KHR}
@@ -59,7 +59,7 @@ vk_rt_stage_build :: proc(
     device: Device,
     device_impl: ^VK_Device_Impl,
     stage: Ray_Tracing_Stage,
-    expected: ir.Shader_Stage,
+    expected: shader.Ir_Shader_Stage,
     public_stage: Shader_Stage,
     temp: runtime.Allocator,
     loc: runtime.Source_Code_Location,

@@ -9,16 +9,15 @@ import "core:slice"
 // Vendor
 import vk "vendor:vulkan"
 
-import ir "shader/ir"
-import shader_reflect "shader/reflect"
+import shader "shader"
 
 // A shader stage paired with the reflection produced for its module.
 //
 // Raw SPIR-V modules have `reflection == nil`; their pipeline layouts must be
 // supplied explicitly and reflection-based validation is skipped.
 VK_Reflected_Stage :: struct {
-    reflection: ^shader_reflect.Reflection,
-    entry:      ^shader_reflect.Entry_Point_Info,
+    reflection: ^shader.Reflect_Reflection,
+    entry:      ^shader.Reflect_Entry_Point_Info,
     stage:      Shader_Stage,
 }
 
@@ -139,7 +138,7 @@ vk_subgroup_stage_options :: proc(
 vk_reflected_stage_find :: proc(
     module: Shader_Module,
     entry_point: string,
-    expected: ir.Shader_Stage,
+    expected: shader.Ir_Shader_Stage,
     public_stage: Shader_Stage,
     loc := #caller_location,
 ) -> (
@@ -185,7 +184,7 @@ vk_reflected_stage_find :: proc(
 }
 
 @(require_results)
-vk_shader_stage_name :: proc(stage: ir.Shader_Stage) -> string {
+vk_shader_stage_name :: proc(stage: shader.Ir_Shader_Stage) -> string {
     switch stage {
     case .Vertex:
         return "vertex"
@@ -211,7 +210,7 @@ vk_shader_stage_name :: proc(stage: ir.Shader_Stage) -> string {
 
 @(require_results)
 vk_image_dimension_to_view_dimension :: proc(
-    dimension: ir.Image_Dimension,
+    dimension: shader.Ir_Image_Dimension,
 ) -> (
     view_dimension: Texture_View_Dimension,
     multisampled: bool,
@@ -237,7 +236,7 @@ vk_image_dimension_to_view_dimension :: proc(
 
 @(require_results)
 vk_texel_format_to_texture_format :: proc(
-    format: ir.Texel_Format,
+    format: shader.Ir_Texel_Format,
 ) -> (
     out: Texture_Format,
     ok: bool,
@@ -333,7 +332,7 @@ vk_texel_format_to_texture_format :: proc(
 
 @(require_results)
 vk_access_mode_to_storage_access :: proc(
-    access: ir.Access_Mode,
+    access: shader.Ir_Access_Mode,
 ) -> (
     out: Storage_Texture_Access,
     ok: bool,
@@ -355,7 +354,7 @@ vk_access_mode_to_storage_access :: proc(
 // visibility is filled by the caller from the entry points that use it.
 @(require_results)
 vk_reflected_binding_to_layout_entry :: proc(
-    binding: shader_reflect.Binding_Info,
+    binding: shader.Reflect_Binding_Info,
     loc := #caller_location,
 ) -> (
     entry: Bind_Group_Layout_Entry,
@@ -498,7 +497,7 @@ vk_layout_entry_accepts_binding :: proc(
     device: Device,
     layout_entry: Bind_Group_Layout_Entry,
     stage: Shader_Stage,
-    binding: shader_reflect.Binding_Info,
+    binding: shader.Reflect_Binding_Info,
     loc := #caller_location,
 ) -> bool {
     if stage not_in layout_entry.visibility {
@@ -1139,7 +1138,7 @@ append_specialization_u64 :: proc(bytes: ^[dynamic]u8, value: u64) {
 @(private = "file")
 encode_specialization_value :: proc(
     bytes: ^[dynamic]u8,
-    kind: ir.Scalar_Kind,
+    kind: shader.Ir_Scalar_Kind,
     value: f64,
 ) -> bool {
     switch kind {
@@ -1198,7 +1197,7 @@ encode_specialization_value :: proc(
 @(require_results)
 vk_build_specialization_info :: proc(
     device: Device,
-    reflection: ^shader_reflect.Reflection,
+    reflection: ^shader.Reflect_Reflection,
     options: Pipeline_Compilation_Options,
 ) -> (
     info: ^vk.SpecializationInfo,

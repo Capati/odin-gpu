@@ -6,12 +6,7 @@ package gpu
 import "base:runtime"
 import "core:strings"
 
-import glslgen "shader/back/glsl"
-import diag "shader/diag"
-import features "shader/features"
-import lower "shader/lower"
-import valid "shader/valid"
-import wgsl "shader/wgsl"
+import shader "shader"
 
 Wgsl_GLSL_Entry :: struct {
     entry_point: string,
@@ -21,15 +16,15 @@ Wgsl_GLSL_Entry :: struct {
 }
 
 @(private = "file")
-features_from_wgsl_unit_js :: proc(unit: ^wgsl.Translation_Unit) -> valid.Features {
-    return features.from_unit(unit)
+features_from_wgsl_unit_js :: proc(unit: ^shader.Wgsl_Translation_Unit) -> shader.valid_Features {
+    return shader.features_from_unit(unit)
 }
 
 
 @(private = "file")
 format_wgsl_glsl_errors :: proc(
     src: string,
-    diagnostics: []diag.Diagnostic,
+    diagnostics: []shader.Diag_Diagnostic,
     fallback: string,
     allocator := context.allocator,
 ) -> string {
@@ -39,7 +34,7 @@ format_wgsl_glsl_errors :: proc(
         if message.severity != .Error {
             continue
         }
-        diag.write_diagnostic(&sb, src, "", message)
+        shader.diag_write_diagnostic(&sb, src, "", message)
     }
     if strings.builder_len(sb) == 0 {
         return strings.clone(fallback, allocator)
@@ -74,9 +69,9 @@ wgsl_compile_to_glsl_entries :: proc(
     entries: []Wgsl_GLSL_Entry,
     err: string,
 ) {
-    parsed := wgsl.parse(src)
-    defer wgsl.parse_result_destroy(&parsed)
-    if !wgsl.parse_ok(&parsed) {
+    parsed := shader.wgsl_parse(src)
+    defer shader.wgsl_parse_result_destroy(&parsed)
+    if !shader.wgsl_parse_ok(&parsed) {
         return nil, format_wgsl_glsl_errors(
             src,
             parsed.diagnostics,
@@ -85,8 +80,8 @@ wgsl_compile_to_glsl_entries :: proc(
         )
     }
 
-    lowered := lower.lower(parsed.unit, src)
-    defer lower.result_destroy(&lowered)
+    lowered := shader.lower_module(parsed.unit, src)
+    defer shader.lower_result_destroy(&lowered)
     for message in lowered.diagnostics {
         if message.severity == .Error {
             return nil, format_wgsl_glsl_errors(
@@ -98,11 +93,11 @@ wgsl_compile_to_glsl_entries :: proc(
         }
     }
 
-    checked := valid.validate(lowered.module, valid.Options {
+    checked := shader.valid_module(lowered.module, shader.Valid_Options {
             features = features_from_wgsl_unit_js(parsed.unit),
         })
-    defer valid.result_destroy(&checked)
-    if !valid.result_ok(&checked) {
+    defer shader.valid_result_destroy(&checked)
+    if !shader.valid_result_ok(&checked) {
         return nil, format_wgsl_glsl_errors(
             src,
             checked.diagnostics[:],
@@ -117,15 +112,15 @@ wgsl_compile_to_glsl_entries :: proc(
         if ep.stage == .Compute {
             continue
         }
-        compiled := glslgen.compile(lowered.module, glslgen.Options{entry_point = ep.name})
-        if !glslgen.result_ok(&compiled) || len(compiled.outputs) == 0 {
+        compiled := shader.glsl_compile(lowered.module, shader.Glsl_Options{entry_point = ep.name})
+        if !shader.glsl_result_ok(&compiled) || len(compiled.outputs) == 0 {
             err_text := format_wgsl_glsl_errors(
                 src,
                 compiled.diagnostics[:],
                 "GLSL ES compilation failed",
                 allocator,
             )
-            glslgen.result_destroy(&compiled)
+            shader.glsl_result_destroy(&compiled)
             for entry in out {
                 delete(entry.entry_point, allocator)
                 delete(entry.source, allocator)
@@ -151,7 +146,7 @@ wgsl_compile_to_glsl_entries :: proc(
                 bindings    = strings.clone(output.bindings, allocator),
             })
         }
-        glslgen.result_destroy(&compiled)
+        shader.glsl_result_destroy(&compiled)
     }
 
     if len(out) == 0 {

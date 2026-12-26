@@ -1,0 +1,1337 @@
+package shader
+import "core:fmt"
+import "core:strings"
+
+/*
+Module-scope declarations for the GLSL ES 3.00 backend.
+
+GLSL ES 3.00 has no explicit binding model, so the module scope is rebuilt
+from WGSL globals: uniform buffers become `layout(std140) uniform` blocks
+whose field order and padding reproduce the WGSL memory layout byte for byte,
+textures and samplers collapse into combined sampler uniforms, module
+constants and overrides become `const`, private globals become plain globals
+and entry point IO becomes `in`/`out` declarations with the qualifiers WebGL2
+understands (`flat`, `centroid`, `sample`, `invariant`, `noperspective`).
+
+The layout validation functions here are the contract with the IR: whenever
+std140 cannot reproduce an offset, a stride or a size, emission stops with a
+`glsl-es-unsupported` diagnostic instead of silently reading the wrong bytes.
+All scratch strings are temp allocated; nothing here survives the variant.
+*/
+
+/*
+Rounds `n` up to the next multiple of `alignment`.
+
+Inputs:
+
+- `n`: offset or size.
+- `alignment`: power-of-two alignment (<= 1 means no rounding).
+
+Returns:
+
+- The rounded value.
+*/
+glsl_round_up_glsl :: proc(n, alignment: u32) -> u32 {
+    // A non-positive alignment means "already aligned".
+    if alignment <= 1 {
+        return n
+    }
+    // Power-of-two alignment: mask off the low bits.
+    return (n + alignment - 1) & ~(alignment - 1)
+}
+
+/*
+std140 size/alignment of a uniform-buffer type.
+*/
+Glsl_Uniform_Type_Info :: struct {
+    size:         u32,
+    align:        u32,
+    tight_matrix: bool,
+}
+
+/*
+Computes the std140 size and alignment of a type used inside a uniform block.
+
+Inputs:
+
+- `e`: emitter (diagnostics)
+- `ty`: type handle.
+- `allow_tight`: true for a 2-row matrix at the root of a block (see
+  `tight_matrix`)
+- `nested`: true when the type appears below a block, which forbids tight
+  matrices.
+- `span`: source location for diagnostics.
+
+Returns:
+
+- The std140 info and whether the type is representable.
+
+Note:
+
+- Bools and unsupported scalar kinds are rejected, as are runtime-sized
+  arrays, arrays of arrays, arrays of `matCx2` and arrays whose IR stride
+  differs from the std140 stride (packed standard-layout arrays).
+*/
+glsl_std140_type_info :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    allow_tight: bool,
+    nested: bool,
+    span: Diag_Span,
+) -> (
+    info: Glsl_Uniform_Type_Info,
+    ok: bool,
+) {
+    // Out-of-range handles cannot be laid out.
+    if int(ty) >= len(e.m.types) {
+        glsl_emit_error(e, span, "invalid type handle in uniform buffer")
+        return {}, false
+    }
+    t := ir_type_get(e.m, ty)
+    #partial switch inner in t.inner {
+    case Ir_Scalar_Type:
+        // std140 has no bool scalar and GLSL ES has no 64-bit scalars.
+        if inner.kind == .Bool || !glsl_scalar_kind_supported_glsl(inner.kind) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 uniform buffers do not support scalar type '%s'",
+                glsl_scalar_kind_name_text(inner.kind),
+            )
+            return {}, false
+        }
+        return Glsl_Uniform_Type_Info{size = 4, align = 4}, true
+    case Ir_Vector_Type:
+        if inner.scalar == .Bool || !glsl_scalar_kind_supported_glsl(inner.scalar) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 uniform buffers do not support vector element type '%s'",
+                glsl_scalar_kind_name_text(inner.scalar),
+            )
+            return {}, false
+        }
+        // std140: vec2 aligns to 8, everything wider to 16.
+        align: u32 = inner.size == 2 ? 8 : 16
+        size: u32 = u32(inner.size) * 4
+        return Glsl_Uniform_Type_Info{size = size, align = align}, true
+    case Ir_Matrix_Type:
+        if inner.scalar != .F32 {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 uniform buffers only support f32 matrices")
+            return {}, false
+        }
+        // `matCx2` gets 16 bytes per column in std140, not 8.
+        if inner.rows == 2 {
+            if !allow_tight || nested {
+                glsl_emit_unsupported(
+                    e,
+                    span,
+                    "GLSL ES 3.00 uniform layout does not support matCx2 matrices in " +
+                    "nested/array positions (std140 matrix stride mismatch)",
+                )
+                return {}, false
+            }
+            return Glsl_Uniform_Type_Info {
+                    size         = u32(inner.columns) * 8,
+                    align        = 8,
+                    tight_matrix = true,
+                }, true
+        }
+        return Glsl_Uniform_Type_Info{size = u32(inner.columns) * 16, align = 16}, true
+    case Ir_Array_Type:
+        // Arrays are always validated as nested std140 values.
+        if _, base_is_array := ir_type_get(e.m, inner.base).inner.(Ir_Array_Type); base_is_array {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 does not support arrays of arrays")
+            return {}, false
+        }
+        // Array elements use a 16-byte-multiple stride.
+        count, count_ok := glsl_array_count(e.m, ty)
+        if !count_ok || count == 0 {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 cannot resolve array size in uniform buffer",
+            )
+            return {}, false
+        }
+        base_info, base_ok := glsl_std140_type_info(e, inner.base, false, true, t.span)
+        if !base_ok {
+            return {}, false
+        }
+        if base_info.tight_matrix {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 uniform layout does not support arrays of matCx2 matrices",
+            )
+            return {}, false
+        }
+        // The stride std140 would use for this element type.
+        expected_stride := glsl_round_up_glsl(base_info.size, 16)
+        if inner.stride != 0 && inner.stride != expected_stride {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES uniform layout mismatch: array stride is %d bytes, but " +
+                "std140 requires %d bytes; packed standard-layout array strides " +
+                "are not representable",
+                inner.stride,
+                expected_stride,
+            )
+            return {}, false
+        }
+        if expected_stride % 16 != 0 {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES uniform array stride must be a multiple of 16 bytes",
+            )
+            return {}, false
+        }
+        return Glsl_Uniform_Type_Info {
+                size  = count * expected_stride,
+                align = 16,
+            }, true
+    case Ir_Struct_Type:
+        if allow_tight {
+            // A struct used at the root of a block is handled by the block
+            // layout function, which can pad and decompose direct members.
+            glsl_emit_error(e, span, "internal error: invalid root struct uniform query")
+            return {}, false
+        }
+        return glsl_validate_nested_uniform_struct(e, ty, span)
+    }
+    glsl_emit_unsupported(e, span, "unsupported type in GLSL ES 3.00 uniform buffer")
+    return {}, false
+}
+
+/*
+Validates a struct used *inside* a uniform block against std140.
+
+Inputs:
+
+- `e`: emitter.
+- `ty`: struct type handle.
+- `span`: source location.
+
+Returns:
+
+- The std140 info of the struct and whether every member lands on the offset
+  the IR expects.
+
+Note:
+
+- Any member that std140 would move, and any overall size mismatch, is
+  reported as unsupported.
+*/
+glsl_validate_nested_uniform_struct :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    span: Diag_Span,
+) -> (
+    info: Glsl_Uniform_Type_Info,
+    ok: bool,
+) {
+    t := ir_type_get(e.m, ty)
+    st, is_struct := t.inner.(Ir_Struct_Type)
+    if !is_struct {
+        glsl_emit_error(e, span, "internal error: expected struct type")
+        return {}, false
+    }
+    // Walk the members in declaration order.
+    cursor: u32 = 0
+    for member in st.members {
+        mi, member_ok := glsl_std140_type_info(e, member.ty, false, true, member.span)
+        if !member_ok {
+            return {}, false
+        }
+        if mi.tight_matrix {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "GLSL ES 3.00 uniform layout does not support matCx2 members of nested structures",
+            )
+            return {}, false
+        }
+        aligned := glsl_round_up_glsl(cursor, mi.align)
+        if member.offset != aligned {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "GLSL ES uniform layout of struct '%s' cannot preserve WGSL " +
+                "member '%s' offset %d (std140 places it at %d)",
+                st.name,
+                member.name,
+                member.offset,
+                aligned,
+            )
+            return {}, false
+        }
+        cursor = member.offset + mi.size
+    }
+    // std140 rounds the whole struct to 16 bytes.
+    natural_size := glsl_round_up_glsl(cursor, 16)
+    struct_size := glsl_round_up_glsl(st.size, 16)
+    if natural_size != struct_size {
+        glsl_emit_unsupported(
+            e,
+            span,
+            "GLSL ES uniform layout of struct '%s' does not match std140 size (%d vs %d)",
+            st.name,
+            natural_size,
+            struct_size,
+        )
+        return {}, false
+    }
+    return Glsl_Uniform_Type_Info{size = natural_size, align = 16}, true
+}
+
+/*
+Validates the struct that forms the root of a uniform block.
+
+Inputs:
+
+- `e`: emitter.
+- `ty`: root struct type handle.
+- `span`: block location.
+
+Returns:
+
+- True when the block can be emitted with padding members that keep the WGSL
+  offsets intact.
+
+Note:
+
+- Unlike nested structs, root members may be `matCx2` (emitted as separate
+  `vec2` columns) and may be separated by 4-byte-aligned padding that
+  `glsl_write_padding_fields` can reproduce.
+*/
+glsl_validate_top_uniform_struct :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    span: Diag_Span,
+) -> bool {
+    t := ir_type_get(e.m, ty)
+    st, is_struct := t.inner.(Ir_Struct_Type)
+    if !is_struct {
+        glsl_emit_error(e, span, "internal error: expected root uniform struct")
+        return false
+    }
+    // Walk the root members, measuring where std140 would place each.
+    cursor: u32 = 0
+    for member in st.members {
+        mi: Glsl_Uniform_Type_Info
+        ok: bool
+        if _, tight := glsl_type_is_tight_matrix(e.m, member.ty); tight {
+            mat := ir_type_get(e.m, member.ty).inner.(Ir_Matrix_Type)
+            mi = Glsl_Uniform_Type_Info {
+                size         = u32(mat.columns) * 8,
+                align        = 8,
+                tight_matrix = true,
+            }
+            ok = true
+        } else {
+            mi, ok = glsl_std140_type_info(e, member.ty, false, true, member.span)
+        }
+        if !ok {
+            return false
+        }
+        aligned := glsl_round_up_glsl(cursor, mi.align)
+        if member.offset % mi.align != 0 || member.offset < aligned {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "GLSL ES uniform layout cannot place member '%s' at WGSL offset %d " +
+                "(std140 requires at least %d and alignment %d)",
+                member.name,
+                member.offset,
+                aligned,
+                mi.align,
+            )
+            return false
+        }
+        if (member.offset - cursor) % 4 != 0 {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "GLSL ES uniform layout cannot represent the padding before member '%s'",
+                member.name,
+            )
+            return false
+        }
+        cursor = member.offset + mi.size
+    }
+    // The block must not exceed the WGSL size.
+    end := glsl_round_up_glsl(st.size, 16)
+    if cursor > end {
+        glsl_emit_unsupported(
+            e,
+            span,
+            "GLSL ES uniform layout of struct '%s' exceeds the WGSL structure size",
+            st.name,
+        )
+        return false
+    }
+    return true
+}
+
+/*
+Collects, validates and orders the uniform blocks of the variant.
+
+Inputs:
+
+- `e`: emitter with scan results already known.
+
+Returns:
+
+- False when a used uniform buffer has no binding or an unrepresentable layout
+  (a diagnostic has then been recorded).
+
+Note:
+
+- Blocks are sorted by (group, binding) so the generated source and the
+  sidecar are deterministic, and `e.ubo_by_global` is rebuilt afterwards.
+*/
+glsl_prepare_uniform_buffers :: proc(e: ^Glsl_Emitter) -> bool {
+    for i in 0 ..< len(e.m.globals) {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] {
+            continue
+        }
+        g := &e.m.globals[i]
+        if g.address_space != .Uniform {
+            continue
+        }
+        // Every uniform buffer needs a group/binding for the block name and sidecar.
+        rb, rb_ok := glsl_binding_for_global(g^)
+        if !rb_ok {
+            glsl_emit_error(e, g.span, "uniform buffer '%s' has no binding", g.name)
+            return false
+        }
+
+        info := Glsl_Ubo_Info {
+            global = gh,
+        }
+        block_name := fmt.aprintf(
+            "oda_ubo_%d_%d",
+            rb.group,
+            rb.binding,
+            allocator = context.temp_allocator,
+        )
+        info.block_name = block_name
+
+        // Three block shapes: struct, tight matrix or a single opaque member.
+        #partial switch inner in ir_type_get(e.m, g.ty).inner {
+        case Ir_Struct_Type:
+            info.is_struct = true
+            info.has_instance = true
+            info.instance_name = glsl_ensure_global_name(e, gh)
+            if !glsl_validate_top_uniform_struct(e, g.ty, g.span) {
+                return false
+            }
+        case Ir_Matrix_Type:
+            if inner.rows == 2 {
+                info.is_tight_matrix = true
+                info.has_instance = false
+            } else {
+                info.instance_name = glsl_ensure_global_name(e, gh)
+                if _, ok := glsl_std140_type_info(e, g.ty, false, true, g.span); !ok {
+                    return false
+                }
+            }
+        case:
+            info.instance_name = glsl_ensure_global_name(e, gh)
+            if _, ok := glsl_std140_type_info(e, g.ty, false, true, g.span); !ok {
+                return false
+            }
+        }
+
+        info.has_instance = info.has_instance && !info.is_tight_matrix && info.is_struct
+        e.ubo_by_global[gh] = len(e.ubos)
+        append(&e.ubos, info)
+    }
+
+    // Insertion sort by (group, binding): deterministic source and sidecar order.
+    for i in 1 ..< len(e.ubos) {
+        key := e.ubos[i]
+        key_g := e.m.globals[int(key.global)]
+        key_binding := key_g.binding.? or_else Ir_Resource_Binding{}
+        j := i
+        for j > 0 {
+            prev := e.ubos[j - 1]
+            prev_g := e.m.globals[int(prev.global)]
+            prev_binding := prev_g.binding.? or_else Ir_Resource_Binding{}
+            if prev_binding.group < key_binding.group ||
+               (prev_binding.group == key_binding.group &&
+                       prev_binding.binding <= key_binding.binding) {
+                break
+            }
+            e.ubos[j] = prev
+            j -= 1
+        }
+        e.ubos[j] = key
+    }
+    for ubo, i in e.ubos {
+        e.ubo_by_global[ubo.global] = i
+    }
+    return true
+}
+
+/*
+Writes `uint oda_pad_<offset>` members covering a byte range.
+
+Inputs:
+
+- `sb`: destination builder.
+- `start_offset`: first byte to cover.
+- `end_offset`: one past the last byte to cover.
+
+Returns:
+
+- False when the range is negative or not a multiple of 4 bytes (padding that
+  cannot be expressed with 4-byte members).
+*/
+glsl_write_padding_fields :: proc(sb: ^strings.Builder, start_offset, end_offset: u32) -> bool {
+    if end_offset < start_offset || (end_offset - start_offset) % 4 != 0 {
+        return false
+    }
+    // One 4-byte padding member per uncovered word.
+    offset := start_offset
+    for offset < end_offset {
+        fmt.sbprintf(sb, "    uint oda_pad_%d;\n", offset)
+        offset += 4
+    }
+    return true
+}
+
+/*
+Writes the member declarations of one uniform block.
+
+Inputs:
+
+- `e`: emitter.
+- `sb`: destination builder.
+- `ubo`: block being emitted.
+
+Returns:
+
+- False on a diagnostic (layout not representable, unsupported type).
+
+Note:
+
+- Three shapes are produced: a single member for a non-struct block, one
+  `vec2` per column for the tight-matrix case, otherwise the struct members
+  with padding members in between and at the end so the block size matches the
+  WGSL structure size.
+*/
+glsl_write_uniform_block_contents :: proc(
+    e: ^Glsl_Emitter,
+    sb: ^strings.Builder,
+    ubo: ^Glsl_Ubo_Info,
+) -> bool {
+    // Single-member blocks: emit the member under the instance name.
+    g := &e.m.globals[int(ubo.global)]
+    if !ubo.is_struct && !ubo.is_tight_matrix {
+        if !glsl_write_type_decl(e, sb, g.ty, ubo.instance_name) {
+            return false
+        }
+        strings.write_string(sb, ";\n")
+        return true
+    }
+    // Tight `matCx2`: one `vec2` member per column.
+    if ubo.is_tight_matrix {
+        mat := ir_type_get(e.m, g.ty).inner.(Ir_Matrix_Type)
+        for c in 0 ..< int(mat.columns) {
+            fmt.sbprintf(sb, "    vec2 oda_col_0_%d;\n", c)
+        }
+        return true
+    }
+
+    // Struct blocks reproduce the WGSL member offsets exactly.
+    st := ir_type_get(e.m, g.ty).inner.(Ir_Struct_Type)
+    cursor: u32 = 0
+    for member, idx in st.members {
+        mi: Glsl_Uniform_Type_Info
+        ok: bool
+        if _, tight := glsl_type_is_tight_matrix(e.m, member.ty); tight {
+            mat := ir_type_get(e.m, member.ty).inner.(Ir_Matrix_Type)
+            mi = Glsl_Uniform_Type_Info {
+                size         = u32(mat.columns) * 8,
+                align        = 8,
+                tight_matrix = true,
+            }
+            ok = true
+            if member.offset % mi.align != 0 ||
+               member.offset < glsl_round_up_glsl(cursor, mi.align) {
+                glsl_emit_unsupported(
+                    e,
+                    member.span,
+                    "GLSL ES uniform layout cannot place member '%s' at offset %d",
+                    member.name,
+                    member.offset,
+                )
+                return false
+            }
+            if !glsl_write_padding_fields(sb, cursor, member.offset) {
+                glsl_emit_unsupported(
+                    e,
+                    member.span,
+                    "GLSL ES uniform layout cannot represent padding before member '%s'",
+                    member.name,
+                )
+                return false
+            }
+            cursor = member.offset
+            for c in 0 ..< int(mat.columns) {
+                fmt.sbprintf(sb, "    vec2 oda_col_%d_%d;\n", idx, c)
+                cursor += 8
+            }
+            continue
+        }
+        mi, ok = glsl_std140_type_info(e, member.ty, false, true, member.span)
+        if !ok {
+            return false
+        }
+        if member.offset % mi.align != 0 || member.offset < glsl_round_up_glsl(cursor, mi.align) {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "GLSL ES uniform layout cannot place member '%s' at offset %d",
+                member.name,
+                member.offset,
+            )
+            return false
+        }
+        if !glsl_write_padding_fields(sb, cursor, member.offset) {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "GLSL ES uniform layout cannot represent padding before member '%s'",
+                member.name,
+            )
+            return false
+        }
+        cursor = member.offset
+        strings.write_string(sb, "    ")
+        field_name := glsl_struct_field_name(e, g.ty, idx)
+        if !glsl_write_type_decl(e, sb, member.ty, field_name) {
+            return false
+        }
+        strings.write_string(sb, ";\n")
+        cursor += mi.size
+    }
+    // Pad the tail so the block size matches the WGSL struct.
+    end := glsl_round_up_glsl(st.size, 16)
+    if cursor < end {
+        if !glsl_write_padding_fields(sb, cursor, end) {
+            glsl_emit_unsupported(
+                e,
+                g.span,
+                "GLSL ES uniform layout cannot pad trailing block bytes",
+            )
+            return false
+        }
+    }
+    return true
+}
+
+/*
+Emits every prepared uniform block into the shader prologue.
+
+Inputs:
+
+- `e`: emitter whose `ubos` list was built by `glsl_prepare_uniform_buffers`.
+
+Note:
+
+- Blocks with an instance name close as `} instance;`, anonymous blocks as
+  `};` so their members are addressed unqualified.
+*/
+glsl_emit_uniform_blocks :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // Blocks were sorted by (group, binding) in `glsl_prepare_uniform_buffers`.
+    for &ubo in e.ubos {
+        if e.failed {
+            return
+        }
+        fmt.sbprintf(sb, "layout(std140) uniform %s {{\n", ubo.block_name)
+        if !glsl_write_uniform_block_contents(e, sb, &ubo) {
+            return
+        }
+        if ubo.has_instance {
+            fmt.sbprintf(sb, "} %s;\n\n", ubo.instance_name)
+        } else {
+            strings.write_string(sb, "};\n\n")
+        }
+    }
+}
+
+/*
+Emits the combined sampler uniforms of the variant.
+
+Inputs:
+
+- `e`: emitter; `e.sampler_uniforms` was filled by `finalize_samplers`.
+
+Note:
+
+- `highp` is required so the default sampler precision of WebGL2 does not
+  restrict sampling.
+*/
+glsl_emit_sampler_uniforms :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // One combined sampler uniform per texture/sampler pair.
+    for su in e.sampler_uniforms {
+        fmt.sbprintf(sb, "uniform highp %s %s;\n", su.glsl_type, su.name)
+    }
+    if len(e.sampler_uniforms) > 0 {
+        strings.write_byte(sb, '\n')
+    }
+}
+
+/*
+Emits the module-scope `const` declarations for used constants.
+
+Inputs:
+
+- `e`: emitter; constants are written in module order with names from
+  `glsl_ensure_constant_name`.
+
+Note:
+
+- GLSL ES 3.00 has no module-scope initializer statements, so constants are
+  spelled as literal constructors by `glsl_write_const_value`.
+*/
+glsl_emit_named_constants :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // Module constants keep their declaration order.
+    for c, i in e.m.constants {
+        ch := Ir_Const_Handle(i)
+        if !e.used_constants[ch] {
+            continue
+        }
+        name := e.constant_names[ch]
+        strings.write_string(sb, "const ")
+        if !glsl_write_type_decl(e, sb, c.ty, name) {
+            return
+        }
+        strings.write_string(sb, " = ")
+        if !glsl_write_const_value(e, sb, c.ty, c.value) {
+            return
+        }
+        strings.write_string(sb, ";\n")
+    }
+    // Blank line after the constants, but only when something was written.
+    if len(e.used_constants) > 0 {
+        strings.write_byte(sb, '\n')
+    }
+}
+
+/*
+Emits override constants as plain GLSL `const` declarations.
+
+Inputs:
+
+- `e`: emitter; overrides are written with their default value.
+
+Note:
+
+- GLSL ES 3.00 has no pipeline-overridable constants, so the default value is
+  baked in. Scalar defaults are folded first (to catch non-finite values);
+  anything that does not fold is emitted as an expression, and an override
+  without a default is rejected.
+*/
+glsl_emit_override_constants :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // Overrides become plain constants with their default value.
+    for o, i in e.m.overrides {
+        oh := Ir_Override_Handle(i)
+        if !e.used_overrides[oh] || e.failed {
+            continue
+        }
+        name := e.override_names[oh]
+        strings.write_string(sb, "const ")
+        if !glsl_write_type_decl(e, sb, o.ty, name) {
+            return
+        }
+        strings.write_string(sb, " = ")
+        // A constant default is written as a literal constructor.
+        if init_const, has := o.init_const.?; has {
+            if !glsl_write_const_value(e, sb, o.ty, init_const) {
+                return
+            }
+        // An expression default is folded when scalar, emitted otherwise.
+        } else if init_expr, has_expr := o.init_expr.?; has_expr {
+            shape, shape_ok := glsl_get_type_shape(e.m, o.ty)
+            if shape_ok && shape.kind == .Scalar {
+                if value, eval_ok := glsl_eval_const_scalar_expr(e.m, init_expr); eval_ok {
+                    if shape.scalar == .F32 && !glsl_scalar_value_is_finite(value) {
+                        glsl_emit_unsupported(
+                            e,
+                            o.span,
+                            "GLSL ES 3.00 cannot represent non-finite constants (NaN or infinity)",
+                        )
+                        return
+                    }
+                    glsl_write_scalar_literal(sb, shape.scalar, value)
+                } else {
+                    // Emit into the shader builder from a function-free context.
+                    save_sb := e.sb
+                    e.sb = sb
+                    old_fn := e.cur_fn
+                    e.cur_fn = nil
+                    glsl_write_expr(e, init_expr)
+                    e.cur_fn = old_fn
+                    e.sb = save_sb
+                    if e.failed {
+                        return
+                    }
+                }
+            } else {
+                old_fn := e.cur_fn
+                e.cur_fn = nil
+                glsl_write_expr(e, init_expr)
+                e.cur_fn = old_fn
+                if e.failed {
+                    return
+                }
+            }
+        } else {
+            glsl_emit_unsupported(
+                e,
+                o.span,
+                "override '%s' has no default value to emit in GLSL ES 3.00",
+                o.name,
+            )
+            return
+        }
+        strings.write_string(sb, ";\n")
+    }
+    // Blank line after the overrides when any were written.
+    if len(e.used_overrides) > 0 {
+        strings.write_byte(sb, '\n')
+    }
+}
+
+/*
+Emits private (function-local in WGSL) globals as GLSL globals.
+
+Inputs:
+
+- `e`: emitter; only globals in the `.Private` address space are emitted.
+
+Note:
+
+- GLSL requires the initializer at the declaration, so a constant initializer
+  is written inline and a non-constant one is performed at the top of `main`
+  by `glsl_emit_private_global_inits`.
+*/
+glsl_emit_private_globals :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // Only used private globals are emitted.
+    for g, i in e.m.globals {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] || g.address_space != .Private {
+            continue
+        }
+        name := e.global_names[gh]
+        if !glsl_write_type_decl(e, sb, g.ty, name) {
+            return
+        }
+        strings.write_string(sb, " = ")
+        // Constant initializers must be part of the declaration in GLSL.
+        if init_const, has := g.init.?; has {
+            if !glsl_write_const_value(e, sb, g.ty, init_const) {
+                return
+            }
+        } else if !glsl_write_zero_value(e, sb, g.ty) {
+            return
+        }
+        strings.write_string(sb, ";\n")
+    }
+}
+
+/*
+Emits the runtime initialisation of private globals whose initializer is not a
+constant expression.
+
+Inputs:
+
+- `e`: emitter; the statements are written at the start of `main`.
+
+Note:
+
+- Called with the entry function context cleared so no local names or return
+  handling leak into the expressions.
+*/
+glsl_emit_private_global_inits :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // Only private globals with a non-constant initializer need this.
+    for g, i in e.m.globals {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] || g.address_space != .Private {
+            continue
+        }
+        if _, has_const := g.init.?; has_const {
+            continue
+        }
+        // Constant-initialized globals were already handled at the declaration.
+        init_expr, has_expr := g.init_expr.?
+        if !has_expr {
+            continue
+        }
+        // Runs at the top of `main`.
+        glsl_write_indent_n(sb, 1)
+        strings.write_string(sb, e.global_names[gh])
+        strings.write_string(sb, " = ")
+        old_fn := e.cur_fn
+        e.cur_fn = nil
+        glsl_write_expr(e, init_expr)
+        e.cur_fn = old_fn
+        strings.write_string(sb, ";\n")
+        if e.failed {
+            return
+        }
+    }
+}
+
+/*
+Emits GLSL `struct` declarations for every required IR struct type.
+
+Inputs:
+
+- `e`: emitter; `e.required_types` lists the marked types.
+
+Note:
+
+- Declaration order follows type dependencies (see
+  `glsl_emit_struct_type_rec`), not IR type order.
+*/
+glsl_emit_struct_declarations :: proc(e: ^Glsl_Emitter) {
+    // 0 = unseen, 1 = visiting, 2 = emitted.
+    state := make([]u8, len(e.m.types), context.temp_allocator)
+    for ty in e.required_types {
+        if int(ty) < len(e.m.types) {
+            if _, is_struct := ir_type_get(e.m, ty).inner.(Ir_Struct_Type); is_struct {
+                glsl_emit_struct_type_rec(e, ty, state)
+                if e.failed {
+                    return
+                }
+            }
+        }
+    }
+}
+
+/*
+Emits one struct type after emitting the structs it depends on.
+
+Inputs:
+
+- `e`: emitter.
+- `ty`: struct type handle.
+- `state`: per-type visit state (0 = unseen, 1 = in progress, 2 = emitted).
+
+Note:
+
+- GLSL has no forward declarations, so dependencies come first; a cycle is
+  reported as "recursive struct types are not supported in GLSL".
+*/
+glsl_emit_struct_type_rec :: proc(e: ^Glsl_Emitter, ty: Ir_Type_Handle, state: []u8) {
+    if e.failed || int(ty) >= len(e.m.types) {
+        return
+    }
+    // Already emitted.
+    if state[int(ty)] == 2 {
+        return
+    }
+    // Recursive struct: GLSL cannot express it.
+    if state[int(ty)] == 1 {
+        glsl_emit_error(
+            e,
+            ir_type_get(e.m, ty).span,
+            "recursive struct types are not supported in GLSL",
+        )
+        return
+    }
+    t := ir_type_get(e.m, ty)
+    st, is_struct := t.inner.(Ir_Struct_Type)
+    if !is_struct {
+        return
+    }
+    // Mark as visiting before recursing into the members.
+    state[int(ty)] = 1
+    for member in st.members {
+        glsl_emit_struct_dependency(e, member.ty, state)
+        if e.failed {
+            return
+        }
+    }
+    state[int(ty)] = 2
+    glsl_ensure_struct_names(e, ty)
+    sb := e.sb
+    // Declare the type under its mangled name.
+    fmt.sbprintf(sb, "struct %s {{\n", e.struct_names[ty])
+    for member, i in st.members {
+        strings.write_string(sb, "    ")
+        field_name := glsl_struct_field_name(e, ty, i)
+        if !glsl_write_type_decl(e, sb, member.ty, field_name) {
+            return
+        }
+        strings.write_string(sb, ";\n")
+    }
+    strings.write_string(sb, "};\n\n")
+}
+
+/*
+Resolves the struct declaration order through member types.
+
+Inputs:
+
+- `e`: emitter.
+- `ty`: member type handle.
+- `state`: per-type visit state.
+
+Note:
+
+- Structs are hoisted, arrays and pointers are looked through; scalars,
+  vectors, matrices and resources are ignored because they need no
+  declaration.
+*/
+glsl_emit_struct_dependency :: proc(e: ^Glsl_Emitter, ty: Ir_Type_Handle, state: []u8) {
+    if int(ty) >= len(e.m.types) {
+        return
+    }
+    // Struct members must be declared first; arrays and pointers are transparent.
+    #partial switch inner in ir_type_get(e.m, ty).inner {
+    case Ir_Struct_Type:
+        glsl_emit_struct_type_rec(e, ty, state)
+    case Ir_Array_Type:
+        glsl_emit_struct_dependency(e, inner.base, state)
+    case Ir_Pointer_Type:
+        glsl_emit_struct_dependency(e, inner.base, state)
+    }
+}
+
+/*
+Reports whether an IO value must use `flat` interpolation.
+
+Inputs:
+
+- `e`: emitter.
+- `ty`: IO type handle.
+
+Returns:
+
+- True for integer and bool scalars/vectors, which GLSL forbids from being
+  interpolated.
+*/
+glsl_is_flat_io_type :: proc(e: ^Glsl_Emitter, ty: Ir_Type_Handle) -> bool {
+    shape, ok := glsl_get_type_shape(e.m, ty)
+    if !ok {
+        return false
+    }
+    // Integer and bool varyings cannot be interpolated.
+    return shape.scalar == .I32 || shape.scalar == .U32 || shape.scalar == .Bool
+}
+
+/*
+Returns the shared name of the vertex-out/fragment-in variable at a location.
+
+Inputs:
+
+- `location`: `@location` index.
+
+Returns:
+
+- Temp-allocated `oda_varying_<location>`.
+*/
+glsl_location_varying_name :: proc(location: u32) -> string {
+    // Both stages have to spell the varying identically for the link to succeed.
+    return fmt.aprintf("oda_varying_%d", location, allocator = context.temp_allocator)
+}
+
+/*
+Returns the GLSL variable name for a `@location` IO value.
+
+Inputs:
+
+- `stage`: shader stage.
+- `is_output`: true for the stage output.
+- `location`: `@location` index.
+
+Returns:
+
+- `oda_input_N` for vertex inputs, `oda_output_N` for fragment outputs and the
+  shared `oda_varying_N` for the values that cross the stage boundary.
+*/
+glsl_location_io_name :: proc(stage: Ir_Shader_Stage, is_output: bool, location: u32) -> string {
+    // Stage-boundary values share one name across both stages.
+    if stage == .Vertex && !is_output {
+        return fmt.aprintf("oda_input_%d", location, allocator = context.temp_allocator)
+    }
+    if stage == .Fragment && is_output {
+        return fmt.aprintf("oda_output_%d", location, allocator = context.temp_allocator)
+    }
+    return glsl_location_varying_name(location)
+}
+
+/*
+Emits the `in`/`out` declarations of the entry point IO.
+
+Inputs:
+
+- `e`: emitter; the parameters and result of `e.entry_fn` are walked.
+
+Note:
+
+- One declaration is emitted per location, so a struct split across locations
+  yields one variable per member and duplicates are skipped.
+*/
+glsl_emit_io_declarations :: proc(e: ^Glsl_Emitter) {
+    fn := e.entry_fn
+    // Dedupe declarations per (direction, location).
+    declared_locations := make(map[u64]bool, context.temp_allocator)
+    for arg in fn.arguments {
+        if !glsl_emit_io_value_decls(e, arg.ty, arg.binding, false, &declared_locations) {
+            return
+        }
+    }
+    if result, has := fn.result.?; has {
+        if !glsl_emit_io_value_decls(e, result.ty, result.binding, true, &declared_locations) {
+            return
+        }
+    }
+}
+
+/*
+Emits the IO declarations of one value and its nested struct members.
+
+Inputs:
+
+- `e`: emitter.
+- `ty`: value type.
+- `binding`: IO binding of the value.
+- `is_output`: true for stage outputs.
+- `declared_locations`: set of (direction, location) pairs already declared.
+
+Returns:
+
+- False when a type cannot be declared (a diagnostic was recorded).
+
+Note:
+
+- Location variables get `layout(location = N)` when they are not varyings,
+  and cross-stage varyings get `invariant`, `flat`, `noperspective` and
+  `centroid`/`sample` qualifiers as required by their attributes.
+*/
+glsl_emit_io_value_decls :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    binding: Maybe(Ir_Io_Binding),
+    is_output: bool,
+    declared_locations: ^map[u64]bool,
+) -> bool {
+    if b, has := binding.?; has {
+        #partial switch bi in b {
+        case Ir_Io_Location:
+            // Direction is part of the key so in/out at the same location differ.
+            key := (u64(is_output ? 1 : 0) << 32) | u64(bi.location)
+            if declared_locations^[key] {
+                return true
+            }
+            declared_locations^[key] = true
+            sb := e.sb
+            name := glsl_location_io_name(e.ep.stage, is_output, bi.location)
+            // Only vertex outputs and fragment inputs cross the stage boundary.
+            is_varying :=
+                (e.ep.stage == .Vertex && is_output) || (e.ep.stage == .Fragment && !is_output)
+            // Non-varying locations need an explicit location.
+            if !is_varying {
+                fmt.sbprintf(sb, "layout(location = %d) ", bi.location)
+            }
+            if is_varying {
+                if is_output && bi.invariant && e.ep.stage == .Vertex {
+                    strings.write_string(sb, "invariant ")
+                }
+                // Integers must be flat; `flat` interpolation forces it too.
+                flat := glsl_is_flat_io_type(e, ty)
+                if interp, has_interp := bi.interpolation.?; has_interp {
+                    if interp.type == .Flat {
+                        flat = true
+                    }
+                }
+                if flat {
+                    strings.write_string(sb, "flat ")
+                } else if interp, has_interp := bi.interpolation.?; has_interp {
+                    if interp.type == .Linear {
+                        strings.write_string(sb, "noperspective ")
+                    }
+                }
+                // Sampling mode qualifiers.
+                if interp, has_interp := bi.interpolation.?; has_interp {
+                    if interp.sampling == .Centroid {
+                        strings.write_string(sb, "centroid ")
+                    } else if interp.sampling == .Sample {
+                        strings.write_string(sb, "sample ")
+                    }
+                }
+            }
+            // Direction and type of the declaration.
+            strings.write_string(sb, is_output ? "out " : "in ")
+            if !glsl_write_type_decl(e, sb, ty, name) {
+                return false
+            }
+            strings.write_string(sb, ";\n")
+            return true
+        case Ir_Io_Builtin:
+            // `invariant` is a standalone declaration in GLSL.
+            if bi.builtin == .Position && is_output && e.ep.stage == .Vertex && bi.invariant {
+                strings.write_string(e.sb, "invariant gl_Position;\n")
+            }
+            return true
+        }
+        return true
+    }
+    t := ir_type_get(e.m, ty)
+    // Struct IO is split into one variable per member.
+    if st, is_struct := t.inner.(Ir_Struct_Type); is_struct {
+        for member in st.members {
+            if !glsl_emit_io_value_decls(
+                e,
+                member.ty,
+                member.binding,
+                is_output,
+                declared_locations,
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+    return true
+}
+
+/*
+Emits the shader preamble: version, extensions, precision and declarations.
+
+Inputs:
+
+- `e`: emitter; extension directives come from the `need_*` flags set by the
+  scan pass.
+
+Note:
+
+- WebGL2 extensions are emitted before `precision`, and every declaration
+  group bails out as soon as the emitter fails so the first diagnostic wins.
+*/
+glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    // Version and extension directives come first.
+    strings.write_string(sb, "#version 300 es\n")
+    if e.need_sample_variables {
+        strings.write_string(sb, "#extension GL_OES_sample_variables : require\n")
+    }
+    if e.need_sample_interpolation {
+        strings.write_string(sb, "#extension GL_OES_shader_multisample_interpolation : require\n")
+    }
+    if e.need_noperspective_interpolation {
+        strings.write_string(sb, "#extension GL_NV_shader_noperspective_interpolation : require\n")
+    }
+    if e.need_multiview {
+        strings.write_string(sb, "#extension GL_OVR_multiview2 : require\n")
+        strings.write_string(sb, "#ifndef ODA_MULTIVIEW_VIEW_COUNT\n")
+        strings.write_string(sb, "#define ODA_MULTIVIEW_VIEW_COUNT 2\n")
+        strings.write_string(sb, "#endif\n")
+        if e.ep.stage == .Vertex {
+            strings.write_string(sb, "layout(num_views = ODA_MULTIVIEW_VIEW_COUNT) in;\n")
+        }
+    }
+    // Default float/int precision for the whole shader.
+    strings.write_string(sb, "precision highp float;\n")
+    strings.write_string(sb, "precision highp int;\n\n")
+
+    // Structs first: constants, blocks and IO can all reference them.
+    glsl_emit_struct_declarations(e)
+    if e.failed {
+        return
+    }
+    glsl_emit_named_constants(e)
+    if e.failed {
+        return
+    }
+    glsl_emit_override_constants(e)
+    if e.failed {
+        return
+    }
+    glsl_emit_uniform_blocks(e)
+    if e.failed {
+        return
+    }
+    glsl_emit_sampler_uniforms(e)
+    glsl_emit_private_globals(e)
+    if e.failed {
+        return
+    }
+    // Entry point IO last.
+    glsl_emit_io_declarations(e)
+    if e.failed {
+        return
+    }
+    if len(e.m.globals) > 0 || len(e.sampler_uniforms) > 0 || len(e.ubos) > 0 {
+        strings.write_byte(sb, '\n')
+    }
+}
+
+/*
+Builds the binding sidecar consumed by the GLES/WebGL2 runtime.
+
+Inputs:
+
+- `e`: emitter whose `ubos` and `sampler_uniforms` are final.
+
+Returns:
+
+- Temp-allocated text: the `GLSL_ES_SIDECAR_HEADER` line, `stage`/`entry`
+  lines, one `block group binding name` line per uniform block and one
+  `sampler tex_group tex_binding smp_group smp_binding name` line per sampler
+  uniform (`-` when the texture has no sampler).
+*/
+glsl_build_binding_sidecar :: proc(e: ^Glsl_Emitter) -> string {
+    // Header line plus one record per binding.
+    sb := strings.builder_make(context.temp_allocator)
+    strings.write_string(&sb, GLSL_ES_SIDECAR_HEADER)
+    strings.write_byte(&sb, '\n')
+    ir_stage_name := e.ep.stage == .Vertex ? "vertex" : "fragment"
+    fmt.sbprintf(&sb, "stage %s\n", ir_stage_name)
+    fmt.sbprintf(&sb, "entry %s\n", e.ep.name)
+
+    // Uniform blocks in emit order (already sorted).
+    for ubo in e.ubos {
+        g := e.m.globals[int(ubo.global)]
+        rb := g.binding.? or_else Ir_Resource_Binding{}
+        fmt.sbprintf(&sb, "block %d %d %s\n", rb.group, rb.binding, ubo.block_name)
+    }
+    // Sampler bindings; standalone textures use `-` for the sampler.
+    for su in e.sampler_uniforms {
+        if su.has_sampler {
+            fmt.sbprintf(
+                &sb,
+                "sampler %d %d %d %d %s\n",
+                su.texture_group,
+                su.texture_binding,
+                su.sampler_group,
+                su.sampler_binding,
+                su.name,
+            )
+        } else {
+            fmt.sbprintf(
+                &sb,
+                "sampler %d %d - - %s\n",
+                su.texture_group,
+                su.texture_binding,
+                su.name,
+            )
+        }
+    }
+    return strings.to_string(sb)
+}

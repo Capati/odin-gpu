@@ -13,7 +13,7 @@ import "core:strings"
 // Vendor
 import vk "vendor:vulkan"
 
-import shader_reflect "shader/reflect"
+import shader "shader"
 
 /*
 Creates, tracks and destroys Vulkan shader modules.
@@ -207,7 +207,7 @@ for them and callers know to fall back to explicit pipeline layouts.
 vk_shader_module_get_reflection :: proc(
     shader_module: Shader_Module,
     loc := #caller_location,
-) -> ^shader_reflect.Reflection {
+) -> ^shader.Reflect_Reflection {
     impl := vk_shader_module_get_impl(shader_module, loc)
     // `compiled` is zero for raw SPIR-V, so its `reflection` field is nil.
     return impl.compiled.reflection

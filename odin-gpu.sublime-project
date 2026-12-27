@@ -647,11 +647,6 @@
                     "cmd": ["python", "build.py", "timestamp_query", "web"]
                 },
                 {
-                    "name": "Build Timestamp Query (WebGL)",
-                    "cmd": ["python", "build.py", "timestamp_query", "web",
-                        "-define:GPU_DEFAULT_BACKEND=GL"]
-                },
-                {
                     "name": "Run Timestamp Query",
                     "cmd": ["python", "build.py", "timestamp_query", "run"]
                 },

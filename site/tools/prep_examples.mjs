@@ -5,18 +5,22 @@
 // README.md, thumbnail from its *.png) and stages, under site/:
 //
 //   site/data/examples.json    manifest (title, excerpt, screenshot, source,
-//                              web flag)
-//   site/public/examples/<name>/*.png screenshots next to their page + app.wasm
+//                              web and webgl flags)
+//   site/public/examples/<name>/*.png screenshots next to their page and
+//                              webgpu_<name>.wasm / webgl_<name>.wasm
 //   site/public/shared/        odin.js, webgpu.js, utils.js, third-party/, icons
 //   site/public/assets/        from examples/build/assets (needs the submodule)
 //
 // An example is native-only (web: false, no live demo) when it cannot compile
 // for js_wasm32, detected via #+build !js on its main file (e.g. imgui).
-// The per-example app.wasm files are NOT built here, see build_web_all.py.
+// An example also gets a WebGL2 build (webgl: true) when odin-gpu.sublime-project
+// declares a (WebGL) build variant for it; otherwise it is WebGPU-only.
+// The per-example wasm files are NOT built here, see build_web_all.py.
 //
 // Usage (from repo root):
-//   node site/tools/prep_examples.mjs [--list] [--assets copy|link|skip]
-//   --list prints web-buildable example names only (used by build_web_all.py).
+//   node site/tools/prep_examples.mjs [--list|--list-webgl] [--assets copy|link|skip]
+//   --list prints web-buildable example names (used by build_web_all.py).
+//   --list-webgl prints the subset that also supports the WebGL2 backend.
 //
 // Local preview:
 //   node site/tools/prep_examples.mjs [--assets skip]
@@ -34,6 +38,7 @@ const SITE_DATA = path.join(SITE_DIR, "data");
 const EXAMPLES_DIR = path.join(ROOT, "examples");
 const WASM_DIR = path.join(ROOT, "wasm");
 const ASSETS_SRC = path.join(EXAMPLES_DIR, "build", "assets");
+const SUBLIME_PROJECT = path.join(ROOT, "odin-gpu.sublime-project");
 
 const REPO_URL = "https://github.com/Capati/odin-gpu";
 
@@ -131,6 +136,33 @@ function isNativeOnly(dir, name) {
   });
 }
 
+// Examples with a `(WebGL)` build variant in the Sublime project support the
+// WebGL2 backend; the rest are WebGPU-only on the web.
+function readWebglTargets() {
+  const targets = new Set();
+  let project;
+  try {
+    project = JSON.parse(readFileSync(SUBLIME_PROJECT, "utf8"));
+  } catch (e) {
+    console.log(`warn: could not read WebGL targets from odin-gpu.sublime-project: ${e.message}`);
+    return targets;
+  }
+  for (const system of project.build_systems ?? []) {
+    for (const variant of system.variants ?? []) {
+      const cmd = variant.cmd;
+      if (!Array.isArray(cmd) || !cmd.includes("web")) continue;
+      const buildIndex = cmd.indexOf("build.py");
+      const target = cmd[buildIndex + 1];
+      if (typeof target !== "string") continue;
+      const isWebgl = cmd.some(
+        (arg) => typeof arg === "string" && arg.includes("GPU_DEFAULT_BACKEND=GL"),
+      );
+      if (isWebgl) targets.add(target);
+    }
+  }
+  return targets;
+}
+
 function copyShared() {
   const shared = path.join(SITE_PUBLIC, "shared");
   mkdirSync(path.join(shared, "third-party"), { recursive: true });
@@ -183,11 +215,19 @@ function main(argv) {
     return;
   }
   const dirs = discover();
+  const webglTargets = readWebglTargets();
   if (args.includes("--list")) {
     // Web-buildable examples only; native-only ones can't compile for wasm.
     for (const d of dirs) {
       const name = path.basename(d);
       if (!isNativeOnly(d, name)) console.log(name);
+    }
+    return;
+  }
+  if (args.includes("--list-webgl")) {
+    for (const d of dirs) {
+      const name = path.basename(d);
+      if (!isNativeOnly(d, name) && webglTargets.has(name)) console.log(name);
     }
     return;
   }
@@ -201,6 +241,7 @@ function main(argv) {
     const name = path.basename(dir);
     const { title, excerpt } = parseReadme(dir);
     const web = !isNativeOnly(dir, name);
+    const webgl = web && webglTargets.has(name);
     const dest = path.join(SITE_PUBLIC, "examples", name);
     mkdirSync(dest, { recursive: true });
     let shot = null;
@@ -210,8 +251,14 @@ function main(argv) {
       if (shot === null && png === `${name}.png`) shot = png;
     }
     if (shot === null && pngs.length > 0) shot = pngs[0];
-    if (web && !existsSync(path.join(dest, "app.wasm"))) {
-      console.log(`note: site/public/examples/${name}/app.wasm missing (run site/tools/build_web_all.py to build it)`);
+    const stem = name.replace(/[\\/]/g, "_");
+    const webgpuFile = `webgpu_${stem}.wasm`;
+    const webglFile = `webgl_${stem}.wasm`;
+    if (web && !existsSync(path.join(dest, webgpuFile))) {
+      console.log(`note: site/public/examples/${name}/${webgpuFile} missing (run site/tools/build_web_all.py to build it)`);
+    }
+    if (webgl && !existsSync(path.join(dest, webglFile))) {
+      console.log(`note: site/public/examples/${name}/${webglFile} missing (run site/tools/build_web_all.py to build it)`);
     }
     entries.push({
       name,
@@ -220,6 +267,7 @@ function main(argv) {
       screenshot: shot,
       source: `${REPO_URL}/tree/main/examples/${name}`,
       web,
+      webgl,
     });
   }
 

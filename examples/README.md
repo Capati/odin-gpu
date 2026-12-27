@@ -1,6 +1,7 @@
 # Examples
 
-Live WebGPU demos of every example: <https://capati.github.io/odin-gpu/examples/>
+Live WebGPU demos (with WebGL2 fallback where supported) of every example:
+<https://capati.github.io/odin-gpu/examples/>
 
 Small examples ordered by complexity. Run any of them natively with:
 
@@ -195,8 +196,9 @@ and the compute-to-vertex barrier between the two passes.
 Each example keeps its shaders in a single readable `.wgsl` file at the
 example's root, with the vertex, fragment and (where needed) compute entry
 points together. Vulkan builds compile that WGSL to SPIR-V with the in-tree
-compiler; the web build hands the same source to WebGPU. There are no
-per-backend shader artifacts to rebuild.
+compiler; the web build hands the same source to WebGPU or, on the WebGL2
+fallback, to the in-tree WGSL to GLSL ES translator. There are no per-backend
+shader artifacts to rebuild.
 
 ### Game of Life
 

@@ -18,7 +18,10 @@ const { example } = Astro.props as { example: ExampleEntry };
 
 <BaseLayout
   title={`${example.title} · odin-gpu examples`}
-  description={example.excerpt || `Live WebGPU demo: ${example.title}.`}
+  description={
+    example.excerpt ||
+    `Live ${example.webgl ? "WebGPU/WebGL2" : "WebGPU"} demo: ${example.title}.`
+  }
   canonicalPath={`examples/${example.name}/`}
 >
   <script is:inline src={sitePath("shared/third-party/stats.js")}></script>
@@ -26,6 +29,6 @@ const { example } = Astro.props as { example: ExampleEntry };
   <script is:inline src={sitePath("shared/webgpu.js")}></script>
   <script is:inline src={sitePath("shared/utils.js")}></script>
   <div class="h-screen w-screen overflow-hidden">
-    <ExampleBoot client:load />
+    <ExampleBoot client:load name={example.name} webgl={example.webgl} />
   </div>
 </BaseLayout>

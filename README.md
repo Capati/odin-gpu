@@ -69,7 +69,7 @@ import "libs:gpu"
 ## Examples
 
 Explore [all examples](./examples) or try the
-[live WebGPU demos](https://capati.github.io/odin-gpu/examples/) in the browser.
+[live WebGPU/WebGL2 demos](https://capati.github.io/odin-gpu/examples/) in the browser.
 The smallest complete program is
 [`examples/minimal`](./examples/minimal).
 

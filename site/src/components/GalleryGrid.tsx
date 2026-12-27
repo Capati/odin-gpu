@@ -7,7 +7,7 @@ import { sitePath } from "../lib/site";
 
 type Card = Pick<
   ExampleEntry,
-  "name" | "title" | "excerpt" | "screenshot" | "source" | "web" | "category"
+  "name" | "title" | "excerpt" | "screenshot" | "source" | "web" | "webgl" | "category"
 >;
 
 const FILTERS = ["All", ...EXAMPLE_CATEGORIES] as const;
@@ -129,6 +129,12 @@ export default function GalleryGrid({ examples }: { examples: Card[] }) {
                 <span className="absolute right-2.5 top-2.5 rounded-full border border-line bg-chip/90 px-2 py-0.5 text-[0.6875rem] font-medium text-dim">
                   Native only
                   <span className="sr-only"> (no live demo available)</span>
+                </span>
+              )}
+              {ex.web && !ex.webgl && (
+                <span className="absolute right-2.5 top-2.5 rounded-full border border-warn/30 bg-warnbg/90 px-2 py-0.5 text-[0.6875rem] font-medium text-warn">
+                  WebGPU only
+                  <span className="sr-only"> (requires WebGPU)</span>
                 </span>
               )}
             </div>

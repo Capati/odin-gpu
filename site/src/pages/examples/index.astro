@@ -8,23 +8,25 @@ import { getExamples } from "../../lib/examples";
 import { REPO_URL } from "../../lib/site";
 
 const examples = getExamples().map(
-  ({ name, title, excerpt, screenshot, source, web, category }) => ({
+  ({ name, title, excerpt, screenshot, source, web, webgl, category }) => ({
     name,
     title,
     excerpt,
     screenshot,
     source,
     web: web !== false,
+    webgl: webgl === true,
     category,
   }),
 );
 const live = examples.filter((example) => example.web).length;
+const webgl = examples.filter((example) => example.webgl).length;
 const total = examples.length;
 ---
 
 <BaseLayout
   title="Examples — odin-gpu"
-  description={`${live} live WebGPU demos built with odin-gpu, from a minimal clear screen to compute, render bundles, glTF viewers and UI renderers.`}
+  description={`${live} live WebGPU/WebGL2 demos built with odin-gpu, from a minimal clear screen to compute, render bundles, glTF viewers and UI renderers.`}
   canonicalPath="examples/"
 >
   <div class="flex min-h-screen flex-col">
@@ -37,14 +39,17 @@ const total = examples.length;
             Examples
           </h1>
           <p class="mt-3 text-[0.9375rem] leading-[1.7] text-dim">
-            {live} live WebGPU demos, each built from a runnable example under{" "}
+            {live} live browser demos, each built from a runnable example under{" "}
             <code class="rounded bg-chip px-1.5 py-px text-[0.8125rem] text-ink">examples/</code>.
-            Start with a full-screen quad, then explore rendering, compute, queries, UI, assets and
-            more.
+            WebGPU is used where available; {webgl} examples also fall back to WebGL2. Start with a
+            full-screen quad, then explore rendering, compute, queries, UI, assets and more.
           </p>
           <div class="mt-4 flex flex-wrap gap-2 text-[0.8125rem] text-dim">
             <span class="rounded-full border border-line bg-panel px-3 py-1">
               <strong class="font-semibold text-ink">{live}</strong> live demos
+            </span>
+            <span class="rounded-full border border-line bg-panel px-3 py-1">
+              <strong class="font-semibold text-ink">{webgl}</strong> with WebGL2 fallback
             </span>
             <span class="rounded-full border border-line bg-panel px-3 py-1">
               <strong class="font-semibold text-ink">{total}</strong> examples

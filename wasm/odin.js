@@ -3822,9 +3822,14 @@ async function runWasm(wasmPath, consoleElement, extraForeignImports, wasmMemory
         wasmMemoryInterface.setMemory(exports.memory);
     }
 
-    const _start = exports._start ? WebAssembly.promising(exports._start) : null;
-    const step   = exports.step   ? WebAssembly.promising(exports.step)   : null;
-    const _end   = exports._end   ? WebAssembly.promising(exports._end)   : null;
+    // JSPI is only needed by the WebGPU backend's suspending imports. The
+    // WebGL2 fallback is synchronous, so browsers without JSPI can run it.
+    const canSuspend = typeof WebAssembly.promising === "function" &&
+        typeof WebAssembly.Suspending === "function";
+    const wrapSuspending = (fn) => canSuspend ? WebAssembly.promising(fn) : fn;
+    const _start = exports._start ? wrapSuspending(exports._start) : null;
+    const step   = exports.step   ? wrapSuspending(exports.step)   : null;
+    const _end   = exports._end   ? wrapSuspending(exports._end)   : null;
 
     if (_start) {
         await _start();   // now returns a Promise

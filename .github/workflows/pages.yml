@@ -11,7 +11,9 @@
 #      assets submodule).
 #   2. tools/build_web_all.py builds each example with examples/build.py
 #      ("web release", same flags as local `build.py <name> web release`) and
-#      stages app.wasm into site/public/examples/<name>/.
+#      stages webgpu_<name>.wasm into site/public/examples/<name>/; examples
+#      with a WebGL target are rebuilt with GPU_DEFAULT_BACKEND=GL as
+#      webgl_<name>.wasm.
 #   3. Astro's static build renders the library landing page, gallery and one
 #      page per example into site/out/; public/ files pass through untouched.
 #   4. site/out/ is uploaded and deployed; no binaries are committed to git.
@@ -78,7 +80,7 @@ jobs:
       - name: Stage site content
         run: node site/tools/prep_examples.mjs
 
-      - name: Build all examples for web
+      - name: Build all examples for web (WebGPU + WebGL2)
         run: python3 site/tools/build_web_all.py release --out site
 
       - name: Render site (Astro static build)

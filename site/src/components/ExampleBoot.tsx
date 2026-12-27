@@ -2,37 +2,66 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const NO_GPU_MSG =
-  "WebGPU is not available in this browser. Open this page in Chrome or Edge (desktop) with hardware acceleration enabled.";
-const MISSING_WASM_MSG =
-  "app.wasm is missing for this example. Build it first: python site/tools/build_web_all.py <name>, or wait for the Pages CI deploy.";
+const NO_WEBGPU_MSG =
+  "This example requires WebGPU, which is not available in this browser. Open it in Chrome or Edge (desktop) with hardware acceleration enabled.";
+const NO_GRAPHICS_MSG =
+  "Neither WebGPU nor WebGL2 is available in this browser. Open this page in a recent browser with hardware acceleration enabled.";
 
-function boot(onFirstFrame: () => void) {
+type NavigatorWithGpu = Navigator & {
+  gpu?: { requestAdapter: () => Promise<unknown> };
+};
+
+function hasJspi(): boolean {
+  const wasm = WebAssembly as unknown as {
+    promising?: unknown;
+    Suspending?: unknown;
+  };
+  return typeof wasm.promising === "function" && typeof wasm.Suspending === "function";
+}
+
+async function canUseWebGpu(): Promise<boolean> {
+  const nav = navigator as NavigatorWithGpu;
+  if (!nav.gpu || !hasJspi()) return false;
+  try {
+    return (await nav.gpu.requestAdapter()) != null;
+  } catch {
+    return false;
+  }
+}
+
+function canUseWebGl2(): boolean {
+  try {
+    const probe = document.createElement("canvas");
+    const gl = probe.getContext("webgl2");
+    if (!gl) return false;
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The WebGPU JavaScript interface wraps its suspending imports in
+// `WebAssembly.Suspending`, which browsers without JSPI lack. The WebGL2
+// build never calls the WebGPU imports, so callable stubs satisfy
+// instantiation without touching that API.
+function webgpuStubInterface(): Record<string, () => number> {
+  return new Proxy<Record<string, () => number>>({}, { get: () => () => 0 });
+}
+
+function wasmFilename(backend: "webgpu" | "webgl", name: string): string {
+  const stem = name.replace(/[\\/]/g, "_");
+  return `${backend}_${stem}.wasm`;
+}
+
+async function boot(wasmPath: string, useWebGpu: boolean, onFirstFrame: () => void) {
   const odin = window.odin;
   if (!odin) {
     throw new Error("odin runtime failed to load");
   }
-  // Same boot code as wasm/index.html.
   const stats = new Stats();
   stats.showPanel(0); // 0: fps, 1: ms, 2: mb
   document.body.appendChild(stats.dom);
-
-  const mem = new WebAssembly.Memory({ initial: 2000, maximum: 65536, shared: false });
-  const memInterface = new odin.WasmMemoryInterface();
-  memInterface.setMemory(mem);
-  const wgpuInterface = new odin.WebGPUInterface(memInterface);
-  const utilsInterface = new odin.UtilsInterface(memInterface);
-  memInterface.setIntSize(4);
-  odin.runWasm(
-    "app.wasm",
-    null,
-    {
-      webgpu: wgpuInterface.getInterface(),
-      js_utils: utilsInterface.getInterface(),
-    },
-    memInterface,
-    4,
-  );
 
   const originalRAF = window.requestAnimationFrame;
   let firstFrame = true;
@@ -47,12 +76,37 @@ function boot(onFirstFrame: () => void) {
       stats.end();
     });
   };
+
+  const mem = new WebAssembly.Memory({ initial: 2000, maximum: 65536, shared: false });
+  const memInterface = new odin.WasmMemoryInterface();
+  memInterface.setMemory(mem);
+  const utilsInterface = new odin.UtilsInterface(memInterface);
+  memInterface.setIntSize(4);
+  const imports: { webgpu: unknown; js_utils: unknown } = {
+    webgpu: useWebGpu
+      ? new odin.WebGPUInterface(memInterface).getInterface()
+      : webgpuStubInterface(),
+    js_utils: utilsInterface.getInterface(),
+  };
+  try {
+    await odin.runWasm(wasmPath, null, imports, memInterface, 4);
+  } catch (e) {
+    window.requestAnimationFrame = originalRAF;
+    throw e;
+  }
 }
 
-export default function ExampleBoot() {
+interface Props {
+  name: string;
+  /** True when the example has a WebGL2 fallback build. */
+  webgl?: boolean;
+}
+
+export default function ExampleBoot({ name, webgl = false }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
-  const [noGpu, setNoGpu] = useState(false);
+  const [noCanvas, setNoCanvas] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [fallback, setFallback] = useState(false);
   const booted = useRef(false);
 
   useEffect(() => {
@@ -84,45 +138,55 @@ export default function ExampleBoot() {
     booted.current = true;
     // Fallback so the spinner can never stick forever (e.g. RAF throttled
     // in a background tab, where the first frame fires only on focus).
-    const fallback = window.setTimeout(() => setLoading(false), 30000);
-    const done = () => {
-      window.clearTimeout(fallback);
+    const fallbackTimer = window.setTimeout(() => setLoading(false), 30000);
+    const finish = () => {
+      window.clearTimeout(fallbackTimer);
       setLoading(false);
     };
     const fail = (msg: string) => {
-      window.clearTimeout(fallback);
+      window.clearTimeout(fallbackTimer);
+      setNoCanvas(true);
+      setFallback(false);
       setNotice(msg);
       setLoading(false);
     };
-    if (!("gpu" in navigator)) {
-      setNoGpu(true);
-      fail(NO_GPU_MSG);
-      return;
-    }
-    // Skip booting when the wasm for this example has not been deployed yet
-    // (e.g. local preview before running tools/build_web_all).
-    fetch("app.wasm", { method: "HEAD" }).then(
-      (res) => {
-        if (res.ok) {
-          try {
-            boot(done);
-          } catch (e) {
-            fail(`Failed to start: ${e instanceof Error ? e.message : String(e)}`);
-          }
-        } else {
-          fail(MISSING_WASM_MSG);
-        }
-      },
-      () => {
-        try {
-          boot(done);
-        } catch (e) {
-          fail(`Failed to start: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      },
-    );
-    return () => window.clearTimeout(fallback);
-  }, []);
+    const exists = (url: string) =>
+      fetch(url, { method: "HEAD" }).then(
+        (res) => res.ok,
+        () => true,
+      );
+    const startVariant = async (wasmPath: string, useWebGpu: boolean) => {
+      if (!(await exists(wasmPath))) {
+        fail(
+          `Missing ${wasmPath} for this example. Build it first with site/tools/build_web_all.py, or wait for the Pages CI deploy.`,
+        );
+        return;
+      }
+      try {
+        await boot(wasmPath, useWebGpu, finish);
+      } catch (e) {
+        fail(`Failed to start: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    };
+    const start = async () => {
+      if (await canUseWebGpu()) {
+        await startVariant(wasmFilename("webgpu", name), true);
+        return;
+      }
+      if (!webgl) {
+        fail(NO_WEBGPU_MSG);
+        return;
+      }
+      if (!canUseWebGl2()) {
+        fail(NO_GRAPHICS_MSG);
+        return;
+      }
+      setFallback(true);
+      await startVariant(wasmFilename("webgl", name), false);
+    };
+    void start();
+    return () => window.clearTimeout(fallbackTimer);
+  }, [name, webgl]);
 
   return (
     <>
@@ -146,7 +210,12 @@ export default function ExampleBoot() {
           {notice}
         </div>
       )}
-      <div id="wrap" className={noGpu ? "nocanvas" : "h-full"}>
+      {fallback && (
+        <div className="pointer-events-none fixed bottom-2 left-2 z-20 rounded-full border border-line bg-page/80 px-2.5 py-1 text-[0.6875rem] font-medium text-dim backdrop-blur-sm">
+          WebGL2 fallback
+        </div>
+      )}
+      <div id="wrap" className={noCanvas ? "nocanvas" : "h-full"}>
         <canvas id="canvas" className="block h-full w-full" />
       </div>
     </>

@@ -2,19 +2,23 @@
 
 import { useEffect, useState } from "react";
 
-type Status = "checking" | "ok" | "fail";
+type Status = "checking" | "ok" | "warn" | "fail";
 
 const DOT: Record<Status, string> = {
   checking: "animate-pulse bg-[#d29922]",
   ok: "bg-[#3fb950]",
+  warn: "bg-[#d29922]",
   fail: "bg-[#f85149]",
 };
 
 function checkJspi(): boolean {
   try {
     if (typeof WebAssembly !== "object") return false;
-    const wasm = WebAssembly as unknown as { Suspending?: unknown };
-    return typeof wasm.Suspending === "function";
+    const wasm = WebAssembly as unknown as {
+      promising?: unknown;
+      Suspending?: unknown;
+    };
+    return typeof wasm.promising === "function" && typeof wasm.Suspending === "function";
   } catch {
     return false;
   }
@@ -32,6 +36,18 @@ async function checkWebGpu(): Promise<boolean> {
   }
 }
 
+function checkWebGl2(): boolean {
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2");
+    if (!gl) return false;
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface Row {
   key: string;
   label: string;
@@ -39,39 +55,61 @@ interface Row {
   detail: string;
 }
 
+type Backend = "checking" | "webgpu" | "webgl2" | "none";
+
 export default function CapabilityCheck() {
-  const [gpu, setGpu] = useState<Status>("checking");
-  const [jspi, setJspi] = useState<Status>("checking");
+  const [backend, setBackend] = useState<Backend>("checking");
+  const [jspiMissing, setJspiMissing] = useState(false);
 
   useEffect(() => {
-    setJspi(checkJspi() ? "ok" : "fail");
-    checkWebGpu().then((ok) => setGpu(ok ? "ok" : "fail"));
+    const hasJspi = checkJspi();
+    setJspiMissing(!hasJspi);
+    const hasWebGl2 = checkWebGl2();
+    checkWebGpu().then((hasWebGpu) => {
+      if (hasWebGpu && hasJspi) setBackend("webgpu");
+      else if (hasWebGl2) setBackend("webgl2");
+      else setBackend("none");
+    });
   }, []);
 
-  const rows: Row[] = [
-    {
-      key: "webgpu",
+  const rows: Row[] = [];
+  if (backend === "checking") {
+    rows.push({
+      key: "backend",
+      label: "Backend",
+      status: "checking",
+      detail: "Checking available graphics backends…",
+    });
+  } else if (backend === "webgpu") {
+    rows.push({
+      key: "backend",
       label: "WebGPU",
-      status: gpu,
-      detail:
-        gpu === "ok"
-          ? "Available — demos can use your GPU."
-          : gpu === "fail"
-            ? "Unavailable — use Chrome or Edge on desktop with hardware acceleration enabled, over HTTPS or localhost."
-            : "Checking for a GPU adapter…",
-    },
-    {
+      status: "ok",
+      detail: "Available — demos use your GPU through WebGPU.",
+    });
+  } else if (backend === "webgl2") {
+    rows.push({
+      key: "backend",
+      label: "WebGL2",
+      status: "ok",
+      detail: "Available — WebGPU is unavailable, so demos fall back to WebGL2.",
+    });
+  } else {
+    rows.push({
+      key: "backend",
+      label: "Graphics",
+      status: "fail",
+      detail: "Unavailable — this browser supports neither WebGPU nor WebGL2.",
+    });
+  }
+  if (jspiMissing) {
+    rows.push({
       key: "jspi",
       label: "JSPI",
-      status: jspi,
-      detail:
-        jspi === "ok"
-          ? "Available — WASM can call async browser APIs (used for adapter/device setup)."
-          : jspi === "fail"
-            ? "Unavailable — update Chrome/Edge to version 126 or newer."
-            : "Checking…",
-    },
-  ];
+      status: "warn",
+      detail: "Not supported — WebGPU demos need it; WebGL2 fallback does not.",
+    });
+  }
 
   return (
     <div

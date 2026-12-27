@@ -11,6 +11,8 @@ export interface ExampleEntry {
   source: string;
   /** False for native-only examples (e.g. imgui): card shown, no live demo. */
   web: boolean;
+  /** True when a WebGL2 build is available; false means WebGPU-only on the web. */
+  webgl: boolean;
   category: ExampleCategory;
 }
 

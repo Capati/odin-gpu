@@ -23,7 +23,7 @@ interface OdinWasmModule {
     imports: { webgpu: unknown; js_utils: unknown },
     memInterface: OdinMemoryInterface,
     intSize: number,
-  ): unknown;
+  ): Promise<unknown>;
 }
 
 interface Window {

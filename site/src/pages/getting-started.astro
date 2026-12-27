@@ -56,8 +56,8 @@ gpu.surface_texture_present(frame)`;
     </p>
     <p>
       No external SDKs or build systems are required to use the package. Native backends use the
-      vendored bindings under <code>gpu/lib</code>; the browser backend uses the WebGPU JavaScript
-      runtime in <code>wasm/</code>.
+      vendored bindings under <code>gpu/lib</code>; the browser backends use the WebGPU and WebGL2
+      JavaScript runtimes in <code>wasm/</code>.
     </p>
   </section>
 
@@ -123,8 +123,9 @@ gpu.surface_texture_present(frame)`;
     </p>
     <CodeBlock code={webCommands} lang="shell" />
     <p>
-      Open <code>http://localhost:4321/examples/</code> after the dev server starts. WebGPU and JSPI
-      are required in the browser; Chrome or Edge on desktop is recommended.
+      Open <code>http://localhost:4321/examples/</code> after the dev server starts. WebGPU (with JSPI)
+      is used where available; examples with a WebGL2 build fall back automatically when the browser
+      cannot run WebGPU.
     </p>
   </section>
 

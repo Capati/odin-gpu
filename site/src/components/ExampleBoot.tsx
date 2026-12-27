@@ -1,6 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {
+  readBackendPreference,
+  resolveBackend,
+  writeBackendPreference,
+  type Backend,
+  type BackendCapabilities,
+  type BackendChoice,
+} from "../lib/backend";
 
 const NO_WEBGPU_MSG =
   "This example requires WebGPU, which is not available in this browser. Open it in Chrome or Edge (desktop) with hardware acceleration enabled.";
@@ -49,9 +57,10 @@ function webgpuStubInterface(): Record<string, () => number> {
   return new Proxy<Record<string, () => number>>({}, { get: () => () => 0 });
 }
 
-function wasmFilename(backend: "webgpu" | "webgl", name: string): string {
+function wasmFilename(backend: Backend, name: string): string {
   const stem = name.replace(/[\\/]/g, "_");
-  return `${backend}_${stem}.wasm`;
+  const prefix = backend === "webgpu" ? "webgpu" : "webgl";
+  return `${prefix}_${stem}.wasm`;
 }
 
 async function boot(wasmPath: string, useWebGpu: boolean, onFirstFrame: () => void) {
@@ -106,7 +115,9 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [noCanvas, setNoCanvas] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [fallback, setFallback] = useState(false);
+  const [choice, setChoice] = useState<BackendChoice>("auto");
+  const [caps, setCaps] = useState<BackendCapabilities | null>(null);
+  const [activeBackend, setActiveBackend] = useState<Backend | null>(null);
   const booted = useRef(false);
 
   useEffect(() => {
@@ -146,7 +157,7 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
     const fail = (msg: string) => {
       window.clearTimeout(fallbackTimer);
       setNoCanvas(true);
-      setFallback(false);
+      setActiveBackend(null);
       setNotice(msg);
       setLoading(false);
     };
@@ -169,24 +180,45 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
       }
     };
     const start = async () => {
-      if (await canUseWebGpu()) {
-        await startVariant(wasmFilename("webgpu", name), true);
+      const param = new URLSearchParams(window.location.search).get("backend");
+      const paramChoice: BackendChoice | null =
+        param === "webgpu" || param === "webgl2" || param === "auto" ? param : null;
+
+      const webgl2Ok = canUseWebGl2();
+      const webgpuOk = await canUseWebGpu();
+      const caps: BackendCapabilities = { webgpu: webgpuOk, webgl2: webgl2Ok };
+      setCaps(caps);
+
+      const requested = paramChoice ?? readBackendPreference();
+      const { effective, backend } = resolveBackend(requested, caps, webgl);
+      setChoice(effective);
+      if (effective !== requested && paramChoice !== null) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("backend");
+        window.history.replaceState(null, "", url);
+      }
+
+      if (backend === null) {
+        if (!webgl && !webgpuOk) fail(NO_WEBGPU_MSG);
+        else fail(NO_GRAPHICS_MSG);
         return;
       }
-      if (!webgl) {
-        fail(NO_WEBGPU_MSG);
-        return;
-      }
-      if (!canUseWebGl2()) {
-        fail(NO_GRAPHICS_MSG);
-        return;
-      }
-      setFallback(true);
-      await startVariant(wasmFilename("webgl", name), false);
+
+      setActiveBackend(backend);
+      await startVariant(wasmFilename(backend, name), backend === "webgpu");
     };
     void start();
     return () => window.clearTimeout(fallbackTimer);
   }, [name, webgl]);
+
+  const selectBackend = (next: BackendChoice) => {
+    setChoice(next);
+    writeBackendPreference(next);
+    const url = new URL(window.location.href);
+    if (next === "auto") url.searchParams.delete("backend");
+    else url.searchParams.set("backend", next);
+    window.location.replace(url.toString());
+  };
 
   return (
     <>
@@ -210,9 +242,30 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
           {notice}
         </div>
       )}
-      {fallback && (
-        <div className="pointer-events-none fixed bottom-2 left-2 z-20 rounded-full border border-line bg-page/80 px-2.5 py-1 text-[0.6875rem] font-medium text-dim backdrop-blur-sm">
-          WebGL2 fallback
+      {caps && !noCanvas && (
+        <div className="fixed bottom-2 left-2 z-20 flex items-center gap-2 rounded-lg border border-line bg-page/85 px-2.5 py-1.5 text-[0.75rem] text-dim backdrop-blur-sm">
+          <label htmlFor="backend-select" className="font-medium">
+            Backend
+          </label>
+          <select
+            id="backend-select"
+            value={choice}
+            onChange={(e) => selectBackend(e.target.value as BackendChoice)}
+            className="cursor-pointer rounded-md border border-line bg-panel px-2 py-1 text-[0.75rem] text-ink focus:border-link focus:outline-none"
+          >
+            <option value="auto">Auto (WebGPU, else WebGL2)</option>
+            <option value="webgpu" disabled={!caps.webgpu}>
+              WebGPU
+            </option>
+            <option value="webgl2" disabled={!webgl || !caps.webgl2}>
+              WebGL2
+            </option>
+          </select>
+          {choice === "auto" && activeBackend && (
+            <span className="rounded-full bg-chip px-2 py-0.5 text-[0.6875rem] font-medium">
+              {activeBackend === "webgpu" ? "WebGPU" : "WebGL2 fallback"}
+            </span>
+          )}
         </div>
       )}
       <div id="wrap" className={noCanvas ? "nocanvas" : "h-full"}>

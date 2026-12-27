@@ -1,0 +1,44 @@
+---
+const { hasSidebar } = Astro.locals.starlightRoute;
+---
+
+<div class="site-docs-frame">
+  <slot name="header" />
+  <div class:list={["site-docs-body", { "has-sidebar": hasSidebar }]}>
+    {hasSidebar && (
+      <nav
+        class="site-docs-sidebar print:hidden"
+        aria-label={Astro.locals.t("sidebarNav.accessibleLabel")}
+      >
+        <script>
+          class StarlightSidebarPane extends HTMLElement {
+            constructor() {
+              super();
+
+              const desktopMediaQuery = matchMedia("(min-width: 50em)");
+
+              const resetPopoverAttribute = () => {
+                this.popover = desktopMediaQuery.matches ? null : "auto";
+              };
+              resetPopoverAttribute();
+              desktopMediaQuery.addEventListener("change", () => resetPopoverAttribute());
+
+              this.addEventListener("toggle", ({ newState }) => this.trapFocus(newState === "open"));
+            }
+
+            trapFocus(shouldTrap) {
+              document.querySelectorAll(".main-frame, .sl-skip-link").forEach((el) => {
+                el.toggleAttribute("inert", shouldTrap);
+              });
+            }
+          }
+          customElements.define("sl-sidebar-pane", StarlightSidebarPane);
+        </script>
+        <sl-sidebar-pane popover="" id="starlight__sidebar" class="sidebar-pane">
+          <div class="sidebar-content sl-flex"><slot name="sidebar" /></div>
+        </sl-sidebar-pane>
+      </nav>
+    )}
+    <div class="main-frame"><slot /></div>
+  </div>
+</div>

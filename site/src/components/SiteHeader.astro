@@ -2,31 +2,273 @@
 import { REPO_URL, SITE_NAME, sitePath } from "../lib/site";
 
 interface Props {
-  current?: "examples" | "docs" | "getting-started";
+  current?: "examples" | "docs" | "api" | "getting-started";
+  docs?: boolean;
 }
 
-const { current } = Astro.props;
-const linkClass = (active: boolean) =>
-  `transition-colors ${active ? "text-ink" : "text-dim hover:text-ink"}`;
+const { current, docs = false } = Astro.props;
+const path = Astro.url.pathname;
+const inApi = path.startsWith(sitePath("docs/api/"));
+const inDocs = !inApi && path.startsWith(sitePath("docs/"));
+const isActive = (key: "examples" | "docs" | "api" | "getting-started") => {
+  if (current) return current === key;
+  if (key === "api") return inApi;
+  if (key === "docs") return inDocs;
+  return path.startsWith(sitePath(`${key}/`));
+};
+
+const links = [
+  { key: "examples" as const, label: "Examples", href: sitePath("examples/") },
+  { key: "docs" as const, label: "Docs", href: sitePath("docs/") },
+  { key: "api" as const, label: "API", href: sitePath("docs/api/") },
+  { key: "getting-started" as const, label: "Get started", href: sitePath("getting-started/") },
+];
 ---
 
-<header class="mx-auto flex w-full max-w-[68.75rem] flex-wrap items-center justify-between gap-4 px-5 py-5">
-  <a
-    href={sitePath("")}
-    class="flex items-center gap-2.5 text-base font-semibold tracking-tight text-ink transition-colors hover:text-link"
-  >
-    <span
-      aria-hidden="true"
-      class="inline-block h-3 w-3 rotate-45 rounded-[0.125rem] bg-link shadow-[0_0_1.125rem_rgba(122,162,255,0.55)]"
-    ></span>
-    {SITE_NAME}
-  </a>
-  <nav aria-label="Main navigation" class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-    <a href={sitePath("examples/")} class={linkClass(current === "examples")}>Examples</a>
-    <a href={sitePath("docs/")} class={linkClass(current === "docs")}>Docs</a>
-    <a href={sitePath("getting-started/")} class={linkClass(current === "getting-started")}>
-      Get started
+<header class:list={["site-header", { "site-header--docs": docs }]}>
+  <div class="site-header-inner">
+    <a href={sitePath("")} class="site-brand">
+      <span class="site-mark" aria-hidden="true"></span>
+      <span>{SITE_NAME}</span>
     </a>
-    <a href={REPO_URL} class={linkClass(false)}>GitHub</a>
-  </nav>
+    <div class="site-header-actions">
+      <nav aria-label="Main navigation" class="site-links">
+        {links.map((link) => (
+          <a href={link.href} aria-current={isActive(link.key) ? "page" : undefined}>
+            {link.label}
+          </a>
+        ))}
+        <a href={REPO_URL}>GitHub</a>
+      </nav>
+      <slot name="search" />
+      {docs ? (
+        <button
+          type="button"
+          class="site-menu-button"
+          popovertarget="starlight__sidebar"
+          aria-label="Open navigation menu"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"></path>
+          </svg>
+        </button>
+      ) : (
+        <button
+          type="button"
+          class="site-menu-button"
+          data-site-menu-toggle
+          aria-controls="site-mobile-menu"
+          aria-expanded="false"
+          aria-label="Open navigation menu"
+        >
+          <svg class="icon-open" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"></path>
+          </svg>
+          <svg class="icon-close" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M5.64 5.64 12 12l6.36-6.36 1.41 1.41L13.41 13.41 19.77 19.77l-1.41 1.41L12 14.83l-6.36 6.36-1.41-1.41L10.59 13.41 4.23 7.05z"
+            ></path>
+          </svg>
+        </button>
+      )}
+    </div>
+  </div>
 </header>
+
+{!docs && (
+  <div id="site-mobile-menu" class="site-mobile-menu" hidden data-site-mobile-menu>
+    <nav aria-label="Mobile navigation" class="site-mobile-menu-inner">
+      {links.map((link) => (
+        <a href={link.href} aria-current={isActive(link.key) ? "page" : undefined}>
+          {link.label}
+        </a>
+      ))}
+      <a href={REPO_URL}>GitHub</a>
+    </nav>
+  </div>
+)}
+
+<script>
+  const toggle = document.querySelector<HTMLButtonElement>("[data-site-menu-toggle]");
+  const menu = document.querySelector<HTMLElement>("[data-site-mobile-menu]");
+  if (toggle && menu) {
+    const setOpen = (open: boolean) => {
+      menu.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
+    };
+    toggle.addEventListener("click", () => setOpen(menu.hidden));
+    menu.addEventListener("click", (event) => {
+      if ((event.target as HTMLElement).closest("a")) setOpen(false);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !menu.hidden) setOpen(false);
+    });
+  }
+</script>
+
+<style>
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    box-sizing: border-box;
+    height: 64px;
+    background: #0b0e14;
+    border-bottom: 1px solid #2a3140;
+  }
+
+  .site-header-inner {
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    width: 100%;
+    max-width: 68.75rem;
+    height: 100%;
+    margin: 0 auto;
+    padding: 0 1.25rem;
+  }
+
+  .site-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    color: #dbe2ef;
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+    transition: color 0.15s;
+  }
+
+  .site-brand:hover {
+    color: #7aa2ff;
+  }
+
+  .site-mark {
+    display: inline-block;
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: none;
+    transform: rotate(45deg);
+    border-radius: 0.125rem;
+    background: #7aa2ff;
+    box-shadow: 0 0 1.125rem rgba(122, 162, 255, 0.55);
+  }
+
+  .site-header-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 1rem;
+    margin-left: auto;
+  }
+
+  .site-links {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 1.25rem;
+    font-size: 0.875rem;
+  }
+
+  .site-links a {
+    color: #8b94a7;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: color 0.15s;
+  }
+
+  .site-links a:hover,
+  .site-links a[aria-current="page"] {
+    color: #dbe2ef;
+  }
+
+  .site-menu-button {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid #2a3140;
+    border-radius: 0.5rem;
+    background: #0e121b;
+    color: #dbe2ef;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+
+  .site-menu-button:hover {
+    border-color: #545d6e;
+  }
+
+  .site-menu-button .icon-close {
+    display: none;
+  }
+
+  .site-menu-button[aria-expanded="true"] .icon-open {
+    display: none;
+  }
+
+  .site-menu-button[aria-expanded="true"] .icon-close {
+    display: block;
+  }
+
+  .site-mobile-menu {
+    position: fixed;
+    z-index: 39;
+    top: 64px;
+    left: 0;
+    right: 0;
+    background: #0b0e14;
+    border-bottom: 1px solid #2a3140;
+  }
+
+  .site-mobile-menu[hidden] {
+    display: none;
+  }
+
+  .site-mobile-menu-inner {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 68.75rem;
+    margin: 0 auto;
+    padding: 0.5rem 1.25rem 1rem;
+  }
+
+  .site-mobile-menu-inner a {
+    padding: 0.625rem 0;
+    color: #8b94a7;
+    font-size: 0.9375rem;
+    text-decoration: none;
+  }
+
+  .site-mobile-menu-inner a:hover,
+  .site-mobile-menu-inner a[aria-current="page"] {
+    color: #dbe2ef;
+  }
+
+  @media (max-width: 49.99rem) {
+    .site-links {
+      display: none;
+    }
+
+    .site-menu-button {
+      display: flex;
+    }
+  }
+
+  @media (min-width: 50rem) {
+    .site-mobile-menu {
+      display: none;
+    }
+  }
+</style>

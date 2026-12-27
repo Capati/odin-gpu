@@ -22,6 +22,7 @@ __pycache__
 /site/out/
 /site/.astro/
 /site/data/examples.json
+/site/src/content/docs/docs/api/
 /site/public/examples/
 /site/public/shared/
 /site/public/assets/

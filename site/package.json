@@ -6,8 +6,11 @@
   "type": "module",
   "scripts": {
     "prep": "node ./tools/prep_examples.mjs",
-    "build": "astro build",
+    "docs": "node ./tools/gen_api_docs.mjs",
+    "predev": "node ./tools/gen_api_docs.mjs",
     "dev": "astro dev",
+    "prebuild": "node ./tools/gen_api_docs.mjs",
+    "build": "astro build",
     "preview": "astro preview"
   },
   "devDependencies": {
@@ -21,6 +24,7 @@
   "dependencies": {
     "@astrojs/react": "^7.1.11",
     "@astrojs/sitemap": "^3.7.8",
+    "@astrojs/starlight": "^0.43.4",
     "astro": "^7.5.3",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"

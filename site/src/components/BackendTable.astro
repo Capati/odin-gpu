@@ -10,13 +10,13 @@ const STATUS_STYLES: Record<BackendStatus, string> = {
 ---
 
 <div class="overflow-hidden rounded-xl border border-line bg-panel">
-  <div class="overflow-x-auto">
-    <table class="w-full border-collapse text-left text-sm">
+  <div class="overflow-x-auto overscroll-x-contain">
+    <table class="w-full min-w-[48rem] border-collapse text-left text-sm">
       <thead class="bg-well/60 text-[0.6875rem] uppercase tracking-[0.14em] text-dim">
         <tr>
           <th scope="col" class="px-4 py-3 font-medium">Backend</th>
           <th scope="col" class="px-4 py-3 font-medium">Status</th>
-          <th scope="col" class="px-4 py-3 font-medium">Notes</th>
+          <th scope="col" class="min-w-[24rem] px-4 py-3 font-medium">Notes</th>
         </tr>
       </thead>
       <tbody>
@@ -30,7 +30,7 @@ const STATUS_STYLES: Record<BackendStatus, string> = {
                 {backend.label}
               </span>
             </td>
-            <td class="px-4 py-3 text-[0.8125rem] leading-[1.5] text-dim">{backend.note}</td>
+            <td class="min-w-[24rem] px-4 py-3 text-[0.8125rem] leading-[1.5] text-dim">{backend.note}</td>
           </tr>
         ))}
       </tbody>

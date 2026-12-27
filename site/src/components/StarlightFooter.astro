@@ -1,0 +1,22 @@
+---
+import Pagination from "@astrojs/starlight/components/Pagination.astro";
+import { ASTRO_URL, ODIN_URL, REPO_URL, sitePath } from "../lib/site";
+---
+
+<footer class="site-docs-footer">
+  <Pagination />
+  <div class="site-footer-row">
+    <p>
+      MIT licensed &middot; Built with
+      <a href={ODIN_URL}>Odin</a> and
+      <a href={ASTRO_URL}>Astro</a>
+    </p>
+    <nav aria-label="Footer" class="site-footer-nav">
+      <a href={sitePath("docs/")}>Docs</a>
+      <a href={sitePath("docs/api/")}>API</a>
+      <a href={sitePath("getting-started/")}>Get started</a>
+      <a href={sitePath("examples/")}>Examples</a>
+      <a href={REPO_URL}>GitHub</a>
+    </nav>
+  </div>
+</footer>

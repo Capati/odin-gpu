@@ -4,6 +4,7 @@ package gpu
 
 // Core
 import intr "base:intrinsics"
+import "base:runtime"
 import "core:log"
 import "core:mem"
 import "core:strings"
@@ -885,15 +886,17 @@ Returns adapter information for the device's adapter.
 Inputs:
 
 - `device`: Device to query.
+- `allocator`: Allocator for the returned strings.
 
 Returns:
 
-- `info`: Adapter information allocated with the context allocator.
+- `info`: Adapter information whose strings are owned by the caller.
 - `status`: `.Success` on success.
 */
 @(require_results)
 d3d11_device_get_adapter_info :: proc(
     device: Device,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     info: Adapter_Info,
@@ -901,7 +904,7 @@ d3d11_device_get_adapter_info :: proc(
 ) {
     impl := d3d11_device_get_impl(device, loc)
     // Delegate adapter info queries to the retained adapter.
-    return d3d11_adapter_get_info(impl.adapter, context.allocator, loc), .Success
+    return d3d11_adapter_get_info(impl.adapter, allocator, loc), .Success
 }
 
 /*

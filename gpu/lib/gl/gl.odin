@@ -192,7 +192,7 @@ version_pack :: #force_inline proc "contextless" (major, minor: u8) -> int {
 
 version_parse :: proc(
     src: string,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> (
     version: Version,
     ok: bool,

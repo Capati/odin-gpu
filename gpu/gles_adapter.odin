@@ -319,16 +319,19 @@ Note:
 @(require_results)
 gles_adapter_get_info :: proc(
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Adapter_Info {
     impl := gles_adapter_get_impl(adapter, loc)
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
     // Clone the context's identification strings into the caller allocator.
     name, vendor, renderer, version := gles_web_adapter_info_strings(allocator, loc)
 
     // Map the reported vendor string onto a PCI-style vendor id.
     vendor_id: u32
-    lower := strings.to_lower(vendor, context.temp_allocator)
+    lower := strings.to_lower(vendor, ta)
     // "ati" is a substring of "imagination", so test Imagination first.
     switch {
     case strings.contains(lower, "nvidia"):
@@ -383,7 +386,7 @@ Note:
 */
 gles_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each non-empty string with the allocator that created it.

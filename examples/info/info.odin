@@ -28,8 +28,8 @@ main :: proc() {
     }
     defer gpu.adapter_release(adapter)
 
-    info := gpu.adapter_get_info(adapter)
-    defer gpu.adapter_info_free_members(info)
+    info := gpu.adapter_get_info(adapter, context.allocator)
+    defer gpu.adapter_info_free_members(info, context.allocator)
 
     fmt.println("Selected adapter:\n")
     fmt.printf("  Name: %s\n", info.name if info.name != "" else "Unknown device")

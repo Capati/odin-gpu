@@ -2,6 +2,7 @@
 #+vet explicit-allocators
 package gpu
 
+import "base:runtime"
 import "core:log"
 import "core:strings"
 import "core:sync"
@@ -295,7 +296,7 @@ Note:
 d3d11_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Surface_Capabilities {
     impl := d3d11_surface_get_impl(surface)
@@ -365,7 +366,7 @@ Inputs:
 */
 d3d11_surface_capabilities_free_members :: proc(
     caps: Surface_Capabilities,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each allocated capability slice independently.

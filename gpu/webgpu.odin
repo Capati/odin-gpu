@@ -948,7 +948,7 @@ Note:
 */
 webgpu_adapter_get_info :: proc(
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     info: Adapter_Info,
@@ -973,7 +973,7 @@ Note:
 */
 webgpu_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each owned adapter-info string.
@@ -3261,18 +3261,21 @@ Returns adapter information reported for a WebGPU device.
 Inputs:
 
 - `device`: Device handle.
+- `allocator`: Allocator for the returned strings.
 
 Returns:
 
-- `info`: adapter strings copied into the context allocator.
+- `info`: adapter strings copied into `allocator`.
 - `status`: status returned by the shim.
 
 Note:
 
-- Free the returned strings with `adapter_info_free_members()`.
+- Free the returned strings with `adapter_info_free_members()` using the same
+  allocator.
 */
 webgpu_device_get_adapter_info :: proc(
     device: Device,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     info: Adapter_Info,
@@ -3283,9 +3286,8 @@ webgpu_device_get_adapter_info :: proc(
     if status != .Success {
         return {}, status
     }
-    // The device API has no allocator parameter; copy strings with the default
-    // context allocator so `adapter_info_free_members()` can free them normally.
-    info = _webgpu_clone_adapter_info(raw, context.allocator)
+    // Copy shim strings into caller-owned memory.
+    info = _webgpu_clone_adapter_info(raw, allocator)
     return
 }
 
@@ -6128,7 +6130,7 @@ Note:
 */
 webgpu_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // `webgpuGetInstanceFeatures` allocates this list with `js_alloc`.
@@ -6153,7 +6155,7 @@ Note:
 */
 webgpu_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // The shim allocates this list on the JS heap (`webgpuInstanceGetWGSLLanguageFeatures`).
@@ -6327,7 +6329,7 @@ Note:
 webgpu_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     caps: Surface_Capabilities,
@@ -6526,7 +6528,7 @@ Inputs:
 */
 webgpu_surface_capabilities_free_members :: proc(
     surface_capabilities: Surface_Capabilities,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each owned capability slice.

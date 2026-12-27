@@ -9,20 +9,20 @@ test_version_parse :: proc(t: ^testing.T) {
     context.allocator = context.temp_allocator
 
     // error cases
-    _, ok := version_parse("1")
+    _, ok := version_parse("1", context.allocator)
     testing.expect(t, !ok, "\"1\" should fail")
 
-    _, ok  = version_parse("1.")
+    _, ok  = version_parse("1.", context.allocator)
     testing.expect(t, !ok, "\"1.\" should fail")
 
-    _, ok  = version_parse("1 h3l1o. W0rld")
+    _, ok  = version_parse("1 h3l1o. W0rld", context.allocator)
     testing.expect(t, !ok)
 
-    _, ok  = version_parse("1. h3l1o. W0rld")
+    _, ok  = version_parse("1. h3l1o. W0rld", context.allocator)
     testing.expect(t, !ok)
 
     check :: proc(t: ^testing.T, src: string, expected: Version) {
-        got, ok := version_parse(src)
+        got, ok := version_parse(src, context.allocator)
         testing.expect(t, ok, src)
         testing.expect_value(t, got, expected)
     }

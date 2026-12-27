@@ -1,4 +1,5 @@
 package shader
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
@@ -2050,7 +2051,7 @@ Returns:
 
 - A new module, released with `ir_module_destroy`.
 */
-ir_module_create :: proc(backing := context.allocator) -> ^Ir_Module {
+ir_module_create :: proc(backing: runtime.Allocator) -> ^Ir_Module {
     // The header comes straight from `backing` rather than from the arena, so
     // `ir_module_destroy` frees it by hand after tearing the arena down.
     m := new(Ir_Module, backing)

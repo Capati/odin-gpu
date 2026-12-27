@@ -4,6 +4,7 @@ package gpu
 
 // Core
 import "base:intrinsics"
+import "base:runtime"
 import "core:log"
 import "core:mem"
 import "core:slice"
@@ -1806,13 +1807,14 @@ vk_device_destroy :: proc(device: Device, loc := #caller_location) {
 /*
 Builds an `Adapter_Info` for the adapter that created `device`.
 
-The returned strings are allocated with the caller's context allocator and
-should be freed with `adapter_info_free_members`. Vulkan information retrieval
-is synchronous here, so the status is always `.Success`.
+The returned strings are allocated with `allocator` and should be freed with
+`adapter_info_free_members` using the same allocator. Vulkan information
+retrieval is synchronous here, so the status is always `.Success`.
 
 Inputs:
 
 - `device`: Device whose adapter information is queried.
+- `allocator`: Allocator for the returned strings.
 
 Returns:
 
@@ -1821,18 +1823,19 @@ Returns:
 
 Note:
 
-- The returned strings are allocated with the caller's context
-  allocator and should be freed with `adapter_info_free_members`.
+- The returned strings are allocated with `allocator` and should be freed with
+  `adapter_info_free_members` using the same allocator.
 */
 vk_device_get_adapter_info :: proc(
     device: Device,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     info: Adapter_Info,
     status: Status,
 ) {
     impl := vk_device_get_impl(device, loc)
-    return adapter_get_info(impl.adapter, context.allocator, loc), .Success
+    return adapter_get_info(impl.adapter, allocator, loc), .Success
 }
 
 /*

@@ -2,6 +2,7 @@
 package gpu
 
 // Core
+import "base:runtime"
 import "core:sync"
 
 import intr "base:intrinsics"
@@ -207,7 +208,7 @@ the map yet.
 */
 dhm_init :: proc(
     self: ^$D/DHM_Resource($T, $Handle_Type),
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) {
     sync.guard(&self.mtx)
     hm.dynamic_init(&self.resources, allocator)

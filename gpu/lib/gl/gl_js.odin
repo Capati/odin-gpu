@@ -290,7 +290,7 @@ get_program_resource_i32_alloc :: proc(
     interface: u32,
     index: u32,
     properties: []u32,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []i32 {
     unimplemented("glGetProgramResourceiv is not supported in WebGL")
 }
@@ -662,7 +662,7 @@ program_binary_retrievable_hint :: proc "contextless" (_program: Program, _value
     unimplemented_contextless("Program binaries are not supported in WebGL")
 }
 
-get_program_binary :: proc(program: Program, allocator := context.allocator) -> ProgramBinary {
+get_program_binary :: proc(program: Program, allocator: runtime.Allocator) -> ProgramBinary {
     unimplemented("Program binaries are not supported in WebGL")
 }
 
@@ -2620,7 +2620,7 @@ debug_message_callback :: proc "contextless" (callback: debug_proc_t, userParam:
 
 get_debug_message_log :: proc(
     count: u32,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []DebugMessageLogEntry {
     unimplemented("WebGL does not support the KHR_debug extension")
 }

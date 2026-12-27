@@ -482,7 +482,7 @@ get_program_resource_i32_alloc :: proc(
     interface: u32,
     index: u32,
     properties: []u32,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []i32 {
     if gl.impl_GetProgramResourceiv == nil || len(properties) == 0 {
         return nil
@@ -1041,7 +1041,7 @@ program_binary_retrievable_hint :: proc "contextless" (program: Program, value: 
     gl.ProgramParameteri(u32(program), PROGRAM_BINARY_RETRIEVABLE_HINT, i32(value))
 }
 
-get_program_binary :: proc(program: Program, allocator := context.allocator) -> ProgramBinary {
+get_program_binary :: proc(program: Program, allocator: runtime.Allocator) -> ProgramBinary {
     if gl.impl_GetProgramBinary == nil {
         return {}
     }
@@ -3770,7 +3770,7 @@ debug_message_callback :: proc "contextless" (callback: debug_proc_t, userParam:
 
 get_debug_message_log :: proc(
     count: u32,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []DebugMessageLogEntry {
     if count == 0 {return nil}
     if gl.impl_GetDebugMessageLog == nil && glGetDebugMessageLogKHR == nil {

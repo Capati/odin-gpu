@@ -1110,7 +1110,7 @@ the surface capability query fails. The returned slices are allocated with
 vk_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     caps: Surface_Capabilities,
@@ -1153,7 +1153,7 @@ vk_surface_fill_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
     surface_caps: vk.SurfaceCapabilitiesKHR,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     caps: Surface_Capabilities,
@@ -2078,7 +2078,7 @@ is optional, so nil or empty members from an incompatible adapter are skipped.
 */
 vk_surface_capabilities_free_members :: proc(
     surface_capabilities: Surface_Capabilities,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     if surface_capabilities.formats != nil {

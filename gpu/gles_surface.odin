@@ -273,7 +273,7 @@ Inputs:
 */
 gles_surface_capabilities_free_members :: proc(
     caps: Surface_Capabilities,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each owned capability slice with the matching allocator.
@@ -315,7 +315,7 @@ Note:
 gles_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Surface_Capabilities {
     impl := gles_surface_get_impl(surface, loc)

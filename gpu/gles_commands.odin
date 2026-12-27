@@ -1510,9 +1510,11 @@ gles_compressed_upload_shadow_region :: proc(
         return false
     }
     // Stage the rows contiguously so a single GL upload covers the region.
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     row_bytes := u64(width_blocks) * block_bytes
-    tmp := make([]u8, int(row_bytes) * int(height_blocks), context.temp_allocator)
-    defer delete(tmp, context.temp_allocator)
+    tmp := make([]u8, int(row_bytes) * int(height_blocks), ta)
+    defer delete(tmp, ta)
     x_block := origin_x / block_w
     y_block := origin_y / block_h
     for row in 0 ..< height_blocks {

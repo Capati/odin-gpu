@@ -5,7 +5,7 @@ import "core:testing"
 
 @(test)
 test_module_basic_dump :: proc(t: ^testing.T) {
-    m := ir_module_create()
+    m := ir_module_create(context.allocator)
     defer ir_module_destroy(m)
 
     ty_scalar := ir_add_type(m, Ir_Type{name = "f32", inner = Ir_Scalar_Type{.F32}})
@@ -61,7 +61,7 @@ test_module_basic_dump :: proc(t: ^testing.T) {
 
 @(test)
 test_type_names :: proc(t: ^testing.T) {
-    m := ir_module_create()
+    m := ir_module_create(context.allocator)
     defer ir_module_destroy(m)
 
     scalar_ty := ir_add_type(m, Ir_Type{name = "f32", inner = Ir_Scalar_Type{.F32}})

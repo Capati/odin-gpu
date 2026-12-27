@@ -338,8 +338,10 @@ gles_queue_submit_for_index :: proc(
     device_impl := gles_device_get_impl(impl.device, loc)
 
     valid := true
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // Resolve and validate every command buffer before touching GL state.
-    cmd_impls := make([dynamic]^Gles_Command_Buffer_Impl, 0, len(commands), context.temp_allocator)
+    cmd_impls := make([dynamic]^Gles_Command_Buffer_Impl, 0, len(commands), ta)
     defer delete(cmd_impls)
 
     for command_buffer in commands {

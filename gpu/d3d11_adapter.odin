@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:slice"
@@ -828,7 +829,7 @@ Note:
 @(require_results)
 d3d11_adapter_get_info :: proc(
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Adapter_Info {
     impl := d3d11_adapter_get_impl(adapter, loc)
@@ -874,7 +875,7 @@ Note:
 */
 d3d11_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each non-empty string with the allocator that created it.

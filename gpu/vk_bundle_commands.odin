@@ -203,7 +203,7 @@ Initializes an empty command stream and its iterable state.
 */
 bundle_command_allocator_init :: proc(
     self: ^Bundle_Command_Allocator,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     assert(self != nil, loc = loc)

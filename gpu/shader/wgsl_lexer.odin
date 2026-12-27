@@ -1,4 +1,5 @@
 package shader
+import "base:runtime"
 import "base:intrinsics"
 import "core:fmt"
 import "core:math"
@@ -95,7 +96,7 @@ Note:
 */
 wgsl_lex :: proc(
     src: string,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> (
     tokens: []Wgsl_Token,
     diagnostics: []Diag_Diagnostic,

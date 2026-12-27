@@ -225,6 +225,7 @@ Backend_Device_Api :: struct {
     // Returns adapter information and status for the device.
     get_adapter_info:                proc(
         device: Device,
+        allocator: runtime.Allocator,
         loc: runtime.Source_Code_Location,
     ) -> (Adapter_Info, Status),
     // Returns the object's feature set.

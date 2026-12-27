@@ -167,7 +167,7 @@ init_bench_context :: proc() -> Bench_Context {
     })
     assert(ctx.adapter != {}, "failed to create Vulkan adapter")
 
-    ctx.adapter_info = gpu.adapter_get_info(ctx.adapter)
+    ctx.adapter_info = gpu.adapter_get_info(ctx.adapter, context.allocator)
 
     limits := gpu.adapter_get_limits(ctx.adapter)
     ctx.device = gpu.adapter_create_device(ctx.adapter, {
@@ -183,7 +183,7 @@ init_bench_context :: proc() -> Bench_Context {
 
 destroy_bench_context :: proc(ctx: ^Bench_Context) {
     _ = gpu.device_poll(ctx.device, true, nil)
-    gpu.adapter_info_free_members(ctx.adapter_info)
+    gpu.adapter_info_free_members(ctx.adapter_info, context.allocator)
     gpu.queue_release(ctx.queue)
     gpu.device_release(ctx.device)
     gpu.adapter_release(ctx.adapter)

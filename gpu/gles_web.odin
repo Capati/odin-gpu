@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import "base:runtime"
 import "core:strings"
 import gl "lib/gl"
 
@@ -286,7 +287,7 @@ Note:
 - Every returned string is allocated with `allocator` and owned by the caller.
 */
 gles_web_adapter_info_strings :: proc(
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     name: string,

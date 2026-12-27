@@ -1426,7 +1426,7 @@ Inputs:
 */
 supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     delete(features, allocator)

@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import "base:runtime"
 import "core:os"
 import "core:strings"
 
@@ -27,9 +28,9 @@ Inputs:
 - `device`: Device used to report file errors and create the module.
 - `dxbc_path`: Path to the precompiled `.dxbc` bytecode file.
 - `stage`: Shader stage the module will be used at.
+- `allocator`: Allocator for the temporary file buffers and derived sidecar path.
 - `label`: Optional debug label for the created module.
 - `bindings_path`: Optional sidecar path; empty selects `<dxbc_path>.bindings`.
-- `allocator`: Allocator for the temporary file buffers and derived sidecar path.
 
 Returns:
 
@@ -44,9 +45,9 @@ device_create_shader_module_dxbc_from_file :: proc(
     device: Device,
     dxbc_path: string,
     stage: Shader_Stage,
+    allocator: runtime.Allocator,
     label := "",
     bindings_path := "",
-    allocator := context.allocator,
     loc := #caller_location,
 ) -> Shader_Module {
     // Derive the adjacent sidecar path unless the caller supplied one.

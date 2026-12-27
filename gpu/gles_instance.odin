@@ -362,7 +362,7 @@ Inputs:
 */
 gles_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free the slice only when one was allocated.
@@ -381,7 +381,7 @@ Inputs:
 */
 gles_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free the slice only when one was allocated.
@@ -530,9 +530,11 @@ gles_instance_wait_any :: proc(
         return .Error
     }
     impl := gles_instance_get_impl(instance, loc)
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // Scratch lists hold futures that resolve now and futures to poll.
-    to_resolve := make([dynamic]Future_Impl, 0, len(futures), context.temp_allocator)
-    to_wait := make([dynamic]Future_Impl, 0, len(futures), context.temp_allocator)
+    to_resolve := make([dynamic]Future_Impl, 0, len(futures), ta)
+    to_wait := make([dynamic]Future_Impl, 0, len(futures), ta)
 
     for {
         clear(&to_resolve)

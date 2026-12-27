@@ -489,7 +489,7 @@ Initializes a command allocator with `allocator`.
 */
 command_allocator_init :: proc(
     self: ^Command_Allocator,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     assert(self != nil, loc = loc)

@@ -2202,7 +2202,7 @@ vk_submit_context_init :: proc(
     self: ^VK_Submit_Context,
     device: Device,
     queue_family_index: u32,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     self.allocator = allocator

@@ -273,7 +273,7 @@ Inputs:
 */
 d3d11_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     delete(features, allocator)
@@ -289,7 +289,7 @@ Inputs:
 */
 d3d11_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     delete(features, allocator)

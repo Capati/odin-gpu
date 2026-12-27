@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import "base:runtime"
 import "core:strings"
 
 /*
@@ -212,7 +213,7 @@ Returns:
 - The cloned label, or `""` when `src` is empty.
 */
 @(private = "file")
-gles_rb_dup_string :: proc(src: string, allocator := context.allocator) -> string {
+gles_rb_dup_string :: proc(src: string, allocator: runtime.Allocator) -> string {
     // Empty labels stay empty so no allocation is needed.
     if src == "" {
         return ""
@@ -233,7 +234,7 @@ Returns:
 - A newly allocated copy of `src`, or `nil` when there is nothing to copy.
 */
 @(private = "file")
-gles_rb_dup_u32 :: proc(src: []u32, allocator := context.allocator) -> []u32 {
+gles_rb_dup_u32 :: proc(src: []u32, allocator: runtime.Allocator) -> []u32 {
     // Nothing to copy for an empty offset list.
     if len(src) == 0 {
         return nil

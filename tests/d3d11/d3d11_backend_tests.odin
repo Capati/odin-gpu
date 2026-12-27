@@ -81,8 +81,8 @@ test_d3d11_instance_adapter_device :: proc(t: ^testing.T) {
     testing.expect_value(t, gpu.device_get_adapter(fixture.device), fixture.adapter)
     testing.expect_value(t, gpu.device_get_instance(fixture.device), fixture.instance)
 
-    info := gpu.adapter_get_info(fixture.adapter)
-    defer gpu.adapter_info_free_members(info)
+    info := gpu.adapter_get_info(fixture.adapter, context.allocator)
+    defer gpu.adapter_info_free_members(info, context.allocator)
     testing.expect(t, len(info.name) > 0, "adapter name should not be empty")
     testing.expect_value(t, info.backend, gpu.Backend_Type.D3D11)
 

@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:mem"
@@ -433,7 +434,7 @@ Returns:
 @(private = "file")
 vk_query_cooperative_matrix_properties :: proc(
     pd: vk.PhysicalDevice,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []vk.CooperativeMatrixPropertiesKHR {
     // The entry point only exists when VK_KHR_cooperative_matrix is supported.
     if vk.GetPhysicalDeviceCooperativeMatrixPropertiesKHR == nil {
@@ -521,7 +522,7 @@ Returns:
 vk_exposed_cooperative_matrix_properties :: proc(
     available_features: []Feature_Name,
     properties: []vk.CooperativeMatrixPropertiesKHR,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []vk.CooperativeMatrixPropertiesKHR {
     // Nothing to expose until the feature itself is available and the driver
     // returned at least one configuration.
@@ -2564,7 +2565,7 @@ Inputs:
 */
 vk_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Guard empty strings: they may not point at an allocation from `allocator`.
@@ -2642,7 +2643,7 @@ Returns:
 */
 vk_adapter_get_info :: proc(
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     info: Adapter_Info,

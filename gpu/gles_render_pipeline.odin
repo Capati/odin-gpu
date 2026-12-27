@@ -517,7 +517,7 @@ gles_link_render_program :: proc(
         if !gl.get_shader_compile_status(dummy_shader) {
             buf: [2048]u8
             msg := gl.get_shader_info_log(dummy_shader, buf[:])
-            gpu_report_validation_error(device, strings.clone(msg, context.temp_allocator), loc)
+            gpu_report_validation_error(device, msg, loc)
             gl.delete_shader(dummy_shader)
             return
         }

@@ -19,7 +19,7 @@ check_roundtrip :: proc(t: ^testing.T, src: string, label: string) -> bool {
         testing.expectf(t, false, "%s: lowering failed: %s", label, r1.diagnostics[0].message)
         return false
     }
-    wgsl1 := wgslgen_write_module(r1.module)
+    wgsl1 := wgslgen_write_module(r1.module, context.allocator)
     defer delete(wgsl1)
     p2 := wgsl_parse(wgsl1)
     defer wgsl_parse_result_destroy(&p2)
@@ -61,7 +61,7 @@ check_roundtrip :: proc(t: ^testing.T, src: string, label: string) -> bool {
         )
         return false
     }
-    wgsl2 := wgslgen_write_module(r2.module)
+    wgsl2 := wgslgen_write_module(r2.module, context.allocator)
     defer delete(wgsl2)
     if wgsl1 != wgsl2 {
         testing.expectf(

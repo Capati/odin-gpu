@@ -1,4 +1,5 @@
 package shader
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 
@@ -100,9 +101,12 @@ Returns:
 - The WGSL source, whose backing buffer the caller releases with
   `delete(source, allocator)`.
 */
-wgslgen_write_module :: proc(m: ^Ir_Module, allocator := context.allocator) -> string {
+wgslgen_write_module :: proc(m: ^Ir_Module, allocator: runtime.Allocator) -> string {
     // The builder becomes the returned string, so it is created on the
     // caller's allocator instead of being copied out of a temporary one.
+    old_allocator := context.allocator
+    context.allocator = allocator
+    defer context.allocator = old_allocator
     sb := strings.builder_make(allocator)
     wgslgen_write_module_to(&sb, m)
     return strings.to_string(sb)

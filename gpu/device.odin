@@ -260,14 +260,24 @@ Returns information about the adapter that created the device.
 Inputs:
 
 - `device`: Device whose adapter information is queried.
+- `allocator`: Allocator for the returned strings.
 
 Returns:
 
-- Adapter information and a status; the info owns its strings.
+- Adapter information and a status; the info strings are owned by the caller.
+
+Note:
+
+- Release the returned strings with `adapter_info_free_members()` using the
+  same allocator.
 */
-device_get_adapter_info :: proc(device: Device, loc := #caller_location) -> (Adapter_Info, Status) {
+device_get_adapter_info :: proc(
+    device: Device,
+    allocator: runtime.Allocator,
+    loc := #caller_location,
+) -> (Adapter_Info, Status) {
     api := _device_get_device_api_impl(device, loc)
-    return api.get_adapter_info(device, loc)
+    return api.get_adapter_info(device, allocator, loc)
 }
 
 /*

@@ -152,7 +152,7 @@ Note:
 */
 adapter_get_info :: proc(
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Adapter_Info {
     api := _adapter_get_adapter_api_impl(adapter, loc)
@@ -175,7 +175,7 @@ Note:
 */
 adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     adapter_api: ^Backend_Adapter_Api

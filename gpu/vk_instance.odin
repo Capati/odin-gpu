@@ -949,7 +949,7 @@ same allocator that was active when the slice was created.
 */
 vk_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     delete(features, allocator)
@@ -962,7 +962,7 @@ Pass the same allocator that was active when the slice was created.
 */
 vk_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     delete(features, allocator)

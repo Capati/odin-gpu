@@ -504,15 +504,17 @@ Returns adapter information for the device's adapter.
 Inputs:
 
 - `device`: Device to query.
+- `allocator`: Allocator for the returned strings.
 
 Returns:
 
-- `info`: Adapter information allocated with the context allocator.
+- `info`: Adapter information whose strings are owned by the caller.
 - `status`: Always `.Success`.
 */
 @(require_results)
 gles_device_get_adapter_info :: proc(
     device: Device,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> (
     info: Adapter_Info,
@@ -520,7 +522,7 @@ gles_device_get_adapter_info :: proc(
 ) {
     // Adapter queries are delegated to the retained adapter.
     impl := gles_device_get_impl(device, loc)
-    return gles_adapter_get_info(impl.adapter, context.allocator, loc), .Success
+    return gles_adapter_get_info(impl.adapter, allocator, loc), .Success
 }
 
 /*

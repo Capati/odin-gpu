@@ -1061,7 +1061,9 @@ gles_create_bind_group_impl :: proc(
         gles_bind_group_release_resources(device_impl, entries[:], loc)
         delete(entries)
     }
-    seen := make([dynamic]u32, 0, len(descriptor.entries), context.temp_allocator)
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    seen := make([dynamic]u32, 0, len(descriptor.entries), ta)
     valid := true
     dynamic_count: u32
 

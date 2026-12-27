@@ -429,7 +429,7 @@ surface_get_default_config :: proc(
     adapter: Adapter,
     width: u32,
     height: u32,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Surface_Configuration {
     caps := surface_get_capabilities(surface, adapter, allocator, loc)
@@ -588,7 +588,7 @@ Returns:
 surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Surface_Capabilities {
     if surface == nil || adapter == nil {
@@ -862,7 +862,7 @@ Inputs:
 */
 surface_capabilities_free_members :: proc(
     surface_capabilities: Surface_Capabilities,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
     // Free each owned capability slice with the matching allocator.

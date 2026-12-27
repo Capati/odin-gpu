@@ -2491,8 +2491,8 @@ test_vk_adapter_info_subgroup_range :: proc(t: ^testing.T) {
     }
     defer vk_test_fixture_destroy(fixture)
 
-    info := gpu.adapter_get_info(fixture.adapter)
-    defer gpu.adapter_info_free_members(info)
+    info := gpu.adapter_get_info(fixture.adapter, context.allocator)
+    defer gpu.adapter_info_free_members(info, context.allocator)
 
     testing.expect(t, len(info.name) > 0, "adapter name should not be empty")
     testing.expect_value(t, info.backend, gpu.Backend_Type.Vulkan)

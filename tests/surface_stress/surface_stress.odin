@@ -100,7 +100,7 @@ setup_device :: proc(window: glfw.WindowHandle) -> bool {
         return false
     }
 
-    caps := gpu.surface_get_capabilities(surface, adapter)
+    caps := gpu.surface_get_capabilities(surface, adapter, context.allocator)
     if len(caps.formats) == 0 {
         fmt.eprintln("surface_stress: surface has no formats")
         return false
@@ -113,7 +113,7 @@ setup_device :: proc(window: glfw.WindowHandle) -> bool {
             break
         }
     }
-    gpu.surface_capabilities_free_members(caps)
+    gpu.surface_capabilities_free_members(caps, context.allocator)
 
     device := gpu.adapter_create_device(adapter, {
         required_limits = gpu.DEFAULT_DOWNLEVEL_LIMITS,

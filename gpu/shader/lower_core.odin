@@ -287,7 +287,7 @@ lower_module :: proc(
 ) -> Lower_Result {
     // Every allocation from here on belongs to the module arena, so the IR, the
     // diagnostics and the lowering scratch memory share one lifetime.
-    m := ir_module_create()
+    m := ir_module_create(context.allocator)
     old_allocator := context.allocator
     context.allocator = m.allocator
     defer context.allocator = old_allocator

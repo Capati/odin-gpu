@@ -31,6 +31,9 @@ Mouse_Motion_Event :: struct {
     pos: [2]f32,
 }
 
+// Scroll delta in wheel notches: 1.0 is one wheel notch, fractional on
+// precision touchpads. Native GLFW reports notches directly; the web backend
+// normalizes DOM pixel/line/page deltas to the same unit.
 Mouse_Wheel_Event :: [2]f32
 
 Char_Event :: struct {

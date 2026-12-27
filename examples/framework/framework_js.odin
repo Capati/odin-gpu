@@ -155,11 +155,25 @@ mouse_move_callback :: proc(event: js.Event) {
     })
 }
 
+// DOM wheel deltas arrive in pixels, lines or pages depending on the browser
+// and device; normalize them to wheel notches, the unit GLFW reports natively,
+// so the camera and UI see the same scroll scale on native and the web.
+WHEEL_PIXELS_PER_NOTCH :: 100.0
+WHEEL_LINES_PER_NOTCH  :: 3.0
+
 @(private="file")
 scroll_callback :: proc(event: js.Event) {
+    delta := event.wheel.delta
+    scale: f64
+    #partial switch event.wheel.delta_mode {
+    case .Pixel: scale = 1.0 / WHEEL_PIXELS_PER_NOTCH
+    case .Line:  scale = 1.0 / WHEEL_LINES_PER_NOTCH
+    case .Page:  scale = 1.0
+    case:        scale = 1.0 / WHEEL_PIXELS_PER_NOTCH
+    }
     dispatch_event(Mouse_Wheel_Event({
-        f32(event.wheel.delta.x),
-        f32(event.wheel.delta.y),
+        f32(delta.x * scale),
+        f32(delta.y * scale),
     }))
 }
 

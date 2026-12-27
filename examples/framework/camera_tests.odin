@@ -14,7 +14,7 @@ camera_init_sets_c_defaults :: proc(t: ^testing.T) {
     testing.expect_value(t, camera.movement_speed, 1.0)
     testing.expect_value(t, camera.pan_speed, 0.003)
     testing.expect_value(t, camera.zoom_speed, 0.0015)
-    testing.expect_value(t, camera.wheel_speed, 0.02)
+    testing.expect_value(t, camera.wheel_speed, 0.5)
     testing.expect_value(t, camera.smoothing_tau, 0.1)
     testing.expect(t, !camera.updated)
     testing.expect(t, !camera.flip_y)

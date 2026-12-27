@@ -68,7 +68,7 @@ camera_init :: proc(camera: ^Camera) {
         movement_speed = 1,
         pan_speed      = 0.003,
         zoom_speed     = 0.0015,
-        wheel_speed    = 0.02,
+        wheel_speed    = 0.5,
         smoothing_tau  = 0.1,
         updated        = false,
         flip_y         = false,

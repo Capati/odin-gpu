@@ -6,10 +6,36 @@ package gpu
 import "core:strings"
 import gl "lib/gl"
 
+/*
+WebGL2 context, canvas and capability probing helpers for the GLES backend.
+
+These wrap the JS `lib/gl` bridge: creating and tearing down a WebGL2 context,
+resizing its canvas, probing limits and extensions into `Gles_Capabilities`,
+and cloning the adapter info strings.
+*/
+
+/*
+Creates and checks a WebGL2 context for the canvas selected by `selector`.
+
+Inputs:
+
+- `selector`: CSS selector identifying the target canvas.
+- `attributes`: WebGL context attributes requested for the canvas.
+
+Returns:
+
+- `true` when the context was created and is not lost.
+
+Note:
+
+- A lost context is torn down before returning `false` so the bridge stays clean.
+*/
 gles_web_init_context :: proc(selector: string, attributes: gl.WebGLContextAttributes) -> bool {
+    // Ask the bridge to create the context for the canvas.
     if !gl.try_init_context(selector, attributes) {
         return false
     }
+    // A freshly created context can already be lost; clean it up in that case.
     if gl.is_context_lost() {
         gl.deinit_context()
         return false
@@ -17,38 +43,104 @@ gles_web_init_context :: proc(selector: string, attributes: gl.WebGLContextAttri
     return true
 }
 
+/*
+Tears down the current WebGL2 context.
+
+Note:
+
+- Safe to call after `gles_web_init_context` returned `false`.
+*/
 gles_web_deinit_context :: proc() {
     gl.deinit_context()
 }
 
+/*
+Resizes the current WebGL canvas backing store.
+
+Inputs:
+
+- `width`: New canvas width in pixels.
+- `height`: New canvas height in pixels.
+
+Returns:
+
+- `true` when the resize succeeded.
+*/
 gles_web_resize_canvas :: proc(width, height: u32) -> bool {
     return gl.resize_current_canvas(width, height)
 }
 
+/*
+Reports whether the current WebGL2 context has been lost.
+
+Returns:
+
+- `true` when the context is lost and must be recreated.
+*/
 gles_web_is_context_lost :: proc() -> bool {
     return gl.is_context_lost()
 }
 
+/*
+Looks up one extension name in a probed extension set.
+
+Inputs:
+
+- `extensions`: Extension set reported by the WebGL context.
+- `name`: Extension name to test.
+
+Returns:
+
+- `true` when the extension is present.
+*/
 @(private = "file")
 gles_web_has_ext :: proc(extensions: gl.ExtensionSet, name: string) -> bool {
     _, ok := extensions[name]
     return ok
 }
 
+/*
+Queries an integer GL parameter with a positive fallback.
+
+Inputs:
+
+- `param`: GL enum to query.
+- `fallback`: Value used when the query fails or returns zero/negative.
+
+Returns:
+
+- The positive queried value, or `fallback`.
+*/
 @(private = "file")
 gles_web_query_i32 :: proc(param: u32, fallback: i32) -> u32 {
     value := gl.get_parameter_i32(param)
+    // Browsers may return zero or a negative sentinel for unsupported parameters.
     if value <= 0 {
         return u32(fallback)
     }
     return u32(value)
 }
 
+/*
+Probes the active WebGL2 context into a capability record.
+
+Returns:
+
+- Limits, extension flags and feature booleans reported by the context.
+
+Note:
+
+- Numeric limits fall back to conservative WebGL2 minimums when the browser
+  reports zero or a negative value.
+- Extension support is tested under both WebGL and desktop GL prefix names.
+*/
 gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
     caps: Gles_Capabilities
+    // Capture the context version and extension set first.
     caps.version = gl.version()
     caps.extensions = gl.supported_extensions()
 
+    // Query the context limits with per-parameter fallback values.
     caps.max_texture_size = gles_web_query_i32(gl.MAX_TEXTURE_SIZE, 2048)
     caps.max_3d_texture_size = gles_web_query_i32(gl.MAX_3D_TEXTURE_SIZE, 256)
     caps.max_array_texture_layers = gles_web_query_i32(gl.MAX_ARRAY_TEXTURE_LAYERS, 256)
@@ -67,6 +159,7 @@ gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
     caps.max_vertex_uniform_blocks = gles_web_query_i32(gl.MAX_VERTEX_UNIFORM_BLOCKS, 12)
     caps.max_fragment_uniform_blocks = gles_web_query_i32(gl.MAX_FRAGMENT_UNIFORM_BLOCKS, 12)
 
+    // Probe extension-backed capabilities under both WebGL and desktop GL names.
     exts := caps.extensions
     caps.has_debug_renderer_info = gles_web_has_ext(exts, "WEBGL_debug_renderer_info")
     caps.has_float_color =
@@ -102,6 +195,7 @@ gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
         gles_web_has_ext(exts, "GL_EXT_texture_compression_bptc")
     caps.has_etc = gles_web_has_ext(exts, "WEBGL_compressed_texture_etc")
     caps.has_astc = gles_web_has_ext(exts, "WEBGL_compressed_texture_astc")
+    // ASTC profiles can only be queried after the extension is present.
     if caps.has_astc {
         caps.has_astc_ldr = gl.compressed_texture_astc_supports_ldr_profile()
         caps.has_astc_hdr = gl.compressed_texture_astc_supports_hdr_profile()
@@ -125,6 +219,7 @@ gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
     caps.has_timer_query =
         gles_web_has_ext(exts, "EXT_disjoint_timer_query_webgl2") ||
         gles_web_has_ext(exts, "EXT_disjoint_timer_query")
+    // Query timestamp counter width only when the timer extension exists.
     if caps.has_timer_query {
         // Chrome historically reports 0 bits and returns 0 for TIMESTAMP_EXT
         // queries; only expose timestamp features when the browser provides a
@@ -142,6 +237,7 @@ gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
         gles_web_has_ext(exts, "GL_NV_shader_noperspective_interpolation")
     caps.has_multiview =
         gles_web_has_ext(exts, "OVR_multiview2") || gles_web_has_ext(exts, "GL_OVR_multiview2")
+    // Multiview exposes its layer limit through MAX_VIEWS_OVR.
     if caps.has_multiview {
         views := gl.get_parameter_i32(
             0x9631,
@@ -160,6 +256,7 @@ gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
     caps.has_provoking_vertex = gles_web_has_ext(exts, "WEBGL_provoking_vertex")
     caps.has_stencil_texturing = gles_web_has_ext(exts, "WEBGL_stencil_texturing")
 
+    // Anisotropic filtering defaults to one sample when the extension is absent.
     caps.max_anisotropy = 1.0
     if caps.has_anisotropic {
         max_aniso := gl.get_parameter_i32(gl.MAX_TEXTURE_MAX_ANISOTROPY)
@@ -170,6 +267,24 @@ gles_web_probe_capabilities :: proc() -> Gles_Capabilities {
     return caps
 }
 
+/*
+Reads and clones the adapter identification strings from the WebGL context.
+
+Inputs:
+
+- `allocator`: Allocator used for the cloned result strings.
+
+Returns:
+
+- `name`: Display name, currently copied from the renderer string.
+- `vendor`: Vendor string, unmasked when debug renderer info is available.
+- `renderer`: Renderer string, unmasked when debug renderer info is available.
+- `version`: GL version string.
+
+Note:
+
+- Every returned string is allocated with `allocator` and owned by the caller.
+*/
 gles_web_adapter_info_strings :: proc(
     allocator := context.allocator,
     loc := #caller_location,
@@ -183,6 +298,7 @@ gles_web_adapter_info_strings :: proc(
     buf: [512]u8
     exts := gl.supported_extensions()
 
+    // Prefer unmasked vendor/renderer constants when the debug info extension exists.
     vendor_const: u32 = u32(gl.VENDOR)
     renderer_const: u32 = u32(gl.RENDERER)
     if _, ok := exts["WEBGL_debug_renderer_info"]; ok {
@@ -190,6 +306,7 @@ gles_web_adapter_info_strings :: proc(
         renderer_const = 0x9246 // UNMASKED_RENDERER_WEBGL
     }
 
+    // Clone each queried string because the bridge buffer is reused per call.
     v_str := gl.get_parameter_string(vendor_const, buf[:])
     vendor = strings.clone(v_str, allocator)
     r_str := gl.get_parameter_string(renderer_const, buf[:])

@@ -1,25 +1,38 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a binding group layout.
-//
-// A `Bind_Group_Layout` is a handle to the GPU-side layout of a binding group.
-// It can be used to create a `Bind_Group_Descriptor` object, which in turn can
-// be used to create a `Bind_Group` object with `device_create_bind_group`. A
-// series of `Bind_Group_Layout`s can also be used to create a
-// `Pipeline_Layout_Descriptor`, which can be used to create a
-// `Pipeline_Layout`.
-//
-// It can be created with `device_create_bind_group_layout`.
-//
-// Corresponds to [WebGPU `GPUBindGroupLayout`](
-// https://gpuweb.github.io/gpuweb/#gpubindgrouplayout).
+/*
+Binding group layout creation and lifetime.
+
+A `Bind_Group_Layout` describes the bindings a `Bind_Group` must provide and
+the slot budgets a pipeline layout enforces. This file validates and normalizes
+layout descriptors in core, then dispatches to the selected backend to allocate
+the native layout object.
+*/
+
+/*
+Handle to a binding group layout.
+
+A `Bind_Group_Layout` is a handle to the GPU-side layout of a binding group.
+It can be used to create a `Bind_Group_Descriptor` object, which in turn can
+be used to create a `Bind_Group` object with `device_create_bind_group`. A
+series of `Bind_Group_Layout`s can also be used to create a
+`Pipeline_Layout_Descriptor`, which can be used to create a
+`Pipeline_Layout`.
+
+It can be created with `device_create_bind_group_layout`.
+
+Corresponds to [WebGPU `GPUBindGroupLayout`](
+https://gpuweb.github.io/gpuweb/#gpubindgrouplayout).
+*/
 Bind_Group_Layout :: distinct Handle
 
-// Specific type of a buffer binding.
-//
-// Corresponds to [WebGPU `GPUBufferBindingType`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpubufferbindingtype).
+/*
+Specific type of a buffer binding.
+
+Corresponds to [WebGPU `GPUBufferBindingType`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpubufferbindingtype).
+*/
 Buffer_Binding_Type :: enum i32 {
     // Indicates that this `Buffer_Binding_Layout` member of its parent
     // `Bind_Group_Layout_Entry` is not used.
@@ -34,10 +47,12 @@ Buffer_Binding_Type :: enum i32 {
     Read_Only_Storage,
 }
 
-// A buffer binding.
-//
-// Corresponds to [WebGPU `GPUBufferBindingLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpubufferbindinglayout).
+/*
+A buffer binding.
+
+Corresponds to [WebGPU `GPUBufferBindingLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpubufferbindinglayout).
+*/
 Buffer_Binding_Layout :: struct {
     // Sub-type of the buffer binding.
     //
@@ -70,12 +85,14 @@ Buffer_Binding_Layout :: struct {
     min_binding_size:   u64,
 }
 
-// Specific type of a sampler binding.
-//
-// For use in `Binding_Type.Sampler`.
-//
-// Corresponds to [WebGPU `GPUSamplerBindingType`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpusamplerbindingtype).
+/*
+Specific type of a sampler binding.
+
+For use in `Binding_Type.Sampler`.
+
+Corresponds to [WebGPU `GPUSamplerBindingType`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpusamplerbindingtype).
+*/
 Sampler_Binding_Type :: enum i32 {
     // Indicates that this `Sampler_Binding_Layout` member of its parent
     // `Bind_Group_Layout_Entry` is not used.
@@ -94,10 +111,12 @@ Sampler_Binding_Type :: enum i32 {
     Comparison,
 }
 
-// A sampler that can be used to sample a texture.
-//
-// Corresponds to [WebGPU `GPUSamplerBindingLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpusamplerbindinglayout).
+/*
+A sampler that can be used to sample a texture.
+
+Corresponds to [WebGPU `GPUSamplerBindingLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpusamplerbindinglayout).
+*/
 Sampler_Binding_Layout :: struct {
     // Specific type of a sampler binding.
     //
@@ -106,10 +125,12 @@ Sampler_Binding_Layout :: struct {
     type: Sampler_Binding_Type,
 }
 
-// Specific type of a sample in a texture binding.
-//
-// Corresponds to [WebGPU `GPUTextureSampleType`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gputexturesampletype).
+/*
+Specific type of a sample in a texture binding.
+
+Corresponds to [WebGPU `GPUTextureSampleType`](
+https://gpuweb.github.io/gpuweb/#enumdef-gputexturesampletype).
+*/
 Texture_Sample_Type :: enum i32 {
     // Indicates that this `Texture_Binding_Layout` member of its parent
     // `Bind_Group_Layout_Entry` is not used.
@@ -131,10 +152,12 @@ Texture_Sample_Type :: enum i32 {
     Uint,
 }
 
-// A texture binding layout.
-//
-// Corresponds to [WebGPU `GPUTextureBindingLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gputexturebindinglayout).
+/*
+A texture binding layout.
+
+Corresponds to [WebGPU `GPUTextureBindingLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gputexturebindinglayout).
+*/
 Texture_Binding_Layout :: struct {
     // Sample type of the texture binding.
     sample_type:    Texture_Sample_Type,
@@ -148,12 +171,14 @@ Texture_Binding_Layout :: struct {
     multisampled:   bool,
 }
 
-// Specific type of a sample in a texture binding.
-//
-// For use in `Binding_Type.Storage_Texture`.
-//
-// Corresponds to [WebGPU `GPUStorageTextureAccess`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpustoragetextureaccess).
+/*
+Specific type of a sample in a texture binding.
+
+For use in `Binding_Type.Storage_Texture`.
+
+Corresponds to [WebGPU `GPUStorageTextureAccess`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpustoragetextureaccess).
+*/
 Storage_Texture_Access :: enum i32 {
     // Indicates that this `Storage_Texture_Binding_Layout` member of its
     // parent `Bind_Group_Layout_Entry` is not used.
@@ -178,13 +203,15 @@ Storage_Texture_Access :: enum i32 {
     Atomic,
 }
 
-// A storage texture.
-//
-// The shader must declare the same format and access on the storage texture
-// global. In WGSL the format must be one of the storage texel formats.
-//
-// Corresponds to [WebGPU `GPUStorageTextureBindingLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpustoragetexturebindinglayout).
+/*
+A storage texture.
+
+The shader must declare the same format and access on the storage texture
+global. In WGSL the format must be one of the storage texel formats.
+
+Corresponds to [WebGPU `GPUStorageTextureBindingLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpustoragetexturebindinglayout).
+*/
 Storage_Texture_Binding_Layout :: struct {
     // Allowed access to this texture.
     //
@@ -205,31 +232,37 @@ Storage_Texture_Binding_Layout :: struct {
     view_dimension: Texture_View_Dimension,
 }
 
-// An external texture binding.
-//
-// Corresponds to [WebGPU `GPUExternalTextureBindingLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuexternaltexturebindinglayout).
-//
-// Requires the `External_Texture` feature. External texture bindings cannot be
-// arrays, and the Vulkan backend does not support them.
+/*
+An external texture binding.
+
+Corresponds to [WebGPU `GPUExternalTextureBindingLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuexternaltexturebindinglayout).
+
+Requires the `External_Texture` feature. External texture bindings cannot be
+arrays, and the Vulkan backend does not support them.
+*/
 External_Texture_Binding_Layout :: struct {
     external_texture: External_Texture,
 }
 
-// An acceleration-structure binding.
-//
-// Requires the `Ray_Query` feature. The shader must declare an
-// `acceleration_structure` binding at the same group and binding index.
+/*
+An acceleration-structure binding.
+
+Requires the `Ray_Query` feature. The shader must declare an
+`acceleration_structure` binding at the same group and binding index.
+*/
 Acceleration_Structure_Binding_Layout :: struct {}
 
-// Type of a binding in a bind group layout.
-//
-// For each binding in a layout, a `Bind_Group` must provide a
-// `Binding_Resource` of the corresponding type.
-//
-// Corresponds to WebGPU's mutually exclusive fields within
-// [`GPUBindGroupLayoutEntry`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpubindgrouplayoutentry).
+/*
+Type of a binding in a bind group layout.
+
+For each binding in a layout, a `Bind_Group` must provide a
+`Binding_Resource` of the corresponding type.
+
+Corresponds to WebGPU's mutually exclusive fields within
+[`GPUBindGroupLayoutEntry`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpubindgrouplayoutentry).
+*/
 Binding_Type :: union {
     Buffer_Binding_Layout,
     Sampler_Binding_Layout,
@@ -239,18 +272,22 @@ Binding_Type :: union {
     Acceleration_Structure_Binding_Layout,
 }
 
-// Sentinel for a runtime-sized/unbounded `binding_array<T>` layout entry.
-//
-// `count == 0` means "not an array", a finite non-zero value declares a fixed
-// array, and `BINDING_ARRAY_UNBOUNDED` requests a descriptor-indexed array with
-// a device-derived upper bound. The sentinel keeps the WebGPU ABI struct layout
-// unchanged.
+/*
+Sentinel for a runtime-sized/unbounded `binding_array<T>` layout entry.
+
+`count == 0` means "not an array", a finite non-zero value declares a fixed
+array, and `BINDING_ARRAY_UNBOUNDED` requests a descriptor-indexed array with
+a device-derived upper bound. The sentinel keeps the WebGPU ABI struct layout
+unchanged.
+*/
 BINDING_ARRAY_UNBOUNDED :: max(u32)
 
-// Describes a single binding inside a bind group.
-//
-// Corresponds to [WebGPU `GPUBindGroupLayoutEntry`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpubindgrouplayoutentry).
+/*
+Describes a single binding inside a bind group.
+
+Corresponds to [WebGPU `GPUBindGroupLayoutEntry`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpubindgrouplayoutentry).
+*/
 Bind_Group_Layout_Entry :: struct {
     // Binding index. Must match the shader's binding index and be unique inside
     // a `Bind_Group_Layout`. A binding index of 1 is written as
@@ -296,12 +333,14 @@ Bind_Group_Layout_Entry :: struct {
     count:      u32,
 }
 
-// Describes a `Bind_Group_Layout`.
-//
-// For use with `device_create_bind_group_layout`.
-//
-// Corresponds to [WebGPU `GPUBindGroupLayoutDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpubindgrouplayoutdescriptor).
+/*
+Describes a `Bind_Group_Layout`.
+
+For use with `device_create_bind_group_layout`.
+
+Corresponds to [WebGPU `GPUBindGroupLayoutDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpubindgrouplayoutdescriptor).
+*/
 Bind_Group_Layout_Descriptor :: struct {
     // Debug label of the bind group layout.
     label:   string,

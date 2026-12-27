@@ -7,38 +7,97 @@ import "base:runtime"
 import "core:mem/virtual"
 import "core:strings"
 
+/*
+WebGL2 command-buffer bookkeeping and retained-command cleanup.
+
+Owns the command allocator, pass usage scope and temporary arena used while
+recording, exposes arena duplication helpers, manages label/refcount lifetime and
+releases backend references retained by recorded commands on teardown.
+*/
+
+/*
+Recorded state for one WebGL2 command buffer.
+
+Wraps the shared command-buffer header with the owned label, temporary arena and
+submitted/invalid flags.
+*/
 Gles_Command_Buffer_Impl :: struct {
+    // Shared command-buffer fields: device, commands, scopes and refcount.
     using base: _Command_Buffer_Impl,
+    // Key of this command buffer in the device table.
     handle:     Gles_Command_Buffer_Handle,
+    // Owned debug label text.
     label:      string,
+    // Growing arena backing recorded command payloads.
     temp_arena: virtual.Arena,
+    // Whether the command buffer has been submitted.
     submitted:  bool,
+    // Set when recording failed validation.
     invalid:    bool,
 }
 
+/*
+Resolves a command-buffer handle to its WebGL2 implementation.
+
+Inputs:
+
+- `command_buffer`: Command-buffer handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Command_Buffer_Impl`.
+*/
 @(require_results)
 gles_command_buffer_get_impl :: #force_inline proc "contextless" (
     command_buffer: Command_Buffer,
     loc := #caller_location,
 ) -> ^Gles_Command_Buffer_Impl {
+    // Resolve through the owning device's command-buffer table.
     device_impl := gles_device_get_impl(command_buffer.device, loc)
     return get_handle_impl(&device_impl.command_buffers, command_buffer.handle, loc)
 }
 
+/*
+Returns the shared `_Command_Buffer_Impl` portion of a command buffer.
+
+Inputs:
+
+- `command_buffer`: Command-buffer handle to resolve.
+
+Returns:
+
+- Pointer to the shared command-buffer header.
+*/
 @(require_results)
 gles_command_buffer_get_internal_impl :: proc "contextless" (
     command_buffer: Command_Buffer,
     loc := #caller_location,
 ) -> ^_Command_Buffer_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_command_buffer_get_impl(command_buffer, loc).base
 }
 
+/*
+Initializes the command allocator, usage scope and temporary arena.
+
+Inputs:
+
+- `buf`: Command-buffer implementation to initialize.
+- `device`: Device that will own the command buffer.
+- `allocator`: Allocator for the command allocator and usage scope.
+- `loc`: Caller location.
+
+Note:
+
+- Arena initialization failure is fatal via `ensure`.
+*/
 gles_command_buffer_init :: proc(
     buf: ^Gles_Command_Buffer_Impl,
     device: Device,
     allocator: runtime.Allocator,
     loc := #caller_location,
 ) {
+    // Initialize device link, command allocator, usage scope and temp arena.
     buf.device = device
     command_allocator_init(&buf.commands, allocator, loc)
     usage_scope_init(&buf.pass_scope, allocator)
@@ -93,21 +152,50 @@ gles_command_buffer_set_label :: proc(
 ) {
     impl := gles_command_buffer_get_impl(command_buffer, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Returns the command buffer's debug label.
+
+Inputs:
+
+- `command_buffer`: Command buffer to query.
+*/
 gles_command_buffer_get_label :: proc(
     command_buffer: Command_Buffer,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the implementation.
     return gles_command_buffer_get_impl(command_buffer, loc).label
 }
 
+/*
+Increments the command buffer's reference count.
+
+Inputs:
+
+- `command_buffer`: Command buffer to retain.
+*/
 gles_command_buffer_add_ref :: proc(command_buffer: Command_Buffer, loc := #caller_location) {
     impl := gles_command_buffer_get_impl(command_buffer, loc)
+    // Retain the command-buffer implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 command buffer.
+
+Inputs:
+
+- `command_buffer`: Command-buffer handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference releases retained
+  commands, frees the label, uninitializes state and retires the table entry.
+*/
 gles_command_buffer_release :: proc(command_buffer: Command_Buffer, loc := #caller_location) {
     if command_buffer == {} {
         return
@@ -117,10 +205,12 @@ gles_command_buffer_release :: proc(command_buffer: Command_Buffer, loc := #call
         &device_impl.command_buffers,
         unpack_handle(Gles_Command_Buffer_Handle, command_buffer.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Release retained commands, label, allocator/arena and table entry.
         context.allocator = device_impl.allocator
         gles_command_allocator_release_retained(device_impl, &impl.commands, false, loc)
         if impl.label != "" {
@@ -131,15 +221,29 @@ gles_command_buffer_release :: proc(command_buffer: Command_Buffer, loc := #call
     }
 }
 
-// Releases backend references retained by recorded commands. When
-// `free_retained_allocations` is set (render bundles), arena-less copies of
-// labels and dynamic offsets are also freed with the device allocator.
+/*
+Releases backend references retained by recorded commands.
+
+Inputs:
+
+- `device_impl`: Device implementation used for allocations.
+- `commands`: Command allocator to scan.
+- `free_retained_allocations`: Whether heap-copied labels/offsets/data are freed
+  (render bundles).
+- `loc`: Caller location.
+
+Note:
+
+- Releases pipelines, bind groups, buffers, textures, query sets, bundles and
+  other command-retained resources.
+*/
 gles_command_allocator_release_retained :: proc(
     device_impl: ^Gles_Device_Impl,
     commands: ^Command_Allocator,
     free_retained_allocations := false,
     loc := #caller_location,
 ) {
+    // Walk every recorded command and release command-owned resource refs.
     command_allocator_iterator_reset(commands)
     for {
         raw_cmd, _, ok := array_iterate_by_ptr(&commands.iterator)

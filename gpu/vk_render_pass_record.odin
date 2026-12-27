@@ -1929,8 +1929,6 @@ vk_indirect_binding_validate :: proc(
         gpu_report_validation_error(device, "indirect buffer is not a live buffer", loc)
         return false
     }
-    // As with vertex buffers, reject a handle from another device before the
-    // table probe: the handle map key is not device-qualified.
     if buffer.device != device {
         gpu_report_validation_error(device, "indirect buffer belongs to another device", loc)
         return false

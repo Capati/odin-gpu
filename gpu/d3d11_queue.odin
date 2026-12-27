@@ -15,27 +15,67 @@ import "core:time"
 // Vendor
 import "vendor:directx/d3d11"
 
+/*
+D3D11 queue state, completion tracking, deferred work and submission.
+
+The device owns one queue state that serializes submissions, tracks completion via
+monitored fences, per-submit Flush1 events or event queries, resolves pending
+query sets, retires deferred COM object releases, applies queued host buffer/
+texture writes and records submitted-work-done futures. Queue handles expose the
+public queue API and label/refcount lifetime.
+*/
+
+/*
+Handle identifying a queue in the D3D11 device table.
+*/
 D3D11_Queue_Handle :: distinct hm.Handle64
 
+/*
+Handle-to-implementation table for D3D11 queues.
+*/
 D3D11_DHM_Queues :: DHM_Resource(D3D11_Queue_Impl, D3D11_Queue_Handle)
 
+/*
+State for one D3D11 queue handle.
+
+Wraps the shared queue header and owns the debug label.
+*/
 D3D11_Queue_Impl :: struct {
     using base: _Queue_Impl,
     handle:     D3D11_Queue_Handle,
     label:      string,
 }
 
+/*
+Pending submission completion marker.
+
+Carries the submission value and either a Win32 flush event or an event query.
+*/
 D3D11_Pending_Sync :: struct {
+    // Submission value represented by this marker.
     value: u64,
+    // Event query used in Event_Query mode.
     query: ^d3d11.IQuery,
+    // Flush1 event handle used in System_Event mode.
     event: win32.HANDLE,
 }
 
+/*
+Registered fence completion event for a target submission value.
+*/
 D3D11_Fence_Wait_Event :: struct {
+    // Submission value the event is registered for.
     value: u64,
+    // Win32 event signaled by the monitored fence.
     event: win32.HANDLE,
 }
 
+/*
+Deferred query-set resolve waiting for its submission to complete.
+
+Stores the destination buffer/offset, query objects and pipeline-statistics type
+list used to write resolved rows on the CPU.
+*/
 D3D11_Pending_Query_Resolve :: struct {
     value:              u64,
     kind:               Query_Type,
@@ -45,16 +85,32 @@ D3D11_Pending_Query_Resolve :: struct {
     statistics_types:   []Pipeline_Statistics_Types,
 }
 
+/*
+COM object release deferred until a submission value completes.
+*/
 D3D11_Deferred_Com :: struct {
+    // Submission value that must complete before release.
     value:  u64,
+    // COM object to release.
     object: rawptr,
 }
 
+/*
+Map from a submission value to its submitted-work-done future id.
+*/
 D3D11_Work_Done_Entry :: struct {
+    // Submission value to resolve at.
     value:     u64,
+    // Future id to mark ready.
     future_id: u64,
 }
 
+/*
+Queued buffer copy or deferred raw host write awaiting submission.
+
+When `write_data` is non-nil the entry represents a deferred host upload; otherwise
+it copies `src` to `dst` with optional source destruction.
+*/
 D3D11_Pending_Buffer_Copy :: struct {
     src:         Buffer,
     src_offset:  u64,
@@ -67,35 +123,64 @@ D3D11_Pending_Buffer_Copy :: struct {
     write_data:  []u8,
 }
 
+/*
+Queued host-to-texture write awaiting submission.
+
+Owns copied upload bytes plus destination info, data layout and copy extent.
+*/
 D3D11_Pending_Texture_Write :: struct {
+    // Destination texture subresource info.
     dst:    Texel_Copy_Texture_Info,
+    // Owned host upload bytes.
     data:   []u8,
+    // Source data layout.
     layout: Texel_Copy_Buffer_Layout,
+    // Copy extent in texels.
     size:   Extent_3D,
 }
 
+/*
+Maximum total bytes retained by the reusable host-upload buffer pool.
+*/
 D3D11_QUEUE_HOST_UPLOAD_POOL_MAX_BYTES   :: 8 * 1024 * 1024
+/*
+Maximum number of reusable host-upload buffer slices.
+*/
 D3D11_QUEUE_HOST_UPLOAD_POOL_MAX_ENTRIES :: 8
 
+/*
+Shared per-device queue completion and deferred-work state.
+
+Serializes submissions, tracks issued/completed serial values, selects the sync
+mode, owns fence/event/query pools, deferred COM releases, pending query resolves,
+work-done futures, queued copies/writes and the host-upload pool.
+*/
 D3D11_Queue_State :: struct {
+    // Protects serial counters and pending/deferred containers.
     mutex:                  sync.Mutex,
     // Serializes submissions so serial values and fence/monitored signals stay
     // ordered even when submits race on different threads.
     submit_mtx:             sync.Mutex,
+    // Allocator and serial counters for issued/completed submissions.
     allocator:              runtime.Allocator,
     next_value:             u64,
     last_issued:            u64,
     completed_value:        u64,
+    // Active completion sync mode and optional monitored fence.
     sync_mode:              D3D11_Sync_Mode,
     fence:                  ^D3D11_IFence,
     fence_wait_events:      [dynamic]D3D11_Fence_Wait_Event,
+    // Pending sync markers and reusable event-query pool.
     pending:                [dynamic]D3D11_Pending_Sync,
     query_pool:             [dynamic]^d3d11.IQuery,
     flush_event_pool:       [dynamic]win32.HANDLE,
+    // Deferred COM releases and consumed-prefix head.
     deferred:               [dynamic]D3D11_Deferred_Com,
     deferred_head:          int,
+    // Pending query resolves and consumed-prefix head.
     query_resolves:         [dynamic]D3D11_Pending_Query_Resolve,
     query_resolve_head:     int,
+    // Work-done entries plus queued buffer copies/raw writes and texture writes.
     work_done:              [dynamic]D3D11_Work_Done_Entry,
     pending_copies:         [dynamic]D3D11_Pending_Buffer_Copy,
     pending_texture_writes: [dynamic]D3D11_Pending_Texture_Write,
@@ -104,6 +189,18 @@ D3D11_Queue_State :: struct {
     host_upload_pool_bytes: int,
 }
 
+/*
+Creates the shared monitored fence used for queue completion tracking.
+
+Inputs:
+
+- `state`: Queue state receiving the fence.
+- `impl`: Device implementation providing Device5.
+
+Returns:
+
+- `true` on success; `false` when fence creation fails.
+*/
 @(private = "file")
 d3d11_queue_init_fence :: proc(
     state: ^D3D11_Queue_State,
@@ -121,11 +218,25 @@ d3d11_queue_init_fence :: proc(
     return true
 }
 
+/*
+Initializes the shared queue state and selects its completion sync mode.
+
+Inputs:
+
+- `state`: Queue state to initialize.
+- `device_impl`: Device implementation providing paths/interfaces.
+
+Note:
+
+- Allocates pending/query/deferred/work-done/pending-copy/texture-write/pool
+  containers and falls back to event-query sync when fence creation fails.
+*/
 d3d11_queue_state_init :: proc(
     state: ^D3D11_Queue_State,
     device_impl: ^D3D11_Device_Impl,
     loc := #caller_location,
 ) {
+    // Initialize counters, containers and the selected completion sync mode.
     state.allocator = device_impl.allocator
     state.next_value = 0
     state.last_issued = 0
@@ -149,6 +260,7 @@ d3d11_queue_state_init :: proc(
     )
     state.fence_wait_events = make([dynamic]D3D11_Fence_Wait_Event, 0, 4, state.allocator)
 
+    // Resolve the sync mode, falling back when optional interfaces/fence fail.
     if device_impl.paths.sync_mode == .Monitored_Fence &&
        device_impl.d3d_device5 != nil &&
        device_impl.d3d_context4 != nil {
@@ -165,14 +277,34 @@ d3d11_queue_state_init :: proc(
     }
 }
 
+/*
+Releases a non-nil COM object through its IUnknown vtable.
+
+Inputs:
+
+- `object`: COM object pointer, or `nil`.
+*/
 d3d11_com_release :: proc(object: rawptr) {
     if object != nil {
         (cast(^d3d11.IUnknown)object)->Release()
     }
 }
 
+/*
+Releases deferred COM objects whose submission has completed.
+
+Inputs:
+
+- `impl`: Device implementation owning the queue state.
+
+Note:
+
+- Caller holds `queue_state.mutex`; compacts the deferred list when the consumed
+  prefix grows large.
+*/
 @(private = "file")
 d3d11_queue_retire_deferred_locked :: proc(impl: ^D3D11_Device_Impl) {
+    // Release deferred objects whose submission value has completed.
     state := &impl.queue_state
     for state.deferred_head < len(state.deferred) {
         item := state.deferred[state.deferred_head]
@@ -193,12 +325,28 @@ d3d11_queue_retire_deferred_locked :: proc(impl: ^D3D11_Device_Impl) {
     }
 }
 
+/*
+Acquires an event query from the pool or creates a new one.
+
+Inputs:
+
+- `impl`: Device implementation.
+
+Returns:
+
+- An `ID3D11Query` of type EVENT.
+
+Note:
+
+- Creation failures panic through `d3d_check`.
+*/
 @(private = "file")
 d3d11_queue_acquire_event_query :: proc(
     impl: ^D3D11_Device_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IQuery {
     state := &impl.queue_state
+    // Reuse a pooled event query or create a new one.
     if len(state.query_pool) > 0 {
         return pop(&state.query_pool)
     }
@@ -227,13 +375,33 @@ d3d11_queue_acquire_flush_event_locked :: proc(state: ^D3D11_Queue_State) -> win
     return win32.CreateEventW(nil, true, false, nil)
 }
 
+/*
+Returns the async GetData flag mask for DONOTFLUSH.
+
+Returns:
+
+- The D3D11 `ASYNC_GETDATA_DONOTFLUSH` flag value.
+*/
 @(private = "file")
 d3d11_async_getdata_donotflush :: #force_inline proc "contextless" () -> u32 {
+    // Return the D3D11 DO NOT FLUSH flag bit.
     return u32(1) << u32(d3d11.ASYNC_GETDATA_FLAG.DONOTFLUSH)
 }
 
+/*
+Closes and removes fence wait events whose target already completed.
+
+Inputs:
+
+- `state`: Queue state whose event list is compacted.
+
+Note:
+
+- Caller holds `queue_state.mutex`.
+*/
 @(private = "file")
 d3d11_queue_recycle_wait_events_locked :: proc(state: ^D3D11_Queue_State) {
+    // Close completed fence events and compact the remaining list.
     write := 0
     for entry in state.fence_wait_events {
         if entry.value <= state.completed_value {
@@ -258,6 +426,7 @@ d3d11_queue_poll_locked :: proc(
     completed_query_resolves: ^[dynamic]D3D11_Pending_Query_Resolve,
     loc := #caller_location,
 ) {
+    // First detect device-removed notifications, then advance completion.
     state := &impl.queue_state
     if impl.device_removed_event != nil &&
        impl.device_removed_registered &&
@@ -358,6 +527,7 @@ d3d11_queue_poll_locked :: proc(
     }
 
     // Resolve work-done futures whose submission has completed.
+    // Mark work-done futures ready and resolve completed query entries.
     if len(state.work_done) > 0 {
         instance_impl := d3d11_device_instance_impl(impl, loc)
         write := 0
@@ -400,11 +570,24 @@ d3d11_queue_poll_locked :: proc(
     }
 }
 
+/*
+Extracts one requested pipeline-statistics counter from query data.
+
+Inputs:
+
+- `data`: Native pipeline-statistics query result.
+- `statistic`: Counter to extract.
+
+Returns:
+
+- Counter value, or zero for unsupported counters.
+*/
 @(private = "file")
 d3d11_pipeline_statistic_value :: proc(
     data: ^d3d11.QUERY_DATA_PIPELINE_STATISTICS,
     statistic: Pipeline_Statistics_Types,
 ) -> u64 {
+    // Map each public statistic name to its native counter.
     switch statistic {
     case .Vertex_Shader_Invocations:
         return data.VSInvocations
@@ -420,12 +603,26 @@ d3d11_pipeline_statistic_value :: proc(
     return 0
 }
 
+/*
+Writes completed query-set results into their destination buffers.
+
+Inputs:
+
+- `impl`: Device implementation owning buffers/context.
+- `resolves`: Pending query resolves whose submissions completed.
+
+Note:
+
+- Reads timestamps/pipeline statistics with `GetData`, writes rows into host
+  storage, then releases query objects and destination buffer references.
+*/
 @(private = "file")
 d3d11_queue_process_query_resolves :: proc(
     impl: ^D3D11_Device_Impl,
     resolves: []D3D11_Pending_Query_Resolve,
     loc := #caller_location,
 ) {
+    // Resolve each completed query set into its destination buffer storage.
     for entry in resolves {
         buf_impl := dhm_get_if_valid(
             &impl.buffers,
@@ -438,6 +635,7 @@ d3d11_queue_process_query_resolves :: proc(
             // through a staging copy.
             switch entry.kind {
             case .Timestamp:
+                // Read timestamp values under the context lock and write rows.
                 values := make([]u64, len(entry.queries), impl.allocator)
                 sync.guard(&impl.context_mtx)
                 for query, i in entry.queries {
@@ -500,7 +698,19 @@ d3d11_queue_process_query_resolves :: proc(
     }
 }
 
+/*
+Polls queue completion once and applies completed query resolves.
+
+Inputs:
+
+- `impl`: Device implementation whose queue is polled.
+
+Note:
+
+- Polls under the queue mutex and processes detached query resolves outside it.
+*/
 d3d11_queue_poll_once :: proc(impl: ^D3D11_Device_Impl, loc := #caller_location) {
+    // Collect completed resolves under the queue mutex, process them outside it.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     completed: [dynamic]D3D11_Pending_Query_Resolve
@@ -514,12 +724,26 @@ d3d11_queue_poll_once :: proc(impl: ^D3D11_Device_Impl, loc := #caller_location)
     }
 }
 
+/*
+Polls or waits for queue completion.
+
+Inputs:
+
+- `impl`: Device implementation.
+- `wait`: Whether to block until the target completes.
+- `target`: Submission target; zero selects the latest issued value.
+
+Note:
+
+- Waiting delegates to `d3d11_queue_wait_value`; polling processes one pass.
+*/
 d3d11_queue_poll :: proc(
     impl: ^D3D11_Device_Impl,
     wait: bool,
     target: u64,
     loc := #caller_location,
 ) {
+    // Waiting resolves the target (or latest issued value) via wait_value.
     if wait {
         target_value := target
         if target_value == 0 {
@@ -536,12 +760,31 @@ d3d11_queue_poll :: proc(
     d3d11_queue_poll_once(impl, loc)
 }
 
+/*
+Waits until the queue completes a target submission value or times out.
+
+Inputs:
+
+- `impl`: Device implementation.
+- `target`: Submission value to wait for.
+- `timeout_ns`: Timeout in nanoseconds, or `max(u64)` to wait indefinitely.
+
+Returns:
+
+- `true` when the target completed; `false` on timeout.
+
+Note:
+
+- Uses monitored-fence events, per-submit flush events or context flushes
+  depending on the active sync mode.
+*/
 d3d11_queue_wait_value :: proc(
     impl: ^D3D11_Device_Impl,
     target: u64,
     timeout_ns: u64,
     loc := #caller_location,
 ) -> bool {
+    // Zero target is already complete; otherwise poll/block by sync mode.
     if target == 0 {
         return true
     }
@@ -577,6 +820,7 @@ d3d11_queue_wait_value :: proc(
             wait_ms = u32(min(remaining_ms, u64(50)))
         }
 
+        // Register a fence wait event once per wait loop when possible.
         if mode == .Monitored_Fence && wait_event == nil {
             // Register a completion event once. It stays in the queue state until
             // the fence reaches `target` so the fence never references a closed
@@ -616,6 +860,7 @@ d3d11_queue_wait_value :: proc(
             if wait_event == nil {
                 win32.Sleep(1)
             }
+        // System-event mode waits on the per-submit Flush1 event when present.
         } else if mode == .System_Event {
             // Each submission's Flush1 event lives in `pending` until poll_once
             // completes and recycles it. Wait on the event for `target`; if the
@@ -651,12 +896,33 @@ d3d11_queue_wait_value :: proc(
     }
 }
 
+/*
+Returns the latest completed submission value.
+
+Inputs:
+
+- `impl`: Device implementation.
+*/
 d3d11_queue_completed_value :: proc(impl: ^D3D11_Device_Impl) -> u64 {
+    // Read the completed serial under the queue mutex.
     sync.guard(&impl.queue_state.mutex)
     return impl.queue_state.completed_value
 }
 
+/*
+Reports whether all issued queue work has completed.
+
+Inputs:
+
+- `impl`: Device implementation.
+
+Returns:
+
+- `true` when completed value reached last-issued (or no pending event queries
+  remain in event-query mode).
+*/
 d3d11_queue_is_idle :: proc(impl: ^D3D11_Device_Impl) -> bool {
+    // Idle when all issued work completed; event-query mode also checks pending.
     sync.guard(&impl.queue_state.mutex)
     if impl.queue_state.completed_value >= impl.queue_state.last_issued {
         return true
@@ -667,10 +933,24 @@ d3d11_queue_is_idle :: proc(impl: ^D3D11_Device_Impl) -> bool {
     return false
 }
 
+/*
+Defers a COM object release until the latest issued submission completes.
+
+Inputs:
+
+- `impl`: Device implementation.
+- `object`: COM object to release later, or `nil`.
+- `loc`: Caller location.
+
+Note:
+
+- Releases immediately when no submission is in flight.
+*/
 d3d11_queue_defer_com :: proc(impl: ^D3D11_Device_Impl, object: rawptr, loc := #caller_location) {
     if object == nil {
         return
     }
+    // Defer release to the latest issued value, or release immediately if idle.
     release_now := false
     {
         sync.guard(&impl.queue_state.mutex)
@@ -686,6 +966,19 @@ d3d11_queue_defer_com :: proc(impl: ^D3D11_Device_Impl, object: rawptr, loc := #
     }
 }
 
+/*
+Tears down queue state, pending work, deferred objects and pooled resources.
+
+Inputs:
+
+- `impl`: Device implementation whose queue state is destroyed.
+
+Note:
+
+- Briefly polls pending submissions, frees queued copies/texture writes/host
+  upload buffers, releases queries/events/fence/deferred COM objects and resets
+  the queue state.
+*/
 d3d11_queue_state_uninit :: proc(impl: ^D3D11_Device_Impl, loc := #caller_location) {
     state := &impl.queue_state
     if state.allocator == {} {
@@ -702,6 +995,7 @@ d3d11_queue_state_uninit :: proc(impl: ^D3D11_Device_Impl, loc := #caller_locati
         win32.Sleep(1)
     }
 
+    // Free queued copies/writes, pools, pending sync markers and deferred work.
     context.allocator = state.allocator
     for copy in state.pending_copies {
         if copy.write_data != nil {
@@ -780,7 +1074,17 @@ d3d11_queue_state_uninit :: proc(impl: ^D3D11_Device_Impl, loc := #caller_locati
     state^ = {}
 }
 
+/*
+Defers a COM release through the device's queue state.
+
+Inputs:
+
+- `device`: Device owning the queue state.
+- `object`: COM object to release later, or `nil`.
+- `loc`: Caller location.
+*/
 d3d11_defer_com_release :: proc(device: Device, object: rawptr, loc := #caller_location) {
+    // Ignore nil and defer through the device's queue state.
     if object == nil {
         return
     }
@@ -788,6 +1092,19 @@ d3d11_defer_com_release :: proc(device: Device, object: rawptr, loc := #caller_l
     d3d11_queue_defer_com(device_impl, object, loc)
 }
 
+/*
+Queues a buffer-to-buffer copy for the next submission.
+
+Inputs:
+
+- `device_impl`: Device implementation.
+- `src`: Source buffer.
+- `src_offset`: Source byte offset.
+- `dst`: Destination buffer; retained until submission.
+- `dst_offset`: Destination byte offset.
+- `size`: Byte count.
+- `destroy_src`: Whether to destroy/release the source after submission.
+*/
 d3d11_queue_enqueue_buffer_copy :: proc(
     device_impl: ^D3D11_Device_Impl,
     src: Buffer,
@@ -798,6 +1115,7 @@ d3d11_queue_enqueue_buffer_copy :: proc(
     destroy_src: bool,
     loc := #caller_location,
 ) {
+    // Retain the destination and append the copy under the queue mutex.
     state := &device_impl.queue_state
     // Keep the destination alive until the queued copy is submitted.
     d3d11_buffer_add_ref(dst, loc)
@@ -812,6 +1130,17 @@ d3d11_queue_enqueue_buffer_copy :: proc(
     })
 }
 
+/*
+Returns the shared `_Queue_Impl` portion of a queue.
+
+Inputs:
+
+- `queue`: Queue handle to resolve.
+
+Returns:
+
+- Pointer to the shared queue header.
+*/
 @(require_results)
 d3d11_queue_get_internal_impl :: #force_inline proc "contextless" (
     queue: Queue,
@@ -820,18 +1149,47 @@ d3d11_queue_get_internal_impl :: #force_inline proc "contextless" (
     return d3d11_queue_get_impl(queue, loc)
 }
 
+/*
+Resolves a queue handle to its D3D11 implementation.
+
+Inputs:
+
+- `queue`: Queue handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Queue_Impl`.
+
+Note:
+
+- Asserts non-empty handle and panics for invalid/stale handles.
+*/
 @(require_results)
 d3d11_queue_get_impl :: #force_inline proc "contextless" (
     queue: Queue,
     loc := #caller_location,
 ) -> ^D3D11_Queue_Impl {
+    // Reject empty handles, then resolve through the owning device table.
     assert_contextless(queue != {}, "invalid queue", loc)
     device_impl := d3d11_device_get_impl(queue.device, loc)
     return get_handle_impl(&device_impl.queues, queue.handle, loc)
 }
 
+/*
+Creates a D3D11 queue handle for a device.
+
+Inputs:
+
+- `device`: Device that will own the queue.
+- `label`: Optional debug label.
+
+Returns:
+
+- A new `Queue` handle.
+*/
 @(require_results)
 d3d11_queue_create :: proc(device: Device, label: string, loc := #caller_location) -> Queue {
+    // Publish the queue handle with its optional label.
     device_impl := d3d11_device_get_impl(device, loc)
     impl, handle := add_impl(&device_impl.queues, D3D11_Queue_Impl {
         device = device,
@@ -842,14 +1200,31 @@ d3d11_queue_create :: proc(device: Device, label: string, loc := #caller_locatio
     return new_handle(Queue, device, handle)
 }
 
+/*
+Returns the queue's debug label.
+
+Inputs:
+
+- `queue`: Queue to query.
+*/
 d3d11_queue_get_label :: proc(queue: Queue, loc := #caller_location) -> string {
+    // Return the owned label stored on the queue implementation.
     impl := d3d11_queue_get_impl(queue, loc)
     return impl.label
 }
 
+/*
+Replaces the queue's debug label.
+
+Inputs:
+
+- `queue`: Queue whose label is replaced.
+- `label`: New label text.
+*/
 d3d11_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_location) {
     impl := d3d11_queue_get_impl(queue, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Free the old label and clone the replacement when non-empty.
     context.allocator = device_impl.allocator
     if impl.label != "" {
         delete(impl.label, device_impl.allocator)
@@ -860,22 +1235,45 @@ d3d11_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_locati
     }
 }
 
+/*
+Increments the queue handle's reference count.
+
+Inputs:
+
+- `queue`: Queue to retain.
+*/
 d3d11_queue_add_ref :: proc(queue: Queue, loc := #caller_location) {
     impl := d3d11_queue_get_impl(queue, loc)
+    // Retain the queue handle implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 queue handle.
+
+Inputs:
+
+- `queue`: Queue handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference frees the label and
+  retires the queue table entry.
+*/
 d3d11_queue_release :: proc(queue: Queue, loc := #caller_location) {
+    // Empty handles name no live queue.
     if queue == {} {
         return
     }
     _impl_dev := d3d11_device_get_impl(queue.device, loc)
     impl := dhm_get_if_valid(&_impl_dev.queues, unpack_handle(D3D11_Queue_Handle, queue.handle))
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
+        // Free the label and retire the queue table entry.
         context.allocator = device_impl.allocator
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)
@@ -884,11 +1282,23 @@ d3d11_queue_release :: proc(queue: Queue, loc := #caller_location) {
     }
 }
 
+/*
+Queries the device timestamp counter frequency via a timestamp-disjoint query.
+
+Inputs:
+
+- `impl`: Device implementation.
+
+Returns:
+
+- Counter frequency in Hz, or `0` on query failure/timeout.
+*/
 @(private = "file")
 d3d11_device_timestamp_frequency :: proc(
     impl: ^D3D11_Device_Impl,
     loc := #caller_location,
 ) -> u64 {
+    // Create a timestamp-disjoint query and poll until a frequency is available.
     desc := d3d11.QUERY_DESC {
         Query     = .TIMESTAMP_DISJOINT,
         MiscFlags = {},
@@ -929,9 +1339,17 @@ d3d11_device_timestamp_frequency :: proc(
     return 0
 }
 
+/*
+Returns the timestamp period in nanoseconds for one GPU timestamp tick.
+
+Inputs:
+
+- `queue`: Queue whose device is queried.
+*/
 d3d11_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) -> f32 {
     impl := d3d11_queue_get_impl(queue, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Convert the query frequency in Hz into nanoseconds per tick.
     frequency := d3d11_device_timestamp_frequency(device_impl, loc)
     if frequency == 0 {
         return 0
@@ -939,6 +1357,17 @@ d3d11_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) 
     return 1_000_000_000.0 / f32(frequency)
 }
 
+/*
+Returns the native Metal command queue.
+
+Inputs:
+
+- `queue`: Queue to query.
+
+Returns:
+
+- `nil`; D3D11 has no Metal command queue.
+*/
 d3d11_queue_get_native_metal_command_queue :: proc(
     queue: Queue,
     loc := #caller_location,
@@ -946,7 +1375,19 @@ d3d11_queue_get_native_metal_command_queue :: proc(
     return nil
 }
 
+/*
+Resolves a submitted-work-done future by invoking its callback.
+
+Inputs:
+
+- `userdata`: Future data containing callback info.
+
+Note:
+
+- Non-work-done userdata is unreachable.
+*/
 d3d11_queue_work_done_resolve :: proc(userdata: Future_Data) {
+    // Invoke the work-done callback with success.
     #partial switch data in userdata {
     case Future_Data_For_Work_Done:
         if data.callback_info.callback != nil {
@@ -962,15 +1403,41 @@ d3d11_queue_work_done_resolve :: proc(userdata: Future_Data) {
     }
 }
 
+/*
+Waits for a submitted-work-done future to reach its submission value.
+
+Inputs:
+
+- `userdata`: Future data identifying device/value.
+- `timeout_ns`: Timeout in nanoseconds.
+
+Returns:
+
+- `true` when completed; `false` on timeout/unrelated userdata.
+*/
 d3d11_queue_work_done_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Work_Done:
+        // Wait for the submission value stored in the future data.
         device_impl := d3d11_device_get_impl(data.device)
         return d3d11_queue_wait_value(device_impl, data.value, timeout_ns)
     }
     return false
 }
 
+/*
+Returns a future (and optional callback) resolved at the latest submission value.
+
+Inputs:
+
+- `queue`: Queue whose submitted work is tracked.
+- `callback_info`: Optional work-done callback and userdata.
+
+Returns:
+
+- A future tracking the latest issued submission, or `{}` when already complete
+  (callback fires synchronously).
+*/
 @(require_results)
 d3d11_queue_on_submitted_work_done :: proc(
     queue: Queue,
@@ -981,6 +1448,7 @@ d3d11_queue_on_submitted_work_done :: proc(
     device_impl := d3d11_device_get_impl(impl.device, loc)
     state := &device_impl.queue_state
 
+    // Complete immediately when no work is outstanding; otherwise register.
     d3d11_queue_poll_once(device_impl)
 
     target, completed: u64
@@ -1020,12 +1488,30 @@ d3d11_queue_on_submitted_work_done :: proc(
     return {id = id}
 }
 
+/*
+Applies one queued host-to-texture write while holding the context lock.
+
+Inputs:
+
+- `device_impl`: Device implementation.
+- `write`: Queued write with destination/data/layout/size.
+
+Returns:
+
+- `true` when the write was applied; `false` when the texture/input is invalid.
+
+Note:
+
+- Ensures zero initialization, resolves default pitch/rows-per-image from the
+  format block dimensions and writes each 3D volume or array slice.
+*/
 @(private = "file")
 d3d11_execute_texture_write_locked :: proc(
     device_impl: ^D3D11_Device_Impl,
     write: D3D11_Pending_Texture_Write,
     loc := #caller_location,
 ) -> bool {
+    // Resolve the destination and ensure its initial zero contents exist.
     tex_impl, ok := d3d11_lookup_texture(Device(device_impl), write.dst.texture, loc)
     if !ok {
         return false
@@ -1053,6 +1539,7 @@ d3d11_execute_texture_write_locked :: proc(
     }
     mip_w, mip_h, mip_d := d3d11_texture_mip_size(desc, write.dst.mip_level)
     full_depth_stencil := texture_format_is_depth_stencil_format(desc.format)
+    // Upload each 3D volume once or each 2D array layer separately.
     for slice_index in 0 ..< copy_size.depth_or_array_layers {
         // With a destination box, UpdateSubresource expects pSrcData to point
         // at the first texel of the box, not at the texture's (0, 0) origin.
@@ -1120,6 +1607,23 @@ d3d11_execute_texture_write_locked :: proc(
     return true
 }
 
+/*
+Validates and queues a host-to-texture write for the next submission.
+
+Inputs:
+
+- `queue`: Queue receiving the write.
+- `destination`: Destination texture subresource info.
+- `data`: Source bytes.
+- `data_layout`: Byte offset/row pitch/rows-per-image layout.
+- `write_size`: Copy extent.
+
+Note:
+
+- Rejects missing Copy_Dst, multisampled textures, invalid aspects/mips and
+  malformed layout/size ranges; copies bytes and retains the texture until the
+  queued write is submitted.
+*/
 d3d11_queue_write_texture :: proc(
     queue: Queue,
     destination: Texel_Copy_Texture_Info,
@@ -1130,6 +1634,7 @@ d3d11_queue_write_texture :: proc(
 ) {
     impl := d3d11_queue_get_impl(queue, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Validate destination liveness, usage, format/aspect, mip and bounds.
     tex_impl, ok := d3d11_lookup_texture(impl.device, destination.texture, loc)
     if !ok {
         return
@@ -1253,12 +1758,26 @@ d3d11_queue_write_texture :: proc(
     append(&device_impl.queue_state.pending_texture_writes, pending)
 }
 
+/*
+Acquires a reusable host-upload buffer slice of at least `size` bytes.
+
+Inputs:
+
+- `device_impl`: Device implementation.
+- `size`: Required byte capacity.
+- `loc`: Caller location.
+
+Returns:
+
+- A pooled or newly allocated byte slice.
+*/
 @(private = "file")
 d3d11_queue_acquire_host_upload_buffer :: proc(
     device_impl: ^D3D11_Device_Impl,
     size: int,
     loc := #caller_location,
 ) -> []u8 {
+    // Reuse a pooled slice with enough capacity, else allocate a new one.
     state := &device_impl.queue_state
     sync.guard(&state.mutex)
     for i in 0 ..< len(state.host_upload_pool) {
@@ -1274,12 +1793,22 @@ d3d11_queue_acquire_host_upload_buffer :: proc(
     return make([]u8, size, state.allocator)
 }
 
+/*
+Returns a host-upload buffer to the pool or frees it when over limits.
+
+Inputs:
+
+- `device_impl`: Device implementation.
+- `data`: Buffer slice to recycle.
+- `loc`: Caller location.
+*/
 @(private = "file")
 d3d11_queue_release_host_upload_buffer :: proc(
     device_impl: ^D3D11_Device_Impl,
     data: []u8,
     loc := #caller_location,
 ) {
+    // Keep slices within pool size/entry budgets; free oversized slices.
     state := &device_impl.queue_state
     n := len(data)
     pooled := false
@@ -1297,6 +1826,22 @@ d3d11_queue_release_host_upload_buffer :: proc(
     }
 }
 
+/*
+Validates and queues a raw host-to-buffer write for the next submission.
+
+Inputs:
+
+- `queue`: Queue receiving the write.
+- `buffer`: Destination buffer with `Copy_Dst` usage.
+- `offset`: Destination byte offset.
+- `data`: Source bytes.
+- `size`: Byte count.
+
+Note:
+
+- Rejects mapped buffers, unaligned offset/size and out-of-bounds ranges; copies
+  data into pooled host storage and retains the destination buffer.
+*/
 d3d11_queue_write_buffer_raw :: proc(
     queue: Queue,
     buffer: Buffer,
@@ -1307,6 +1852,7 @@ d3d11_queue_write_buffer_raw :: proc(
 ) {
     impl := d3d11_queue_get_impl(queue, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Validate destination liveness, usage, mapping state, alignment and range.
     buffer_impl, ok := d3d11_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
@@ -1362,6 +1908,7 @@ d3d11_queue_write_buffer_raw :: proc(
         gpu_report_validation_error(impl.device, "queue write buffer data is nil", loc)
         return
     }
+    // Copy data into pooled host storage and queue the deferred write.
     owned := d3d11_queue_acquire_host_upload_buffer(device_impl, int(size), loc)
     if owned == nil {
         return
@@ -1378,6 +1925,25 @@ d3d11_queue_write_buffer_raw :: proc(
     })
 }
 
+/*
+Validates command buffers, replays work and returns a submission index.
+
+Inputs:
+
+- `queue`: Queue receiving the submission.
+- `commands`: Command buffers to execute.
+
+Returns:
+
+- The assigned `Submission_Index`, or `{}` when command validation fails.
+
+Note:
+
+- Validates command-buffer liveness/ownership/submission state and submit-time
+  resource references, waits for prior query resolves, executes pending copies/
+  texture writes/commands, signals the selected sync path and schedules
+  work-done/query/deferred cleanup.
+*/
 d3d11_queue_submit_for_index :: proc(
     queue: Queue,
     commands: []Command_Buffer,
@@ -1388,6 +1954,7 @@ d3d11_queue_submit_for_index :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Validate command-buffer handles, ownership, submission state and liveness.
     valid := true
     cmd_impls := make([dynamic]^D3D11_Command_Buffer_Impl, 0, len(commands), ta)
 
@@ -1435,6 +2002,7 @@ d3d11_queue_submit_for_index :: proc(
     if !valid {
         return {}
     }
+    // Run submit-time resource validation across all command buffers.
     validation_cache: D3D11_Submit_Validation_Cache
     command_validation_ok := true
     for cb_impl in cmd_impls {
@@ -1451,6 +2019,7 @@ d3d11_queue_submit_for_index :: proc(
         return {}
     }
 
+    // Serialize submissions and wait for any earlier query resolves.
     state := &device_impl.queue_state
     sync.guard(&state.submit_mtx)
 
@@ -1472,6 +2041,7 @@ d3d11_queue_submit_for_index :: proc(
     flush_event: win32.HANDLE = nil
     query: ^d3d11.IQuery = nil
     value: u64
+    // Take queued copies/writes and allocate the sync marker for this submission.
     {
         sync.guard(&state.mutex)
         for item in state.pending_copies {
@@ -1501,6 +2071,7 @@ d3d11_queue_submit_for_index :: proc(
         }
     }
 
+    // Execute queued work and command replay under the device context lock.
     execute_ok := true
     deferred_query_resolves := make([dynamic]D3D11_Pending_Query_Resolve, 0, 0, ta)
     fence_signal_failed := false
@@ -1565,6 +2136,7 @@ d3d11_queue_submit_for_index :: proc(
         }
     }
 
+    // Publish pending sync markers/query resolves and handle fence failure.
     {
         sync.guard(&state.mutex)
         if sync_mode == .Event_Query && query != nil {
@@ -1595,6 +2167,7 @@ d3d11_queue_submit_for_index :: proc(
         )
     }
 
+    // Release retained resources and recycle host upload buffers.
     for copy in pending_copies {
         d3d11_buffer_release(copy.dst, loc)
         if copy.write_data != nil {
@@ -1618,6 +2191,18 @@ d3d11_queue_submit_for_index :: proc(
     return Submission_Index(value)
 }
 
+/*
+Submits command buffers to the queue.
+
+Inputs:
+
+- `queue`: Queue receiving the submission.
+- `commands`: Command buffers to execute.
+
+Note:
+
+- Delegates to `d3d11_queue_submit_for_index` and ignores the index.
+*/
 d3d11_queue_submit :: proc(queue: Queue, commands: []Command_Buffer, loc := #caller_location) {
     _ = d3d11_queue_submit_for_index(queue, commands, loc)
 }

@@ -732,11 +732,29 @@ webgpu_get_instance_features :: proc(loc := #caller_location) -> (features: Inst
     return
 }
 
+/*
+Returns the WebGPU instance limits reported by the shim.
+
+Returns:
+
+- The `Instance_Limits` filled by the shim.
+*/
 webgpu_get_instance_limits :: proc(loc := #caller_location) -> (limits: Instance_Limits) {
     webgpuGetInstanceLimits(&limits)
     return
 }
 
+/*
+Reports whether the WebGPU instance exposes `feature`.
+
+Inputs:
+
+- `feature`: Instance feature to test.
+
+Returns:
+
+- `true` when the shim reports the instance feature.
+*/
 webgpu_has_instance_feature :: proc(
     feature: Instance_Feature_Name,
     loc := #caller_location,
@@ -744,6 +762,18 @@ webgpu_has_instance_feature :: proc(
     return webgpuHasInstanceFeature(feature)
 }
 
+/*
+Accepts and ignores a log callback on the browser backend.
+
+Inputs:
+
+- `callback`: Requested log callback (ignored on the browser).
+- `userdata`: Userdata forwarded with log messages (ignored).
+
+Note:
+
+- Web log output goes to the browser console, which the embedder already controls.
+*/
 webgpu_set_log_callback :: proc(
     callback: Log_Callback,
     userdata: rawptr,
@@ -753,10 +783,28 @@ webgpu_set_log_callback :: proc(
     // and panics to the JS console, which the embedder already controls.
 }
 
+/*
+Accepts and ignores the requested log level on the browser backend.
+
+Inputs:
+
+- `level`: Requested log level (ignored on the browser).
+
+Note:
+
+- Web log output is controlled by the browser console.
+*/
 webgpu_set_log_level :: proc(level: Log_Level, loc := #caller_location) {
     // See `webgpu_set_log_callback`: log output is the browser console.
 }
 
+/*
+Returns the WebGPU backend version number.
+
+Returns:
+
+- Always `0`; the web build has no native ABI to version.
+*/
 webgpu_get_version :: proc(loc := #caller_location) -> u32 {
     // There is no native ABI to version on the web.
     return 0
@@ -1073,10 +1121,32 @@ webgpu_command_buffer_set_label :: proc(
     webgpuCommandBufferSetLabel(command_buffer, label)
 }
 
+/*
+Retains one reference to a WebGPU command buffer.
+
+Inputs:
+
+- `command_buffer`: Command buffer handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_command_buffer_add_ref :: proc(command_buffer: Command_Buffer, loc := #caller_location) {
     webgpuCommandBufferAddRef(command_buffer)
 }
 
+/*
+Releases one reference to a WebGPU command buffer.
+
+Inputs:
+
+- `command_buffer`: Command buffer handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_command_buffer_release :: proc(command_buffer: Command_Buffer, loc := #caller_location) {
     webgpuCommandBufferRelease(command_buffer)
 }
@@ -1112,15 +1182,30 @@ webgpu_command_encoder_clear_buffer :: proc(
     size: u64,
     loc := #caller_location,
 ) {
+    // Forward the encoder command to the shim.
     webgpuCommandEncoderClearBuffer(command_encoder, buffer, offset, size)
 }
 
+/*
+Reports that `clear_texture` is unsupported on the browser backend.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `texture`: Texture handle.
+- `range`: Image subresource range to clear.
+
+Note:
+
+- WebGPU has no texture-clear command.
+*/
 webgpu_command_encoder_clear_texture :: proc(
     command_encoder: Command_Encoder,
     texture: Texture,
     range: Image_Subresource_Range,
     loc := #caller_location,
 ) {
+    // Report the unsupported clear command.
     gpu_report_validation_error(
         command_encoder.device,
         "clear_texture is not supported on the browser backend",
@@ -1128,6 +1213,18 @@ webgpu_command_encoder_clear_texture :: proc(
     )
 }
 
+/*
+Records a buffer-to-buffer copy on a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `source`: Source buffer handle.
+- `source_offset`: Byte offset in the source resource.
+- `destination`: Destination buffer handle.
+- `destination_offset`: Byte offset in the destination resource.
+- `size`: Byte length; `WHOLE_MAP_SIZE` means the whole range.
+*/
 webgpu_command_encoder_copy_buffer_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Buffer,
@@ -1137,6 +1234,7 @@ webgpu_command_encoder_copy_buffer_to_buffer :: proc(
     size: u64,
     loc := #caller_location,
 ) {
+    // Forward the copy or resolve command to the shim.
     webgpuCommandEncoderCopyBufferToBuffer(
         command_encoder,
         source,
@@ -1147,6 +1245,16 @@ webgpu_command_encoder_copy_buffer_to_buffer :: proc(
     )
 }
 
+/*
+Records a buffer-to-texture copy on a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `source`: Buffer side of the copy.
+- `destination`: Texture side of the copy.
+- `copy_size`: Extent of the copied region.
+*/
 webgpu_command_encoder_copy_buffer_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Buffer_Info,
@@ -1154,9 +1262,20 @@ webgpu_command_encoder_copy_buffer_to_texture :: proc(
     copy_size: Extent_3D,
     loc := #caller_location,
 ) {
+    // Forward the copy or resolve command to the shim.
     webgpuCommandEncoderCopyBufferToTexture(command_encoder, source, destination, copy_size)
 }
 
+/*
+Records a texture-to-buffer copy on a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `source`: Texture side of the copy.
+- `destination`: Buffer side of the copy.
+- `copy_size`: Extent of the copied region.
+*/
 webgpu_command_encoder_copy_texture_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
@@ -1164,9 +1283,20 @@ webgpu_command_encoder_copy_texture_to_buffer :: proc(
     copy_size: Extent_3D,
     loc := #caller_location,
 ) {
+    // Forward the copy or resolve command to the shim.
     webgpuCommandEncoderCopyTextureToBuffer(command_encoder, source, destination, copy_size)
 }
 
+/*
+Records a texture-to-texture copy on a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `source`: Texture side of the copy.
+- `destination`: Texture side of the copy.
+- `copy_size`: Extent of the copied region.
+*/
 webgpu_command_encoder_copy_texture_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
@@ -1174,9 +1304,22 @@ webgpu_command_encoder_copy_texture_to_texture :: proc(
     copy_size: Extent_3D,
     loc := #caller_location,
 ) {
+    // Forward the copy or resolve command to the shim.
     webgpuCommandEncoderCopyTextureToTexture(command_encoder, source, destination, copy_size)
 }
 
+/*
+Finishes recording and returns the finished command buffer.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `descriptor`: Public descriptor for the new object.
+
+Returns:
+
+- The finished `Command_Buffer`, or `{}` when the shim yields an empty handle.
+*/
 webgpu_command_encoder_finish :: proc(
     command_encoder: Command_Encoder,
     descriptor: Command_Buffer_Descriptor = {},
@@ -1195,6 +1338,13 @@ webgpu_command_encoder_insert_debug_marker :: proc(
     webgpuCommandEncoderInsertDebugMarker(command_encoder, marker_label)
 }
 
+/*
+Closes the innermost debug group of a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+*/
 webgpu_command_encoder_pop_debug_group :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
@@ -1202,6 +1352,14 @@ webgpu_command_encoder_pop_debug_group :: proc(
     webgpuCommandEncoderPopDebugGroup(command_encoder)
 }
 
+/*
+Opens a debug group on a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `group_label`: Debug group label.
+*/
 webgpu_command_encoder_push_debug_group :: proc(
     command_encoder: Command_Encoder,
     group_label: string,
@@ -1210,6 +1368,18 @@ webgpu_command_encoder_push_debug_group :: proc(
     webgpuCommandEncoderPushDebugGroup(command_encoder, group_label)
 }
 
+/*
+Resolves a WebGPU query set into `destination`.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `query_set`: Query set handle.
+- `first_query`: First query index to resolve.
+- `query_count`: Number of queries to resolve.
+- `destination`: Destination buffer handle.
+- `destination_offset`: Byte offset in the destination resource.
+*/
 webgpu_command_encoder_resolve_query_set :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
@@ -1219,6 +1389,7 @@ webgpu_command_encoder_resolve_query_set :: proc(
     destination_offset: u64,
     loc := #caller_location,
 ) {
+    // Forward the copy or resolve command to the shim.
     webgpuCommandEncoderResolveQuerySet(
         command_encoder,
         query_set,
@@ -1237,19 +1408,51 @@ webgpu_command_encoder_set_label :: proc(
     webgpuCommandEncoderSetLabel(command_encoder, label)
 }
 
+/*
+Records a timestamp write into a WebGPU query set.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+- `query_set`: Query set handle.
+- `query_index`: Index of the query slot.
+*/
 webgpu_command_encoder_write_timestamp :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
+    // Forward the timestamp write to the shim.
     webgpuCommandEncoderWriteTimestamp(command_encoder, query_set, query_index)
 }
 
+/*
+Retains one reference to a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_command_encoder_add_ref :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
     webgpuCommandEncoderAddRef(command_encoder)
 }
 
+/*
+Releases one reference to a WebGPU command encoder.
+
+Inputs:
+
+- `command_encoder`: Command encoder handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
     webgpuCommandEncoderRelease(command_encoder)
 }
@@ -1258,6 +1461,16 @@ webgpu_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := 
 // Procedures of Compute_Pass
 // -----------------------------------------------------------------------------
 
+/*
+Dispatches a compute grid on a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `workgroup_count_x`: Workgroup count along X.
+- `workgroup_count_y`: Workgroup count along Y.
+- `workgroup_count_z`: Workgroup count along Z.
+*/
 webgpu_compute_pass_dispatch_workgroups :: proc(
     compute_pass: Compute_Pass,
     workgroup_count_x: u32,
@@ -1265,6 +1478,7 @@ webgpu_compute_pass_dispatch_workgroups :: proc(
     workgroup_count_z: u32,
     loc := #caller_location,
 ) {
+    // Dispatch the compute work through the shim.
     webgpuComputePassEncoderDispatchWorkgroups(
         compute_pass,
         workgroup_count_x,
@@ -1273,12 +1487,22 @@ webgpu_compute_pass_dispatch_workgroups :: proc(
     )
 }
 
+/*
+Dispatches compute work with arguments read from `indirect_buffer`.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `indirect_buffer`: Buffer containing the draw or dispatch arguments.
+- `indirect_offset`: Byte offset of the arguments in `indirect_buffer`.
+*/
 webgpu_compute_pass_dispatch_workgroups_indirect :: proc(
     compute_pass: Compute_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
+    // Dispatch the compute work through the shim.
     webgpuComputePassEncoderDispatchWorkgroupsIndirect(
         compute_pass,
         indirect_buffer,
@@ -1286,12 +1510,26 @@ webgpu_compute_pass_dispatch_workgroups_indirect :: proc(
     )
 }
 
+/*
+Reports that pipeline statistics queries are unsupported on the browser backend.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `query_set`: Query set handle.
+- `query_index`: Index of the query slot.
+
+Note:
+
+- WebGPU exposes no pipeline statistics queries.
+*/
 webgpu_compute_pass_begin_pipeline_statistics_query :: proc(
     compute_pass: Compute_Pass,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported query operation.
     gpu_report_validation_error(
         compute_pass.device,
         "pipeline statistics queries are not supported on the browser backend",
@@ -1299,17 +1537,38 @@ webgpu_compute_pass_begin_pipeline_statistics_query :: proc(
     )
 }
 
+/*
+Ignores a pipeline-statistics end on the browser backend.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+
+Note:
+
+- The matching begin already reports a validation error.
+*/
 webgpu_compute_pass_end_pipeline_statistics_query :: proc(
     compute_pass: Compute_Pass,
     loc := #caller_location,
 ) {}
 
+/*
+Reports that compute-pass timestamps are unsupported on the browser backend.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `query_set`: Query set handle.
+- `query_index`: Index of the query slot.
+*/
 webgpu_compute_pass_write_timestamp :: proc(
     compute_pass: Compute_Pass,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported query operation.
     gpu_report_validation_error(
         compute_pass.device,
         "write_timestamp is not supported on the browser backend",
@@ -1317,10 +1576,25 @@ webgpu_compute_pass_write_timestamp :: proc(
     )
 }
 
+/*
+Ends a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+*/
 webgpu_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     webgpuComputePassEncoderEnd(compute_pass)
 }
 
+/*
+Inserts a debug marker into a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `marker_label`: Debug marker text.
+*/
 webgpu_compute_pass_insert_debug_marker :: proc(
     compute_pass: Compute_Pass,
     marker_label: string,
@@ -1329,10 +1603,25 @@ webgpu_compute_pass_insert_debug_marker :: proc(
     webgpuComputePassEncoderInsertDebugMarker(compute_pass, marker_label)
 }
 
+/*
+Closes the innermost debug group of a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+*/
 webgpu_compute_pass_pop_debug_group :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     webgpuComputePassEncoderPopDebugGroup(compute_pass)
 }
 
+/*
+Opens a debug group on a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `group_label`: Debug group label.
+*/
 webgpu_compute_pass_push_debug_group :: proc(
     compute_pass: Compute_Pass,
     group_label: string,
@@ -1341,6 +1630,16 @@ webgpu_compute_pass_push_debug_group :: proc(
     webgpuComputePassEncoderPushDebugGroup(compute_pass, group_label)
 }
 
+/*
+Binds a bind group and its dynamic offsets on a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `group_index`: Bind-group index.
+- `group`: Bind group handle.
+- `dynamic_offsets`: Dynamic offsets applied to the bind group.
+*/
 webgpu_compute_pass_set_bind_group :: proc(
     compute_pass: Compute_Pass,
     group_index: u32,
@@ -1348,6 +1647,7 @@ webgpu_compute_pass_set_bind_group :: proc(
     dynamic_offsets: []u32,
     loc := #caller_location,
 ) {
+    // Pack the offset slice and forward the bind to the shim.
     webgpuComputePassEncoderSetBindGroup(
         compute_pass,
         group_index,
@@ -1357,6 +1657,16 @@ webgpu_compute_pass_set_bind_group :: proc(
     )
 }
 
+/*
+Writes immediate push-constant data on a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `offset`: Byte offset of the immediate-data write.
+- `data`: Host data pointer.
+- `size`: Byte length; `0` means the rest of the mapping or buffer.
+*/
 webgpu_compute_pass_set_immediates :: proc(
     compute_pass: Compute_Pass,
     offset: u32,
@@ -1375,6 +1685,14 @@ webgpu_compute_pass_set_label :: proc(
     webgpuComputePassEncoderSetLabel(compute_pass, label)
 }
 
+/*
+Binds a compute pipeline on a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+- `pipeline`: Compute pipeline handle.
+*/
 webgpu_compute_pass_set_pipeline :: proc(
     compute_pass: Compute_Pass,
     pipeline: Compute_Pipeline,
@@ -1383,10 +1701,32 @@ webgpu_compute_pass_set_pipeline :: proc(
     webgpuComputePassEncoderSetPipeline(compute_pass, pipeline)
 }
 
+/*
+Retains one reference to a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_compute_pass_add_ref :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     webgpuComputePassEncoderAddRef(compute_pass)
 }
 
+/*
+Releases one reference to a WebGPU compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute pass handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     webgpuComputePassEncoderRelease(compute_pass)
 }
@@ -1413,6 +1753,17 @@ webgpu_compute_pipeline_set_label :: proc(
     webgpuComputePipelineSetLabel(compute_pipeline, label)
 }
 
+/*
+Retains one reference to a WebGPU compute pipeline.
+
+Inputs:
+
+- `compute_pipeline`: Compute pipeline handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_compute_pipeline_add_ref :: proc(
     compute_pipeline: Compute_Pipeline,
     loc := #caller_location,
@@ -1420,6 +1771,17 @@ webgpu_compute_pipeline_add_ref :: proc(
     webgpuComputePipelineAddRef(compute_pipeline)
 }
 
+/*
+Releases one reference to a WebGPU compute pipeline.
+
+Inputs:
+
+- `compute_pipeline`: Compute pipeline handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_compute_pipeline_release :: proc(
     compute_pipeline: Compute_Pipeline,
     loc := #caller_location,
@@ -1699,6 +2061,17 @@ webgpu_device_poll :: proc(
     return true
 }
 
+/*
+Attempts to start a graphics debugger capture.
+
+Inputs:
+
+- `device`: Device handle.
+
+Returns:
+
+- Always `false`; browser captures are driven by devtools.
+*/
 webgpu_device_start_graphics_debugger_capture :: proc(
     device: Device,
     loc := #caller_location,
@@ -1706,17 +2079,48 @@ webgpu_device_start_graphics_debugger_capture :: proc(
     return false
 }
 
+/*
+Ignores a graphics-debugger capture stop on the browser backend.
+
+Inputs:
+
+- `device`: Device handle.
+*/
 webgpu_device_stop_graphics_debugger_capture :: proc(device: Device, loc := #caller_location) {}
 
+/*
+Returns the native Metal device behind a WebGPU device.
+
+Inputs:
+
+- `device`: Device handle.
+
+Returns:
+
+- Always `nil`; WebGPU exposes no native Metal handle.
+*/
 webgpu_device_get_native_metal_device :: proc(device: Device, loc := #caller_location) -> rawptr {
     return nil
 }
 
+/*
+Rejects changing the device-lost callback after creation.
+
+Inputs:
+
+- `device`: Device handle.
+- `callback_info`: Callback and userdata notified when the operation completes.
+
+Note:
+
+- The callback is taken from the device descriptor at creation time.
+*/
 webgpu_device_set_lost_callback :: proc(
     device: Device,
     callback_info: Device_Lost_Callback_Info,
     loc := #caller_location,
 ) {
+    // Report that callbacks cannot change after creation.
     gpu_report_validation_error(
         device,
         "changing the device-lost callback is not supported on the browser backend",
@@ -1724,11 +2128,24 @@ webgpu_device_set_lost_callback :: proc(
     )
 }
 
+/*
+Rejects changing the uncaptured-error callback after creation.
+
+Inputs:
+
+- `device`: Device handle.
+- `callback_info`: Callback and userdata notified when the operation completes.
+
+Note:
+
+- The callback is taken from the device descriptor at creation time.
+*/
 webgpu_device_set_uncaptured_error_callback :: proc(
     device: Device,
     callback_info: Uncaptured_Error_Callback_Info,
     loc := #caller_location,
 ) {
+    // Report that callbacks cannot change after creation.
     gpu_report_validation_error(
         device,
         "changing the uncaptured-error callback is not supported on the browser backend",
@@ -1806,6 +2223,17 @@ webgpu_external_texture_set_label :: proc(
     webgpuExternalTextureSetLabel(external_texture, label)
 }
 
+/*
+Retains one reference to a WebGPU external texture.
+
+Inputs:
+
+- `external_texture`: External texture handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_external_texture_add_ref :: proc(
     external_texture: External_Texture,
     loc := #caller_location,
@@ -1813,6 +2241,17 @@ webgpu_external_texture_add_ref :: proc(
     webgpuExternalTextureAddRef(external_texture)
 }
 
+/*
+Releases one reference to a WebGPU external texture.
+
+Inputs:
+
+- `external_texture`: External texture handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_external_texture_release :: proc(
     external_texture: External_Texture,
     loc := #caller_location,
@@ -1900,6 +2339,24 @@ webgpu_generate_report :: proc(
     return {}
 }
 
+/*
+Enumerates the adapters available to a browser WebGPU instance.
+
+Inputs:
+
+- `instance`: Instance handle.
+- `options`: Adapter request or enumeration options.
+- `allocator`: Allocator that owns the returned strings or slices.
+
+Returns:
+
+- A one-entry adapter slice owned by `allocator`, or `nil` when no adapter is
+  available.
+
+Note:
+
+- Browsers expose a single adapter through `create_adapter()`.
+*/
 webgpu_instance_enumerate_adapters :: proc(
     instance: Instance,
     options: Instance_Enumerate_Adapter_Options,
@@ -2016,9 +2473,21 @@ webgpu_queue_write_buffer_raw :: proc(
     size: uint,
     loc := #caller_location,
 ) {
+    // Forward the upload to the shim.
     webgpuQueueWriteBuffer(queue, buffer, buffer_offset, data, size)
 }
 
+/*
+Uploads host bytes into a WebGPU texture through the queue.
+
+Inputs:
+
+- `queue`: Queue handle.
+- `destination`: Texture side of the copy.
+- `data`: Host bytes to upload.
+- `data_layout`: Byte layout of the uploaded data.
+- `write_size`: Extent of the written texture region.
+*/
 webgpu_queue_write_texture :: proc(
     queue: Queue,
     destination: Texel_Copy_Texture_Info,
@@ -2027,9 +2496,22 @@ webgpu_queue_write_texture :: proc(
     write_size: Extent_3D,
     loc := #caller_location,
 ) {
+    // Forward the upload to the shim.
     webgpuQueueWriteTexture(queue, destination, raw_data(data), len(data), data_layout, write_size)
 }
 
+/*
+Submits command buffers and reports a submission index.
+
+Inputs:
+
+- `queue`: Queue handle.
+- `commands`: Command buffers to submit.
+
+Returns:
+
+- Always `0`; the browser backend has no submission indices.
+*/
 webgpu_queue_submit_for_index :: proc(
     queue: Queue,
     commands: []Command_Buffer,
@@ -2040,11 +2522,33 @@ webgpu_queue_submit_for_index :: proc(
     return 0
 }
 
+/*
+Returns the timestamp period of a WebGPU queue.
+
+Inputs:
+
+- `queue`: Queue handle.
+
+Returns:
+
+- Always `1.0`; WebGPU timestamps are already reported in nanoseconds.
+*/
 webgpu_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) -> f32 {
     // WebGPU timestamp queries are already reported in nanoseconds.
     return 1.0
 }
 
+/*
+Returns the native Metal command queue behind a WebGPU queue.
+
+Inputs:
+
+- `queue`: Queue handle.
+
+Returns:
+
+- Always `nil`; WebGPU exposes no native Metal handle.
+*/
 webgpu_queue_get_native_metal_command_queue :: proc(
     queue: Queue,
     loc := #caller_location,
@@ -2052,10 +2556,32 @@ webgpu_queue_get_native_metal_command_queue :: proc(
     return nil
 }
 
+/*
+Retains one reference to a WebGPU queue.
+
+Inputs:
+
+- `queue`: Queue handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_queue_add_ref :: proc(queue: Queue, loc := #caller_location) {
     webgpuQueueAddRef(queue)
 }
 
+/*
+Releases one reference to a WebGPU queue.
+
+Inputs:
+
+- `queue`: Queue handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_queue_release :: proc(queue: Queue, loc := #caller_location) {
     webgpuQueueRelease(queue)
 }
@@ -2092,6 +2618,7 @@ webgpu_render_bundle_encoder_draw :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderBundleEncoderDraw(
         render_bundle_encoder,
         vertex_count,
@@ -2101,6 +2628,18 @@ webgpu_render_bundle_encoder_draw :: proc(
     )
 }
 
+/*
+Records an indexed draw on a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `index_count`: Unsigned integer parameter.
+- `instance_count`: Number of instances to draw.
+- `first_index`: First index to draw.
+- `base_vertex`: Base vertex added to each index.
+- `first_instance`: First instance to draw.
+*/
 webgpu_render_bundle_encoder_draw_indexed :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     index_count: u32,
@@ -2110,6 +2649,7 @@ webgpu_render_bundle_encoder_draw_indexed :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderBundleEncoderDrawIndexed(
         render_bundle_encoder,
         index_count,
@@ -2120,12 +2660,22 @@ webgpu_render_bundle_encoder_draw_indexed :: proc(
     )
 }
 
+/*
+Records an indexed indirect draw on a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `indirect_buffer`: Buffer containing the draw or dispatch arguments.
+- `indirect_offset`: Byte offset of the arguments in `indirect_buffer`.
+*/
 webgpu_render_bundle_encoder_draw_indexed_indirect :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderBundleEncoderDrawIndexedIndirect(
         render_bundle_encoder,
         indirect_buffer,
@@ -2160,6 +2710,13 @@ webgpu_render_bundle_encoder_insert_debug_marker :: proc(
     webgpuRenderBundleEncoderInsertDebugMarker(render_bundle_encoder, marker_label)
 }
 
+/*
+Closes the innermost debug group of a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+*/
 webgpu_render_bundle_encoder_pop_debug_group :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     loc := #caller_location,
@@ -2167,6 +2724,14 @@ webgpu_render_bundle_encoder_pop_debug_group :: proc(
     webgpuRenderBundleEncoderPopDebugGroup(render_bundle_encoder)
 }
 
+/*
+Opens a debug group on a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `group_label`: Debug group label.
+*/
 webgpu_render_bundle_encoder_push_debug_group :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     group_label: string,
@@ -2175,6 +2740,16 @@ webgpu_render_bundle_encoder_push_debug_group :: proc(
     webgpuRenderBundleEncoderPushDebugGroup(render_bundle_encoder, group_label)
 }
 
+/*
+Binds a bind group and its dynamic offsets in a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `group_index`: Bind-group index.
+- `group`: Bind group handle.
+- `dynamic_offsets`: Dynamic offsets applied to the bind group.
+*/
 webgpu_render_bundle_encoder_set_bind_group :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     group_index: u32,
@@ -2182,6 +2757,7 @@ webgpu_render_bundle_encoder_set_bind_group :: proc(
     dynamic_offsets: []u32,
     loc := #caller_location,
 ) {
+    // Pack the offset slice and forward the bind to the shim.
     webgpuRenderBundleEncoderSetBindGroup(
         render_bundle_encoder,
         group_index,
@@ -2191,6 +2767,16 @@ webgpu_render_bundle_encoder_set_bind_group :: proc(
     )
 }
 
+/*
+Writes immediate push-constant data in a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `offset`: Byte offset of the immediate-data write.
+- `data`: Host data pointer.
+- `size`: Byte length; `0` means the rest of the mapping or buffer.
+*/
 webgpu_render_bundle_encoder_set_immediates :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     offset: u32,
@@ -2198,9 +2784,21 @@ webgpu_render_bundle_encoder_set_immediates :: proc(
     size: uint,
     loc := #caller_location,
 ) {
+    // Forward the render-bundle-encoder call to the shim.
     webgpuRenderBundleEncoderSetImmediates(render_bundle_encoder, offset, data, size)
 }
 
+/*
+Binds an index buffer in a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `buffer`: Buffer handle.
+- `format`: Index format for the bound index buffer.
+- `offset`: Byte offset in the buffer or resource.
+- `size`: Byte length; `WHOLE_MAP_SIZE` means the whole range.
+*/
 webgpu_render_bundle_encoder_set_index_buffer :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     buffer: Buffer,
@@ -2220,6 +2818,14 @@ webgpu_render_bundle_encoder_set_label :: proc(
     webgpuRenderBundleEncoderSetLabel(render_bundle_encoder, label)
 }
 
+/*
+Binds a render pipeline in a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `pipeline`: Render pipeline handle.
+*/
 webgpu_render_bundle_encoder_set_pipeline :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     pipeline: Render_Pipeline,
@@ -2228,6 +2834,17 @@ webgpu_render_bundle_encoder_set_pipeline :: proc(
     webgpuRenderBundleEncoderSetPipeline(render_bundle_encoder, pipeline)
 }
 
+/*
+Binds a vertex buffer slot in a WebGPU render-bundle encoder.
+
+Inputs:
+
+- `render_bundle_encoder`: Render-bundle encoder handle.
+- `slot`: Vertex buffer slot.
+- `buffer`: Buffer handle.
+- `offset`: Byte offset in the buffer or resource.
+- `size`: Byte length; `WHOLE_MAP_SIZE` means the whole range.
+*/
 webgpu_render_bundle_encoder_set_vertex_buffer :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     slot: u32,
@@ -2265,6 +2882,17 @@ webgpu_render_pass_begin_occlusion_query :: proc(
     webgpuRenderPassEncoderBeginOcclusionQuery(render_pass, query_index)
 }
 
+/*
+Records a non-indexed draw in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `vertex_count`: Number of vertices to draw.
+- `instance_count`: Number of instances to draw.
+- `first_vertex`: First vertex to draw.
+- `first_instance`: First instance to draw.
+*/
 webgpu_render_pass_draw :: proc(
     render_pass: Render_Pass,
     vertex_count: u32,
@@ -2273,6 +2901,7 @@ webgpu_render_pass_draw :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderPassEncoderDraw(
         render_pass,
         vertex_count,
@@ -2282,6 +2911,18 @@ webgpu_render_pass_draw :: proc(
     )
 }
 
+/*
+Records an indexed draw in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `index_count`: Unsigned integer parameter.
+- `instance_count`: Number of instances to draw.
+- `first_index`: First index to draw.
+- `base_vertex`: Base vertex added to each index.
+- `first_instance`: First instance to draw.
+*/
 webgpu_render_pass_draw_indexed :: proc(
     render_pass: Render_Pass,
     index_count: u32,
@@ -2291,6 +2932,7 @@ webgpu_render_pass_draw_indexed :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderPassEncoderDrawIndexed(
         render_pass,
         index_count,
@@ -2301,24 +2943,58 @@ webgpu_render_pass_draw_indexed :: proc(
     )
 }
 
+/*
+Records an indexed indirect draw in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `indirect_buffer`: Buffer containing the draw or dispatch arguments.
+- `indirect_offset`: Byte offset of the arguments in `indirect_buffer`.
+*/
 webgpu_render_pass_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderPassEncoderDrawIndexedIndirect(render_pass, indirect_buffer, indirect_offset)
 }
 
+/*
+Records an indirect draw in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `indirect_buffer`: Buffer containing the draw or dispatch arguments.
+- `indirect_offset`: Byte offset of the arguments in `indirect_buffer`.
+*/
 webgpu_render_pass_draw_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
+    // Forward the draw to the shim.
     webgpuRenderPassEncoderDrawIndirect(render_pass, indirect_buffer, indirect_offset)
 }
 
+/*
+Reports that multi-draw is unsupported on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `buffer`: Buffer handle.
+- `offset`: Byte offset in the buffer or resource.
+- `count`: Number of draws or queries.
+
+Note:
+
+- WebGPU has no multi-draw command.
+*/
 webgpu_render_pass_multi_draw_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -2326,6 +3002,7 @@ webgpu_render_pass_multi_draw_indirect :: proc(
     count: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported multi-draw command.
     gpu_report_validation_error(
         render_pass.device,
         "multi-draw is not supported on the browser backend",
@@ -2333,6 +3010,20 @@ webgpu_render_pass_multi_draw_indirect :: proc(
     )
 }
 
+/*
+Reports that indexed multi-draw is unsupported on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `buffer`: Buffer handle.
+- `offset`: Byte offset in the buffer or resource.
+- `count`: Number of draws or queries.
+
+Note:
+
+- WebGPU has no multi-draw command.
+*/
 webgpu_render_pass_multi_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -2340,6 +3031,7 @@ webgpu_render_pass_multi_draw_indexed_indirect :: proc(
     count: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported multi-draw command.
     gpu_report_validation_error(
         render_pass.device,
         "multi-draw is not supported on the browser backend",
@@ -2347,6 +3039,22 @@ webgpu_render_pass_multi_draw_indexed_indirect :: proc(
     )
 }
 
+/*
+Reports that counted multi-draw is unsupported on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `buffer`: Buffer handle.
+- `offset`: Byte offset in the buffer or resource.
+- `count_buffer`: Buffer holding the draw count.
+- `count_buffer_offset`: Byte offset of the draw count in `count_buffer`.
+- `max_count`: Maximum number of draws to issue.
+
+Note:
+
+- WebGPU has no multi-draw command.
+*/
 webgpu_render_pass_multi_draw_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -2356,6 +3064,7 @@ webgpu_render_pass_multi_draw_indirect_count :: proc(
     max_count: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported multi-draw command.
     gpu_report_validation_error(
         render_pass.device,
         "multi-draw is not supported on the browser backend",
@@ -2363,6 +3072,22 @@ webgpu_render_pass_multi_draw_indirect_count :: proc(
     )
 }
 
+/*
+Reports that counted indexed multi-draw is unsupported on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `buffer`: Buffer handle.
+- `offset`: Byte offset in the buffer or resource.
+- `count_buffer`: Buffer holding the draw count.
+- `count_buffer_offset`: Byte offset of the draw count in `count_buffer`.
+- `max_count`: Maximum number of draws to issue.
+
+Note:
+
+- WebGPU has no multi-draw command.
+*/
 webgpu_render_pass_multi_draw_indexed_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -2372,6 +3097,7 @@ webgpu_render_pass_multi_draw_indexed_indirect_count :: proc(
     max_count: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported multi-draw command.
     gpu_report_validation_error(
         render_pass.device,
         "multi-draw is not supported on the browser backend",
@@ -2379,12 +3105,22 @@ webgpu_render_pass_multi_draw_indexed_indirect_count :: proc(
     )
 }
 
+/*
+Reports that pipeline statistics queries are unsupported on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `query_set`: Query set handle.
+- `query_index`: Index of the query slot.
+*/
 webgpu_render_pass_begin_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported query operation.
     gpu_report_validation_error(
         render_pass.device,
         "pipeline statistics queries are not supported on the browser backend",
@@ -2392,17 +3128,38 @@ webgpu_render_pass_begin_pipeline_statistics_query :: proc(
     )
 }
 
+/*
+Ignores a pipeline-statistics end on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+
+Note:
+
+- The matching begin already reports a validation error.
+*/
 webgpu_render_pass_end_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     loc := #caller_location,
 ) {}
 
+/*
+Reports that render-pass timestamps are unsupported on the browser backend.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `query_set`: Query set handle.
+- `query_index`: Index of the query slot.
+*/
 webgpu_render_pass_write_timestamp :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
+    // Report the unsupported query operation.
     gpu_report_validation_error(
         render_pass.device,
         "write_timestamp is not supported on the browser backend",
@@ -2410,14 +3167,36 @@ webgpu_render_pass_write_timestamp :: proc(
     )
 }
 
+/*
+Ends a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+*/
 webgpu_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
     webgpuRenderPassEncoderEnd(render_pass)
 }
 
+/*
+Ends the active occlusion query in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+*/
 webgpu_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #caller_location) {
     webgpuRenderPassEncoderEndOcclusionQuery(render_pass)
 }
 
+/*
+Executes render bundles in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `bundles`: Render bundles to execute in order.
+*/
 webgpu_render_pass_execute_bundles :: proc(
     render_pass: Render_Pass,
     bundles: []Render_Bundle,
@@ -2426,6 +3205,14 @@ webgpu_render_pass_execute_bundles :: proc(
     webgpuRenderPassEncoderExecuteBundles(render_pass, uint(len(bundles)), raw_data(bundles))
 }
 
+/*
+Inserts a debug marker into a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `marker_label`: Debug marker text.
+*/
 webgpu_render_pass_insert_debug_marker :: proc(
     render_pass: Render_Pass,
     marker_label: string,
@@ -2434,10 +3221,25 @@ webgpu_render_pass_insert_debug_marker :: proc(
     webgpuRenderPassEncoderInsertDebugMarker(render_pass, marker_label)
 }
 
+/*
+Closes the innermost debug group of a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+*/
 webgpu_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #caller_location) {
     webgpuRenderPassEncoderPopDebugGroup(render_pass)
 }
 
+/*
+Opens a debug group on a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `group_label`: Debug group label.
+*/
 webgpu_render_pass_push_debug_group :: proc(
     render_pass: Render_Pass,
     group_label: string,
@@ -2446,6 +3248,16 @@ webgpu_render_pass_push_debug_group :: proc(
     webgpuRenderPassEncoderPushDebugGroup(render_pass, group_label)
 }
 
+/*
+Binds a bind group and its dynamic offsets in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `group_index`: Bind-group index.
+- `group`: Bind group handle.
+- `dynamic_offsets`: Dynamic offsets applied to the bind group.
+*/
 webgpu_render_pass_set_bind_group :: proc(
     render_pass: Render_Pass,
     group_index: u32,
@@ -2453,9 +3265,18 @@ webgpu_render_pass_set_bind_group :: proc(
     dynamic_offsets: []u32,
     loc := #caller_location,
 ) {
+    // Forward the render-pass call to the shim.
     webgpuRenderPassEncoderSetBindGroup(render_pass, group_index, group, dynamic_offsets)
 }
 
+/*
+Sets the blend constant color in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `color`: Blend constant color.
+*/
 webgpu_render_pass_set_blend_constant :: proc(
     render_pass: Render_Pass,
     color: Color,
@@ -2464,6 +3285,16 @@ webgpu_render_pass_set_blend_constant :: proc(
     webgpuRenderPassEncoderSetBlendConstant(render_pass, color)
 }
 
+/*
+Writes immediate push-constant data in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `offset`: Byte offset of the immediate-data write.
+- `data`: Host data pointer.
+- `size`: Byte length; `0` means the rest of the mapping or buffer.
+*/
 webgpu_render_pass_set_immediates :: proc(
     render_pass: Render_Pass,
     offset: u32,
@@ -2471,9 +3302,21 @@ webgpu_render_pass_set_immediates :: proc(
     size: uint,
     loc := #caller_location,
 ) {
+    // Forward the render-pass call to the shim.
     webgpuRenderPassEncoderSetImmediates(render_pass, offset, data, size)
 }
 
+/*
+Binds an index buffer in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `buffer`: Buffer handle.
+- `format`: Index format for the bound index buffer.
+- `offset`: Byte offset in the buffer or resource.
+- `size`: Byte length; `WHOLE_MAP_SIZE` means the whole range.
+*/
 webgpu_render_pass_set_index_buffer :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -2493,6 +3336,14 @@ webgpu_render_pass_set_label :: proc(
     webgpuRenderPassEncoderSetLabel(render_pass, label)
 }
 
+/*
+Binds a render pipeline in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `pipeline`: Render pipeline handle.
+*/
 webgpu_render_pass_set_pipeline :: proc(
     render_pass: Render_Pass,
     pipeline: Render_Pipeline,
@@ -2501,6 +3352,17 @@ webgpu_render_pass_set_pipeline :: proc(
     webgpuRenderPassEncoderSetPipeline(render_pass, pipeline)
 }
 
+/*
+Sets the scissor rectangle in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `x`: Left edge of the scissor rectangle.
+- `y`: Top edge of the scissor rectangle.
+- `width`: Region width.
+- `height`: Region height.
+*/
 webgpu_render_pass_set_scissor_rect :: proc(
     render_pass: Render_Pass,
     x: u32,
@@ -2509,9 +3371,18 @@ webgpu_render_pass_set_scissor_rect :: proc(
     height: u32,
     loc := #caller_location,
 ) {
+    // Forward the render-pass call to the shim.
     webgpuRenderPassEncoderSetScissorRect(render_pass, x, y, width, height)
 }
 
+/*
+Sets the stencil reference value in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `reference`: Stencil reference value.
+*/
 webgpu_render_pass_set_stencil_reference :: proc(
     render_pass: Render_Pass,
     reference: u32,
@@ -2520,6 +3391,17 @@ webgpu_render_pass_set_stencil_reference :: proc(
     webgpuRenderPassEncoderSetStencilReference(render_pass, reference)
 }
 
+/*
+Binds a vertex buffer slot in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `slot`: Vertex buffer slot.
+- `buffer`: Buffer handle.
+- `offset`: Byte offset in the buffer or resource.
+- `size`: Byte length; `WHOLE_MAP_SIZE` means the whole range.
+*/
 webgpu_render_pass_set_vertex_buffer :: proc(
     render_pass: Render_Pass,
     slot: u32,
@@ -2528,9 +3410,23 @@ webgpu_render_pass_set_vertex_buffer :: proc(
     size: u64,
     loc := #caller_location,
 ) {
+    // Forward the render-pass call to the shim.
     webgpuRenderPassEncoderSetVertexBuffer(render_pass, slot, buffer, offset, size)
 }
 
+/*
+Sets the viewport in a WebGPU render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle.
+- `x`: Viewport X origin.
+- `y`: Viewport Y origin.
+- `width`: Viewport width.
+- `height`: Viewport height.
+- `min_depth`: Floating-point parameter.
+- `max_depth`: Floating-point parameter.
+*/
 webgpu_render_pass_set_viewport :: proc(
     render_pass: Render_Pass,
     x: f32,
@@ -2574,10 +3470,32 @@ webgpu_render_pipeline_set_label :: proc(
     webgpuRenderPipelineSetLabel(render_pipeline, label)
 }
 
+/*
+Retains one reference to a WebGPU render pipeline.
+
+Inputs:
+
+- `render_pipeline`: Render pipeline handle.
+
+Note:
+
+- Forwards the reference to the JS shim handle.
+*/
 webgpu_render_pipeline_add_ref :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {
     webgpuRenderPipelineAddRef(render_pipeline)
 }
 
+/*
+Releases one reference to a WebGPU render pipeline.
+
+Inputs:
+
+- `render_pipeline`: Render pipeline handle.
+
+Note:
+
+- Forwards the release to the JS shim handle.
+*/
 webgpu_render_pipeline_release :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {
     webgpuRenderPipelineRelease(render_pipeline)
 }
@@ -2643,6 +3561,18 @@ webgpu_supported_instance_features_free_members :: proc(
 // Procedures of Supported_WGSL_Language_Features
 // -----------------------------------------------------------------------------
 
+/*
+Frees the feature list owned by a `Supported_WGSL_Language_Features` value.
+
+Inputs:
+
+- `features`: Feature list whose storage is freed.
+- `allocator`: Allocator that owns the returned strings or slices.
+
+Note:
+
+- The list is allocated on the JS heap; the matching allocator is unused.
+*/
 webgpu_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
     allocator := context.allocator,
@@ -2797,6 +3727,17 @@ webgpu_texture_get_descriptor :: proc(
     }
 }
 
+/*
+Returns the dimensionality of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- The shim-reported `Texture_Dimension`.
+*/
 webgpu_texture_get_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
@@ -2804,28 +3745,94 @@ webgpu_texture_get_dimension :: proc(
     return webgpuTextureGetDimension(texture)
 }
 
+/*
+Returns the format of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- The shim-reported `Texture_Format`.
+*/
 webgpu_texture_get_format :: proc(texture: Texture, loc := #caller_location) -> Texture_Format {
     return webgpuTextureGetFormat(texture)
 }
 
+/*
+Returns the height of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- Texture height in texels.
+*/
 webgpu_texture_get_height :: proc(texture: Texture, loc := #caller_location) -> u32 {
     return webgpuTextureGetHeight(texture)
 }
 
+/*
+Returns the mip-level count of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- Number of mip levels.
+*/
 webgpu_texture_get_mip_level_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
     return webgpuTextureGetMipLevelCount(texture)
 }
 
+/*
+Returns the sample count of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- Number of samples per texel.
+*/
 webgpu_texture_get_sample_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
     return webgpuTextureGetSampleCount(texture)
 }
 
+/*
+Returns the extent of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- The shim-reported `Extent_3D`.
+*/
 webgpu_texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Extent_3D {
     out: Extent_3D
     webgpuTextureGetSize(texture, &out)
     return out
 }
 
+/*
+Returns the binding view dimension of a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- The `Texture_View_Dimension` reported by the shim.
+*/
 webgpu_texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
@@ -2833,6 +3840,17 @@ webgpu_texture_get_texture_binding_view_dimension :: proc(
     return webgpuTextureGetTextureBindingViewDimension(texture)
 }
 
+/*
+Returns the native Metal texture behind a WebGPU texture.
+
+Inputs:
+
+- `texture`: Texture handle.
+
+Returns:
+
+- Always `nil`; WebGPU exposes no native Metal handle.
+*/
 webgpu_texture_get_native_metal_texture :: proc(
     texture: Texture,
     loc := #caller_location,

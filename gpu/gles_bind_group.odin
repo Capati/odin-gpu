@@ -311,13 +311,33 @@ gles_create_bind_group_layout :: proc(
     return new_handle(Bind_Group_Layout, device, handle)
 }
 
+/*
+Returns the bind group layout's debug label.
+
+Inputs:
+
+- `layout`: Layout whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 gles_bind_group_layout_get_label :: proc(
     layout: Bind_Group_Layout,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label text stored on the implementation.
     return gles_bind_group_layout_get_impl(layout, loc).label
 }
 
+/*
+Replaces the bind group layout's debug label.
+
+Inputs:
+
+- `layout`: Layout whose label is replaced.
+- `label`: New label text.
+*/
 gles_bind_group_layout_set_label :: proc(
     layout: Bind_Group_Layout,
     label: string,
@@ -325,15 +345,37 @@ gles_bind_group_layout_set_label :: proc(
 ) {
     impl := gles_bind_group_layout_get_impl(layout, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the bind group layout's reference count.
+
+Inputs:
+
+- `layout`: Layout to retain.
+*/
 gles_bind_group_layout_add_ref :: proc(layout: Bind_Group_Layout, loc := #caller_location) {
     impl := gles_bind_group_layout_get_impl(layout, loc)
+    // Retain the bind group layout implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 bind group layout.
+
+Inputs:
+
+- `layout`: Layout handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference frees the entry map, the
+  label and retires the table entry.
+*/
 gles_bind_group_layout_release :: proc(layout: Bind_Group_Layout, loc := #caller_location) {
+    // Empty handles name no live layout.
     if layout == {} {
         return
     }
@@ -342,10 +384,12 @@ gles_bind_group_layout_release :: proc(layout: Bind_Group_Layout, loc := #caller
         &device_impl.bind_group_layouts,
         unpack_handle(Gles_Bind_Group_Layout_Handle, layout.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Free the entry map and label, then retire the table entry.
         context.allocator = device_impl.allocator
         delete(impl.entries)
         if impl.label != "" {
@@ -413,6 +457,7 @@ gles_create_pipeline_layout_impl :: proc(
         device_impl.allocator,
     )
     cleanup_infos :: proc(group_infos: []Gles_Group_Info, allocator: runtime.Allocator) {
+        // Free every entry array before the outer slice.
         for info in group_infos {
             if info.entries != nil {
                 delete(info.entries, allocator)
@@ -527,6 +572,7 @@ gles_create_pipeline_layout_impl :: proc(
         }
     }
 
+    // Validate the total slot usage against the device limits.
     if ok {
         ok = gpu_validate(
             device,
@@ -605,6 +651,7 @@ gles_create_pipeline_layout_impl :: proc(
     impl.uniform_slots = uniform_slot
     impl.texture_slots = texture_slot
     impl.sampler_slots = sampler_slot
+    // Retain each non-empty group layout for the lifetime of this layout.
     for bgl, group in descriptor.bind_group_layouts {
         impl.bind_group_layouts[group] = bgl
         if bgl != {} {
@@ -617,21 +664,59 @@ gles_create_pipeline_layout_impl :: proc(
     return new_handle(Pipeline_Layout, device, handle)
 }
 
+/*
+Creates a WebGL2 pipeline layout.
+
+Inputs:
+
+- `device`: Device that will own the pipeline layout.
+- `descriptor`: Pipeline layout descriptor naming the group layouts.
+
+Returns:
+
+- A new `Pipeline_Layout` handle, or `{}` when validation fails.
+
+Note:
+
+- Delegates to `gles_create_pipeline_layout_impl`, which rejects push constants
+  and slot counts above the WebGL2 limits.
+*/
 gles_create_pipeline_layout :: proc(
     device: Device,
     descriptor: Pipeline_Layout_Descriptor,
     loc := #caller_location,
 ) -> Pipeline_Layout {
+    // The public entry point mirrors the implementation proc verbatim.
     return gles_create_pipeline_layout_impl(device, descriptor, loc)
 }
 
+/*
+Returns the pipeline layout's debug label.
+
+Inputs:
+
+- `layout`: Pipeline layout whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 gles_pipeline_layout_get_label :: proc(
     layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label text stored on the implementation.
     return gles_pipeline_layout_get_impl(layout, loc).label
 }
 
+/*
+Replaces the pipeline layout's debug label.
+
+Inputs:
+
+- `layout`: Pipeline layout whose label is replaced.
+- `label`: New label text.
+*/
 gles_pipeline_layout_set_label :: proc(
     layout: Pipeline_Layout,
     label: string,
@@ -639,15 +724,38 @@ gles_pipeline_layout_set_label :: proc(
 ) {
     impl := gles_pipeline_layout_get_impl(layout, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the pipeline layout's reference count.
+
+Inputs:
+
+- `layout`: Pipeline layout to retain.
+*/
 gles_pipeline_layout_add_ref :: proc(layout: Pipeline_Layout, loc := #caller_location) {
     impl := gles_pipeline_layout_get_impl(layout, loc)
+    // Retain the pipeline layout implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 pipeline layout.
+
+Inputs:
+
+- `layout`: Pipeline layout handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference drops every retained bind
+  group layout reference, frees the group infos and label and retires the table
+  entry.
+*/
 gles_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_location) {
+    // Empty handles name no live pipeline layout.
     if layout == {} {
         return
     }
@@ -656,17 +764,20 @@ gles_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_loc
         &device_impl.pipeline_layouts,
         unpack_handle(Gles_Pipeline_Layout_Handle, layout.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
         context.allocator = device_impl.allocator
+        // Drop the layout references retained at creation.
         for i in 0 ..< impl.bind_group_layout_count {
             bgl := impl.bind_group_layouts[i]
             if bgl != {} {
                 gles_bind_group_layout_release(bgl, loc)
             }
         }
+        // Free the per-group entry arrays and the outer group slice.
         for info in impl.group_infos {
             if info.entries != nil {
                 delete(info.entries, device_impl.allocator)
@@ -686,29 +797,77 @@ gles_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_loc
 // Bind group
 // -----------------------------------------------------------------------------
 
+/*
+Resolves a bind group handle to its WebGL2 implementation.
+
+Inputs:
+
+- `group`: Bind group handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Bind_Group_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_bind_group_get_impl :: #force_inline proc "contextless" (
     group: Bind_Group,
     loc := #caller_location,
 ) -> ^Gles_Bind_Group_Impl {
+    // Resolve through the owning device's bind group table.
     device_impl := gles_device_get_impl(group.device, loc)
     return get_handle_impl(&device_impl.bind_groups, group.handle, loc)
 }
 
+/*
+Returns the shared `_Bind_Group_Impl` portion of a bind group.
+
+Inputs:
+
+- `group`: Bind group handle to resolve.
+
+Returns:
+
+- Pointer to the shared bind group header.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_bind_group_get_internal_impl :: #force_inline proc "contextless" (
     group: Bind_Group,
     loc := #caller_location,
 ) -> ^_Bind_Group_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_bind_group_get_impl(group, loc).base
 }
 
+/*
+Drops the resource references retained by a set of bind group entries.
+
+Inputs:
+
+- `device_impl`: Owning device whose allocator and tables are in use.
+- `entries`: Entries whose retained buffers, views or samplers are released.
+
+Note:
+
+- Safe to call on partially built entry lists; every retained handle is
+  released through its own refcounted release proc.
+- The device parameter is accepted for symmetry with the other release helpers
+  and reserved for future per-device bookkeeping.
+*/
 @(private = "file")
 gles_bind_group_release_resources :: proc(
     device_impl: ^Gles_Device_Impl,
     entries: []Gles_Bind_Group_Entry,
     loc := #caller_location,
 ) {
+    // Release the resource each entry retained at creation time.
     for entry in entries {
         switch raw in entry.raw {
         case Gles_Raw_Buffer_Binding:
@@ -728,11 +887,29 @@ gles_bind_group_release_resources :: proc(
     _ = device_impl
 }
 
+/*
+Reports whether a texture's actual sample type satisfies a layout sample type.
+
+Inputs:
+
+- `actual`: Sample type derived from the bound texture view.
+- `layout`: Sample type declared by the texture binding layout.
+
+Returns:
+
+- `true` when the binding is legal for this backend.
+
+Note:
+
+- `.Undefined` and `.Binding_Not_Used` layouts accept every actual type, and a
+  `.Depth` layout also accepts depth textures whose sample type is undefined.
+*/
 @(private = "file")
 gles_sample_type_matches_layout :: proc(
     actual: Texture_Sample_Type,
     layout: Texture_Sample_Type,
 ) -> bool {
+    // Only a few layout sample types are pedantic about the actual type.
     switch layout {
     case .Float:
         return actual == .Float
@@ -750,6 +927,29 @@ gles_sample_type_matches_layout :: proc(
     return false
 }
 
+/*
+Creates a WebGL2 bind group from a descriptor and its layout.
+
+Inputs:
+
+- `device`: Device that will own the bind group.
+- `descriptor`: Bind group descriptor naming the layout and its entries.
+
+Returns:
+
+- A new `Bind_Group` handle, or `{}` when validation or allocation fails.
+
+Note:
+
+- Every entry is checked against its layout entry: resource kind, buffer usage
+  and range, sampler filtering/comparison, texture usage, view dimension,
+  multisampling, stencil aspect and sample type.
+- Resources are retained while validating, so a failed creation releases every
+  reference it acquired before returning.
+- Entries are sorted by binding number for deterministic replay and dynamic
+  offset order, and the merged usage state is optimized before publication.
+- The bind group retains its layout for the lifetime of the group.
+*/
 @(private = "file")
 gles_create_bind_group_impl :: proc(
     device: Device,
@@ -779,6 +979,7 @@ gles_create_bind_group_impl :: proc(
         bind_group_states_free(&used)
     }
 
+    // Entries own their retained resources until the group is published.
     entries := make(
         [dynamic]Gles_Bind_Group_Entry,
         0,
@@ -927,6 +1128,7 @@ gles_create_bind_group_impl :: proc(
             })
 
         case Sampler:
+            // Sampler entries must match a sampler layout and be live.
             layout, is_sampler := layout_entry.type.(Sampler_Binding_Layout)
             if !is_sampler {
                 gpu_report_validation_error(
@@ -992,6 +1194,7 @@ gles_create_bind_group_impl :: proc(
             })
 
         case Texture_View:
+            // Texture entries must match a texture layout and be sampleable.
             layout, is_texture := layout_entry.type.(Texture_Binding_Layout)
             if !is_texture {
                 gpu_report_validation_error(
@@ -1073,6 +1276,7 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
+            // Record the usage scope and retain the view.
             view_uses, _ := bind_group_view_internal_use(layout_entry, loc)
             texture_view_bind_group_state_insert_single(
                 &used.views,
@@ -1140,6 +1344,7 @@ gles_create_bind_group_impl :: proc(
         entries[j] = value
     }
 
+    // Merge the usage state and publish the group.
     bind_group_states_optimize(&used)
     impl, handle := add_impl(&device_impl.bind_groups, Gles_Bind_Group_Impl {
         base = _Bind_Group_Impl {
@@ -1165,30 +1370,91 @@ gles_create_bind_group_impl :: proc(
     return new_handle(Bind_Group, device, handle)
 }
 
+/*
+Creates a WebGL2 bind group.
+
+Inputs:
+
+- `device`: Device that will own the bind group.
+- `descriptor`: Bind group descriptor naming the layout and its entries.
+
+Returns:
+
+- A new `Bind_Group` handle, or `{}` when validation fails.
+
+Note:
+
+- Delegates to `gles_create_bind_group_impl`, which validates every entry and
+  retains the resources it binds.
+*/
 gles_create_bind_group :: proc(
     device: Device,
     descriptor: Bind_Group_Descriptor,
     loc := #caller_location,
 ) -> Bind_Group {
+    // The public entry point mirrors the implementation proc verbatim.
     return gles_create_bind_group_impl(device, descriptor, loc)
 }
 
+/*
+Returns the bind group's debug label.
+
+Inputs:
+
+- `group`: Bind group whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 gles_bind_group_get_label :: proc(group: Bind_Group, loc := #caller_location) -> string {
+    // Return the owned label text stored on the implementation.
     return gles_bind_group_get_impl(group, loc).label
 }
 
+/*
+Replaces the bind group's debug label.
+
+Inputs:
+
+- `group`: Bind group whose label is replaced.
+- `label`: New label text.
+*/
 gles_bind_group_set_label :: proc(group: Bind_Group, label: string, loc := #caller_location) {
     impl := gles_bind_group_get_impl(group, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the bind group's reference count.
+
+Inputs:
+
+- `group`: Bind group to retain.
+*/
 gles_bind_group_add_ref :: proc(group: Bind_Group, loc := #caller_location) {
     impl := gles_bind_group_get_impl(group, loc)
+    // Retain the bind group implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 bind group.
+
+Inputs:
+
+- `group`: Bind group handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference frees the usage state,
+  releases every retained resource and the layout reference, frees the label and
+  retires the table entry.
+*/
 gles_bind_group_release :: proc(group: Bind_Group, loc := #caller_location) {
+    // Empty handles name no live bind group.
     if group == {} {
         return
     }
@@ -1197,10 +1463,12 @@ gles_bind_group_release :: proc(group: Bind_Group, loc := #caller_location) {
         &device_impl.bind_groups,
         unpack_handle(Gles_Bind_Group_Handle, group.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Free the usage state, then drop every retained resource reference.
         context.allocator = device_impl.allocator
         bind_group_states_free(&impl.used)
         if impl.entries != nil {

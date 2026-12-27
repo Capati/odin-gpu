@@ -45,42 +45,55 @@ Shader_Source_GLSL :: struct {
     bindings: string,
 }
 
-// Slang module represented by a source string.
+/*
+Slang module represented by a source string.
+*/
 Shader_Source_SLANG :: struct {
     source:      string,
     entry_point: string,
     stage:       Shader_Stage,
 }
 
+/*
+Precompiled DXIL bytecode for a shader module.
+*/
 Shader_Source_DXIL :: struct {
     code: []u8,
 }
 
-// Precompiled Direct3D 11 DXBC bytecode and its binding metadata.
-//
-// `bindings` is the contents of the matching v2 `.dxbc.bindings` sidecar
-// (binding map plus reflection metadata).
+/*
+Precompiled Direct3D 11 DXBC bytecode and its binding metadata.
+
+`bindings` is the contents of the matching v2 `.dxbc.bindings` sidecar
+(binding map plus reflection metadata).
+*/
 Shader_Source_DXBC :: struct {
     bytecode: []u8,
     stage:    Shader_Stage,
     bindings: string,
 }
 
-// Metal Shading Language source.
+/*
+Metal Shading Language source.
+*/
 Shader_Source_MSL :: struct {
     shader:      string,
     entry_point: string,
     stage:       Shader_Stage,
 }
 
-// Precompiled Metal library (.metallib).
+/*
+Precompiled Metal library (.metallib).
+*/
 Shader_Source_Metallib :: struct {
     code:        []u8,
     entry_point: string,
     stage:       Shader_Stage,
 }
 
-// Source of a shader module.
+/*
+Source of a shader module.
+*/
 Shader_Source :: union {
     Shader_Source_SPIRV,
     Shader_Source_WGSL,
@@ -92,10 +105,12 @@ Shader_Source :: union {
     Shader_Source_Metallib,
 }
 
-// Descriptor for use with `device_create_shader_module`.
-//
-// Corresponds to [WebGPU `GPUShaderModuleDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpushadermoduledescriptor).
+/*
+Descriptor for use with `device_create_shader_module`.
+
+Corresponds to [WebGPU `GPUShaderModuleDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpushadermoduledescriptor).
+*/
 Shader_Module_Descriptor :: struct {
     // Debug label of the shader module.
     label:  string,
@@ -103,7 +118,9 @@ Shader_Module_Descriptor :: struct {
     source: Shader_Source,
 }
 
-// How a shader stage chooses its subgroup size.
+/*
+How a shader stage chooses its subgroup size.
+*/
 Subgroup_Size_Mode :: enum u8 {
     // Let the implementation pick the subgroup size.
     Auto,
@@ -113,25 +130,46 @@ Subgroup_Size_Mode :: enum u8 {
     Fixed,
 }
 
+/*
+Subgroup size mode and optional fixed size for a shader entry point.
+*/
 Subgroup_Size_Option :: struct {
     mode: Subgroup_Size_Mode,
     // Effective size when `mode == .Fixed`; ignored otherwise.
     size: u32,
 }
 
+/*
+Default subgroup size option that lets the implementation choose.
+*/
 SUBGROUP_SIZE_AUTO :: Subgroup_Size_Option {
     mode = .Auto,
 }
+/*
+Subgroup size option requiring full subgroups of an implementation-chosen size.
+*/
 SUBGROUP_SIZE_FULL :: Subgroup_Size_Option {
     mode = .Full,
 }
 
-// Returns a fixed subgroup size requirement.
+/*
+Returns a fixed subgroup size requirement.
+
+Inputs:
+
+- `size`: Required power-of-two subgroup size.
+
+Returns:
+
+- Subgroup option with `.Fixed` mode and the requested size.
+*/
 subgroup_size_fixed :: proc(size: u32) -> Subgroup_Size_Option {
     return {mode = .Fixed, size = size}
 }
 
-// Describes one entry point of a raw SPIR-V module.
+/*
+Describes one entry point of a raw SPIR-V module.
+*/
 Passthrough_Shader_Entry_Point :: struct {
     // Entry point name as it appears in the SPIR-V module.
     name:           string,
@@ -142,7 +180,9 @@ Passthrough_Shader_Entry_Point :: struct {
     subgroup_size:  Subgroup_Size_Option,
 }
 
-// Descriptor for creating a SPIR-V shader module.
+/*
+Descriptor for creating a SPIR-V shader module.
+*/
 Shader_Module_Descriptor_SpirV :: struct {
     label:        string,
     source:       []u32,
@@ -151,10 +191,12 @@ Shader_Module_Descriptor_SpirV :: struct {
     entry_points: []Passthrough_Shader_Entry_Point,
 }
 
-// Descriptor for creating a Direct3D 11 DXBC shader module.
-//
-// `bytecode` and `bindings` are a precompiled DXBC artifact and its adjacent
-// v2 `.dxbc.bindings` sidecar.
+/*
+Descriptor for creating a Direct3D 11 DXBC shader module.
+
+`bytecode` and `bindings` are a precompiled DXBC artifact and its adjacent
+v2 `.dxbc.bindings` sidecar.
+*/
 Shader_Module_Descriptor_DXBC :: struct {
     label:    string,
     bytecode: []u8,
@@ -162,7 +204,9 @@ Shader_Module_Descriptor_DXBC :: struct {
     stage:    Shader_Stage,
 }
 
-// Optional runtime checks applied when trusted shader source is translated.
+/*
+Optional runtime checks applied when trusted shader source is translated.
+*/
 Shader_Runtime_Check :: enum i32 {
     Bounds_Checks,
     Force_Loop_Bounding,
@@ -171,13 +215,18 @@ Shader_Runtime_Check :: enum i32 {
     Mesh_Shader_Primitive_Indices_Clamp,
 }
 
+/*
+Set of runtime checks kept when translating trusted shader source.
+*/
 Shader_Runtime_Checks :: bit_set[Shader_Runtime_Check;Flags]
 
-// A single message from the shader compilation process.
-//
-// Roughly corresponds to
-// [`GPUCompilationMessage`](https://www.w3.org/TR/webgpu/#gpucompilationmessage),
-// except that the location uses UTF-8 for all positions.
+/*
+A single message from the shader compilation process.
+
+Roughly corresponds to
+[`GPUCompilationMessage`](https://www.w3.org/TR/webgpu/#gpucompilationmessage),
+except that the location uses UTF-8 for all positions.
+*/
 Compilation_Message :: struct {
     // Human-readable text of the message.
     message:      string,

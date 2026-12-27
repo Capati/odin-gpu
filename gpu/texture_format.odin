@@ -4,6 +4,9 @@ package gpu
 // Core
 import "core:slice"
 
+/*
+Texture formats supported by the GPU API and its backends.
+*/
 Texture_Format :: enum i32 {
     // WebGPU
     Undefined,
@@ -1772,6 +1775,9 @@ texture_format_theoretical_memory_footprint :: proc "contextless" (
     return total_blocks * u64(approximate_block_size)
 }
 
+/*
+Reports whether `format` can be copied from a texture into a buffer.
+*/
 texture_format_is_blit_to_buffer_supported :: proc "contextless" (
     format: Texture_Format,
     loc := #caller_location,

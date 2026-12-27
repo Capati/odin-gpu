@@ -10,46 +10,129 @@ import "core:sync"
 // Vendor
 import vk "vendor:vulkan"
 
-// -----------------------------------------------------------------------
-// VK_Allocation
-// -----------------------------------------------------------------------
+/*
+Vulkan memory blocks, memory types and the allocator that ties them together.
 
+`VK_Allocator` keeps one `VK_Memory_Type` per memory type of the device, and
+each memory type keeps the `VK_Memory_Block`s allocated from it. A block is one
+`vkAllocateMemory` allocation: it is either shared between many allocations
+through a free list or owned by the single allocation it was created for. A
+`VK_Allocation` is the handle a caller holds, naming the block and chunk it
+lives in together with its offset, mapped pointer and diagnostic name.
+
+Memory-type selection lives in `vk_allocator_allocate`: it matches the preferred
+property flags of the requested `Memory_Location` first and relaxes them when no
+type has them. Every entry point that touches block state takes the owning
+memory type's `RW_Mutex`, so allocations on different memory types proceed
+concurrently.
+*/
+
+/*
+One live allocation inside a Vulkan memory block.
+
+The allocation borrows its memory: the block it points into owns the
+`VkDeviceMemory` and frees it once its last allocation goes away, so a
+`VK_Allocation` must not outlive the free call that releases it.
+*/
 VK_Allocation :: struct {
+    // Id of the sub-allocator chunk holding the range, or 0 for a null
+    // allocation.
     chunk_id:             u64,
+    // Offset of the range inside its memory block, in bytes.
     offset:               u64,
+    // Size of the range in bytes.
     size:                 u64,
+    // Index of the owning block in `VK_Memory_Type.memory_blocks`.
     memory_block_index:   int,
+    // Index of the owning memory type in `VK_Allocator.memory_types`.
     memory_type_index:    int,
+    // Vulkan memory handle of the block the range lives in.
     device_memory:        vk.DeviceMemory,
+    // Host pointer of the range when its block is mapped, else nil.
     mapped_ptr:           rawptr,
+    // True when the block was created as a dedicated allocation for this
+    // resource rather than shared.
     dedicated_allocation: bool,
+    // Property flags of the memory type the range was allocated from.
     memory_properties:    vk.MemoryPropertyFlags,
+    // Diagnostic name of the allocation, NUL padded.
     name:                 [ALLOCATION_NAME_LENGTH]u8,
 }
 
+/*
+Reports whether `a` is a null allocation.
+
+A null allocation names no chunk, so freeing or renaming it is a no-op and it
+must never be dereferenced as mapped memory.
+*/
 vk_allocation_is_null :: proc(a: ^VK_Allocation) -> bool {
+    // Chunk ids start at 1, so 0 can only mean "nothing allocated".
     return a.chunk_id == 0
 }
 
+/*
+Returns the host-mapped bytes of an allocation.
+
+The slice covers this allocation's range only, so two allocations mapped out of
+the same block see disjoint slices.
+
+Inputs:
+
+- `a`: Allocation to view.
+
+Returns:
+
+- Bytes of the allocation, or nil when its memory is not host mapped.
+*/
 vk_allocation_mapped_slice :: proc(a: ^VK_Allocation) -> []byte {
+    // Unmapped allocations have no host view at all.
     if a.mapped_ptr == nil {
         return nil
     }
+    // `mapped_ptr` already points at the allocation's offset inside the block.
     return ([^]byte)(a.mapped_ptr)[:a.size]
 }
 
-// -----------------------------------------------------------------------
-// VK_Memory_Block
-// -----------------------------------------------------------------------
+/*
+One Vulkan memory allocation together with the sub-allocator that splits it.
 
+The block owns the `VkDeviceMemory` handle and the host mapping, if any; both
+are released by `vk_memory_block_destroy`. The sub-allocator decides whether the
+block is shared or belongs to one allocation.
+*/
 VK_Memory_Block :: struct {
+    // Vulkan memory handle; owned by the block.
     device_memory: vk.DeviceMemory,
+    // Size of the memory allocation in bytes.
     size:          u64,
+    // Host pointer of the whole block when it is mapped, else nil.
     mapped_ptr:    rawptr,
+    // Allocator handing out ranges of the block.
     sub_allocator: Sub_Allocator,
+    // True when the block was created as a driver dedicated allocation for a
+    // buffer or image.
     dedicated:     bool,
 }
 
+/*
+Resolves a memory-block slot to the block it holds.
+
+Inputs:
+
+- `memory_blocks`: Block slots of one memory type.
+- `index`: Slot to resolve; must be inside `memory_blocks`.
+
+Returns:
+
+- `block`: The block stored in the slot.
+- `err`: `.Internal` when the slot is empty, which is how a released block is
+  marked.
+
+Note:
+
+- Bounds checking is off for speed. Callers pass indices taken from a
+  `VK_Allocation` or from the slot loops of this file.
+*/
 @(private="file")
 @(optimization_mode="favor_size")
 vk_memory_block_ptr :: proc "contextless" (
@@ -59,12 +142,48 @@ vk_memory_block_ptr :: proc "contextless" (
     block: ^VK_Memory_Block,
     err: Allocator_Error,
 ) #no_bounds_check {
+    // An empty slot is how a destroyed block is marked.
     if m, m_ok := &memory_blocks[index].?; m_ok {
         return m, .None
     }
     return nil, .Internal
 }
 
+/*
+Creates the Vulkan memory of one block and the sub-allocator that serves it.
+
+`vkAllocateMemory` is called with the optional memory-allocate flags and the
+dedicated-allocation info chained only as far as the request needs them. When
+`mapped` is set the memory is mapped for the whole lifetime of the block. The
+sub-allocator is a dedicated block when the allocation scheme is dedicated or
+when `requires_personal_block` is set, and a free list otherwise.
+
+Inputs:
+
+- `device`: Vulkan device the memory is allocated from.
+- `fp`: Allocator entry points used to allocate and map.
+- `size`: Size of the memory allocation in bytes.
+- `mem_type_index`: Memory type to allocate from.
+- `mapped`: Whether the memory is mapped right away.
+- `buffer_device_address`: Whether the memory needs device-address support.
+- `scheme`: Allocation scheme; a dedicated scheme chains a
+  `VkMemoryDedicatedAllocateInfo` naming the target buffer or image.
+- `requires_personal_block`: Whether the block serves one oversized allocation
+  instead of being shared.
+- `block`: Receives the created block on success.
+- `backing_allocator`: Allocator for the sub-allocator's maps.
+
+Returns:
+
+- `.None` on success, `.Out_Of_Memory` when the device is out of memory,
+  `.Failed_To_Map` when mapping failed, or `.Internal` for any other
+  `vkAllocateMemory` error.
+
+Note:
+
+- Everything created here is released again on failure, so the caller can treat
+  the output block as untouched whenever this returns an error.
+*/
 vk_memory_block_new :: proc(
     device: vk.Device,
     fp: VK_Functions,
@@ -79,6 +198,8 @@ vk_memory_block_new :: proc(
 ) -> (
     err: Allocator_Error,
 ) {
+    // Optional structs are only chained into the `pNext` list when needed, so
+    // they stay valid for the duration of the call.
     flags_info := vk.MemoryAllocateFlagsInfo{
         sType = .MEMORY_ALLOCATE_FLAGS_INFO,
         flags = {.DEVICE_ADDRESS},
@@ -93,11 +214,14 @@ vk_memory_block_new :: proc(
         memoryTypeIndex = u32(mem_type_index),
     }
 
+    // Device-address allocations must say so at allocate time; the flag goes
+    // first in the chain so the dedicated info below can prepend itself.
     if buffer_device_address {
         flags_info.pNext = alloc_info.pNext
         alloc_info.pNext = &flags_info
     }
 
+    // A dedicated allocation has to name the buffer or image it is dedicated to.
     switch scheme.kind {
     case .Dedicated_Buffer:
         dedicated_info.buffer = scheme.buffer
@@ -114,6 +238,8 @@ vk_memory_block_new :: proc(
     device_memory: vk.DeviceMemory
     alloc_result := fp.AllocateMemory(device, &alloc_info, nil, &device_memory)
     if alloc_result != .SUCCESS {
+        // Running out of device memory is a normal allocation failure; every
+        // other result is a real error worth logging.
         if alloc_result == .ERROR_OUT_OF_DEVICE_MEMORY {
             return .Out_Of_Memory
         }
@@ -121,6 +247,8 @@ vk_memory_block_new :: proc(
         return .Internal
     }
 
+    // The memory handle exists from here on, so any later failure has to give
+    // it back.
     defer if err != .None {
         fp.FreeMemory(device, device_memory, nil)
     }
@@ -133,12 +261,17 @@ vk_memory_block_new :: proc(
             log.errorf("failed to map memory: %v", map_result)
             return .Failed_To_Map
         }
+        // A successful map with a null pointer would leave every mapped slice
+        // unusable, so it is treated as a mapping failure.
         if mapped_ptr == nil {
             log.error("vkMapMemory returned a null pointer")
             return .Failed_To_Map
         }
     }
 
+    // A dedicated scheme and an oversized allocation both need a block of their
+    // own; only a managed allocation small enough for a shared block gets a
+    // free list.
     sub_allocator: Sub_Allocator
     dedicated := scheme.kind != .Gpu_Allocator_Managed
     if dedicated || requires_personal_block {
@@ -166,6 +299,27 @@ vk_memory_block_new :: proc(
     return .None
 }
 
+/*
+Releases the Vulkan memory of a block and its sub-allocator.
+
+The mapping is dropped when the block has one, the memory is freed and the
+sub-allocator is torn down. The block is zeroed afterwards.
+
+Inputs:
+
+- `self`: Block to destroy.
+- `device`: Vulkan device that owns `self.device_memory`.
+- `fp`: Allocator entry points used to unmap and free.
+- `loc`: Caller location reported by the nil assertion.
+
+Note:
+
+- The caller must have freed every allocation the block held; nothing here
+  checks or reports leaks.
+- The memory handle is freed unconditionally, so a caller that keeps a second
+  copy of the block has to clear that copy as well: a zeroed block holds a null
+  handle that must not be freed again.
+*/
 vk_memory_block_destroy :: proc(
     self: ^VK_Memory_Block,
     device: vk.Device,
@@ -173,26 +327,42 @@ vk_memory_block_destroy :: proc(
     loc := #caller_location,
 ) {
     assert(self != nil, "Invalid VK memory block", loc)
+    // Only a mapped block has a mapping to drop.
     if self.mapped_ptr != nil {
         fp.UnmapMemory(device, self.device_memory)
     }
+    // The handle is freed unconditionally; callers drop the slot that names the
+    // block before destroying it, so no copy can reach this with a null handle.
     fp.FreeMemory(device, self.device_memory, nil)
     sub_allocator_destroy(&self.sub_allocator)
     self^ = {}
 }
 
-// -----------------------------------------------------------------------
-// VK_Memory_Type
-// -----------------------------------------------------------------------
+/*
+One Vulkan memory type: its property flags, its blocks and the lock over them.
 
+Vulkan exposes a fixed table of memory types, each pointing at a heap and
+carrying property flags such as device-local or host-visible. The allocator
+keeps one of these per type, built up front by `vk_allocator_init`; blocks are
+created on demand and kept for reuse.
+*/
 VK_Memory_Type :: struct {
+    // Blocks allocated from this memory type; an empty slot is `nil`.
     memory_blocks:         [dynamic]Maybe(VK_Memory_Block),
+    // Property flags Vulkan reports for this memory type.
     memory_properties:     vk.MemoryPropertyFlags,
+    // Index of this type in the device's memory type table.
     memory_type_index:     int,
+    // Index of the memory heap this type allocates from.
     heap_index:            int,
+    // True when the type is host visible, so its blocks are mapped.
     mappable:              bool,
+    // Number of live shared blocks, which sets the size the next shared block
+    // gets.
     active_general_blocks: int,
+    // Whether blocks of this type need device-address support.
     buffer_device_address: bool,
+    // Allocator backing the block array and every sub-allocator inside it.
     allocator:             runtime.Allocator,
     // Protects memory_blocks and every sub-allocator it contains. Each memory
     // type is independent, so allocations using different memory types proceed
@@ -200,6 +370,28 @@ VK_Memory_Type :: struct {
     mtx:                   sync.RW_Mutex,
 }
 
+/*
+Allocates from one memory type under its lock.
+
+Inputs:
+
+- `self`: Memory type to allocate from.
+- `device`: Vulkan device the memory is allocated from.
+- `fp`: Allocator entry points used to create blocks.
+- `desc`: Allocation request; its requirements carry the size and alignment.
+- `granularity`: `bufferImageGranularity` of the device, in bytes.
+- `allocation_sizes`: Block-size settings for new shared blocks.
+- `allocation`: Receives the allocation on success.
+
+Returns:
+
+- `.None` on success, or the error of the failed allocation.
+
+Note:
+
+- The memory type serializes its own block state, so callers do not hold a lock
+  themselves.
+*/
 vk_memory_type_allocate :: proc(
     self: ^VK_Memory_Type,
     device: vk.Device,
@@ -211,13 +403,39 @@ vk_memory_type_allocate :: proc(
 ) -> (
     err: Allocator_Error,
 ) {
+    // The guard unlocks `mtx` when this procedure returns.
     sync.guard(&self.mtx)
     return vk_memory_type_allocate_locked(
         self, device, fp, desc, granularity, allocation_sizes, allocation)
 }
 
+/*
+Allocates from one memory type.
+
+The request goes to a block of its own when the allocation scheme is dedicated
+or when the size does not fit into the shared block size the memory type would
+create next. Otherwise the existing shared blocks are searched newest first, and
+only when none of them has room is a new shared block created.
+
+Inputs:
+
+- `self`: Memory type to allocate from.
+- `device`: Vulkan device the memory is allocated from.
+- `fp`: Allocator entry points used to create blocks.
+- `desc`: Allocation request; its requirements carry the size and alignment.
+- `granularity`: `bufferImageGranularity` of the device, in bytes.
+- `allocation_sizes`: Block-size settings for new shared blocks.
+- `allocation`: Receives the allocation on success.
+
+Returns:
+
+- `.None` on success, or the error of the failed allocation.
+
+Note:
+
+- Caller must hold `self.mtx` exclusively.
+*/
 @(private = "file")
-// Caller must hold `self.mtx` exclusively.
 vk_memory_type_allocate_locked :: proc(
     self: ^VK_Memory_Type,
     device: vk.Device,
@@ -229,12 +447,16 @@ vk_memory_type_allocate_locked :: proc(
 ) -> (
     err: Allocator_Error,
 ) {
+    // Buffers and linear images may share a granularity page with their
+    // neighbours, tiled images may not.
     allocation_type := Allocation_Type.Non_Linear
     if desc.linear {
         allocation_type = .Linear
     }
 
     is_host := .HOST_VISIBLE in self.memory_properties
+    // Size of the next shared block, which also decides whether this request
+    // can be shared at all.
     memblock_size := allocation_sizes_get_memblock_size(
         allocation_sizes, is_host, self.active_general_blocks)
 
@@ -290,6 +512,8 @@ vk_memory_type_allocate_locked :: proc(
             granularity,
             current_name) or_return
 
+        // The dedicated block allocator only ever hands out offset 0, so the
+        // block's own mapped pointer is already the allocation's.
         allocation^ = {
             chunk_id             = chunk_id,
             offset               = offset,
@@ -314,6 +538,7 @@ vk_memory_type_allocate_locked :: proc(
     for i := len(self.memory_blocks) - 1; i >= 0; i -= 1 {
         mem_block, mb_err := vk_memory_block_ptr(self.memory_blocks[:], i)
         if mb_err != .None {
+            // Remember the newest free slot; a new block reuses it below.
             if empty_block_index < 0 {
                 empty_block_index = i
             }
@@ -331,6 +556,8 @@ vk_memory_type_allocate_locked :: proc(
             granularity,
             current_name)
         if alloc_err == .None {
+            // Blocks are mapped as a whole, so the allocation's host pointer is
+            // the block's base pointer shifted by its offset.
             mapped_ptr: rawptr
             if mem_block.mapped_ptr != nil {
                 mapped_ptr = rawptr(uintptr(mem_block.mapped_ptr) + uintptr(offset))
@@ -397,6 +624,8 @@ vk_memory_type_allocate_locked :: proc(
         return .Internal
     }
 
+    // Blocks are mapped as a whole, so the allocation's host pointer is the
+    // block's base pointer shifted by its offset.
     mapped_ptr: rawptr
     if mem_block.mapped_ptr != nil {
         mapped_ptr = rawptr(uintptr(mem_block.mapped_ptr) + uintptr(offset))
@@ -419,6 +648,26 @@ vk_memory_type_allocate_locked :: proc(
     return .None
 }
 
+/*
+Frees an allocation from one memory type under its lock.
+
+Inputs:
+
+- `self`: Memory type the allocation came from.
+- `allocation`: Allocation to free; zeroed on success.
+- `device`: Vulkan device that owns the block's memory.
+- `fp`: Allocator entry points used to destroy an emptied block.
+- `loc`: Caller location forwarded to the free path.
+
+Returns:
+
+- `.None` on success, or the error of the sub-allocator free.
+
+Note:
+
+- The memory type serializes its own block state, so callers do not hold a lock
+  themselves.
+*/
 vk_memory_type_free :: proc(
     self: ^VK_Memory_Type,
     allocation: ^VK_Allocation,
@@ -426,12 +675,35 @@ vk_memory_type_free :: proc(
     fp: VK_Functions,
     loc := #caller_location,
 ) -> Allocator_Error {
+    // The guard unlocks `mtx` when this procedure returns.
     sync.guard(&self.mtx)
     return vk_memory_type_free_locked(self, allocation, device, fp, loc)
 }
 
+/*
+Frees an allocation and destroys its block once the block is empty.
+
+A dedicated block, or any shared block that is not the memory type's last one,
+is destroyed as soon as it holds no allocation. One shared block is always kept
+alive, so the next allocation of the type has a ready-made block to land in.
+
+Inputs:
+
+- `self`: Memory type the allocation came from.
+- `allocation`: Allocation to free; zeroed on success.
+- `device`: Vulkan device that owns the block's memory.
+- `fp`: Allocator entry points used to destroy an emptied block.
+- `loc`: Caller location reported by the nil assertion.
+
+Returns:
+
+- `.None` on success, or the error of the sub-allocator free.
+
+Note:
+
+- Caller must hold `self.mtx` exclusively.
+*/
 @(private = "file")
-// Caller must hold `self.mtx` exclusively.
 vk_memory_type_free_locked :: proc(
     self: ^VK_Memory_Type,
     allocation: ^VK_Allocation,
@@ -453,6 +725,9 @@ vk_memory_type_free_locked :: proc(
             &mem_block.sub_allocator) || self.active_general_blocks > 1
 
     if sub_allocator_is_empty(&mem_block.sub_allocator) && is_dedicated_or_not_last_general_block {
+        // The block is about to be destroyed, so the slot has to be cleared
+        // first: `mem_block` points into the array and a stale slot would make
+        // the shutdown path free the same handle twice.
         block_copy := mem_block^
         if sub_allocator_supports_general_allocations(&block_copy.sub_allocator) {
             self.active_general_blocks -= 1
@@ -490,6 +765,7 @@ create_vulkan_functions :: proc (loc := #caller_location) -> VK_Functions {
     assert(vk.FreeMemory != nil, "VULKAN: invalid [VkFreeMemory] function", loc)
     assert(vk.MapMemory != nil, "VULKAN: invalid [VkMapMemory] function", loc)
     assert(vk.UnmapMemory != nil, "VULKAN: invalid [VkUnmapMemory] function", loc)
+    // Every procedure the allocator calls is present, so the copy is safe.
     return {
         GetPhysicalDeviceMemoryProperties = vk.GetPhysicalDeviceMemoryProperties,
         GetPhysicalDeviceProperties       = vk.GetPhysicalDeviceProperties,
@@ -514,6 +790,7 @@ create_device_vulkan_functions :: proc (
     assert(fp.FreeMemory != nil, "VULKAN: invalid [VkFreeMemory] function", loc)
     assert(fp.MapMemory != nil, "VULKAN: invalid [VkMapMemory] function", loc)
     assert(fp.UnmapMemory != nil, "VULKAN: invalid [VkUnmapMemory] function", loc)
+    // Device procedures are taken from the device, the queries from the loader.
     return {
         GetPhysicalDeviceMemoryProperties = vk.GetPhysicalDeviceMemoryProperties,
         GetPhysicalDeviceProperties       = vk.GetPhysicalDeviceProperties,
@@ -524,26 +801,61 @@ create_device_vulkan_functions :: proc (
     }
 }
 
+/*
+Vulkan memory allocator: one memory type per Vulkan memory type, each with its
+own blocks.
+
+Created by `vk_allocator_init` and torn down by `vk_allocator_uninit`. The
+allocator itself holds no Vulkan memory; everything lives in the blocks the
+memory types own.
+*/
 VK_Allocator :: struct {
+    // One entry per memory type of the device, indexed by type index.
     memory_types:             [dynamic]VK_Memory_Type,
+    // Heaps of the device, indexed by `VK_Memory_Type.heap_index`.
     memory_heaps:             [dynamic]vk.MemoryHeap,
+    // Device the blocks are allocated from.
     device:                   vk.Device,
+    // Vulkan procedures the allocator calls.
     fp:                       VK_Functions,
+    // `bufferImageGranularity` of the device, in bytes.
     buffer_image_granularity: u64,
+    // Which diagnostics the allocator logs.
     debug_settings:           Allocator_Debug_Settings,
+    // Block-size settings for shared blocks.
     allocation_sizes:         Allocation_Sizes,
+    // Allocator backing the allocator's own state.
     allocator:                runtime.Allocator,
 }
 
+/*
+Everything `vk_allocator_init` needs to build an allocator.
+
+`physical_device` is only used for the memory type, heap and limit queries; the
+device procedures do the allocation.
+*/
 VK_Allocator_Create_Desc :: struct {
+    // Physical device the memory types and limits are read from.
     physical_device:       vk.PhysicalDevice,
+    // Device that owns any memory the allocator creates.
     device:                vk.Device,
+    // Vulkan procedures the allocator calls.
     vulkan_functions:      VK_Functions,
+    // Which diagnostics the allocator logs.
     debug_settings:        Allocator_Debug_Settings,
+    // Whether blocks need device-address support.
     buffer_device_address: bool,
+    // Block-size settings for shared blocks.
     allocation_sizes:      Allocation_Sizes,
 }
 
+/*
+Who owns the memory an allocation lives in.
+
+A managed allocation is carved out of a block shared with other allocations. A
+dedicated allocation gets its own `VkDeviceMemory` that the driver also knows is
+dedicated to the named buffer or image.
+*/
 VK_Allocation_Scheme_Kind :: enum {
     // Memory for this resource is allocated/managed by gpu_allocator
     Gpu_Allocator_Managed,
@@ -553,7 +865,15 @@ VK_Allocation_Scheme_Kind :: enum {
     Dedicated_Image,
 }
 
+/*
+Allocation scheme of one allocation request.
+
+The kind decides whether the memory is shared or dedicated, and the buffer and
+image handles are only read for the matching kind: they are what the driver is
+told the dedicated memory belongs to.
+*/
 VK_Allocation_Scheme :: struct {
+    // Which scheme the request uses.
     kind:   VK_Allocation_Scheme_Kind,
     // valid when kind == .Dedicated_Buffer
     buffer: vk.Buffer,
@@ -561,31 +881,93 @@ VK_Allocation_Scheme :: struct {
     image:  vk.Image,
 }
 
+/*
+The default allocation scheme: gpu_allocator owns and shares the memory.
+*/
 VK_ALLOCATION_SCHEME_MANAGED :: VK_Allocation_Scheme {
     kind = .Gpu_Allocator_Managed,
 }
 
+/*
+Builds a dedicated allocation scheme for `buffer`.
+
+Inputs:
+
+- `buffer`: Vulkan buffer the memory is dedicated to.
+
+Returns:
+
+- Scheme whose kind is `.Dedicated_Buffer`.
+*/
 vk_allocation_scheme_dedicated_buffer :: proc "contextless" (
     buffer: vk.Buffer,
 ) -> VK_Allocation_Scheme {
+    // The image handle stays zero: it is unused for a buffer scheme.
     return { kind = .Dedicated_Buffer, buffer = buffer }
 }
 
+/*
+Builds a dedicated allocation scheme for `image`.
+
+Inputs:
+
+- `image`: Vulkan image the memory is dedicated to.
+
+Returns:
+
+- Scheme whose kind is `.Dedicated_Image`.
+*/
 vk_allocation_scheme_dedicated_image :: proc "contextless" (
     image: vk.Image,
 ) -> VK_Allocation_Scheme {
+    // The buffer handle stays zero: it is unused for an image scheme.
     return { kind = .Dedicated_Image, image = image }
 }
 
+/*
+One allocation request.
+
+The requirements come straight from Vulkan, so the allocator never has to guess
+the size or alignment a resource needs.
+*/
 VK_Allocation_Create_Desc :: struct {
+    // Diagnostic name of the allocation, shown in logs and reports.
     name:              string,
+    // Size, alignment and memory type bits of the resource being allocated.
     requirements:      vk.MemoryRequirements,
+    // Which kind of memory the allocation should come from.
     location:          Memory_Location,
     // true for buffers / linear textures, false for tiled (regular) textures
     linear:            bool,
+    // Whether the memory is shared or dedicated to a resource.
     allocation_scheme: VK_Allocation_Scheme,
 }
 
+/*
+Discovers the memory types and heaps of a physical device and readies the
+allocator.
+
+The memory type table, the heap table and the device limits are read once here;
+blocks are created lazily by `vk_allocator_allocate` afterwards.
+
+Inputs:
+
+- `self`: Allocator to initialize.
+- `desc`: Device, entry points and settings the allocator runs with.
+- `backing_allocator`: Allocator for the memory type and heap tables and for
+  every block map created later.
+- `loc`: Caller location reported by the assertions.
+
+Returns:
+
+- `.None` on success, `.Invalid_Allocator_Create_Desc` when the descriptor has
+  no device or no physical device.
+
+Note:
+
+- The Vulkan procedures in `desc.vulkan_functions` must be non-nil; a missing
+  one panics instead of failing the call.
+*/
 vk_allocator_init :: proc(
     self: ^VK_Allocator,
     desc: VK_Allocator_Create_Desc,
@@ -594,6 +976,8 @@ vk_allocator_init :: proc(
 ) -> Allocator_Error {
     assert(self != nil, "VULKAN: Invalid [out] allocator", loc)
 
+    // Both handles are needed: the physical device for the queries and the
+    // device for the allocations.
     if desc.device == nil || desc.physical_device == nil {
         return .Invalid_Allocator_Create_Desc
     }
@@ -623,6 +1007,8 @@ vk_allocator_init :: proc(
     memory_type_count := int(mem_props.memoryTypeCount)
     memory_heap_count := int(mem_props.memoryHeapCount)
 
+    // Optional dump of the device's memory layout, which is what the
+    // memory-type selection below works with.
     if desc.debug_settings.log_memory_information {
         log.debugf("VULKAN: memory type count: %d", memory_type_count)
         log.debugf("VULKAN: memory heap count: %d", memory_heap_count)
@@ -638,6 +1024,8 @@ vk_allocator_init :: proc(
         }
     }
 
+    // One `VK_Memory_Type` per Vulkan memory type, indexed by its type index so
+    // `memory_type_index` can be used as the array index directly.
     self.memory_types = make([dynamic]VK_Memory_Type, 0, memory_type_count, backing_allocator)
     for i in 0 ..< memory_type_count {
         vk_mt := mem_props.memoryTypes[i]
@@ -650,10 +1038,14 @@ vk_allocator_init :: proc(
             buffer_device_address = desc.buffer_device_address,
             allocator             = backing_allocator,
         }
+        // The block array is still empty, so its allocator is set here before
+        // anything can append to it.
         mt.memory_blocks.allocator = backing_allocator
         append(&self.memory_types, mt)
     }
 
+    // Heap sizes are what memory-type selection prefers, so they are copied out
+    // of the properties struct instead of re-querying the device later.
     self.memory_heaps = make([dynamic]vk.MemoryHeap, 0, memory_heap_count, backing_allocator)
     for i in 0 ..< memory_heap_count {
         append(&self.memory_heaps, mem_props.memoryHeaps[i])
@@ -662,20 +1054,36 @@ vk_allocator_init :: proc(
     physical_device_properties: vk.PhysicalDeviceProperties
     self.fp.GetPhysicalDeviceProperties(desc.physical_device, &physical_device_properties)
 
+    // Granularity decides when a linear and a tiled resource may not share a
+    // page, so it is cached for every allocation.
     self.buffer_image_granularity  = u64(physical_device_properties.limits.bufferImageGranularity)
 
     return .None
 }
 
+/*
+Reports leaks and releases every memory block the allocator created.
+
+Inputs:
+
+- `self`: Allocator to tear down.
+
+Note:
+
+- The caller must have stopped every allocation, free, rename and report call
+  that uses this allocator.
+*/
 vk_allocator_uninit :: proc(self: ^VK_Allocator) {
-    // Destruction requires the caller to have stopped all allocation, free,
-    // rename, and report operations using this allocator.
+    // The memory type and heap tables and every block map are freed with the
+    // allocator that created them, so the context allocator is switched first.
     context.allocator = self.allocator
 
     if self.debug_settings.log_leaks_on_shutdown {
         vk_allocator_report_memory_leaks(self)
     }
 
+    // Blocks are released whatever they still hold; the leak report above is
+    // the only place those allocations are mentioned.
     for mt_i in 0 ..< len(self.memory_types) {
         mt := &self.memory_types[mt_i]
         for block_i in 0 ..< len(mt.memory_blocks) {
@@ -693,6 +1101,25 @@ vk_allocator_uninit :: proc(self: ^VK_Allocator) {
     delete(self.memory_heaps)
 }
 
+/*
+Finds the memory type that satisfies a request.
+
+A type qualifies when its bit is set in `requirements.memoryTypeBits` and it has
+every property flag in `flags`. Among the qualifying types the one backed by the
+largest heap wins, so a long run of allocations does not fill a small pool while
+a larger one is free; ties keep the first type.
+
+Inputs:
+
+- `self`: Allocator whose memory types and heaps are searched.
+- `requirements`: Memory requirements of the resource being allocated.
+- `flags`: Property flags the memory type must have.
+
+Returns:
+
+- `index`: Index of the chosen memory type, meaningless when `found` is false.
+- `found`: False when no memory type qualifies.
+*/
 vk_allocator_find_memorytype_index :: proc(
     self: ^VK_Allocator,
     requirements: vk.MemoryRequirements,
@@ -706,11 +1133,14 @@ vk_allocator_find_memorytype_index :: proc(
     // while a larger one is available. Ties keep the first type.
     best_heap_size: u64
     for &mt in self.memory_types {
+        // The memory type bits are a bitmask indexed by memory type index.
         bit := u64(1) << u64(mt.memory_type_index)
         if bit & u64(requirements.memoryTypeBits) == 0 ||
            (mt.memory_properties & flags) != flags {
             continue
         }
+        // A type with every required flag still loses to a type on a bigger
+        // heap; equal sizes keep the type found first.
         heap_size := u64(self.memory_heaps[mt.heap_index].size)
         if found && heap_size <= best_heap_size {
             continue
@@ -722,6 +1152,28 @@ vk_allocator_find_memorytype_index :: proc(
     return
 }
 
+/*
+Allocates memory for a resource.
+
+The memory type comes from the requested `Memory_Location`: the preferred flags
+of the location are tried first and a relaxed set second. A `Cpu_To_Gpu` request
+that still fails is retried once against a plain host-visible, host-coherent
+type, because a host-visible device-local type does not exist on every device.
+
+Inputs:
+
+- `self`: Allocator to allocate from.
+- `desc`: Allocation request; the requirements need a non-zero size and a
+  power-of-two alignment.
+- `allocation`: Receives the allocation on success.
+- `loc`: Caller location reported by the assertions.
+
+Returns:
+
+- `.None` on success, `.Invalid_Allocation_Create_Desc` for a zero size or a
+  non power-of-two alignment, `.No_Compatible_Memory_Type_Found` when no memory
+  type matches, or the allocation error of the memory type.
+*/
 vk_allocator_allocate :: proc(
     self: ^VK_Allocator,
     desc: VK_Allocation_Create_Desc,
@@ -736,6 +1188,8 @@ vk_allocator_allocate :: proc(
     size := u64(desc.requirements.size)
     alignment := u64(desc.requirements.alignment)
 
+    // Vulkan requires a non-zero size and a power-of-two alignment; anything
+    // else cannot be satisfied by any memory type.
     if size == 0 || !math.is_power_of_two(int(alignment)) {
         return .Invalid_Allocation_Create_Desc
     }
@@ -745,6 +1199,7 @@ vk_allocator_allocate :: proc(
             desc.name, size, alignment)
     }
 
+    // Preferred property flags of each location; `.Unknown` accepts any type.
     preferred_bits: vk.MemoryPropertyFlags
     switch desc.location {
     case .Gpu_Only:   preferred_bits = {.DEVICE_LOCAL}
@@ -756,6 +1211,8 @@ vk_allocator_allocate :: proc(
     memory_type_index, found :=
         vk_allocator_find_memorytype_index(self, desc.requirements, preferred_bits)
 
+    // No type has the full preferred set: fall back to the properties the
+    // location cannot do without.
     if !found {
         required_bits: vk.MemoryPropertyFlags
         switch desc.location {
@@ -833,11 +1290,31 @@ vk_allocator_free :: proc(self: ^VK_Allocator, allocation: ^VK_Allocation) -> Al
     return err
 }
 
+/*
+Renames an allocation.
+
+The name is stored on both the `VK_Allocation` and the sub-allocator chunk that
+owns the range, so the new name shows up in leak reporting and allocation
+reports.
+
+Inputs:
+
+- `self`: Allocator the allocation came from.
+- `allocation`: Allocation to rename.
+- `name`: New name, truncated to the name buffer.
+
+Returns:
+
+- `.None` on success, or the sub-allocator's rename error. Renaming a null
+  allocation is a no-op that returns `.None`.
+*/
 vk_allocator_rename_allocation :: proc(
     self: ^VK_Allocator,
     allocation: ^VK_Allocation,
     name: string,
 ) -> Allocator_Error {
+    // The name lives on the allocation itself, so it is updated even when the
+    // chunk below cannot be reached.
     str_copy_to_array(allocation.name[:], name)
 
     if vk_allocation_is_null(allocation) {
@@ -845,30 +1322,65 @@ vk_allocator_rename_allocation :: proc(
     }
 
     mt := &self.memory_types[allocation.memory_type_index]
+    // The chunk is renamed under the memory type lock, like any other block
+    // state change.
     sync.guard(&mt.mtx)
     mem_block := vk_memory_block_ptr(mt.memory_blocks[:], allocation.memory_block_index) or_return
 
     return sub_allocator_rename_allocation(&mem_block.sub_allocator, allocation.chunk_id, name)
 }
 
+/*
+Logs every allocation still live in the allocator.
+
+Each memory type is walked under a shared lock, so leak reporting can run next
+to allocation on other memory types.
+
+Inputs:
+
+- `self`: Allocator to check for leaks.
+*/
 vk_allocator_report_memory_leaks :: proc(self: ^VK_Allocator) {
     for mt_i in 0 ..< len(self.memory_types) {
         mt := &self.memory_types[mt_i]
+        // A shared lock keeps writers out while the report reads the blocks.
         sync.shared_guard(&mt.mtx)
         for block_i in 0 ..< len(mt.memory_blocks) {
             block, err := vk_memory_block_ptr(mt.memory_blocks[:], block_i)
+            // Empty slots hold no block and therefore no allocations.
             if err != .None {
                 continue
             }
+            // The type and block indices are what identifies a block in the log.
             sub_allocator_report_memory_leaks(&block.sub_allocator, mt_i, block_i)
         }
     }
 }
 
+/*
+Builds a snapshot of the live allocations and blocks of the allocator.
+
+Inputs:
+
+- `self`: Allocator to report on.
+- `allocator`: Allocator backing the returned report.
+
+Returns:
+
+- Report whose arrays the caller owns and releases with
+  `allocator_report_destroy`.
+
+Note:
+
+- Every memory type is read under a shared lock, so the snapshot is consistent
+  per memory type but not across them.
+*/
 vk_allocator_generate_report :: proc(
     self: ^VK_Allocator,
     allocator: runtime.Allocator,
 ) -> Allocator_Report {
+    // Both arrays are collected in one pass over the blocks, with the per-block
+    // ranges recorded as the allocations are appended.
     allocations := make([dynamic]Allocation_Report, allocator)
     blocks := make([dynamic]Memory_Block_Report, allocator)
 
@@ -907,14 +1419,26 @@ vk_allocator_generate_report :: proc(
     }
 }
 
-// Current total capacity of memory blocks allocated on the device, in bytes.
+/*
+Returns the total capacity of the memory blocks allocated on the device.
+
+Inputs:
+
+- `self`: Allocator to measure.
+
+Returns:
+
+- Sum of the sizes of every live block, in bytes.
+*/
 vk_allocator_capacity :: proc(self: ^VK_Allocator) -> u64 {
     total: u64
     for mt_i in 0 ..< len(self.memory_types) {
         mt := &self.memory_types[mt_i]
+        // Block state is only read, so a shared lock is enough.
         sync.shared_guard(&mt.mtx)
         for block_i in 0 ..< len(mt.memory_blocks) {
             block, err := vk_memory_block_ptr(mt.memory_blocks[:], block_i)
+            // Empty slots hold no block and add no capacity.
             if err == .None {
                 total += block.size
             }

@@ -512,9 +512,11 @@ d3d11_usage_add_view :: proc(
     uses: Texture_Uses,
     loc := #caller_location,
 ) -> bool {
+    // Empty attachments contribute no usage.
     if view == {} {
         return true
     }
+    // Resolve the view/texture and add its selector-scoped usage.
     view_impl := d3d11_texture_view_get_impl(view, loc)
     tex_impl := d3d11_texture_get_impl(view_impl.texture, loc)
     conflict: Usage_Conflict
@@ -535,6 +537,21 @@ d3d11_usage_add_view :: proc(
     return true
 }
 
+/*
+Adds a buffer usage to the pass scope while checking conflicts.
+
+Inputs:
+
+- `scope`: Usage scope to modify.
+- `device`: Device used for validation errors.
+- `buffer_impl`: Buffer implementation with tracker index.
+- `buffer`: Buffer handle.
+- `uses`: Usage flags for the buffer.
+
+Returns:
+
+- `true` when added; `false` after reporting a usage conflict.
+*/
 d3d11_usage_add_buffer :: proc(
     scope: ^Usage_Scope,
     device: Device,
@@ -543,6 +560,7 @@ d3d11_usage_add_buffer :: proc(
     uses: Buffer_Uses,
     loc := #caller_location,
 ) -> bool {
+    // Add the buffer usage and report conflicts through the device.
     conflict: Usage_Conflict
     if !usage_scope_add_buffer(scope, buffer_impl.tracker_index, buffer, uses, &conflict) {
         gpu_report_validation_error(
@@ -555,6 +573,26 @@ d3d11_usage_add_buffer :: proc(
     return true
 }
 
+/*
+Opens a D3D11 render pass over an encoder's command buffer.
+
+Inputs:
+
+- `encoder_impl`: Encoder implementation owning the pass.
+- `command_encoder`: Public encoder handle stored on the pass base.
+- `desc`: Resolved render-pass descriptor.
+- `label`: Pass label.
+
+Returns:
+
+- A new `Render_Pass` handle.
+
+Note:
+
+- Mirrors multiview, publishes the pass, clones the label, registers attachment
+  usages/duplicate checks, records beginning timestamp writes and marks the
+  encoder rendering.
+*/
 d3d11_render_pass_begin_impl :: proc(
     encoder_impl: ^D3D11_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
@@ -580,6 +618,7 @@ d3d11_render_pass_begin_impl :: proc(
         })
     pass_impl.occlusion_used_overflow.allocator = device_impl.allocator
     pass_impl.label = strings.clone(label, device_impl.allocator)
+    // Register color/resolve/depth attachments into the pass usage scope.
     {
         scope := &encoder_impl.cmdbuf.pass_scope
         attached: [MAX_COLOR_ATTACHMENTS * 2 + 1]Texture_View
@@ -640,6 +679,7 @@ d3d11_render_pass_begin_impl :: proc(
             d3d11_usage_add_view(scope, encoder_impl.device, ds.view, desc.ds_uses, loc)
         }
     }
+    // Record beginning-of-pass timestamp write when configured.
     if timestamp_writes, has_timestamps := desc.timestamp_writes.?; has_timestamps {
         pass_impl.timestamp_writes = timestamp_writes
         pass_impl.has_timestamp_writes = true
@@ -653,12 +693,29 @@ d3d11_render_pass_begin_impl :: proc(
     return new_handle(Render_Pass, encoder_impl.device, pass_handle)
 }
 
+/*
+Creates an invalid render-pass tombstone for a failed begin.
+
+Inputs:
+
+- `impl`: Encoder implementation that failed to begin a pass.
+- `command_encoder`: Public encoder handle stored on the tombstone.
+
+Returns:
+
+- A `Render_Pass` handle marked invalid.
+
+Note:
+
+- Marks the encoder invalid and does not open an active render pass.
+*/
 @(require_results)
 d3d11_command_encoder_fail_render_pass :: proc(
     impl: ^D3D11_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> Render_Pass {
+    // Invalidate the encoder and publish an invalid pass tombstone.
     impl.invalid = true
     device_impl := d3d11_device_get_impl(impl.device, loc)
     pass_impl, pass_handle := add_impl(&device_impl.render_passes, D3D11_Render_Pass_Impl {
@@ -670,11 +727,24 @@ d3d11_command_encoder_fail_render_pass :: proc(
     return new_handle(Render_Pass, impl.device, pass_handle)
 }
 
+/*
+Reports whether a render pass is open and valid.
+
+Inputs:
+
+- `impl`: Render-pass implementation.
+
+Returns:
+
+- `true` when rendering and not invalid; `false` after reporting a validation
+  error.
+*/
 @(require_results)
 d3d11_render_pass_check_open :: proc(
     impl: ^D3D11_Render_Pass_Impl,
     loc := #caller_location,
 ) -> bool {
+    // Finished or invalidated passes reject further recording.
     if !impl.is_rendering || impl.is_invalid {
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return false
@@ -682,6 +752,19 @@ d3d11_render_pass_check_open :: proc(
     return true
 }
 
+/*
+Validates, retains and records a render pipeline for the pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `pipeline`: Render pipeline to bind.
+
+Note:
+
+- Rejects empty/stale/foreign-device pipelines; retains the pipeline, caches its
+  implementation/layout and records `Set_Render_Pipeline_Cmd`.
+*/
 d3d11_render_pass_set_pipeline :: proc(
     render_pass: Render_Pass,
     pipeline: Render_Pipeline,
@@ -691,6 +774,7 @@ d3d11_render_pass_set_pipeline :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Resolve and validate the pipeline handle and device ownership.
     if pipeline == {} {
         gpu_report_validation_error(impl.device, "render pipeline is not live", loc)
         return
@@ -707,6 +791,7 @@ d3d11_render_pass_set_pipeline :: proc(
         gpu_report_validation_error(impl.device, "render pipeline belongs to another device", loc)
         return
     }
+    // Retain the pipeline, cache its implementation/layout and record bind.
     d3d11_render_pipeline_add_ref(pipeline, loc)
     impl.active_pipeline = pipeline
     impl.active_pipeline_impl = pipeline_impl
@@ -715,6 +800,22 @@ d3d11_render_pass_set_pipeline :: proc(
     cmd.pipeline = pipeline
 }
 
+/*
+Validates, retains and records a bind group for the pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `group_index`: Bind-group slot.
+- `group`: Bind group handle, or `{}` to clear.
+- `dynamic_offsets`: Dynamic offsets for the group.
+
+Note:
+
+- Rejects bind groups that write a depth/stencil aspect bound to this pass,
+  merges group usage into the pass scope, retains the group and records dynamic
+  offsets.
+*/
 d3d11_render_pass_set_bind_group :: proc(
     render_pass: Render_Pass,
     group_index: u32,
@@ -726,6 +827,7 @@ d3d11_render_pass_set_bind_group :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Validate the bind group and dynamic offsets before usage checks.
     device_impl := d3d11_device_get_impl(impl.device, loc)
     group_impl, ok := d3d11_validate_bind_group_set(
         impl.device,
@@ -738,6 +840,7 @@ d3d11_render_pass_set_bind_group :: proc(
     if !ok {
         return
     }
+    // Reject groups sampling a written depth/stencil aspect or conflicting usage.
     if group_impl != nil {
         if impl.depth_texture != {} {
             for _, entry in group_impl.entries {
@@ -772,6 +875,7 @@ d3d11_render_pass_set_bind_group :: proc(
             return
         }
     }
+    // Retain the group for the command and copy dynamic offsets to arena.
     if group != {} {
         d3d11_bind_group_add_ref(group, loc)
     }
@@ -784,6 +888,22 @@ d3d11_render_pass_set_bind_group :: proc(
     cmd.dynamic_offsets = d3d11_cmdbuf_dup_u32(impl.cmdbuf, dynamic_offsets)
 }
 
+/*
+Validates, retains and records a vertex-buffer binding.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `slot`: Vertex slot.
+- `buffer`: Buffer with `Vertex` usage.
+- `offset`: Byte offset into the buffer.
+- `size`: Binding size or `WHOLE_SIZE`.
+
+Note:
+
+- Validates liveness, slot, usage, alignment and range, records `Vertex` usage,
+  retains the buffer and records `Set_Vertex_Buffer_Cmd`.
+*/
 d3d11_render_pass_set_vertex_buffer :: proc(
     render_pass: Render_Pass,
     slot: u32,
@@ -856,6 +976,7 @@ d3d11_render_pass_set_vertex_buffer :: proc(
     ) {
         return
     }
+    // Retain the buffer and cache state for draw validation.
     d3d11_buffer_add_ref(buffer, loc)
     impl.vertex_buffers[slot] = buffer
     impl.vertex_offsets[slot] = offset
@@ -868,6 +989,22 @@ d3d11_render_pass_set_vertex_buffer :: proc(
     cmd.size = resolved_size
 }
 
+/*
+Validates, retains and records an index-buffer binding.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Buffer with `Index` usage.
+- `format`: Index format.
+- `offset`: Byte offset into the buffer.
+- `size`: Binding size or `WHOLE_SIZE`.
+
+Note:
+
+- Validates liveness, format, usage, alignment and range, records `Index` usage,
+  retains the buffer and records `Set_Index_Buffer_Cmd`.
+*/
 d3d11_render_pass_set_index_buffer :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -928,6 +1065,7 @@ d3d11_render_pass_set_index_buffer :: proc(
     ) {
         return
     }
+    // Retain the buffer and cache index state for draw validation.
     d3d11_buffer_add_ref(buffer, loc)
     impl.index_buffer = buffer
     impl.index_format = format
@@ -940,6 +1078,20 @@ d3d11_render_pass_set_index_buffer :: proc(
     cmd.size = resolved_size
 }
 
+/*
+Validates and records the render viewport.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `x`, `y`, `width`, `height`: Viewport rectangle.
+- `min_depth`, `max_depth`: Depth range in [0, 1].
+
+Note:
+
+- Rejects negative sizes, invalid depth ranges and rectangles outside the
+  WebGPU/D3D11 allowed bounds.
+*/
 d3d11_render_pass_set_viewport :: proc(
     render_pass: Render_Pass,
     x: f32,
@@ -954,6 +1106,7 @@ d3d11_render_pass_set_viewport :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Validate viewport size, depth range and allowed coordinate bounds.
     valid := true
     if width < 0 || height < 0 {
         gpu_report_validation_error(
@@ -996,6 +1149,18 @@ d3d11_render_pass_set_viewport :: proc(
     cmd.max_depth = max_depth
 }
 
+/*
+Validates and records the scissor rectangle.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `x`, `y`, `width`, `height`: Scissor rectangle.
+
+Note:
+
+- Rejects rectangles extending outside the render-pass attachment dimensions.
+*/
 d3d11_render_pass_set_scissor_rect :: proc(
     render_pass: Render_Pass,
     x: u32,
@@ -1008,6 +1173,7 @@ d3d11_render_pass_set_scissor_rect :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Scissor must stay inside the render target bounds.
     if u64(x) + u64(width) > u64(impl.width) || u64(y) + u64(height) > u64(impl.height) {
         gpu_report_validation_error(
             impl.device,
@@ -1023,6 +1189,14 @@ d3d11_render_pass_set_scissor_rect :: proc(
     cmd.height = height
 }
 
+/*
+Records the blend constant for the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `color`: Blend constant color.
+*/
 d3d11_render_pass_set_blend_constant :: proc(
     render_pass: Render_Pass,
     color: Color,
@@ -1032,10 +1206,19 @@ d3d11_render_pass_set_blend_constant :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Record the blend constant value.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Blend_Constant_Cmd, loc)
     cmd.color = color
 }
 
+/*
+Records the stencil reference value for the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `reference`: Stencil reference value.
+*/
 d3d11_render_pass_set_stencil_reference :: proc(
     render_pass: Render_Pass,
     reference: u32,
@@ -1045,10 +1228,26 @@ d3d11_render_pass_set_stencil_reference :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Record the stencil reference value.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Stencil_Reference_Cmd, loc)
     cmd.reference = reference
 }
 
+/*
+Validates and records immediate data for the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `offset`: Destination offset in immediate data.
+- `data`: Source immediate bytes.
+- `size`: Byte size.
+
+Note:
+
+- Requires an active pipeline/layout, 4-byte alignment and a range within the
+  layout's immediate size; data is copied into arena storage.
+*/
 d3d11_render_pass_set_immediates :: proc(
     render_pass: Render_Pass,
     offset: u32,
@@ -1060,6 +1259,7 @@ d3d11_render_pass_set_immediates :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Immediates require an active layout and aligned in-range data.
     if impl.active_pipeline == {} || impl.active_layout_impl == nil {
         gpu_report_validation_error(impl.device, "no render pipeline is set", loc)
         return
@@ -1261,6 +1461,7 @@ d3d11_render_pass_draw :: proc(
     ) {
         return
     }
+    // Record the validated direct draw.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Cmd, loc)
     cmd.vertex_count = vertex_count
     cmd.instance_count = instance_count
@@ -1268,6 +1469,23 @@ d3d11_render_pass_draw :: proc(
     cmd.first_instance = first_instance
 }
 
+/*
+Validates and records an indexed draw in the pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `index_count`: Index count.
+- `instance_count`: Instance count.
+- `first_index`: First index offset.
+- `base_vertex`: Signed vertex base.
+- `first_instance`: First instance index.
+
+Note:
+
+- Validates draw state, instance ranges and index range before recording
+  `Draw_Indexed_Cmd`.
+*/
 d3d11_render_pass_draw_indexed :: proc(
     render_pass: Render_Pass,
     index_count: u32,
@@ -1322,6 +1540,22 @@ d3d11_render_pass_draw_indexed :: proc(
     cmd.first_instance = first_instance
 }
 
+/*
+Validates draw state and an indirect-argument buffer/range.
+
+Inputs:
+
+- `impl`: Render-pass implementation.
+- `buffer`: Indirect buffer handle.
+- `offset`: Byte offset of arguments.
+- `arg_size`: Required argument byte size.
+- `indexed`: Whether the draw is indexed.
+
+Returns:
+
+- `buffer_impl`: Resolved indirect buffer implementation on success.
+- `ok`: `true` when draw state and binding range validate.
+*/
 @(require_results)
 d3d11_render_pass_validate_indirect :: proc(
     impl: ^D3D11_Render_Pass_Impl,
@@ -1402,6 +1636,20 @@ d3d11_render_pass_draw_indirect :: proc(
     cmd.family = .Draw
 }
 
+/*
+Validates and records an indexed indirect draw.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `indirect_buffer`: Buffer holding 20-byte indexed draw arguments.
+- `indirect_offset`: Byte offset of arguments.
+
+Note:
+
+- Validates state/buffer/range, records `.Indirect` usage and allocates a
+  `Draw_Indirect_Cmd` for indexed draws.
+*/
 d3d11_render_pass_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
@@ -1439,6 +1687,22 @@ d3d11_render_pass_draw_indexed_indirect :: proc(
     cmd.family = .Draw_Indexed
 }
 
+/*
+Validates and records a multi-draw indirect command.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Buffer holding `count` draw argument records.
+- `offset`: Byte offset of the first record.
+- `count`: Number of draws (zero is a no-op).
+- `indexed`: Whether draws are indexed.
+
+Note:
+
+- Validates state and the whole argument range, records `.Indirect` usage and
+  allocates `Draw_Indirect_Cmd` with `count`.
+*/
 d3d11_render_pass_multi_draw_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1484,6 +1748,24 @@ d3d11_render_pass_multi_draw_indirect :: proc(
     cmd.family = indexed ? .Draw_Indexed : .Draw
 }
 
+/*
+Validates and records a multi-draw indirect-count command.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Buffer holding indirect draw argument records.
+- `offset`: Byte offset of arguments.
+- `count_buffer`: Buffer holding the draw count.
+- `count_buffer_offset`: Byte offset of the count.
+- `max_count`: Maximum draws to execute.
+- `indexed`: Whether draws are indexed.
+
+Note:
+
+- Requires the `Multi_Draw_Indirect_Count` feature; validates the argument
+  buffer (even with zero max_count), count buffer and both `.Indirect` usages.
+*/
 d3d11_render_pass_multi_draw_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1552,6 +1834,19 @@ d3d11_render_pass_multi_draw_indirect_count :: proc(
     cmd.family = indexed ? .Draw_Indexed : .Draw
 }
 
+/*
+Validates and records a timestamp write in the pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `query_set`: Timestamp query set.
+- `query_index`: Query index.
+
+Note:
+
+- Requires a live timestamp query set and valid query index.
+*/
 d3d11_render_pass_write_timestamp :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
@@ -1575,6 +1870,19 @@ d3d11_render_pass_write_timestamp :: proc(
     cmd.query_index = query_index
 }
 
+/*
+Validates and records the start of an occlusion query.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `query_index`: Query index to begin.
+
+Note:
+
+- Requires a configured occlusion query set, valid index, no active occlusion
+  query and no reuse of a query slot in the same pass.
+*/
 d3d11_render_pass_begin_occlusion_query :: proc(
     render_pass: Render_Pass,
     query_index: u32,
@@ -1584,6 +1892,7 @@ d3d11_render_pass_begin_occlusion_query :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Require a pass occlusion set and reject active/duplicate query indices.
     if impl.occlusion_query_set == {} {
         gpu_report_validation_error(impl.device, "render pass has no occlusion query set", loc)
         return
@@ -1633,6 +1942,17 @@ d3d11_render_pass_begin_occlusion_query :: proc(
     cmd.query_index = query_index
 }
 
+/*
+Records the end of the active occlusion query.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+
+Note:
+
+- Reports an error when no occlusion query is active.
+*/
 d3d11_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := d3d11_render_pass_get_impl(render_pass, loc)
     if !d3d11_render_pass_check_open(impl, loc) {
@@ -1642,10 +1962,24 @@ d3d11_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #
         gpu_report_validation_error(impl.device, "no occlusion query is active", loc)
         return
     }
+    // Close the active occlusion query.
     impl.has_occlusion_query = false
     _ = command_allocator_allocate(&impl.cmdbuf.commands, End_Occlusion_Query_Cmd, loc)
 }
 
+/*
+Validates and records the start of a pipeline-statistics query.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `query_set`: Pipeline-statistics query set.
+- `query_index`: Query index to begin.
+
+Note:
+
+- Requires a live matching query set and no active statistics query.
+*/
 d3d11_render_pass_begin_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
@@ -1683,6 +2017,17 @@ d3d11_render_pass_begin_pipeline_statistics_query :: proc(
     cmd.query_index = query_index
 }
 
+/*
+Records the end of the active pipeline-statistics query.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+
+Note:
+
+- Reports an error when no statistics query is active.
+*/
 d3d11_render_pass_end_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     loc := #caller_location,
@@ -1695,10 +2040,25 @@ d3d11_render_pass_end_pipeline_statistics_query :: proc(
         gpu_report_validation_error(impl.device, "no pipeline statistics query is active", loc)
         return
     }
+    // Close the active pipeline-statistics query.
     impl.has_statistics_query = false
     _ = command_allocator_allocate(&impl.cmdbuf.commands, End_Pipeline_Statistics_Query_Cmd, loc)
 }
 
+/*
+Validates, retains and records render-bundle executions.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `bundles`: Bundles to execute in order.
+
+Note:
+
+- Validates bundle compatibility and usage merge for each bundle, retaining
+  compatible bundles and recording `Execute_Bundle_Cmd`; conflicting bundles are
+  skipped after reporting.
+*/
 d3d11_render_pass_execute_bundles :: proc(
     render_pass: Render_Pass,
     bundles: []Render_Bundle,
@@ -1708,6 +2068,7 @@ d3d11_render_pass_execute_bundles :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Validate each bundle's compatibility and usage before executing it.
     for bundle in bundles {
         if !d3d11_render_bundle_compatible_with_pass(impl, bundle, loc) {
             return
@@ -1726,12 +2087,21 @@ d3d11_render_pass_execute_bundles :: proc(
             )
             continue
         }
+        // Retain the bundle for the recorded execution command.
         d3d11_render_bundle_add_ref(bundle, loc)
         cmd := command_allocator_allocate(&impl.cmdbuf.commands, Execute_Bundle_Cmd, loc)
         cmd.bundle = bundle
     }
 }
 
+/*
+Records a debug marker inside the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `marker_label`: Marker label copied into arena storage.
+*/
 d3d11_render_pass_insert_debug_marker :: proc(
     render_pass: Render_Pass,
     marker_label: string,
@@ -1741,10 +2111,23 @@ d3d11_render_pass_insert_debug_marker :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Copy the marker label into arena storage and record it.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Insert_Debug_Marker_Cmd, loc)
     cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, marker_label)
 }
 
+/*
+Records a debug-group push inside the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `group_label`: Group label copied into arena storage.
+
+Note:
+
+- Increments debug-group depth for end-time validation.
+*/
 d3d11_render_pass_push_debug_group :: proc(
     render_pass: Render_Pass,
     group_label: string,
@@ -1754,16 +2137,29 @@ d3d11_render_pass_push_debug_group :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Track nesting and record the group label in arena storage.
     impl.debug_group_depth += 1
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
     cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, group_label)
 }
 
+/*
+Records a debug-group pop inside the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+
+Note:
+
+- Underflow reports a validation error and invalidates the pass.
+*/
 d3d11_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := d3d11_render_pass_get_impl(render_pass, loc)
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Popping an empty debug group invalidates the pass.
     if impl.debug_group_depth == 0 {
         gpu_report_validation_error(impl.device, "debug group stack underflow", loc)
         impl.is_invalid = true
@@ -1773,12 +2169,25 @@ d3d11_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #call
     _ = command_allocator_allocate(&impl.cmdbuf.commands, Pop_Debug_Group_Cmd, loc)
 }
 
+/*
+Ends the render pass, emits closing commands and restores encoder state.
+
+Inputs:
+
+- `render_pass`: Render pass to end.
+
+Note:
+
+- Reports active queries/unclosed debug groups, records end-of-pass timestamps
+  and `Render_Pass_End_Cmd`, clears rendering state and folds pass usage.
+*/
 d3d11_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := d3d11_render_pass_get_impl(render_pass, loc)
     if !impl.is_rendering || impl.is_invalid {
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
+    // Active queries and unclosed debug groups report errors at end.
     if impl.has_occlusion_query || impl.has_statistics_query {
         gpu_report_validation_error(impl.device, "render pass has an active query", loc)
     }
@@ -1797,6 +2206,7 @@ d3d11_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location)
         cmd.query_set = impl.timestamp_writes.query_set
         cmd.query_index = impl.timestamp_writes.end_of_pass_write_index
     }
+    // Record pass end, clear rendering state and fold pass usage.
     _ = command_allocator_allocate(&impl.cmdbuf.commands, Render_Pass_End_Cmd, loc)
     impl.is_rendering = false
     encoder_impl := d3d11_command_encoder_get_impl(impl.encoder, loc)
@@ -1804,10 +2214,30 @@ d3d11_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location)
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.pass_scope, loc)
 }
 
+/*
+Returns the render pass's debug label.
+
+Inputs:
+
+- `render_pass`: Pass whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_render_pass_get_label :: proc(render_pass: Render_Pass, loc := #caller_location) -> string {
+    // Return the owned label stored on the pass implementation.
     return d3d11_render_pass_get_impl(render_pass, loc).label
 }
 
+/*
+Replaces the render pass's debug label.
+
+Inputs:
+
+- `render_pass`: Pass whose label is replaced.
+- `label`: New label text.
+*/
 d3d11_render_pass_set_label :: proc(
     render_pass: Render_Pass,
     label: string,
@@ -1815,17 +2245,40 @@ d3d11_render_pass_set_label :: proc(
 ) {
     impl := d3d11_render_pass_get_impl(render_pass, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the render pass's reference count.
+
+Inputs:
+
+- `render_pass`: Pass to retain.
+*/
 d3d11_render_pass_add_ref :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := d3d11_render_pass_get_impl(render_pass, loc)
+    // Retain the render-pass implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 render pass.
+
+Inputs:
+
+- `render_pass`: Render-pass handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference clears active rendering/encoding state, frees overflow
+  query storage and label, and retires the device table entry.
+*/
 d3d11_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_location) {
+    // Empty handles name no live pass.
     if render_pass == {} {
         return
     }
@@ -1834,10 +2287,12 @@ d3d11_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_locat
         &_impl_dev.render_passes,
         unpack_handle(D3D11_Render_Pass_Handle, render_pass.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Close active rendering/encoding state and free pass-owned state.
         if impl.is_rendering {
             encoder_impl := d3d11_command_encoder_get_impl(impl.encoder, loc)
             impl.is_rendering = false
@@ -1865,8 +2320,23 @@ d3d11_render_pass_multi_draw_indirect_wrapper               :: proc(
     count: u32,
     loc := #caller_location,
 ) {
+    // Delegate as a non-indexed multi-draw.
     d3d11_render_pass_multi_draw_indirect(render_pass, buffer, offset, count, false, loc)
 }
+/*
+Records an indexed multi-draw indirect command.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Indirect-argument buffer.
+- `offset`: Byte offset of arguments.
+- `count`: Number of draws.
+
+Note:
+
+- Wrapper delegating to `d3d11_render_pass_multi_draw_indirect`.
+*/
 d3d11_render_pass_multi_draw_indirect_indexed_wrapper       :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1874,8 +2344,25 @@ d3d11_render_pass_multi_draw_indirect_indexed_wrapper       :: proc(
     count: u32,
     loc := #caller_location,
 ) {
+    // Delegate as an indexed multi-draw.
     d3d11_render_pass_multi_draw_indirect(render_pass, buffer, offset, count, true, loc)
 }
+/*
+Records a non-indexed multi-draw indirect-count command.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Indirect-argument buffer.
+- `offset`: Byte offset of arguments.
+- `count_buffer`: Buffer holding the draw count.
+- `count_buffer_offset`: Byte offset of the count.
+- `max_count`: Maximum draws.
+
+Note:
+
+- Wrapper delegating to `d3d11_render_pass_multi_draw_indirect_count`.
+*/
 d3d11_render_pass_multi_draw_indirect_count_wrapper         :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1885,6 +2372,7 @@ d3d11_render_pass_multi_draw_indirect_count_wrapper         :: proc(
     max_count: u32,
     loc := #caller_location,
 ) {
+    // Delegate as a non-indexed multi-draw-count.
     d3d11_render_pass_multi_draw_indirect_count(
         render_pass,
         buffer,
@@ -1896,6 +2384,22 @@ d3d11_render_pass_multi_draw_indirect_count_wrapper         :: proc(
         loc,
     )
 }
+/*
+Records an indexed multi-draw indirect-count command.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Indirect-argument buffer.
+- `offset`: Byte offset of arguments.
+- `count_buffer`: Buffer holding the draw count.
+- `count_buffer_offset`: Byte offset of the count.
+- `max_count`: Maximum draws.
+
+Note:
+
+- Wrapper delegating to `d3d11_render_pass_multi_draw_indirect_count`.
+*/
 d3d11_render_pass_multi_draw_indirect_count_indexed_wrapper :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
@@ -1905,6 +2409,7 @@ d3d11_render_pass_multi_draw_indirect_count_indexed_wrapper :: proc(
     max_count: u32,
     loc := #caller_location,
 ) {
+    // Delegate as an indexed multi-draw-count.
     d3d11_render_pass_multi_draw_indirect_count(
         render_pass,
         buffer,

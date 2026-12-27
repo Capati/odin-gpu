@@ -244,6 +244,9 @@ Limits :: struct {
     max_ray_recursion_depth:                                  u32,
 }
 
+/*
+Default WebGPU-compliant device limits.
+*/
 DEFAULT_LIMITS :: Limits {
     // WebGPU
     max_texture_dimension_1d                                 = 8192,
@@ -528,6 +531,11 @@ limits_check :: proc(requested, allowed: Limits) -> bool {
     return within
 }
 
+/*
+Callback invoked when a requested limit exceeds the allowed value.
+
+`user_data` is the opaque pointer supplied to `limits_check_ex`.
+*/
 Limits_Fail_Proc :: #type proc(
     name: string,
     requested_value: u64,
@@ -535,6 +543,9 @@ Limits_Fail_Proc :: #type proc(
     user_data: rawptr,
 )
 
+/*
+Maps a limit field's `ord` tag to its comparison direction.
+*/
 @(private)
 limits_field_ordering :: proc(tag: reflect.Struct_Tag) -> slice.Ordering {
     value := reflect.struct_tag_get(tag, "ord")

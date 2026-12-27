@@ -1,21 +1,33 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a compute pipeline.
-//
-// A `Compute_Pipeline` object represents a compute pipeline and its single
-// shader stage. It can be created with `device_create_compute_pipeline`.
-//
-// Corresponds to [WebGPU
-// `GPUComputePipeline`](https://gpuweb.github.io/gpuweb/#compute-pipeline).
+/*
+Compute pipeline lifetime and creation.
+
+A `Compute_Pipeline` pairs a compute shader entry point with a pipeline layout.
+Core validates the shader module and optional layout before the backend encodes
+or allocates the native pipeline.
+*/
+
+/*
+Handle to a compute pipeline.
+
+A `Compute_Pipeline` represents a compute pipeline and its single shader stage.
+It can be created with `device_create_compute_pipeline`.
+
+Corresponds to [WebGPU
+`GPUComputePipeline`](https://gpuweb.github.io/gpuweb/#compute-pipeline).
+*/
 Compute_Pipeline :: distinct Handle
 
-// Describes a compute pipeline.
-//
-// For use with `device_create_compute_pipeline`.
-//
-// Corresponds to [WebGPU `GPUComputePipelineDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpucomputepipelinedescriptor).
+/*
+Describes a compute pipeline.
+
+For use with `device_create_compute_pipeline`.
+
+Corresponds to [WebGPU `GPUComputePipelineDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpucomputepipelinedescriptor).
+*/
 Compute_Pipeline_Descriptor :: struct {
     // Debug label of the pipeline.
     label:               string,

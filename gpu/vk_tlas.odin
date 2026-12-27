@@ -91,10 +91,10 @@ vk_tlas_get_impl :: #force_inline proc "contextless" (
 }
 
 /*
-Returns the backend impl for `vk_tlas_get_impl`.
+Returns the shared `_Tlas_Impl` portion of a TLAS.
 
-The TLAS has no separate shared-base struct, so this hook simply forwards to
-the impl lookup.
+Kept as a forwarding hook for callers that resolve the backend type through the
+generic table.
 */
 @(require_results)
 vk_tlas_get_internal_impl :: #force_inline proc "contextless" (
@@ -123,7 +123,8 @@ vk_tlas_build_signature_matches :: proc(tlas_impl: ^VK_Tlas_Impl, instance_count
 Records `instance_count` as the last submitted build of `tlas_impl`.
 
 Called after a build command is encoded when the TLAS allows updates, so a
-later refit can compare against it. Cancellation clears `has_last_build`.
+later refit can compare against it. Cancellation clears `has_last_build` and
+`built` via `vk_command_buffer_invalidate_acceleration_builds`.
 */
 vk_tlas_record_build_signature :: proc(tlas_impl: ^VK_Tlas_Impl, instance_count: int) {
     if instance_count < 0 {

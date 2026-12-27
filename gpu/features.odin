@@ -1013,10 +1013,19 @@ Feature_Name :: enum i32 {
     Vulkan_Google_Display_Timing,
 }
 
+/*
+Total number of `Feature_Name` entries currently defined.
+*/
 FEATURE_COUNT :: len(Feature_Name)
 
+/*
+Fixed-capacity list of enabled `Feature_Name` values.
+*/
 Features :: [dynamic; FEATURE_COUNT]Feature_Name
 
+/*
+Features that control binding-array indexing support.
+*/
 INDEXING_FEATURES :: []Feature_Name {
     .Texture_Binding_Array,
     .Buffer_Binding_Array,

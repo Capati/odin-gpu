@@ -11,23 +11,73 @@ import vk "vendor:vulkan"
 
 import shader "shader"
 
-// A shader stage paired with the reflection produced for its module.
-//
-// Raw SPIR-V modules have `reflection == nil`; their pipeline layouts must be
-// supplied explicitly and reflection-based validation is skipped.
+/*
+Pipeline reflection helpers for the Vulkan backend.
+
+Shaders compiled from WGSL carry reflection metadata. This file finds
+reflected entry points, converts reflected bindings into bind group layout
+entries, validates explicit pipeline layouts against reflection, infers
+layouts when none are supplied, and encodes WGSL override values as Vulkan
+specialization data. Raw SPIR-V modules have no reflection and either
+require an explicit layout or fall back to the device's empty pipeline
+layout.
+*/
+
+/*
+A shader stage paired with the reflection produced for its module.
+
+Raw SPIR-V modules have `reflection == nil`; their pipeline layouts must be
+supplied explicitly and reflection-based validation is skipped.
+*/
 VK_Reflected_Stage :: struct {
+    // Reflection data for the compiled WGSL module, or `nil` for raw SPIR-V.
     reflection: ^shader.Reflect_Reflection,
+    // Entry point metadata matched by name, or `nil` when reflection is absent.
     entry:      ^shader.Reflect_Entry_Point_Info,
+    // Public shader stage used in layout validation and error messages.
     stage:      Shader_Stage,
 }
 
-// Pipeline shader-stage subgroup options derived from a reflected WGSL entry
-// point or raw SPIR-V passthrough metadata.
+/*
+Pipeline shader-stage subgroup options derived from a reflected WGSL entry
+point or raw SPIR-V passthrough metadata.
+*/
 VK_Subgroup_Stage_Options :: struct {
+    // Vulkan pipeline-stage creation flags for subgroup behavior.
     flags:         vk.PipelineShaderStageCreateFlags,
+    // Fixed subgroup size passed to the pipeline stage, or zero for auto/full.
     required_size: u32,
 }
 
+/*
+Resolves the subgroup-size flags for one pipeline shader stage.
+
+The option comes from the reflected WGSL entry point, or from raw SPIR-V entry
+point metadata when the module has no reflection. Fixed sizes are validated
+against the device subgroup range and the stage's workgroup size before the
+Vulkan stage flags are returned.
+
+Inputs:
+
+- `device`: Device whose features and subgroup range are queried.
+- `module`: Shader module supplying raw SPIR-V passthrough metadata.
+- `entry_point`: Entry point name used for lookup and error messages.
+- `stage`: Public shader stage receiving the subgroup configuration.
+- `reflected`: Reflected stage whose entry point is inspected, when present.
+
+Returns:
+
+- `options`: Vulkan stage flags and optional fixed subgroup size to pass to the
+  pipeline stage.
+- `ok`: `true` when the configuration is supported; `false` after reporting a
+  validation error.
+
+Note:
+
+- Override-dependent `@subgroup_size` expressions are not yet supported.
+- `.Auto` enables varying subgroup sizes when the `Subgroup` feature is
+  available; fixed and full modes require `Subgroup_Size_Control`.
+*/
 @(require_results)
 vk_subgroup_stage_options :: proc(
     device: Device,
@@ -42,12 +92,14 @@ vk_subgroup_stage_options :: proc(
 ) {
     option := SUBGROUP_SIZE_AUTO
     workgroup_size_x: u32
+    // Prefer WGSL reflection; raw SPIR-V modules fall back to passthrough metadata.
     if reflected.reflection != nil && reflected.entry != nil {
         entry := reflected.entry
         workgroup_size_x = entry.workgroup_size[0]
         if size, has_size := entry.subgroup_size.?; has_size {
             option = subgroup_size_fixed(size)
         } else if entry.subgroup_size_expr != nil {
+            // Override-dependent expressions are not resolved by this backend yet.
             gpu_report_validation_error(
                 device,
                 "override-dependent @subgroup_size expressions are not yet supported",
@@ -72,6 +124,7 @@ vk_subgroup_stage_options :: proc(
         return {}, false
     }
 
+    // Auto mode needs only the varying-subgroup flag when supported.
     if option.mode == .Auto {
         if device_has_feature(device, .Subgroup) {
             options.flags = {.ALLOW_VARYING_SUBGROUP_SIZE}
@@ -79,6 +132,7 @@ vk_subgroup_stage_options :: proc(
         return options, true
     }
 
+    // Fixed and full sizes require explicit subgroup-size control.
     if !device_has_feature(device, .Subgroup_Size_Control) {
         gpu_report_validation_error(
             device,
@@ -92,6 +146,7 @@ vk_subgroup_stage_options :: proc(
     }
 
     device_impl := vk_device_get_impl(device, loc)
+    // Validate the requested size against the adapter's supported range.
     min_size, max_size := vk_adapter_subgroup_size_range(device_impl, loc)
     effective_size, _, size_ok := vk_subgroup_size_resolve(option, min_size, max_size)
     if !size_ok {
@@ -107,6 +162,7 @@ vk_subgroup_stage_options :: proc(
         )
         return {}, false
     }
+    // A fixed subgroup size must divide the entry point's workgroup size.
     if !vk_subgroup_entry_workgroup_ok(workgroup_size_x, effective_size) {
         gpu_report_validation_error(
             device,
@@ -121,6 +177,7 @@ vk_subgroup_stage_options :: proc(
         return {}, false
     }
 
+    // Translate the resolved mode into Vulkan pipeline-stage flags.
     switch option.mode {
     case .Full:
         options.flags = {.REQUIRE_FULL_SUBGROUPS, .ALLOW_VARYING_SUBGROUP_SIZE}
@@ -132,8 +189,32 @@ vk_subgroup_stage_options :: proc(
     return options, true
 }
 
-// Finds the requested entry point in a compiled WGSL module. Raw SPIR-V
-// modules (no reflection) succeed with an empty stage.
+/*
+Finds an entry point in a compiled WGSL module, or accepts raw SPIR-V modules.
+
+Raw SPIR-V modules have no reflection data, so they succeed with an empty
+`VK_Reflected_Stage`. For reflected modules the entry point must exist and match
+`expected`.
+
+Inputs:
+
+- `module`: Shader module whose reflection is searched.
+- `entry_point`: Entry point name to find.
+- `expected`: IR stage the entry point must have.
+- `public_stage`: Public stage stored on the returned reflected stage.
+
+Returns:
+
+- `stage`: Matching reflected stage, or `{}` for raw SPIR-V modules or when
+  validation failed.
+- `ok`: `true` when the module has no reflection or the entry point matched;
+  `false` after reporting a validation error.
+
+Note:
+
+- A missing entry point or a stage mismatch reports through
+  `gpu_report_validation_error` and returns `false`.
+*/
 @(require_results)
 vk_reflected_stage_find :: proc(
     module: Shader_Module,
@@ -145,6 +226,7 @@ vk_reflected_stage_find :: proc(
     stage: VK_Reflected_Stage,
     ok: bool,
 ) {
+    // Raw SPIR-V modules carry no reflection; accept them with an empty stage.
     reflection := vk_shader_module_get_reflection(module, loc)
     if reflection == nil {
         return {}, true
@@ -155,6 +237,7 @@ vk_reflected_stage_find :: proc(
             continue
         }
         device := module.device
+        // Report a clear error when the named entry point is in another stage.
         if entry.stage != expected {
             gpu_report_validation_error(
                 device,
@@ -175,6 +258,7 @@ vk_reflected_stage_find :: proc(
             }, true
     }
 
+    // The module has reflection but no entry point matched the requested name.
     gpu_report_validation_error(
         module.device,
         fmt.tprintf("shader entry point '%s' was not found", entry_point),
@@ -183,6 +267,21 @@ vk_reflected_stage_find :: proc(
     return {}, false
 }
 
+/*
+Returns the lowercase diagnostic name of an IR shader stage.
+
+Inputs:
+
+- `stage`: IR shader stage to name.
+
+Returns:
+
+- The lowercase stage name, or `"unknown"` for an unmapped stage.
+
+Note:
+
+- Used in validation messages when reporting entry-point stage mismatches.
+*/
 @(require_results)
 vk_shader_stage_name :: proc(stage: shader.Ir_Shader_Stage) -> string {
     switch stage {
@@ -208,6 +307,23 @@ vk_shader_stage_name :: proc(stage: shader.Ir_Shader_Stage) -> string {
     return "unknown"
 }
 
+/*
+Maps an IR image dimension to its texture-view dimension.
+
+Inputs:
+
+- `dimension`: IR image dimension from shader reflection.
+
+Returns:
+
+- `view_dimension`: Matching `Texture_View_Dimension`.
+- `multisampled`: `true` when the dimension is `.D2_Multisampled`; otherwise
+  `false`.
+
+Note:
+
+- `.D2_Multisampled` maps to a `.D2` view dimension with `multisampled` set.
+*/
 @(require_results)
 vk_image_dimension_to_view_dimension :: proc(
     dimension: shader.Ir_Image_Dimension,
@@ -234,6 +350,24 @@ vk_image_dimension_to_view_dimension :: proc(
     return .D2, false
 }
 
+/*
+Converts an IR texel format from shader reflection into a public texture format.
+
+Inputs:
+
+- `format`: IR texel format to convert.
+
+Returns:
+
+- `out`: Matching `Texture_Format`, or `.Undefined` when unsupported.
+- `ok`: `true` when `format` maps to a supported texture format; `false` for
+  `.None` and `.R64_Uint`.
+
+Note:
+
+- Packed formats such as `.Rgb10a2_Unorm` and `.Rg11b10_Ufloat` are translated
+  to their public spelling.
+*/
 @(require_results)
 vk_texel_format_to_texture_format :: proc(
     format: shader.Ir_Texel_Format,
@@ -330,6 +464,18 @@ vk_texel_format_to_texture_format :: proc(
     return .Undefined, false
 }
 
+/*
+Maps an IR access mode to a public storage-texture access mode.
+
+Inputs:
+
+- `access`: IR access mode from shader reflection.
+
+Returns:
+
+- `out`: Matching `Storage_Texture_Access`, or `.Undefined` when unknown.
+- `ok`: `true` when `access` mapped; `false` otherwise.
+*/
 @(require_results)
 vk_access_mode_to_storage_access :: proc(
     access: shader.Ir_Access_Mode,
@@ -350,8 +496,30 @@ vk_access_mode_to_storage_access :: proc(
     return .Undefined, false
 }
 
-// Infers the bind group layout entry implied by a shader binding. The
-// visibility is filled by the caller from the entry points that use it.
+/*
+Infers the bind group layout entry implied by a shader binding.
+
+The returned entry has its binding number, array count and type populated;
+visibility is left for the caller to fill from the entry points that use it.
+
+Inputs:
+
+- `binding`: Reflected shader binding to translate.
+
+Returns:
+
+- `entry`: Inferred layout entry with binding metadata and type.
+- `ok`: `true` when the binding kind is supported; `false` when reflection
+  metadata is missing or the binding cannot be represented.
+
+Note:
+
+- Uniform buffer arrays and external textures are rejected.
+- Unbounded binding arrays use `BINDING_ARRAY_UNBOUNDED`; fixed arrays copy
+  their reflected count.
+- Storage buffer read-only access maps to `.Read_Only_Storage`; depth cubes map
+  to `.D2_Array` views.
+*/
 @(require_results)
 vk_reflected_binding_to_layout_entry :: proc(
     binding: shader.Reflect_Binding_Info,
@@ -361,6 +529,7 @@ vk_reflected_binding_to_layout_entry :: proc(
     ok: bool,
 ) {
     entry.binding = binding.binding
+    // Fixed arrays copy their declared length; unbounded arrays use the sentinel.
     if binding.is_binding_array {
         if count, fixed := binding.binding_array_size.?; fixed {
             entry.count = count
@@ -369,13 +538,16 @@ vk_reflected_binding_to_layout_entry :: proc(
         }
     }
 
+    // Minimum binding size defaults to zero when the shader sets no minimum.
     min_size: u64 = 0
     if size, has_size := binding.min_binding_size.?; has_size {
         min_size = u64(size)
     }
 
+    // Translate each reflected binding kind into its layout variant.
     #partial switch binding.kind {
     case .Uniform_Buffer:
+        // Uniform buffers are never binding arrays in this backend.
         if binding.is_binding_array {
             return {}, false
         }
@@ -386,6 +558,7 @@ vk_reflected_binding_to_layout_entry :: proc(
         }
         return entry, true
     case .Storage_Buffer:
+        // Non-array read-only storage buffers infer the read-only layout type.
         buffer_type: Buffer_Binding_Type = .Storage
         if !binding.is_binding_array && binding.access == .Read {
             buffer_type = .Read_Only_Storage
@@ -397,6 +570,7 @@ vk_reflected_binding_to_layout_entry :: proc(
         }
         return entry, true
     case .Sampled_Texture, .Depth_Texture:
+        // Sample type comes from the image class and scalar kind below.
         image, has_image := binding.image.?
         if !has_image {
             return {}, false
@@ -430,6 +604,7 @@ vk_reflected_binding_to_layout_entry :: proc(
         }
         return entry, true
     case .Storage_Texture:
+        // Storage textures require a supported format and access mode.
         info, has_info := binding.storage_texture.?
         if !has_info {
             return {}, false
@@ -460,14 +635,34 @@ vk_reflected_binding_to_layout_entry :: proc(
         entry.type = Acceleration_Structure_Binding_Layout{}
         return entry, true
     case .External_Texture:
+        // External textures cannot be represented in an inferred Vulkan layout.
         _ = loc
         return {}, false
     }
     return {}, false
 }
 
+/*
+Reports whether two binding layout types carry equivalent constraints.
+
+Inputs:
+
+- `a`: First binding type variant.
+- `b`: Second binding type variant.
+
+Returns:
+
+- `true` when `a` and `b` are the same layout variant with equal fields;
+  `false` when the variants differ or any layout field differs.
+
+Note:
+
+- Visibility, binding number and array count are not part of `Binding_Type`;
+  compare those separately.
+*/
 @(require_results)
 vk_binding_type_equivalent :: proc(a, b: Binding_Type) -> bool {
+    // Compare matching concrete layout variants field-for-field.
     #partial switch ta in a {
     case Buffer_Binding_Layout:
         tb, ok := b.(Buffer_Binding_Layout)
@@ -491,7 +686,29 @@ vk_binding_type_equivalent :: proc(a, b: Binding_Type) -> bool {
     return false
 }
 
-// Validates that a layout entry can serve a shader binding used by `stage`.
+/*
+Validates that a bind group layout entry can serve a reflected shader binding.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `layout_entry`: Explicit or inferred layout entry to check.
+- `stage`: Shader stage that uses the binding; checked against visibility.
+- `binding`: Reflected binding constraint to validate against.
+
+Returns:
+
+- `true` when the layout entry accepts the binding.
+- `false` when a mismatch is found and reported through
+  `gpu_report_validation_error`.
+
+Note:
+
+- Checks stage visibility, array count, binding kind/type, buffer read-only
+  access, minimum binding size, texture view dimension, multisampling, sample
+  type and storage texture format/access against reflection.
+- External textures are rejected on the Vulkan backend.
+*/
 @(require_results)
 vk_layout_entry_accepts_binding :: proc(
     device: Device,
@@ -500,6 +717,7 @@ vk_layout_entry_accepts_binding :: proc(
     binding: shader.Reflect_Binding_Info,
     loc := #caller_location,
 ) -> bool {
+    // The shader stage must be included in the layout entry's visibility mask.
     if stage not_in layout_entry.visibility {
         gpu_report_validation_error(
             device,
@@ -547,6 +765,7 @@ vk_layout_entry_accepts_binding :: proc(
             }
         }
     } else if layout_entry.count != 0 {
+        // A non-array shader binding cannot use an array layout entry.
         gpu_report_validation_error(
             device,
             fmt.tprintf(
@@ -559,8 +778,10 @@ vk_layout_entry_accepts_binding :: proc(
         return false
     }
 
+    // Validate the binding-type-specific constraints against reflection.
     #partial switch entry_type in layout_entry.type {
     case Buffer_Binding_Layout:
+        // Buffer bindings must match uniform/storage kind and access mode.
         #partial switch binding.kind {
         case .Uniform_Buffer:
             if entry_type.type != .Uniform {
@@ -663,6 +884,7 @@ vk_layout_entry_accepts_binding :: proc(
             return false
         }
     case Texture_Binding_Layout:
+        // Texture bindings must match view dimension, multisampling and sample type.
         image, has_image := binding.image.?
         if !has_image || (binding.kind != .Sampled_Texture && binding.kind != .Depth_Texture) {
             gpu_report_validation_error(
@@ -816,6 +1038,32 @@ vk_layout_entry_accepts_binding :: proc(
     return false
 }
 
+/*
+Validates an explicit pipeline layout against reflected shader bindings.
+
+Raw SPIR-V stages have no reflection and are skipped. For reflected stages every
+used binding must have a matching group, layout entry and compatible binding
+constraints, and every used immediate must fit in `layout`'s immediate size.
+
+Inputs:
+
+- `device`: Device used to report validation errors and read device limits.
+- `layout`: Explicit pipeline layout to validate.
+- `stages`: Reflected stages whose used bindings and immediates are checked.
+
+Returns:
+
+- `true` when every reflected requirement is satisfied by `layout`.
+- `false` when a requirement is missing or incompatible; the first failure is
+  reported through `gpu_report_validation_error`.
+
+Note:
+
+- Bind groups are checked against both the device's `max_bind_groups` limit and
+  the layout's declared group count.
+- Immediate size requirements are rounded up to a 4-byte multiple before
+  comparison.
+*/
 @(require_results)
 vk_pipeline_layout_validate_reflected :: proc(
     device: Device,
@@ -826,6 +1074,7 @@ vk_pipeline_layout_validate_reflected :: proc(
     layout_impl := vk_pipeline_layout_get_impl(layout, loc)
     limits := _device_get_internal_impl(device, loc).limits
     for stage in stages {
+        // Raw SPIR-V stages carry no reflection and skip layout validation.
         if stage.reflection == nil || stage.entry == nil {
             continue
         }
@@ -860,6 +1109,7 @@ vk_pipeline_layout_validate_reflected :: proc(
                 )
                 return false
             }
+            // Empty slots cannot satisfy reflected shader bindings.
             child := layout_impl.bind_group_layouts[binding.group]
             if child == {} {
                 gpu_report_validation_error(
@@ -874,6 +1124,7 @@ vk_pipeline_layout_validate_reflected :: proc(
                 return false
             }
             child_impl := layout_impl.bind_group_layout_impls[binding.group]
+            // The child layout must declare the binding the shader uses.
             layout_entry, found := child_impl.entries[binding.binding]
             if !found {
                 gpu_report_validation_error(
@@ -887,6 +1138,7 @@ vk_pipeline_layout_validate_reflected :: proc(
                 )
                 return false
             }
+            // Check visibility and type-specific binding constraints.
             if !vk_layout_entry_accepts_binding(device, layout_entry, stage.stage, binding, loc) {
                 return false
             }
@@ -897,6 +1149,7 @@ vk_pipeline_layout_validate_reflected :: proc(
                 continue
             }
             immediate := reflection.immediates[int(immediate_index)]
+            // Immediates are rounded up to a 4-byte multiple in the layout.
             required_size := (immediate.layout.size + 3) & ~u32(3)
             if layout_impl.immediate_size < required_size {
                 gpu_report_validation_error(
@@ -915,8 +1168,34 @@ vk_pipeline_layout_validate_reflected :: proc(
     return true
 }
 
-// Infers a default pipeline layout from the reflected bindings and immediates
-// used by the supplied stages.
+/*
+Infers a default pipeline layout from the reflected bindings and immediates
+used by the supplied stages.
+
+Bindings are grouped by bind group, duplicate bindings across stages are merged
+when their types and counts agree, and each group becomes a bind group layout
+with sorted entries. A layout with no used groups is still created so the
+caller always receives a valid pipeline layout or `{}`.
+
+Inputs:
+
+- `device`: Device that will own the inferred layouts and pipeline layout.
+- `stages`: Reflected stages to collect bindings and immediates from.
+- `label`: Label applied to the inferred pipeline layout.
+
+Returns:
+
+- The new `Pipeline_Layout` handle, or `{}` when reflection reports an
+  unsupported binding, incompatible cross-stage declaration, or layout
+  creation fails.
+
+Note:
+
+- Using immediates requires the `Immediates` feature.
+- Partially created bind group layouts are released if later creation fails.
+- The returned layout owns its inferred bind group layouts so applications can
+  query and bind them while the pipeline is alive.
+*/
 @(require_results)
 vk_pipeline_layout_infer :: proc(
     device: Device,
@@ -928,18 +1207,21 @@ vk_pipeline_layout_infer :: proc(
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
     limits := _device_get_internal_impl(device, loc).limits
+    // Temporary per-group entry lists used while collecting reflected bindings.
     groups: [MAX_BIND_GROUPS][dynamic]Bind_Group_Layout_Entry
     group_used: [MAX_BIND_GROUPS]bool
     max_group: int = -1
     immediate_size: u32
 
     for stage in stages {
+        // Raw SPIR-V stages have no reflection metadata to infer from.
         if stage.reflection == nil || stage.entry == nil {
             continue
         }
         reflection := stage.reflection
         entry := stage.entry
 
+        // Immediates require the device feature before inference can proceed.
         if len(entry.used_immediates) > 0 && !device_has_feature(device, .Immediates) {
             gpu_report_validation_error(
                 device,
@@ -953,6 +1235,7 @@ vk_pipeline_layout_infer :: proc(
                 continue
             }
             immediate := reflection.immediates[int(immediate_index)]
+            // Round each immediate requirement up to 4-byte alignment.
             immediate_size = max(immediate_size, (immediate.layout.size + 3) & ~u32(3))
         }
 
@@ -986,12 +1269,14 @@ vk_pipeline_layout_infer :: proc(
                 )
                 return {}
             }
+            // Visibility starts with this stage and is merged across stages.
             inferred.visibility = {stage.stage}
 
             group := int(binding.group)
             group_used[group] = true
             max_group = max(max_group, group)
 
+            // Merge duplicate bindings only when type and count agree.
             merged := false
             for &existing in groups[group] {
                 if existing.binding != inferred.binding {
@@ -1021,6 +1306,7 @@ vk_pipeline_layout_infer :: proc(
         }
     }
 
+    // No reflected bindings: create an empty layout carrying only immediates.
     if max_group < 0 {
         return vk_create_pipeline_layout(device, {
                 label          = label,
@@ -1028,6 +1314,7 @@ vk_pipeline_layout_infer :: proc(
             }, loc)
     }
 
+    // Build one sorted bind group layout per used group.
     group_layouts := make([]Bind_Group_Layout, max_group + 1, ta)
     for group in 0 ..< max_group + 1 {
         if !group_used[group] || len(groups[group]) == 0 {
@@ -1056,6 +1343,7 @@ vk_pipeline_layout_infer :: proc(
             immediate_size     = immediate_size,
         }, loc)
     if layout == {} {
+        // Release all inferred child layouts when pipeline layout creation fails.
         for group_layout in group_layouts {
             if group_layout != {} {
                 vk_bind_group_layout_release(group_layout, loc)
@@ -1073,13 +1361,32 @@ vk_pipeline_layout_infer :: proc(
     return layout
 }
 
-// Resolves the layout a reflected pipeline should use.
-//
-// - Explicit layouts are validated against the shader reflection and borrowed
-//   by the caller (`owns_layout == false`).
-// - An empty layout is inferred from reflection (`owns_layout == true`).
-// - Raw SPIR-V stages have no reflection, so an empty layout falls back to the
-//   device's empty pipeline layout (`use_fallback == true`).
+/*
+Resolves the pipeline layout a reflected pipeline should use.
+
+Inputs:
+
+- `device`: Device that owns inferred layouts.
+- `explicit_layout`: Caller-supplied layout, or `{}` to infer from reflection.
+- `stages`: Reflected stages for validation or inference.
+- `label`: Label used when a layout must be inferred.
+
+Returns:
+
+- `layout`: Layout to use, or `{}` when validation or inference failed.
+- `owns_layout`: `true` when the caller must release `layout` after use;
+  `false` when the explicit layout is borrowed.
+- `use_fallback`: `true` when the pipeline should use the device's empty
+  pipeline layout because the stages are raw SPIR-V with no reflection.
+- `ok`: `true` when a layout was resolved or a fallback should be used;
+  `false` when validation or inference failed.
+
+Note:
+
+- Explicit layouts are validated against reflection and borrowed.
+- An empty layout is validated/inferred only when at least one stage has
+  reflection; otherwise the caller uses the device empty layout.
+*/
 vk_pipeline_layout_resolve_reflected :: proc(
     device: Device,
     explicit_layout: Pipeline_Layout,
@@ -1092,6 +1399,7 @@ vk_pipeline_layout_resolve_reflected :: proc(
     use_fallback: bool,
     ok: bool,
 ) {
+    // Explicit layouts are validated against reflection and borrowed.
     if explicit_layout != {} {
         return explicit_layout, false, false, vk_pipeline_layout_validate_reflected(
             device,
@@ -1100,6 +1408,7 @@ vk_pipeline_layout_resolve_reflected :: proc(
             loc,
         )
     }
+    // Empty layouts need reflection to infer from; raw SPIR-V falls back.
     has_reflection := false
     for stage in stages {
         if stage.reflection != nil {
@@ -1110,6 +1419,7 @@ vk_pipeline_layout_resolve_reflected :: proc(
     if !has_reflection {
         return {}, false, true, true
     }
+    // Infer a layout that owns its generated bind group layouts.
     inferred := vk_pipeline_layout_infer(device, stages, label, loc)
     if inferred == {} {
         return {}, false, false, false
@@ -1117,24 +1427,75 @@ vk_pipeline_layout_resolve_reflected :: proc(
     return inferred, true, false, true
 }
 
+/*
+Appends the raw bytes of a 16-bit specialization value.
+
+Inputs:
+
+- `bytes`: Byte buffer receiving the encoded value.
+- `value`: Value to append as two bytes.
+
+Note:
+
+- Private helper for specialization data; the caller is responsible for
+  little-endian compatibility with Vulkan's specialization map layout.
+*/
 @(private = "file")
 append_specialization_bytes :: proc(bytes: ^[dynamic]u8, value: u16) {
     b := transmute([2]u8)value
     append(bytes, b[0], b[1])
 }
 
+/*
+Appends the raw bytes of a 32-bit specialization value.
+
+Inputs:
+
+- `bytes`: Byte buffer receiving the encoded value.
+- `value`: Value to append as four bytes.
+*/
 @(private = "file")
 append_specialization_u32 :: proc(bytes: ^[dynamic]u8, value: u32) {
     b := transmute([4]u8)value
     append(bytes, b[0], b[1], b[2], b[3])
 }
 
+/*
+Appends the raw bytes of a 64-bit specialization value.
+
+Inputs:
+
+- `bytes`: Byte buffer receiving the encoded value.
+- `value`: Value to append as eight bytes.
+*/
 @(private = "file")
 append_specialization_u64 :: proc(bytes: ^[dynamic]u8, value: u64) {
     b := transmute([8]u8)value
     append(bytes, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7])
 }
 
+/*
+Encodes one pipeline-constant value into specialization data.
+
+Inputs:
+
+- `bytes`: Byte buffer receiving the encoded value when it is valid.
+- `kind`: Scalar kind that determines the encoding width and validation rules.
+- `value`: Numeric override value supplied by the application.
+
+Returns:
+
+- `true` when `value` is representable as `kind` and was appended; `false`
+  when the value is out of range, non-integral for an integer kind, or `kind`
+  is unsupported.
+
+Note:
+
+- Booleans must be exactly `0` or `1` and are encoded as a `u32`.
+- Integer kinds require an exact integral value within their range.
+- `F32`, `F16` and `F64` cast and encode directly; unsupported kinds return
+  `false` without writing.
+*/
 @(private = "file")
 encode_specialization_value :: proc(
     bytes: ^[dynamic]u8,
@@ -1143,12 +1504,14 @@ encode_specialization_value :: proc(
 ) -> bool {
     switch kind {
     case .Bool:
+        // Booleans are emitted as 32-bit zero/one specialization values.
         if value != 0 && value != 1 {
             return false
         }
         append_specialization_u32(bytes, value == 1 ? 1 : 0)
         return true
     case .I32:
+        // Reject non-integral values and values outside the i32 range.
         if value != f64(i64(value)) {
             return false
         }
@@ -1158,6 +1521,7 @@ encode_specialization_value :: proc(
         append_specialization_u32(bytes, u32(i32(value)))
         return true
     case .U32:
+        // Reject negatives, non-integral values and values above u32.
         if value != f64(u64(value)) {
             return false
         }
@@ -1167,33 +1531,66 @@ encode_specialization_value :: proc(
         append_specialization_u32(bytes, u32(value))
         return true
     case .F32:
+        // Floating values cast and encode directly at their target width.
         append_specialization_u32(bytes, transmute(u32)f32(value))
         return true
     case .F16:
+        // F16 values encode as two bytes; the caller aligns the offset.
         append_specialization_bytes(bytes, transmute(u16)f16(value))
         return true
     case .I64:
+        // Reject non-integral values before encoding the i64 payload.
         if value != f64(i64(value)) {
             return false
         }
         append_specialization_u64(bytes, u64(i64(value)))
         return true
     case .U64:
+        // Reject negatives and non-integral values before encoding u64.
         if value < 0 || value != f64(u64(value)) {
             return false
         }
         append_specialization_u64(bytes, u64(value))
         return true
     case .F64:
+        // F64 values encode directly as eight bytes.
         append_specialization_u64(bytes, transmute(u64)value)
         return true
     }
     return false
 }
 
-// Builds VkSpecializationInfo for a pipeline stage from the WGSL override
-// metadata. Allocations are made with the current temporary allocator and must
-// outlive pipeline creation.
+/*
+Builds a `vk.SpecializationInfo` for a pipeline stage from WGSL override
+metadata.
+
+Requested constants are matched to reflected overrides by numeric id when the
+override has one, otherwise by override name. Each matched value is encoded at
+the required alignment, and any requested constant that matches no override is
+reported as a validation error.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `reflection`: Reflected WGSL module containing override metadata, or `nil`.
+- `options`: Pipeline compilation options carrying requested constant values.
+
+Returns:
+
+- `info`: New specialization info, or `nil` when no constants were requested or
+  none matched.
+- `ok`: `true` when the info was built or no constants were requested; `false`
+  after reporting a validation error.
+
+Note:
+
+- Allocations use the current temporary allocator and must outlive pipeline
+  creation.
+- Vector overrides and override kinds without a supported scalar encoding are
+  rejected.
+- Specialization values are packed into one byte block with each value aligned
+  to its encoded width.
+*/
 @(require_results)
 vk_build_specialization_info :: proc(
     device: Device,
@@ -1203,9 +1600,11 @@ vk_build_specialization_info :: proc(
     info: ^vk.SpecializationInfo,
     ok: bool,
 ) {
+    // No requested constants means no specialization info is needed.
     if len(options.constants) == 0 {
         return nil, true
     }
+    // Raw SPIR-V modules have no override metadata to resolve names or ids.
     if reflection == nil {
         gpu_report_validation_error(
             device,
@@ -1215,11 +1614,13 @@ vk_build_specialization_info :: proc(
     }
 
     temp := default_temp_allocator()
+    // Index requested constants by override key for quick lookup.
     values := make(map[string]f64, temp)
     for constant in options.constants {
         values[constant.key] = constant.value
     }
 
+    // Track which overrides were matched so unknown constants can be reported.
     matched := make(map[string]bool, temp)
     entries: [dynamic]vk.SpecializationMapEntry
     entries.allocator = temp
@@ -1227,6 +1628,7 @@ vk_build_specialization_info :: proc(
     bytes.allocator = temp
 
     for override in reflection.overrides {
+        // Match override by numeric id when present, otherwise by name.
         key: string
         if id, has_id := override.id.?; has_id {
             key = fmt.tprintf("%d", id)
@@ -1274,6 +1676,7 @@ vk_build_specialization_info :: proc(
             return nil, false
         }
 
+        // Align each value to its encoded width before recording its offset.
         if len(bytes) % value_size != 0 {
             for len(bytes) % value_size != 0 {
                 append(&bytes, 0)
@@ -1295,6 +1698,7 @@ vk_build_specialization_info :: proc(
             )
             return nil, false
         }
+        // Record the constant id and its byte range for Vulkan.
         append(&entries, vk.SpecializationMapEntry {
             constantID = override.spec_ids[0],
             offset     = u32(offset),
@@ -1302,6 +1706,7 @@ vk_build_specialization_info :: proc(
         })
     }
 
+    // Reject requested constants that no reflected override matched.
     for key in values {
         if !matched[key] {
             gpu_report_validation_error(device, fmt.tprintf("unknown pipeline constant '%s'", key))
@@ -1309,10 +1714,12 @@ vk_build_specialization_info :: proc(
         }
     }
 
+    // No matched entries means no specialization info is needed.
     if len(entries) == 0 {
         return nil, true
     }
 
+    // Build the template info pointing at the temp-allocated map and data.
     out := new(vk.SpecializationInfo, temp)
     out.mapEntryCount = u32(len(entries))
     out.pMapEntries = raw_data(entries[:])

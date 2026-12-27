@@ -15,7 +15,17 @@ range_init :: proc "contextless" (
     return Range(T){start, end}
 }
 
-// Get the length of the Range [start, end]
+/*
+Returns the number of values in an inclusive range.
+
+Inputs:
+
+- `r`: Range to measure.
+
+Returns:
+
+- Element count, or `0` when the range is empty.
+*/
 range_len :: proc "contextless" (r: Range($T)) -> T {
     if range_is_empty(r) {
         return 0

@@ -5,22 +5,34 @@ package gpu
 import "base:runtime"
 import "core:sync"
 
-// Open connection to a graphics and/or compute device.
-//
-// Responsible for the creation of most rendering and compute resources.
-// These are then used in commands, which are submitted to a `Queue`.
-//
-// A device may be requested from an adapter with `adapter_create_device()`.
-//
-// Corresponds to [WebGPU `GPUDevice`](https://gpuweb.github.io/gpuweb/#gpu-device).
+/*
+Device lifetime, feature queries and error-scope entry points.
+
+A `Device` owns all resources created from it and exposes negotiated limits,
+enabled features, lost/destroyed state and error reporting. Core shared state
+lives on `_Device_Impl`; backend implementations embed it as their base header.
+*/
+
+/*
+Open connection to a graphics and/or compute device.
+
+Responsible for the creation of most rendering and compute resources.
+These are then used in commands, which are submitted to a `Queue`.
+
+A device may be requested from an adapter with `adapter_create_device()`.
+
+Corresponds to [WebGPU `GPUDevice`](https://gpuweb.github.io/gpuweb/#gpu-device).
+*/
 Device :: distinct rawptr
 
-// Describes a `Device`.
-//
-// For use with `adapter_create_device`.
-//
-// Corresponds to [WebGPU `GPUDeviceDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpudevicedescriptor).
+/*
+Describes a `Device`.
+
+For use with `adapter_create_device`.
+
+Corresponds to [WebGPU `GPUDeviceDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpudevicedescriptor).
+*/
 Device_Descriptor :: struct {
     // Debug label for the device.
     label:                                 string,
@@ -73,9 +85,11 @@ Device_Descriptor :: struct {
     suballocated_device_memory_block_size: Range(u64),
 }
 
-// Hints to the device about the memory allocation strategy.
-//
-// Some backends may ignore these hints.
+/*
+Hints to the device about the memory allocation strategy.
+
+Some backends may ignore these hints.
+*/
 Memory_Hints :: enum i32 {
     // Favor performance over memory usage (the default value).
     Performance,
@@ -88,7 +102,9 @@ Memory_Hints :: enum i32 {
     Manual,
 }
 
-// Optional compatibility-mode storage limits.
+/*
+Optional compatibility-mode storage limits.
+*/
 Compatibility_Mode_Limits :: struct {
     // Maximum storage buffers in the vertex stage.
     max_storage_buffers_in_vertex_stage:    u32,
@@ -100,6 +116,10 @@ Compatibility_Mode_Limits :: struct {
     max_storage_textures_in_fragment_stage: u32,
 }
 
+/*
+Default compatibility-mode storage limits: every storage limit is left unset
+(`LIMIT_U32_UNDEFINED`).
+*/
 DEFAULT_COMPATIBILITY_MODE_LIMITS :: Compatibility_Mode_Limits {
     max_storage_buffers_in_vertex_stage    = LIMIT_U32_UNDEFINED,
     max_storage_textures_in_vertex_stage   = LIMIT_U32_UNDEFINED,

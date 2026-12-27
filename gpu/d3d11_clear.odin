@@ -7,10 +7,44 @@ import win32 "core:sys/windows"
 
 import "vendor:directx/d3d11"
 
+/*
+D3D11 clear helpers.
+
+Builds the generated clear pipeline (vertex shader, uint/sint pixel shaders,
+constant buffers and fixed blend/rasterizer/depth states), converts clear colors
+for integer formats, and chooses between ClearView, ClearRenderTargetView/
+DepthStencilView and a full-screen draw when the native clear paths cannot
+represent a large integer value.
+*/
+
+/*
+Initializes the generated shaders, constant buffers and fixed states used for
+D3D11 clears.
+
+Inputs:
+
+- `impl`: Device implementation whose clear pipeline fields are populated.
+
+Returns:
+
+- `true` when every clear shader, constant buffer and fixed state was created;
+  `false` after releasing partial state through
+  `d3d11_device_destroy_clear_pipeline`.
+
+Note:
+
+- Compiles the internal WGSL clear vertex, uint pixel and sint pixel shaders
+  and creates their native D3D objects.
+- Creates a 16-byte dynamic constant buffer for clear values plus a static zero
+  internal CBV, and fixed blend, rasterizer and depth-stencil states.
+- Caller must hold device initialization ownership; failure leaves no partial
+  COM state behind.
+*/
 d3d11_device_init_clear_pipeline :: proc(
     impl: ^D3D11_Device_Impl,
     loc := #caller_location,
 ) -> bool {
+    // Compile and create the full-screen clear vertex shader.
     vs_bytes, vs_ok := d3d11_compile_internal_wgsl(impl, D3D11_CLEAR_VS_WGSL, .Vertex, loc)
     if !vs_ok {
         return false
@@ -23,6 +57,7 @@ d3d11_device_init_clear_pipeline :: proc(
     }
     impl.clear_vertex_shader = vs
 
+    // Create the uint and sint clear pixel shaders.
     ps_uint_bytes, ps_uint_ok := d3d11_compile_internal_wgsl(
         impl,
         D3D11_CLEAR_PS_UINT_WGSL,
@@ -71,6 +106,7 @@ d3d11_device_init_clear_pipeline :: proc(
     }
     impl.clear_pixel_shader_sint = ps_sint
 
+    // Dynamic 16-byte constant buffer receiving the clear color words.
     cbuffer_desc := d3d11.BUFFER_DESC {
         ByteWidth      = 16,
         Usage          = .DYNAMIC,
@@ -105,6 +141,7 @@ d3d11_device_init_clear_pipeline :: proc(
     }
     impl.clear_internal_constant_buffer = internal_cbuffer
 
+    // Disable blending and write all channels to the clear target.
     blend_desc: d3d11.BLEND_DESC
     blend_desc.AlphaToCoverageEnable = false
     blend_desc.IndependentBlendEnable = false
@@ -119,6 +156,7 @@ d3d11_device_init_clear_pipeline :: proc(
     }
     impl.clear_blend_state = blend_state
 
+    // Solid fill without culling/scissor; the clear draw covers the viewport.
     rast_desc := d3d11.RASTERIZER_DESC {
         FillMode              = .SOLID,
         CullMode              = .NONE,
@@ -138,6 +176,7 @@ d3d11_device_init_clear_pipeline :: proc(
     }
     impl.clear_rasterizer_state = rasterizer_state
 
+    // Disable depth writes and stencil tests for the color clear draw.
     depth_desc := d3d11.DEPTH_STENCIL_DESC {
         DepthEnable    = false,
         DepthWriteMask = .ZERO,
@@ -152,7 +191,20 @@ d3d11_device_init_clear_pipeline :: proc(
     return true
 }
 
+/*
+Releases the clear shaders, buffers and states owned by a device.
+
+Inputs:
+
+- `impl`: Device implementation whose clear pipeline fields are cleared.
+
+Note:
+
+- Every COM reference is nil-checked before release, so partial initialization
+  and repeated teardown calls are safe.
+*/
 d3d11_device_destroy_clear_pipeline :: proc(impl: ^D3D11_Device_Impl, loc := #caller_location) {
+    // Release each clear pipeline object and clear its slot (nil-safe).
     if impl.clear_depth_stencil_state != nil {
         impl.clear_depth_stencil_state->Release()
         impl.clear_depth_stencil_state = nil
@@ -188,16 +240,42 @@ d3d11_device_destroy_clear_pipeline :: proc(impl: ^D3D11_Device_Impl, loc := #ca
     _ = loc
 }
 
+/*
+Integer clear-value conversion mode for a texture format.
+
+Selects the pixel shader and value conversion used by the large-integer clear
+draw fallback.
+*/
 D3D11_Clear_Integer_Kind :: enum u8 {
+    // Format is not an integer render target.
     None,
+    // 32-bit unsigned integer clear values.
     Uint,
+    // 32-bit signed integer clear values.
     Sint,
 }
 
+/*
+Returns the integer clear kind for a texture format.
+
+Inputs:
+
+- `format`: Public texture format to classify.
+
+Returns:
+
+- `.Uint` for 32-bit unsigned integer formats, `.Sint` for 32-bit signed
+  integer formats, or `.None` for all other formats.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_clear_integer_kind :: proc "contextless" (
     format: Texture_Format,
 ) -> D3D11_Clear_Integer_Kind {
+    // Only 32-bit integer RT formats need the integer clear shader path.
     #partial switch format {
     case .R32_Uint, .RG32_Uint, .RGBA32_Uint:
         return .Uint
@@ -207,6 +285,26 @@ d3d11_clear_integer_kind :: proc "contextless" (
     return .None
 }
 
+/*
+Reports whether an integer clear needs the full-screen draw fallback.
+
+Inputs:
+
+- `format`: Destination texture format.
+- `clear`: Requested clear color values.
+
+Returns:
+
+- `true` when `format` is an integer format and a channel value falls outside
+  the exact 24-bit clear-value range handled by the native clear path; `false`
+  otherwise.
+
+Note:
+
+- Native clear constants cannot represent arbitrary 32-bit integer values, so
+  out-of-range values are routed through the bit-exact draw path.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_clear_needs_big_integer_draw :: proc "contextless" (
     format: Texture_Format,
@@ -216,10 +314,12 @@ d3d11_clear_needs_big_integer_draw :: proc "contextless" (
     if kind == .None {
         return false
     }
+    // Reject values that exceed the native clear constant's exact range.
     count := d3d11_format_component_count(format)
     const_max := f64(1 << 24)
     for i in 0 ..< count {
         value := clear[i]
+        // Check each populated channel against the exact 24-bit threshold.
         switch kind {
         case .Uint:
             if value > const_max {
@@ -236,13 +336,32 @@ d3d11_clear_needs_big_integer_draw :: proc "contextless" (
     return false
 }
 
+/*
+Converts a clear color into four unsigned integer words for a texture format.
+
+Inputs:
+
+- `format`: Destination texture format (selects the component count).
+- `clear`: Floating clear color values.
+
+Returns:
+
+- Four `u32` values with NaN and negative inputs mapped to zero and values above
+  `u32` max clamped.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_clear_uint4 :: proc "contextless" (format: Texture_Format, clear: Color) -> [4]u32 {
+    // Clamp NaN/negative/max-out cases into the unsigned 32-bit range.
     out: [4]u32
     count := d3d11_format_component_count(format)
     max_value := f64(0xffff_ffff)
     for i in 0 ..< count {
         value := clear[i]
+        // NaN and negative values clear to zero; overflow clamps to max.
         if value != value {
             value = 0
         } else if value < 0 {
@@ -255,14 +374,33 @@ d3d11_clear_uint4 :: proc "contextless" (format: Texture_Format, clear: Color) -
     return out
 }
 
+/*
+Converts a clear color into four signed integer words for a texture format.
+
+Inputs:
+
+- `format`: Destination texture format (selects the component count).
+- `clear`: Floating clear color values.
+
+Returns:
+
+- Four `i32` values with NaN mapped to zero and values clamped to the `i32`
+  range.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_clear_sint4 :: proc "contextless" (format: Texture_Format, clear: Color) -> [4]i32 {
+    // Clamp NaN and values into the signed 32-bit range.
     out: [4]i32
     count := d3d11_format_component_count(format)
     min_value := f64(-0x8000_0000)
     max_value := f64(0x7fff_ffff)
     for i in 0 ..< count {
         value := clear[i]
+        // NaN clears to zero; values clamp to the signed range.
         if value != value {
             value = 0
         } else if value < min_value {
@@ -275,6 +413,30 @@ d3d11_clear_sint4 :: proc "contextless" (format: Texture_Format, clear: Color) -
     return out
 }
 
+/*
+Clears an integer render target using the full-screen draw fallback.
+
+Inputs:
+
+- `impl`: Device implementation owning the clear pipeline and context.
+- `rtv`: Render target view to clear.
+- `format`: Destination texture format.
+- `clear`: Requested clear color.
+- `width`: Destination width in pixels.
+- `height`: Destination height in pixels.
+
+Returns:
+
+- `true` when the clear draw was issued; `false` when the view, shaders,
+  buffers, states, integer kind or constant-buffer map is unavailable or fails.
+
+Note:
+
+- Uploads the four value words into the dynamic clear constant buffer.
+- Binds the clear vertex/pixel shaders, constant buffers, fixed states and a
+  full-target viewport, then draws a full-screen triangle.
+- Caller must hold the device context lock; private file helper.
+*/
 @(private = "file")
 d3d11_clear_color_with_draw_locked :: proc(
     impl: ^D3D11_Device_Impl,
@@ -284,6 +446,7 @@ d3d11_clear_color_with_draw_locked :: proc(
     width, height: u32,
     loc := #caller_location,
 ) -> bool {
+    // Refuse to bind a partial clear pipeline.
     if rtv == nil ||
        impl.clear_vertex_shader == nil ||
        impl.clear_constant_buffer == nil ||
@@ -293,6 +456,7 @@ d3d11_clear_color_with_draw_locked :: proc(
        impl.clear_depth_stencil_state == nil {
         return false
     }
+    // Pick the integer pixel shader and encode the clear words.
     kind := d3d11_clear_integer_kind(format)
     ps: ^d3d11.IPixelShader
     value_words: [4]u32
@@ -310,6 +474,7 @@ d3d11_clear_color_with_draw_locked :: proc(
         return false
     }
 
+    // Upload the clear words into the dynamic constant buffer.
     ctx := impl.d3d_context
     mapped: d3d11.MAPPED_SUBRESOURCE
     if ctx->Map(impl.clear_constant_buffer, 0, .WRITE_DISCARD, {}, &mapped) != win32.S_OK {
@@ -318,6 +483,7 @@ d3d11_clear_color_with_draw_locked :: proc(
     mem.copy(mapped.pData, raw_data(value_words[:]), size_of(value_words))
     ctx->Unmap(impl.clear_constant_buffer, 0)
 
+    // Bind the clear pipeline and fixed state, then draw one full triangle.
     cbuffer := [1]^d3d11.IBuffer{impl.clear_constant_buffer}
     internal_cbuffer := [1]^d3d11.IBuffer{impl.clear_internal_constant_buffer}
     rtvs := [1]^d3d11.IRenderTargetView{rtv}
@@ -341,11 +507,32 @@ d3d11_clear_color_with_draw_locked :: proc(
         MaxDepth = 1,
     }
     ctx->RSSetViewports(1, &viewport)
+    // One full-screen triangle covers the target viewport.
     ctx->DrawInstanced(3, 1, 0, 0)
     _ = loc
     return true
 }
 
+/*
+Clears a depth/stencil view using ClearView when supported or the native clear
+command otherwise.
+
+Inputs:
+
+- `impl`: Device implementation owning the context and capability path flags.
+- `dsv`: Depth/stencil view to clear.
+- `format`: Destination texture format.
+- `flags`: Depth/stencil aspects to clear.
+- `depth`: Clear depth value.
+- `stencil`: Clear stencil value.
+
+Note:
+
+- Uses `ID3D11DeviceContext1.ClearView` only for depth-only formats with a
+  depth-only clear when the path and context support it; otherwise calls
+  `ClearDepthStencilView`.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_clear_depth_view_locked :: proc(
     impl: ^D3D11_Device_Impl,
     dsv: ^d3d11.IDepthStencilView,
@@ -368,10 +555,36 @@ d3d11_clear_depth_view_locked :: proc(
         impl.clear_view_calls += 1
         return
     }
+    // Fallback for stencil clears or unsupported ClearView paths.
     impl.d3d_context->ClearDepthStencilView(dsv, flags, depth, stencil)
     _ = loc
 }
 
+/*
+Clears a color render target, selecting draw, ClearView or native clear.
+
+Inputs:
+
+- `impl`: Device implementation owning the context and clear capability paths.
+- `rtv`: Render target view to clear.
+- `format`: Destination texture format.
+- `clear`: Requested clear color.
+- `width`: Destination width in pixels.
+- `height`: Destination height in pixels.
+- `is_3d`: Whether the target is a 3D texture (ClearView is unsupported).
+
+Returns:
+
+- `true` when the large-integer full-screen draw path was used; `false` when a
+  native ClearView or ClearRenderTargetView path was used.
+
+Note:
+
+- Large integer clear values first try the bit-exact draw path.
+- Non-3D targets use ClearView when enabled; otherwise
+  `ClearRenderTargetView` is used.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_clear_color_value_locked :: proc(
     impl: ^D3D11_Device_Impl,
     rtv: ^d3d11.IRenderTargetView,
@@ -381,11 +594,13 @@ d3d11_clear_color_value_locked :: proc(
     is_3d := false,
     loc := #caller_location,
 ) -> bool {
+    // Large integer clears need the bit-exact full-screen draw path first.
     if d3d11_clear_needs_big_integer_draw(format, clear) {
         if d3d11_clear_color_with_draw_locked(impl, rtv, format, clear, width, height, loc) {
             return true
         }
     }
+    // Native fallback converts the clear color to four float channels.
     rgba := [4]f32{f32(clear[0]), f32(clear[1]), f32(clear[2]), f32(clear[3])}
     // ClearView does not support 3D textures.
     if !is_3d && impl.paths.use_clear_view && impl.d3d_context1 != nil {

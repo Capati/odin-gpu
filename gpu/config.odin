@@ -42,9 +42,33 @@ when ODIN_OS != .JS {
     USE_SLANG :: false
 }
 
+/*
+Enables internal debug assertions and extra diagnostic checks.
+*/
 DEBUG :: ODIN_DEBUG || #config(GPU_DEBUG, false)
+
+/*
+Enables runtime validation of public API calls.
+*/
 VALIDATION :: #config(GPU_VALIDATION, false)
+
+/*
+Permits adapter selection even when the adapter does not meet every required
+limit or feature.
+*/
 ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER :: #config(GPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER, false)
+
+/*
+Enables the baseline validation layer for implementations that support it.
+*/
 BASED_VALIDATION :: #config(GPU_BASED_VALIDATION, false)
+
+/*
+Validates indirect draw and dispatch call arguments before submitting them.
+*/
 VALIDATION_INDIRECT_CALL :: #config(GPU_VALIDATION_INDIRECT_CALL, false)
+
+/*
+Rejects calls and states that fall outside the strict WebGPU specification.
+*/
 STRICT_WEBGPU_COMPLIANCE :: #config(GPU_STRICT_WEBGPU_COMPLIANCE, false)

@@ -1,7 +1,9 @@
 #+vet explicit-allocators
 package gpu
 
-// How edges should be handled in texture addressing.
+/*
+How edges should be handled in texture addressing.
+*/
 Address_Mode :: enum i32 {
     // Clamp the value to the edge of the texture:
     //
@@ -22,7 +24,9 @@ Address_Mode :: enum i32 {
     Clamp_To_Border,
 }
 
-// Backends supported by the gpu.
+/*
+Backends supported by the gpu.
+*/
 Backend_Type :: enum i32 {
     // Indicates no value is passed for this argument.
     Undefined,
@@ -45,15 +49,17 @@ Backend_Type :: enum i32 {
     OpenGLES,
 }
 
-// Alpha blend factor.
-//
-// Corresponds to WebGPU GPUBlendFactor. Values using `SRC1` require feature
-// `dual_source_blending` and can only be used with the first render target.
-//
-// For further details on how the blend factors are applied, see the analogous
-// functionality in OpenGL:
-//
-// https://www.khronos.org/opengl/wiki/Blending#Blending_Parameters.
+/*
+Alpha blend factor.
+
+Corresponds to WebGPU GPUBlendFactor. Values using `SRC1` require feature
+`dual_source_blending` and can only be used with the first render target.
+
+For further details on how the blend factors are applied, see the analogous
+functionality in OpenGL:
+
+https://www.khronos.org/opengl/wiki/Blending#Blending_Parameters.
+*/
 Blend_Factor :: enum i32 {
     // Indicates no value is passed for this argument.
     Undefined,
@@ -93,14 +99,16 @@ Blend_Factor :: enum i32 {
     One_Minus_Src1_Alpha,
 }
 
-// Alpha blend operation.
-//
-// Corresponds to [WebGPU `GPUBlendOperation`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpublendoperation).
-//
-// For further details on how the blend operations are applied, see the analogous
-// functionality in OpenGL:
-// <https://www.khronos.org/opengl/wiki/Blending#Blend_Equations>.
+/*
+Alpha blend operation.
+
+Corresponds to [WebGPU `GPUBlendOperation`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpublendoperation).
+
+For further details on how the blend operations are applied, see the analogous
+functionality in OpenGL:
+<https://www.khronos.org/opengl/wiki/Blending#Blend_Equations>.
+*/
 Blend_Operation :: enum i32 {
     // Add
     Add,
@@ -114,18 +122,22 @@ Blend_Operation :: enum i32 {
     Max,
 }
 
-// The callback mode controls how a callback for an asynchronous operation may
-// be fired.
+/*
+The callback mode controls how a callback for an asynchronous operation may
+be fired.
+*/
 Callback_Mode :: enum i32 {
     Wait_Any_Only,
     Allow_Process_Events,
     Allow_Spontaneous,
 }
 
-// Comparison function used for depth and stencil operations.
-//
-// Corresponds to [WebGPU `GPUCompareFunction`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpucomparefunction).
+/*
+Comparison function used for depth and stencil operations.
+
+Corresponds to [WebGPU `GPUCompareFunction`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpucomparefunction).
+*/
 Compare_Function :: enum i32 {
     // Indicates that no value was provided for this argument.
     Undefined,
@@ -147,7 +159,17 @@ Compare_Function :: enum i32 {
     Always,
 }
 
-// Returns true if the comparison depends on the reference value.
+/*
+Returns true if the comparison depends on the reference value.
+
+Inputs:
+
+- `self`: Compare function to inspect.
+
+Returns:
+
+- `true` when the comparison reads the stencil reference value.
+*/
 compare_function_needs_ref_value :: proc "contextless" (self: Compare_Function) -> bool {
     #partial switch self {
     case .Never, .Always:
@@ -156,8 +178,10 @@ compare_function_needs_ref_value :: proc "contextless" (self: Compare_Function) 
     return true
 }
 
-// Status of an asynchronous request for shader module compilation information
-// (the status passed to the WebGPU compilation-info callback).
+/*
+Status of an asynchronous request for shader module compilation information
+(the status passed to the WebGPU compilation-info callback).
+*/
 Compilation_Info_Request_Status :: enum i32 {
     // The request completed successfully. The `compilation_info` pointer is
     // valid and contains the messages.
@@ -169,8 +193,10 @@ Compilation_Info_Request_Status :: enum i32 {
     Callback_Cancelled,
 }
 
-// Severity / kind of a single message produced by the shader compiler (the type
-// field of `Compilation_Message`).
+/*
+Severity / kind of a single message produced by the shader compiler (the type
+field of `Compilation_Message`).
+*/
 Compilation_Message_Type :: enum i32 {
     // A compilation error. Indicates a problem that prevents successful
     // creation/use of the shader module (maps to a shader-creation error in the
@@ -187,9 +213,11 @@ Compilation_Message_Type :: enum i32 {
 // Specifies how a single color component (R, G, B, or A) of a texture view is
 // sourced when the texture is sampled or loaded in a shader.
 
-// This enum is used by the WebGPU texture-component-swizzle structure
-// (typically chained onto a texture view descriptor via the
-// "texture_component_swizzle" feature).
+/*
+This enum is used by the WebGPU texture-component-swizzle structure
+(typically chained onto a texture view descriptor via the
+"texture_component_swizzle" feature).
+*/
 Component_Swizzle :: enum i32 {
     // Indicates that no explicit value was provided for this component. The
     // implementation applies the default (identity mapping): R → R, G → G, B →
@@ -209,7 +237,9 @@ Component_Swizzle :: enum i32 {
     A,
 }
 
-// Per-component swizzle applied to a texture view.
+/*
+Per-component swizzle applied to a texture view.
+*/
 Texture_Component_Swizzle :: struct {
     r: Component_Swizzle,
     g: Component_Swizzle,
@@ -217,8 +247,10 @@ Texture_Component_Swizzle :: struct {
     a: Component_Swizzle,
 }
 
-// Specifies how the alpha channel of the textures should be handled during
-// compositing.
+/*
+Specifies how the alpha channel of the textures should be handled during
+compositing.
+*/
 Composite_Alpha_Mode :: enum i32 {
     // Chooses either **Opaque** or **Inherit** automatically, depending on the
     // `alpha_mode` that the current surface can support.
@@ -244,8 +276,10 @@ Composite_Alpha_Mode :: enum i32 {
     Inherit,
 }
 
-// Status of an asynchronous pipeline creation request (the status passed to the
-// `Create_Compute_Pipeline_Async_Callback` or `Create_Render_Pipeline_Async_Callback`).
+/*
+Status of an asynchronous pipeline creation request (the status passed to the
+`Create_Compute_Pipeline_Async_Callback` or `Create_Render_Pipeline_Async_Callback`).
+*/
 Create_Pipeline_Async_Status :: enum i32 {
     // Pipeline creation completed successfully. The returned pipeline object is
     // valid and ready to use.
@@ -263,11 +297,13 @@ Create_Pipeline_Async_Status :: enum i32 {
     Internal_Error,
 }
 
-// Defines which faces of a primitive are discarded (culled) during
-// rasterization.
-//
-// Corresponds to [WebGPU `GPUCullMode`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpucullmode).
+/*
+Defines which faces of a primitive are discarded (culled) during
+rasterization.
+
+Corresponds to [WebGPU `GPUCullMode`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpucullmode).
+*/
 Cull_Mode :: enum i32 {
     // No faces are culled. Both front-facing and back-facing primitives are
     // rasterized.
@@ -280,10 +316,12 @@ Cull_Mode :: enum i32 {
     Back,
 }
 
-// Indicates why a `Device` was lost. Corresponds to a [`GPUDeviceLostReason`].
-//
-// [`GPUDeviceLostReason`]:
-// https://www.w3.org/TR/webgpu/#enumdef-gpudevicelostreason
+/*
+Indicates why a `Device` was lost. Corresponds to a [`GPUDeviceLostReason`].
+
+[`GPUDeviceLostReason`]:
+https://www.w3.org/TR/webgpu/#enumdef-gpudevicelostreason
+*/
 Device_Lost_Reason :: enum i32 {
     // The device was lost for an unspecified reason (e.g. driver error, GPU
     // reset, power management, hardware removal, etc.).
@@ -299,8 +337,10 @@ Device_Lost_Reason :: enum i32 {
     Failed_Creation,
 }
 
-// Specifies which class of errors an error scope should capture when using
-// `device_push_error_scope`.
+/*
+Specifies which class of errors an error scope should capture when using
+`device_push_error_scope`.
+*/
 Error_Filter :: enum i32 {
     // Capture only validation errors. These occur when invalid parameters or
     // states are passed to the API.
@@ -313,12 +353,14 @@ Error_Filter :: enum i32 {
     Internal,
 }
 
-// Errors resulting from usage of GPU APIs.
-//
-// By default, errors translate into panics. Depending on the backend and
-// circumstances, errors may occur synchronously or asynchronously. When errors
-// need to be handled, use `device_push_error_scope()` or
-// `device_on_uncaptured_error()`.
+/*
+Errors resulting from usage of GPU APIs.
+
+By default, errors translate into panics. Depending on the backend and
+circumstances, errors may occur synchronously or asynchronously. When errors
+need to be handled, use `device_push_error_scope()` or
+`device_on_uncaptured_error()`.
+*/
 Error_Type :: enum i32 {
     // No error occurred.
     No_Error,
@@ -335,10 +377,12 @@ Error_Type :: enum i32 {
     Unknown,
 }
 
-// Texel mixing mode when sampling between texels.
-//
-// Corresponds to [WebGPU `GPUFilterMode`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpufiltermode).
+/*
+Texel mixing mode when sampling between texels.
+
+Corresponds to [WebGPU `GPUFilterMode`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpufiltermode).
+*/
 Filter_Mode :: enum i32 {
     // Nearest neighbor sampling.
     //
@@ -350,10 +394,12 @@ Filter_Mode :: enum i32 {
     Linear,
 }
 
-// Vertex winding order which classifies the "front" face of a triangle.
-//
-// Corresponds to [WebGPU `GPUFrontFace`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpufrontface).
+/*
+Vertex winding order which classifies the "front" face of a triangle.
+
+Corresponds to [WebGPU `GPUFrontFace`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpufrontface).
+*/
 Front_Face :: enum i32 {
     // Triangles with vertices in counter clockwise order are considered the
     // front face.
@@ -366,10 +412,12 @@ Front_Face :: enum i32 {
     CW,
 }
 
-// Format of indices used with pipeline.
-//
-// Corresponds to [WebGPU `GPUIndexFormat`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpuindexformat).
+/*
+Format of indices used with pipeline.
+
+Corresponds to [WebGPU `GPUIndexFormat`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpuindexformat).
+*/
 Index_Format :: enum i32 {
     // Indicates that no value was provided for this argument.
     Undefined,
@@ -379,10 +427,12 @@ Index_Format :: enum i32 {
     Uint16,
 }
 
-// Operation to perform to the output attachment at the start of a render pass.
-//
-// Corresponds to [WebGPU
-// `GPULoadOp`](https://gpuweb.github.io/gpuweb/#enumdef-gpuloadop).
+/*
+Operation to perform to the output attachment at the start of a render pass.
+
+Corresponds to [WebGPU
+`GPULoadOp`](https://gpuweb.github.io/gpuweb/#enumdef-gpuloadop).
+*/
 Load_Op :: enum i32 {
     // Indicates that no value was provided for this argument (sentinel value).
     Undefined,
@@ -410,8 +460,10 @@ Load_Op :: enum i32 {
     Dont_Care,
 }
 
-// Status code returned by the callback of an asynchronous buffer map operation
-// `buffer_map_async`.
+/*
+Status code returned by the callback of an asynchronous buffer map operation
+`buffer_map_async`.
+*/
 Map_Async_Status :: enum i32 {
     // The buffer was successfully mapped. The mapped range is now accessible.
     Success,
@@ -427,10 +479,12 @@ Map_Async_Status :: enum i32 {
     Aborted,
 }
 
-// Texel mixing mode when sampling between texels.
-//
-// Corresponds to [WebGPU `GPUMipmapFilterMode`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpumipmapfiltermode).
+/*
+Texel mixing mode when sampling between texels.
+
+Corresponds to [WebGPU `GPUMipmapFilterMode`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpumipmapfiltermode).
+*/
 Mipmap_Filter_Mode :: enum i32 {
     // Nearest neighbor sampling.
     //
@@ -443,7 +497,9 @@ Mipmap_Filter_Mode :: enum i32 {
     Linear,
 }
 
-// Status code delivered to the callback of `device_pop_error_scope()`.
+/*
+Status code delivered to the callback of `device_pop_error_scope()`.
+*/
 Pop_Error_Scope_Status :: enum i32 {
     // The error scope was successfully popped. If an error was captured, it is
     // provided to the callback; otherwise the error parameter is nil/empty.
@@ -456,10 +512,12 @@ Pop_Error_Scope_Status :: enum i32 {
     Error,
 }
 
-// Color spaces supported on the web.
-//
-// Corresponds to [HTML Canvas `PredefinedColorSpace`](
-// https://html.spec.whatwg.org/multipage/canvas.html#predefinedcolorspace).
+/*
+Color spaces supported on the web.
+
+Corresponds to [HTML Canvas `PredefinedColorSpace`](
+https://html.spec.whatwg.org/multipage/canvas.html#predefinedcolorspace).
+*/
 Predefined_Color_Space :: enum i32 {
     // sRGB color space.
     SRGB,
@@ -467,14 +525,16 @@ Predefined_Color_Space :: enum i32 {
     DisplayP3,
 }
 
-// Timing and queueing with which frames are actually displayed to the user.
-//
-// Use this as part of a `Surface_Configuration` to control the behavior of
-// `surface_present()`.
-//
-// Some modes are only supported by some backends. You can use one of the
-// `Auto*` modes, `Fifo`, or choose one of the supported modes from
-// `Surface_Capabilities.present_modes`].
+/*
+Timing and queueing with which frames are actually displayed to the user.
+
+Use this as part of a `Surface_Configuration` to control the behavior of
+`surface_present()`.
+
+Some modes are only supported by some backends. You can use one of the
+`Auto*` modes, `Fifo`, or choose one of the supported modes from
+`Surface_Capabilities.present_modes`].
+*/
 Present_Mode :: enum i32 {
     // Presentation frames are kept in a First-In-First-Out queue approximately
     // 3 frames long. Every vertical blanking period, the presentation engine
@@ -551,10 +611,12 @@ Present_Mode :: enum i32 {
     Mailbox,
 }
 
-// Primitive type the input mesh is composed of.
-//
-// Corresponds to [WebGPU `GPUPrimitiveTopology`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpuprimitivetopology).
+/*
+Primitive type the input mesh is composed of.
+
+Corresponds to [WebGPU `GPUPrimitiveTopology`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpuprimitivetopology).
+*/
 Primitive_Topology :: enum i32 {
     // Vertex data is a list of triangles. Each set of 3 vertices composes a new triangle.
     //
@@ -576,7 +638,9 @@ Primitive_Topology :: enum i32 {
     Triangle_Strip,
 }
 
-// Type of drawing mode for polygons
+/*
+Type of drawing mode for polygons
+*/
 Polygon_Mode :: enum i32 {
     // Polygons are filled
     Fill,
@@ -586,12 +650,14 @@ Polygon_Mode :: enum i32 {
     Point,
 }
 
-// Type of queries contained in a `Query_Set`.
-//
-// Each query set may contain any number of queries, but they must all be of the same type.
-//
-// Corresponds to [WebGPU `GPUQueryType`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpuquerytype).
+/*
+Type of queries contained in a `Query_Set`.
+
+Each query set may contain any number of queries, but they must all be of the same type.
+
+Corresponds to [WebGPU `GPUQueryType`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpuquerytype).
+*/
 Query_Type :: enum i32 {
     // An occlusion query reports whether any of the fragments drawn within the
     // scope of the query passed all per-fragment tests (i.e. were not
@@ -654,7 +720,9 @@ Query_Type :: enum i32 {
     Acceleration_Structure_Compacted_Size,
 }
 
-// Status code delivered to the callback of `queue_on_submitted_work_done()`.
+/*
+Status code delivered to the callback of `queue_on_submitted_work_done()`.
+*/
 Queue_Work_Done_Status :: enum i32 {
     // All previously submitted work on the queue has completed successfully.
     Success,
@@ -665,10 +733,12 @@ Queue_Work_Done_Status :: enum i32 {
     Error,
 }
 
-// Operation to perform on the stencil value.
-//
-// Corresponds to [WebGPU `GPUStencilOperation`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpustenciloperation).
+/*
+Operation to perform on the stencil value.
+
+Corresponds to [WebGPU `GPUStencilOperation`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpustenciloperation).
+*/
 Stencil_Operation :: enum i32 {
     // Keep stencil value unchanged.
     Keep,
@@ -690,9 +760,11 @@ Stencil_Operation :: enum i32 {
     Decrement_Wrap,
 }
 
-// Operation to perform to the output attachment at the end of a render pass.
-//
-// Corresponds to [WebGPU `GPUStoreOp`](https://gpuweb.github.io/gpuweb/#enumdef-gpustoreop).
+/*
+Operation to perform to the output attachment at the end of a render pass.
+
+Corresponds to [WebGPU `GPUStoreOp`](https://gpuweb.github.io/gpuweb/#enumdef-gpustoreop).
+*/
 Store_Op :: enum i32 {
     // Indicates that no value was provided for this argument (sentinel value).
     Undefined,
@@ -710,9 +782,11 @@ Store_Op :: enum i32 {
     Discard,
 }
 
-// Result of a call to `surface_get_current_texture`.
-//
-// See variant documentation for how to handle each case.
+/*
+Result of a call to `surface_get_current_texture`.
+
+See variant documentation for how to handle each case.
+*/
 Surface_Get_Current_Texture_Status :: enum i32 {
     Unknown,
     // Successfully acquired a surface texture with no issues.
@@ -748,12 +822,14 @@ Surface_Get_Current_Texture_Status :: enum i32 {
     Validation,
 }
 
-// Selects a subset of the data a `Texture` holds.
-//
-// Used in texture views and texture copy operations.
-//
-// Corresponds to [WebGPU `GPUTextureAspect`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gputextureaspect).
+/*
+Selects a subset of the data a `Texture` holds.
+
+Used in texture views and texture copy operations.
+
+Corresponds to [WebGPU `GPUTextureAspect`](
+https://gpuweb.github.io/gpuweb/#enumdef-gputextureaspect).
+*/
 Texture_Aspect :: enum i32 {
     // Depth, Stencil, and Color.
     All,
@@ -769,6 +845,17 @@ Texture_Aspect :: enum i32 {
     Plane2,
 }
 
+/*
+Returns the plane index associated with `aspect`.
+
+Inputs:
+
+- `aspect`: Texture aspect to map.
+
+Returns:
+
+- Plane index (`0` for depth/stencil/all and plane 0, `1` or `2` for planes).
+*/
 aspect_index :: proc "contextless" (aspect: Texture_Aspect, loc := #caller_location) -> u32 {
     switch aspect {
     case .Plane0:
@@ -783,18 +870,42 @@ aspect_index :: proc "contextless" (aspect: Texture_Aspect, loc := #caller_locat
     unreachable()
 }
 
+/*
+Reports whether `aspect` selects the depth aspect.
+
+Inputs:
+
+- `aspect`: Texture aspect to inspect.
+
+Returns:
+
+- `true` for `.All` or `.Depth_Only`.
+*/
 aspect_includes_depth :: proc "contextless" (aspect: Texture_Aspect) -> bool {
     return aspect == .Depth_Only || aspect == .All
 }
 
+/*
+Reports whether `aspect` selects the stencil aspect.
+
+Inputs:
+
+- `aspect`: Texture aspect to inspect.
+
+Returns:
+
+- `true` for `.All` or `.Stencil_Only`.
+*/
 aspect_includes_stencil :: proc "contextless" (aspect: Texture_Aspect) -> bool {
     return aspect == .Stencil_Only || aspect == .All
 }
 
-// Dimensionality of a texture.
-//
-// Corresponds to [WebGPU `GPUTextureDimension`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gputexturedimension).
+/*
+Dimensionality of a texture.
+
+Corresponds to [WebGPU `GPUTextureDimension`](
+https://gpuweb.github.io/gpuweb/#enumdef-gputexturedimension).
+*/
 Texture_Dimension :: enum i32 {
     // Indicates no value is passed for this argument.
     Undefined,
@@ -806,10 +917,12 @@ Texture_Dimension :: enum i32 {
     D3,
 }
 
-// Dimensions of a particular texture view.
-//
-// Corresponds to [WebGPU `GPUTextureViewDimension`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gputextureviewdimension).
+/*
+Dimensions of a particular texture view.
+
+Corresponds to [WebGPU `GPUTextureViewDimension`](
+https://gpuweb.github.io/gpuweb/#enumdef-gputextureviewdimension).
+*/
 Texture_View_Dimension :: enum i32 {
     // No dimension specified; resolves from the texture's dimension.
     Undefined,
@@ -827,8 +940,10 @@ Texture_View_Dimension :: enum i32 {
     D3,
 }
 
-// Defines how color values written to a surface/canvas are tone-mapped when
-// presented to the display.
+/*
+Defines how color values written to a surface/canvas are tone-mapped when
+presented to the display.
+*/
 Tone_Mapping_Mode :: enum i32 {
     // Restricts content to the Standard Dynamic Range (SDR) of the screen.
     // Color values in the screen’s color space are clamped (or otherwise
@@ -841,10 +956,12 @@ Tone_Mapping_Mode :: enum i32 {
     Extended,
 }
 
-// Vertex attribute data format.
-//
-// Corresponds to [WebGPU `GPUVertexFormat`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpuvertexformat).
+/*
+Vertex attribute data format.
+
+Corresponds to [WebGPU `GPUVertexFormat`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpuvertexformat).
+*/
 Vertex_Format :: enum i32 {
     // One unsigned 8-bit integer (`u8`).
     Uint8,
@@ -934,7 +1051,17 @@ Vertex_Format :: enum i32 {
     Unorm8x4BGRA,
 }
 
-// Byte size of one vertex attribute in `Vertex_Format`.
+/*
+Byte size of one vertex attribute in `Vertex_Format`.
+
+Inputs:
+
+- `format`: Vertex attribute format to size.
+
+Returns:
+
+- Attribute size in bytes, or `0` for an unsupported format.
+*/
 vertex_format_size :: proc "contextless" (format: Vertex_Format) -> u32 {
     #partial switch format {
     case .Uint8, .Sint8, .Unorm8, .Snorm8:
@@ -973,50 +1100,52 @@ vertex_format_size :: proc "contextless" (format: Vertex_Format) -> u32 {
     return 0
 }
 
-// Whether a vertex buffer is indexed by vertex or by instance.
-//
-// Consider a call to `render_pass_draw` like this:
-//
-//    render_pass_draw(vertices, instances)
-//
-// where `vertices` is a `Range(u32)` of vertex indices, and `instances` is a
-// `Range(u32)` of instance indices.
-//
-// This call invokes the vertex shader entry point once for every possible `(v,
-// i)` pair, where `v` is drawn from `vertices` and `i` is drawn from
-// `instances`. These invocations may happen in any order, and will usually run
-// in parallel.
-//
-// Each vertex buffer has a step mode, established by the `step_mode` field of
-// its `Vertex_Buffer_Layout`, given when the pipeline was created. Buffers
-// whose step mode is `Vertex` use `v` as the index into their contents,
-// whereas buffers whose step mode is [`Instance`] use `i`. The indicated buffer
-// element then contributes zero or more attribute values for the `(v, i)`
-// vertex shader invocation to use, based on the `Vertex_Buffer_Layout`'s
-// `attributes` list.
-//
-// You can visualize the results from all these vertex shader invocations as a
-// matrix with a row for each `i` from `instances`, and with a column for each
-// `v` from `vertices`. In one sense, `v` and `i` are symmetrical: both are used
-// to index vertex buffers and provide attribute values.  But the key difference
-// between `v` and `i` is that line and triangle primitives are built from the
-// values of each row, along which `i` is constant and `v` varies, not the
-// columns.
-//
-// An indexed draw call works similarly:
-//
-//    render_pass_draw_indexed(indices, base_vertex, instances)
-//
-// The only difference is that `v` values are drawn from the contents of the
-// index buffer&mdash;specifically, the subrange of the index buffer given by
-// `indices`&mdash;instead of simply being sequential integers, as they are in a
-// `draw` call.
-//
-// A non-instanced call, where `instances` is `0..1`, is simply a matrix with
-// only one row.
-//
-// Corresponds to [WebGPU `GPUVertexStepMode`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpuvertexstepmode).
+/*
+Whether a vertex buffer is indexed by vertex or by instance.
+
+Consider a call to `render_pass_draw` like this:
+
+   render_pass_draw(vertices, instances)
+
+where `vertices` is a `Range(u32)` of vertex indices, and `instances` is a
+`Range(u32)` of instance indices.
+
+This call invokes the vertex shader entry point once for every possible `(v,
+i)` pair, where `v` is drawn from `vertices` and `i` is drawn from
+`instances`. These invocations may happen in any order, and will usually run
+in parallel.
+
+Each vertex buffer has a step mode, established by the `step_mode` field of
+its `Vertex_Buffer_Layout`, given when the pipeline was created. Buffers
+whose step mode is `Vertex` use `v` as the index into their contents,
+whereas buffers whose step mode is [`Instance`] use `i`. The indicated buffer
+element then contributes zero or more attribute values for the `(v, i)`
+vertex shader invocation to use, based on the `Vertex_Buffer_Layout`'s
+`attributes` list.
+
+You can visualize the results from all these vertex shader invocations as a
+matrix with a row for each `i` from `instances`, and with a column for each
+`v` from `vertices`. In one sense, `v` and `i` are symmetrical: both are used
+to index vertex buffers and provide attribute values.  But the key difference
+between `v` and `i` is that line and triangle primitives are built from the
+values of each row, along which `i` is constant and `v` varies, not the
+columns.
+
+An indexed draw call works similarly:
+
+   render_pass_draw_indexed(indices, base_vertex, instances)
+
+The only difference is that `v` values are drawn from the contents of the
+index buffer&mdash;specifically, the subrange of the index buffer given by
+`indices`&mdash;instead of simply being sequential integers, as they are in a
+`draw` call.
+
+A non-instanced call, where `instances` is `0..1`, is simply a matrix with
+only one row.
+
+Corresponds to [WebGPU `GPUVertexStepMode`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpuvertexstepmode).
+*/
 Vertex_Step_Mode :: enum i32 {
     // Vertex data is advanced every vertex.
     Vertex,
@@ -1024,7 +1153,9 @@ Vertex_Step_Mode :: enum i32 {
     Instance,
 }
 
-// Status code returned by`instance_wait_any()`.
+/*
+Status code returned by`instance_wait_any()`.
+*/
 Wait_Status :: enum i32 {
     // At least one future completed successfully. Completed futures have their
     // callbacks fired (when applicable) and their `completed` flag set.
@@ -1036,6 +1167,9 @@ Wait_Status :: enum i32 {
     Error,
 }
 
+/*
+WGSL language feature names supported by the runtime.
+*/
 WGSL_Language_Feature_Name :: enum i32 {
     // WebGPU standard WGSL language features. These values match the
     // browser/WASM ABI and must keep their order.
@@ -1073,9 +1207,11 @@ WGSL_Language_Feature_Name :: enum i32 {
     Atomic_Vec2u_Min_Max,
 }
 
-// WGSL language features advertised by the Vulkan instance. The in-tree
-// compiler supports every feature in this list to SPIR-V; hardware-dependent
-// features are still gated by the adapter/device and pipeline validation.
+/*
+WGSL language features advertised by the Vulkan instance. The in-tree
+compiler supports every feature in this list to SPIR-V; hardware-dependent
+features are still gated by the adapter/device and pipeline validation.
+*/
 WGSL_LANGUAGE_FEATURES_VULKAN :: []WGSL_Language_Feature_Name {
     .Readonly_And_Readwrite_Storage_Textures,
     .Packed4X8_Integer_Dot_Product,
@@ -1109,7 +1245,9 @@ WGSL_LANGUAGE_FEATURES_VULKAN :: []WGSL_Language_Feature_Name {
     .Atomic_Vec2u_Min_Max,
 }
 
-// WGSL language features supported by the HLSL/D3D11 backend.
+/*
+WGSL language features supported by the HLSL/D3D11 backend.
+*/
 WGSL_LANGUAGE_FEATURES_D3D11 :: []WGSL_Language_Feature_Name {
     .Readonly_And_Readwrite_Storage_Textures,
     .Packed4X8_Integer_Dot_Product,
@@ -1124,7 +1262,9 @@ WGSL_LANGUAGE_FEATURES_D3D11 :: []WGSL_Language_Feature_Name {
     .Unrestricted_Aliasing,
 }
 
-// WGSL language features supported by the GLSL ES / WebGL2 backend.
+/*
+WGSL language features supported by the GLSL ES / WebGL2 backend.
+*/
 WGSL_LANGUAGE_FEATURES_GLES :: []WGSL_Language_Feature_Name {
     .Packed4X8_Integer_Dot_Product,
     .Unrestricted_Pointer_Parameters,
@@ -1134,7 +1274,9 @@ WGSL_LANGUAGE_FEATURES_GLES :: []WGSL_Language_Feature_Name {
     .Unrestricted_Aliasing,
 }
 
-// Color write mask. Disabled color channels will not be written to.
+/*
+Color write mask. Disabled color channels will not be written to.
+*/
 Color_Write :: enum i32 {
     // Enable red channel writes.
     Red,
@@ -1146,24 +1288,37 @@ Color_Write :: enum i32 {
     Alpha,
 }
 
-// Color write mask. Disabled color channels will not be written to.
-//
-// Corresponds to [WebGPU `GPUColorWriteFlags`](
-// https://gpuweb.github.io/gpuweb/#typedefdef-gpucolorwriteflags).
+/*
+Color write mask. Disabled color channels will not be written to.
+
+Corresponds to [WebGPU `GPUColorWriteFlags`](
+https://gpuweb.github.io/gpuweb/#typedefdef-gpucolorwriteflags).
+*/
 Color_Writes :: bit_set[Color_Write;Flags]
 
-// No color writes.
+/*
+No color writes.
+*/
 COLOR_WRITES_NONE :: Color_Writes{}
 
-// Enable red, green, and blue channel writes
+/*
+Enable red, green, and blue channel writes
+*/
 COLOR_WRITES_COLOR :: Color_Writes{.Red, .Green, .Blue}
 
-// Enable writes to all channels.
+/*
+Enable writes to all channels.
+*/
 COLOR_WRITES_ALL :: Color_Writes{.Red, .Green, .Blue, .Alpha}
 
-// Enable writes to all channels.
+/*
+Enable writes to all channels.
+*/
 COLOR_WRITES_DEFAULT :: COLOR_WRITES_ALL
 
+/*
+Shader stages a pipeline or binding can target.
+*/
 Shader_Stage :: enum i32 {
     // Binding is visible from the vertex shader of a render pipeline.
     Vertex,
@@ -1185,21 +1340,27 @@ Shader_Stage :: enum i32 {
     Ray_Closest_Hit,
 }
 
-// Describes the shader stages that a binding will be visible from.
-//
-// These can be combined so something that is visible from both vertex and
-// fragment shaders can be defined as:
-//
-// `{.Vertex, .Fragment}`
-//
-// Corresponds to [WebGPU `GPUShaderStageFlags`](
-// https://gpuweb.github.io/gpuweb/#typedefdef-gpushaderstageflags).
+/*
+Describes the shader stages that a binding will be visible from.
+
+These can be combined so something that is visible from both vertex and
+fragment shaders can be defined as:
+
+`{.Vertex, .Fragment}`
+
+Corresponds to [WebGPU `GPUShaderStageFlags`](
+https://gpuweb.github.io/gpuweb/#typedefdef-gpushaderstageflags).
+*/
 Shader_Stages :: bit_set[Shader_Stage;Flags]
 
-// Binding is visible from the vertex and fragment shaders of a render pipeline.
+/*
+Binding is visible from the vertex and fragment shaders of a render pipeline.
+*/
 SHADER_STAGES_FRAGMENT :: Shader_Stages{.Vertex, .Fragment}
 
-// Different ways that you can use a texture.
+/*
+Different ways that you can use a texture.
+*/
 Texture_Usage :: enum i32 {
     // Allows a texture to be the source in a
     // `command_encoder_copy_texture_to_buffer` or
@@ -1235,28 +1396,32 @@ Texture_Usage :: enum i32 {
     Storage_Atomic,
 }
 
-// Different ways that you can use a texture.
-//
-// The usages determine what kind of memory the texture is allocated from and
-// what actions the texture can partake in.
-//
-// Corresponds to [WebGPU `GPUTextureUsageFlags`](
-// https://gpuweb.github.io/gpuweb/#typedefdef-gputextureusageflags).
+/*
+Different ways that you can use a texture.
+
+The usages determine what kind of memory the texture is allocated from and
+what actions the texture can partake in.
+
+Corresponds to [WebGPU `GPUTextureUsageFlags`](
+https://gpuweb.github.io/gpuweb/#typedefdef-gputextureusageflags).
+*/
 Texture_Usages :: bit_set[Texture_Usage;Flags]
 
-// Flags for which pipeline data should be recorded in a query.
-//
-// Used in `Query_Type`.
-//
-// The amount of values written when resolved depends
-// on the amount of flags set. For example, if 3 flags are set, 3
-// 64-bit values will be written per query.
-//
-// The order they are written is the order they are declared
-// in these bitflags. For example, if you enabled `Clipper_Primitives_Out`
-// and `Compute_Shader_Invocations`, it would write 16 bytes,
-// the first 8 bytes being the primitive out value, the last 8
-// bytes being the compute shader invocation count.
+/*
+Flags for which pipeline data should be recorded in a query.
+
+Used in `Query_Type`.
+
+The amount of values written when resolved depends
+on the amount of flags set. For example, if 3 flags are set, 3
+64-bit values will be written per query.
+
+The order they are written is the order they are declared
+in these bitflags. For example, if you enabled `Clipper_Primitives_Out`
+and `Compute_Shader_Invocations`, it would write 16 bytes,
+the first 8 bytes being the primitive out value, the last 8
+bytes being the compute shader invocation count.
+*/
 Pipeline_Statistics_Types :: enum i32 {
     // Amount of times the vertex shader is ran. Accounts for
     // the vertex cache when doing indexed rendering.
@@ -1304,16 +1469,20 @@ Status :: enum i32 {
     Error,
 }
 
-// Origin of a copy to/from a texture.
-//
-// Corresponds to [WebGPU `GPUOrigin3D`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuorigin3ddict).
+/*
+Origin of a copy to/from a texture.
+
+Corresponds to [WebGPU `GPUOrigin3D`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuorigin3ddict).
+*/
 Origin_3D :: [3]u32
 
-// Extent of a texture related operation.
-//
-// Corresponds to [WebGPU `GPUExtent3D`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuextent3ddict).
+/*
+Extent of a texture related operation.
+
+Corresponds to [WebGPU `GPUExtent3D`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuextent3ddict).
+*/
 Extent_3D :: struct {
     // Width of the extent.
     width:                 u32,
@@ -1323,15 +1492,20 @@ Extent_3D :: struct {
     depth_or_array_layers: u32,
 }
 
+/*
+Default extent with one pixel height/layer and zero width.
+*/
 DEFAULT_EXTENT_3D :: Extent_3D {
     width                 = 0,
     height                = 1,
     depth_or_array_layers = 1,
 }
 
-// Load/store operations and clear value for an attachment aspect.
-//
-// Used for both color attachments and depth/stencil attachments.
+/*
+Load/store operations and clear value for an attachment aspect.
+
+Used for both color attachments and depth/stencil attachments.
+*/
 Operations :: struct($T: typeid) {
     // How data should be read through this attachment.
     load:        Load_Op,

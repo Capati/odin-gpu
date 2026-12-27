@@ -225,8 +225,8 @@ VK_Command_Buffer_Impl :: struct {
     init_buffer_ranges:       [dynamic]Buffer_Init_Range,
     // Dynamic offsets gathered for one multi-set `CmdBindDescriptorSets`.
     bind_offsets_scratch:     [dynamic]u32,
-    // Structures with `Allow_Update` built or updated by this recording. If
-    // submission is refused, their recorded last-build inputs are invalidated.
+    // Structures built, updated or copied by this recording. If submission is
+    // refused, their optimistic built state and last-build inputs are cleared.
     accel_builds:             [dynamic]Acceleration_Structure,
 
     // Per-recording scratch state, freed when the slot resets or retires.

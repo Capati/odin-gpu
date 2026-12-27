@@ -1,17 +1,28 @@
 #+vet explicit-allocators
 package gpu
 
-// In-progress recording of a compute pass.
-//
-// It can be created with `command_encoder_begin_compute_pass`.
-//
-// Corresponds to [WebGPU `GPUComputePassEncoder`](
-// https://gpuweb.github.io/gpuweb/#compute-pass-encoder).
+/*
+Compute pass recording and lifetime.
+
+A `Compute_Pass` records dispatch, state and query commands between begin and
+end. Core validates timestamp writes before the backend begins native recording.
+*/
+
+/*
+In-progress recording of a compute pass.
+
+It can be created with `command_encoder_begin_compute_pass`.
+
+Corresponds to [WebGPU `GPUComputePassEncoder`](
+https://gpuweb.github.io/gpuweb/#compute-pass-encoder).
+*/
 Compute_Pass :: distinct Handle
 
-// Describes a `Compute_Pass`.
-//
-// For use with `command_encoder_begin_compute_pass`.
+/*
+Describes a `Compute_Pass`.
+
+For use with `command_encoder_begin_compute_pass`.
+*/
 Compute_Pass_Descriptor :: struct {
     // Debug label of the compute pass.
     label:            string,

@@ -192,4 +192,7 @@ MAX_I32_BINDING_SIZE :: (1 << 31) - 1
 // Task + Mesh + Fragment
 MAX_CONCURRENT_SHADER_STAGES :: 3
 
+/*
+Maximum length in bytes of a debug label.
+*/
 MAX_LABEL_LENGTH :: 256

@@ -70,20 +70,20 @@ VK_Buffer_Impl :: struct {
 /*
 Creates a Vulkan buffer and its memory allocation.
 
-The descriptor is validated through `pre_device_create_buffer`, converted into
-Vulkan buffer usage flags, and backed by either VMA or the internal allocator.
-After binding, `post_device_create_buffer` zero-initializes the contents and
-sets up the initial mapping and tracker state.
+The descriptor is already validated and resolved by core
+`device_create_buffer`, converted into Vulkan buffer usage flags, and backed by
+either VMA or the internal allocator. Core initializes the contents, mapping
+state and tracker state after creation.
 
 Inputs:
 
 - `device`: Device that will own the buffer.
-- `descriptor`: Application description of the buffer.
-- `loc`: Caller location used for validation and error reports.
+- `descriptor`: Validated buffer descriptor from core validation.
+- `loc`: Caller location used for error reports.
 
 Returns:
 
-- The new `Buffer`, or `{}` when validation or allocation failed.
+- The new `Buffer`, or `{}` when allocation failed.
 
 Note:
 

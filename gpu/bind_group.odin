@@ -1,6 +1,15 @@
 #+vet explicit-allocators
 package gpu
 
+/*
+Bind group creation and lifetime.
+
+A `Bind_Group` binds concrete resources to the entries of a
+`Bind_Group_Layout`. Core validates layout compatibility, resource kinds,
+binding numbers, array shapes and resource metadata before the selected backend
+resolves native handles and records tracker usage.
+*/
+
 // Handle to a binding group.
 //
 // A `Bind_Group` represents the set of resources bound to the bindings

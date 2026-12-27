@@ -722,8 +722,6 @@ vk_render_pass_descriptor_validate :: proc(
                 )
                 valid = false
             }
-            // A non-zero depth slice only makes sense on a 3D view, and those
-            // are refused above on this backend.
             if view_impl.dimension != .D3 &&
                color.depth_slice != DEPTH_SLICE_UNDEFINED &&
                color.depth_slice != 0 {
@@ -971,7 +969,6 @@ vk_render_pass_descriptor_validate :: proc(
             have_layers = true
             first_layers = view_layers
         }
-        // More than one layer turns the attachment into a multiview target.
         if view_layers > 1 {
             if !device_has_feature(device, .Multiview) {
                 gpu_report_color_attachment_error(
@@ -1381,16 +1378,16 @@ vk_render_pass_descriptor_validate :: proc(
 Begins a render pass on `command_encoder`.
 
 The encoder must be open and outside any other pass, and the descriptor must
-pass `vk_render_pass_descriptor_validate`. A refused begin returns an invalid
-tombstone and poisons `finish`. A successful begin records the Vulkan render
-pass in an isolated command buffer, tracks the attachment views for the
-recording's lifetime, and gives the pass one encoder reference.
+pass core validation plus `vk_render_pass_descriptor_validate_backend`. A
+refused begin returns an invalid tombstone and poisons `finish`. A successful
+begin records the Vulkan render pass in an isolated command buffer, tracks the
+attachment views for the recording's lifetime, and gives the pass one encoder
+reference.
 
 Inputs:
 
 - `command_encoder`: Encoder receiving the pass.
 - `descriptor`: Public render-pass description with attachments and queries.
-- `loc`: Caller location forwarded to validation and handle lookups.
 
 Returns:
 
@@ -2477,12 +2474,10 @@ vk_tracker_record_buffer_needs :: proc(tracker: ^Tracker, buffer: Buffer, start,
 }
 
 /*
-Validates a buffer<->texture copy shared by both transfer directions.
+Validates a buffer/texture copy shared by both transfer directions.
 
-The check covers live handles on this device, copy usages, single-sampled
-textures, mip bounds, aspect validity, rectangle bounds, compressed block
-alignment and the linear buffer layout, including its 256-byte row pitch rule
-and the buffer size needed for the described data.
+This wrapper keeps the Vulkan test-facing entry point and delegates all
+shared copy rules to core `_texture_buffer_copy_validate`.
 
 Inputs:
 

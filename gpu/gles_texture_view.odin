@@ -58,6 +58,7 @@ gles_texture_create_view :: proc(
     target := texture_impl.target
     _ = target
 
+    // Publish the view with copied descriptor/selector metadata.
     view_impl, handle := add_impl(&device_impl.texture_views, Gles_Texture_View_Impl {
             base = _Texture_View_Impl {
                 texture = texture,
@@ -89,20 +90,52 @@ gles_texture_create_view :: proc(
     return new_handle(Texture_View, device, handle)
 }
 
+/*
+Returns the backing texture of a texture view.
+
+Inputs:
+
+- `texture_view`: Texture view to query.
+
+Returns:
+
+- The retained texture handle.
+*/
 gles_texture_view_get_texture :: proc(
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> Texture {
+    // Return the retained backing texture handle.
     return gles_texture_view_get_impl(texture_view, loc).texture
 }
 
+/*
+Returns the texture view's debug label.
+
+Inputs:
+
+- `texture_view`: Texture view to query.
+
+Returns:
+
+- The stored label string.
+*/
 gles_texture_view_get_label :: proc(
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the implementation.
     return gles_texture_view_get_impl(texture_view, loc).label
 }
 
+/*
+Replaces the texture view's debug label.
+
+Inputs:
+
+- `texture_view`: Texture view whose label is replaced.
+- `label`: New label text.
+*/
 gles_texture_view_set_label :: proc(
     texture_view: Texture_View,
     label: string,
@@ -110,15 +143,37 @@ gles_texture_view_set_label :: proc(
 ) {
     impl := gles_texture_view_get_impl(texture_view, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the texture view's reference count.
+
+Inputs:
+
+- `texture_view`: Texture view to retain.
+*/
 gles_texture_view_add_ref :: proc(texture_view: Texture_View, loc := #caller_location) {
     impl := gles_texture_view_get_impl(texture_view, loc)
+    // Retain the texture-view implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 texture view.
+
+Inputs:
+
+- `texture_view`: Texture-view handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference frees the label, retires
+  the table entry and drops the backing texture reference.
+*/
 gles_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_location) {
+    // Empty handles name no live texture view.
     if texture_view == {} {
         return
     }
@@ -127,10 +182,12 @@ gles_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_loc
         &device_impl.texture_views,
         unpack_handle(Gles_Texture_View_Handle, texture_view.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Free label, retire the table entry and drop the texture reference.
         context.allocator = device_impl.allocator
         texture := impl.texture
         if impl.label != "" {

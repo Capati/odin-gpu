@@ -363,6 +363,7 @@ d3d11_create_bind_group :: proc(
             )
 
         case Sampler, []Sampler:
+            // Sampler entries must match a sampler layout and be live.
             layout, is_sampler := layout_entry.type.(Sampler_Binding_Layout)
             if !is_sampler {
                 gpu_report_validation_error(
@@ -433,6 +434,7 @@ d3d11_create_bind_group :: proc(
             })
 
         case Texture_View_Binding_Resource, Texture_View_Binding_Array_Resource:
+            // Texture entries accept sampled or storage texture layouts.
             views: []Texture_View
             is_array_resource: bool
             #partial switch v in resource {
@@ -667,6 +669,7 @@ d3d11_create_bind_group :: proc(
                 view_uses,
             )
         case Tlas, []Tlas:
+            // D3D11 has no acceleration-structure binding support.
             gpu_report_validation_error(
                 device,
                 "acceleration structures are not supported by the Direct3D 11 backend",
@@ -675,6 +678,7 @@ d3d11_create_bind_group :: proc(
             valid = false
             continue
         case External_Texture_Binding_Resource:
+            // External textures must be single bindings on a matching layout.
             ext := resource
             #partial switch _ in layout_entry.type {
             case External_Texture_Binding_Layout:
@@ -724,6 +728,7 @@ d3d11_create_bind_group :: proc(
                 valid = false
                 continue
             }
+            // Verify every plane references a live texture before caching.
             external_ok := true
             for plane in 0 ..< int(ext_impl.num_planes) {
                 plane_view_impl := ext_impl.plane_impls[plane]
@@ -765,15 +770,18 @@ d3d11_create_bind_group :: proc(
         }
     }
 
+    // Abandon temporary state if any entry failed validation.
     if !valid {
         return {}
     }
 
+    // Sort dynamic ranges by binding number for draw-time updates.
     slice.sort_by(dynamic_bindings[:], proc(i, j: D3D11_Dynamic_Binding) -> bool {
         return i.binding < j.binding
     })
     bind_group_states_optimize(&used)
 
+    // Publish the implementation and transfer ownership of `used`.
     impl_ptr, bg_handle := add_impl(&device_impl.bind_groups, D3D11_Bind_Group_Impl {
         base = _Bind_Group_Impl {
             device = device,
@@ -816,15 +824,41 @@ d3d11_create_bind_group :: proc(
             append(&impl_ptr.dynamic_bindings, binding)
         }
     }
+    // Own the label and keep the validating layout alive with the group.
     impl_ptr.label = strings.clone(descriptor.label, device_impl.allocator)
     d3d11_bind_group_layout_add_ref(bgl_ref, loc)
     return new_handle(Bind_Group, device, bg_handle)
 }
 
+/*
+Returns the bind group's debug label.
+
+Inputs:
+
+- `bind_group`: Bind group whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_bind_group_get_label :: proc(bind_group: Bind_Group, loc := #caller_location) -> string {
+    // Return the owned label text stored on the implementation.
     return d3d11_bind_group_get_impl(bind_group, loc).label
 }
 
+/*
+Replaces the bind group's debug label.
+
+Inputs:
+
+- `bind_group`: Bind group whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed, so passing the
+  current label back in is safe.
+*/
 d3d11_bind_group_set_label :: proc(
     bind_group: Bind_Group,
     label: string,
@@ -832,16 +866,43 @@ d3d11_bind_group_set_label :: proc(
 ) {
     impl := d3d11_bind_group_get_impl(bind_group, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the bind group's reference count.
+
+Inputs:
+
+- `bind_group`: Bind group to retain.
+
+Note:
+
+- Balance with `d3d11_bind_group_release`.
+*/
 d3d11_bind_group_add_ref :: proc(bind_group: Bind_Group, loc := #caller_location) {
     impl := d3d11_bind_group_get_impl(bind_group, loc)
+    // Retain the bind group implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 bind group.
+
+Inputs:
+
+- `bind_group`: Bind group handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference releases every retained resource, frees the usage state,
+  entries map, dynamic-binding array and label, releases the layout and retires
+  the device table entry.
+*/
 d3d11_bind_group_release :: proc(bind_group: Bind_Group, loc := #caller_location) {
     if bind_group == {} {
         return
@@ -856,6 +917,7 @@ d3d11_bind_group_release :: proc(bind_group: Bind_Group, loc := #caller_location
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
+        // Release every resource retained by the bind group.
         for _, entry in impl.entries {
             switch entry.kind {
             case .Buffer:
@@ -868,6 +930,7 @@ d3d11_bind_group_release :: proc(bind_group: Bind_Group, loc := #caller_location
                 d3d11_external_texture_release(entry.external_texture, loc)
             }
         }
+        // Free usage state and storage, release the layout, then retire the handle.
         bind_group_states_free(&impl.used)
         d3d11_bind_group_layout_release(impl.layout, loc)
         delete(impl.entries)

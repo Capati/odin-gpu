@@ -90,30 +90,56 @@ Buffer_Usage :: enum i32 {
     Tlas_Input,
 }
 
-// Different ways that you can use a buffer.
-//
-// The usages determine what kind of memory the buffer is allocated from and
-// what actions the buffer can partake in.
-//
-// Specifying only usages the application will actually perform may increase
-// performance. Additionally, some backends restrict `Index` buffers that also
-// have other usages; see `Unrestricted_Index_Buffer`.
-//
-// Corresponds to [WebGPU `GPUBufferUsageFlags`](
-// https://gpuweb.github.io/gpuweb/#typedefdef-gpubufferusageflags).
+/*
+Different ways that you can use a buffer.
+
+The usages determine what kind of memory the buffer is allocated from and
+what actions the buffer can partake in.
+
+Specifying only usages the application will actually perform may increase
+performance. Additionally, some backends restrict `Index` buffers that also
+have other usages; see `Unrestricted_Index_Buffer`.
+
+Corresponds to [WebGPU `GPUBufferUsageFlags`](
+https://gpuweb.github.io/gpuweb/#typedefdef-gpubufferusageflags).
+*/
 Buffer_Usages :: bit_set[Buffer_Usage;Flags]
 
-// Whether any usages in `other` are also set in `self`.
+/*
+Whether any usages in `mask` are also set in `self`.
+
+Inputs:
+
+- `self`: Usage set to inspect.
+- `mask`: Usage bits to test.
+
+Returns:
+
+- `true` when at least one bit is present in both sets.
+*/
 buffer_usage_intersects :: #force_inline proc "contextless" (self, mask: Buffer_Usages) -> bool {
     return (self & mask) != {}
 }
 
-// Whether all usages in `other` are also set in `self`.
+/*
+Whether all usages in `other` are also set in `self`.
+
+Inputs:
+
+- `self`: Usage set to inspect.
+- `other`: Usage bits that must all be present.
+
+Returns:
+
+- `true` when `self` contains every bit in `other`.
+*/
 buffer_usage_contains :: #force_inline proc "contextless" (self, other: Buffer_Usages) -> bool {
     return (self & other) == other
 }
 
-// Specific state of a buffer.
+/*
+Specific state of a buffer.
+*/
 Buffer_Map_State :: enum i32 {
     // The buffer is not mapped.
     Unmapped,
@@ -124,7 +150,9 @@ Buffer_Map_State :: enum i32 {
     Mapped,
 }
 
-// Type of buffer mapping.
+/*
+Type of buffer mapping.
+*/
 Map_Mode :: enum i32 {
     // Map only for reading.
     Read,
@@ -132,15 +160,19 @@ Map_Mode :: enum i32 {
     Write,
 }
 
-// Types of buffer mapping.
+/*
+Types of buffer mapping.
+*/
 Map_Modes :: bit_set[Map_Mode;Flags]
 
-// Describes a `Buffer`.
-//
-// For use with `device_create_buffer`.
-//
-// Corresponds to [WebGPU `GPUBufferDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpubufferdescriptor).
+/*
+Describes a `Buffer`.
+
+For use with `device_create_buffer`.
+
+Corresponds to [WebGPU `GPUBufferDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpubufferdescriptor).
+*/
 Buffer_Descriptor :: struct {
     // Debug label of a buffer. This will show up in graphics debuggers for easy
     // identification.
@@ -188,7 +220,19 @@ Buffer_Data_Descriptor :: struct {
     usage: Buffer_Usages,
 }
 
-// Creates a new `Buffer` with data from a slice.
+/*
+Creates a new `Buffer` with data from a slice.
+
+Inputs:
+
+- `device`: Device that will own the buffer.
+- `descriptor`: Optional label and usage for the new buffer.
+- `data`: Slice copied into the buffer.
+
+Returns:
+
+- The new mapped-and-unmapped `Buffer`, or `{}` when creation fails.
+*/
 device_create_buffer_with_data_slice :: proc(
     device: Device,
     descriptor: Buffer_Data_Descriptor,
@@ -198,6 +242,7 @@ device_create_buffer_with_data_slice :: proc(
     buf: Buffer,
 ) {
     size := u64(size_of(T) * len(data))
+    // Create the buffer mapped so the copy can go through host memory.
     buf = device_create_buffer(device, {
         label              = descriptor.label,
         usage              = descriptor.usage,
@@ -207,6 +252,7 @@ device_create_buffer_with_data_slice :: proc(
     if buf == {} {
         return
     }
+    // Zero-length data still needs to release the mapped state.
     if len(data) == 0 {
         buffer_unmap(buf)
         return
@@ -219,7 +265,19 @@ device_create_buffer_with_data_slice :: proc(
     return
 }
 
-// Creates a new `Buffer` with data from any type that is not sliceable.
+/*
+Creates a new `Buffer` with data from any type that is not sliceable.
+
+Inputs:
+
+- `device`: Device that will own the buffer.
+- `descriptor`: Optional label and usage for the new buffer.
+- `data`: Value copied into the buffer.
+
+Returns:
+
+- The new mapped-and-unmapped `Buffer`, or `{}` when creation fails.
+*/
 device_create_buffer_with_data_typed :: proc(
     device: Device,
     descriptor: Buffer_Data_Descriptor,
@@ -228,6 +286,7 @@ device_create_buffer_with_data_typed :: proc(
 ) -> (
     buf: Buffer,
 ) where !intr.type_is_sliceable(T) {
+    // Create the buffer mapped so the value can be written directly.
     buf = device_create_buffer(device, Buffer_Descriptor {
         label              = descriptor.label,
         usage              = descriptor.usage,
@@ -237,6 +296,7 @@ device_create_buffer_with_data_typed :: proc(
     if buf == {} {
         return
     }
+    // Zero-sized values still need to release the mapped state.
     if size_of(T) == 0 {
         buffer_unmap(buf)
         return
@@ -386,7 +446,19 @@ buffer_get_const_mapped_range_bytes :: proc(
     return ([^]byte)(buffer_get_const_mapped_range(buffer, offset, uint(resolved)))[:int(resolved)]
 }
 
-// Gain read only access to the typed data of a mapped `Buffer`.
+/*
+Gain read-only access to the typed data of a mapped `Buffer`.
+
+Inputs:
+
+- `buffer`: Mapped buffer to access.
+- `offset`: Byte offset into the mapped range.
+- `T`: Value type to view at `offset`.
+
+Returns:
+
+- Read-only pointer to the typed data.
+*/
 buffer_get_const_mapped_range_typed :: proc(
     buffer: Buffer,
     offset: uint,
@@ -396,7 +468,20 @@ buffer_get_const_mapped_range_typed :: proc(
     return (^T)(buffer_get_const_mapped_range(buffer, offset, size_of(T)))
 }
 
-// Gain read only access to the slice data of a mapped `Buffer`.
+/*
+Gain read-only access to the slice data of a mapped `Buffer`.
+
+Inputs:
+
+- `buffer`: Mapped buffer to access.
+- `offset`: Byte offset into the mapped range.
+- `length`: Number of `T` elements in the slice.
+- `T`: Element type of the slice.
+
+Returns:
+
+- Read-only slice over the mapped typed data.
+*/
 buffer_get_const_mapped_range_slice :: proc(
     buffer: Buffer,
     offset: uint,
@@ -406,13 +491,37 @@ buffer_get_const_mapped_range_slice :: proc(
     return ([^]T)(buffer_get_const_mapped_range(buffer, offset, size_of(T) * length))[:length]
 }
 
-// Gain read/write access to the slice bytes of a mapped `Buffer`.
+/*
+Gain read/write access to the slice bytes of a mapped `Buffer`.
+
+Inputs:
+
+- `buffer`: Mapped buffer to access.
+- `offset`: Byte offset into the mapped range.
+- `size`: Byte length, or `0` for the rest of the mapped range.
+
+Returns:
+
+- Writable byte slice over the mapped range.
+*/
 buffer_get_mapped_range_bytes :: proc(buffer: Buffer, offset: uint = 0, size: uint = 0) -> []byte {
     resolved := resolve_mapped_range_size(buffer_get_size(buffer), size, offset)
     return ([^]byte)(buffer_get_mapped_range(buffer, offset, uint(resolved)))[:int(resolved)]
 }
 
-// Gain read/write access to the typed data of a mapped `Buffer`.
+/*
+Gain read/write access to the typed data of a mapped `Buffer`.
+
+Inputs:
+
+- `buffer`: Mapped buffer to access.
+- `offset`: Byte offset into the mapped range.
+- `T`: Value type to view at `offset`.
+
+Returns:
+
+- Writable pointer to the typed data.
+*/
 buffer_get_mapped_range_typed :: proc(
     buffer: Buffer,
     offset: uint,
@@ -422,7 +531,20 @@ buffer_get_mapped_range_typed :: proc(
     return (^T)(buffer_get_mapped_range(buffer, offset, size_of(T)))
 }
 
-// Gain read/write access to the slice data of a mapped `Buffer`.
+/*
+Gain read/write access to the slice data of a mapped `Buffer`.
+
+Inputs:
+
+- `buffer`: Mapped buffer to access.
+- `offset`: Byte offset into the mapped range.
+- `T`: Element type of the slice.
+- `length`: Number of `T` elements in the slice.
+
+Returns:
+
+- Writable slice over the mapped typed data.
+*/
 buffer_get_mapped_range_slice :: proc(
     buffer: Buffer,
     offset: uint,

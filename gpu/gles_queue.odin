@@ -7,31 +7,98 @@ import "base:runtime"
 import "core:strings"
 import gl "lib/gl"
 
+/*
+WebGL2 queue handles, submission and host-side write entry points.
+
+The payload wraps the shared queue header with its table key and owned
+label. WebGL2 exposes no command buffers of its own, so submission
+validates, resets the shared GL state and replays the recorded commands
+directly into the WebGL command stream; queue writes validate and then
+upload host data through the buffer and texture shadow paths.
+*/
+
+/*
+State for one WebGL2 queue handle.
+
+The queue itself holds no backend objects: submissions replay
+synchronously on the calling thread, so only the header, table key and
+debug label are stored.
+*/
 Gles_Queue_Impl :: struct {
+    // Shared queue fields: owning device and reference count.
     using base: _Queue_Impl,
+    // Key of this queue in the device queue table.
     handle:     Gles_Queue_Handle,
+    // Owned debug label text.
     label:      string,
 }
 
+/*
+Resolves a queue handle to its WebGL2 implementation.
+
+Inputs:
+
+- `queue`: Queue handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Queue_Impl`.
+
+Note:
+
+- Panics when the device or the table handle is invalid or stale.
+*/
 @(require_results)
 gles_queue_get_impl :: #force_inline proc "contextless" (
     queue: Queue,
     loc := #caller_location,
 ) -> ^Gles_Queue_Impl {
+    // Resolve through the owning device's queue table.
     device_impl := gles_device_get_impl(queue.device, loc)
     return get_handle_impl(&device_impl.queues, queue.handle, loc)
 }
 
+/*
+Returns the shared `_Queue_Impl` portion of a queue.
+
+Inputs:
+
+- `queue`: Queue handle to resolve.
+
+Returns:
+
+- Pointer to the shared queue header.
+*/
 @(require_results)
 gles_queue_get_internal_impl :: proc "contextless" (
     queue: Queue,
     loc := #caller_location,
 ) -> ^_Queue_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_queue_get_impl(queue, loc).base
 }
 
+/*
+Creates a WebGL2 queue handle for a device.
+
+Inputs:
+
+- `device`: Device that will own the queue.
+- `label`: Optional debug label.
+- `loc`: Caller location reported by handle lookups.
+
+Returns:
+
+- A new `Queue` handle with one reference, or `{}` when the table insert
+  failed.
+
+Note:
+
+- The device retains the first queue it creates as its default queue.
+*/
 gles_queue_create :: proc(device: Device, label: string, loc := #caller_location) -> Queue {
     device_impl := gles_device_get_impl(device, loc)
+    // Publish the table entry with a zero handle before it is keyed.
     impl, handle := add_impl(&device_impl.queues, Gles_Queue_Impl {
         base = _Queue_Impl{device = device},
         handle = {},
@@ -39,6 +106,7 @@ gles_queue_create :: proc(device: Device, label: string, loc := #caller_location
     if impl == nil {
         return {}
     }
+    // Key the entry, clone the optional label and hand out the public handle.
     impl.handle = handle
     if label != "" {
         impl.label = strings.clone(label, device_impl.allocator)
@@ -46,16 +114,33 @@ gles_queue_create :: proc(device: Device, label: string, loc := #caller_location
     return new_handle(Queue, device, handle)
 }
 
-// Drops the device-owned reference to its default queue.
+/*
+Drops the device-owned reference to the device's default queue.
+
+Inputs:
+
+- `queue`: Queue handle whose device-owned reference is dropped.
+- `loc`: Caller location reported by handle lookups.
+
+Note:
+
+- Empty and stale handles are ignored; the last reference frees the label
+  and retires the queue table entry.
+- Callers that obtained the queue from `device_get_queue` hold their own
+  reference, so the entry stays alive until they release it.
+*/
 gles_queue_release_internal :: proc(queue: Queue, loc := #caller_location) {
+    // Empty handles name no live queue.
     if queue == {} {
         return
     }
     device_impl := gles_device_get_impl(queue.device, loc)
+    // Probe without panicking so stale handles are ignored.
     impl := dhm_get_if_valid(&device_impl.queues, unpack_handle(Gles_Queue_Handle, queue.handle))
     if impl == nil {
         return
     }
+    // Drop the label and retire the table entry with the last reference.
     if release_ref(impl, loc) {
         context.allocator = device_impl.allocator
         if impl.label != "" {
@@ -65,30 +150,74 @@ gles_queue_release_internal :: proc(queue: Queue, loc := #caller_location) {
     }
 }
 
+/*
+Returns the queue's debug label.
+
+Inputs:
+
+- `queue`: Queue to query.
+
+Returns:
+
+- The stored label string.
+*/
 gles_queue_get_label :: proc(queue: Queue, loc := #caller_location) -> string {
+    // Return the owned label stored on the implementation.
     return gles_queue_get_impl(queue, loc).label
 }
 
+/*
+Replaces the queue's debug label.
+
+Inputs:
+
+- `queue`: Queue whose label is replaced.
+- `label`: New label text.
+*/
 gles_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_location) {
     impl := gles_queue_get_impl(queue, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the queue's reference count.
+
+Inputs:
+
+- `queue`: Queue to retain.
+*/
 gles_queue_add_ref :: proc(queue: Queue, loc := #caller_location) {
     impl := gles_queue_get_impl(queue, loc)
+    // Retain the queue implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 queue handle.
+
+Inputs:
+
+- `queue`: Queue handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored; the last reference frees the label
+  and retires the queue table entry.
+*/
 gles_queue_release :: proc(queue: Queue, loc := #caller_location) {
+    // Empty handles name no live queue.
     if queue == {} {
         return
     }
     device_impl := gles_device_get_impl(queue.device, loc)
+    // Probe without panicking so stale handles are ignored.
     impl := dhm_get_if_valid(&device_impl.queues, unpack_handle(Gles_Queue_Handle, queue.handle))
     if impl == nil {
         return
     }
+    // Free the label and retire the table entry with the last reference.
     if release_ref(impl, loc) {
         context.allocator = device_impl.allocator
         if impl.label != "" {
@@ -98,7 +227,25 @@ gles_queue_release :: proc(queue: Queue, loc := #caller_location) {
     }
 }
 
+/*
+Returns the timestamp period for one GPU timestamp tick.
+
+Inputs:
+
+- `queue`: Queue whose device is queried.
+
+Returns:
+
+- `1.0` (nanoseconds per tick) when timer queries are available, otherwise
+  `0`.
+
+Note:
+
+- WebGL timer query results are already expressed in nanoseconds, so no
+  counter-frequency conversion is needed.
+*/
 gles_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) -> f32 {
+    // An empty queue handle names no device to query.
     if queue == {} {
         return 0
     }
@@ -111,20 +258,47 @@ gles_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) -
     return 0
 }
 
+/*
+Returns the native Metal command queue.
+
+Inputs:
+
+- `queue`: Queue to query.
+
+Returns:
+
+- `nil`; the WebGL2 backend has no Metal command queue.
+*/
 gles_queue_get_native_metal_command_queue :: proc(
     queue: Queue,
     loc := #caller_location,
 ) -> rawptr {
+    // Unsupported on WebGL2: there is no native command queue to expose.
     _ = queue
     _ = loc
     return nil
 }
 
+/*
+Returns a future (and optional callback) for submitted work completion.
+
+Inputs:
+
+- `queue`: Queue whose submitted work is tracked.
+- `callback_info`: Optional work-done callback and userdata.
+- `loc`: Caller location.
+
+Returns:
+
+- `{}`; the completion callback fires synchronously because submission
+  replays the recorded work and flushes the GL command stream.
+*/
 gles_queue_on_submitted_work_done :: proc(
     queue: Queue,
     callback_info: Queue_Work_Done_Callback_Info,
     loc := #caller_location,
 ) -> Future {
+    // Submission is synchronous, so the callback can fire immediately.
     _ = queue
     _ = loc
     if callback_info.callback != nil {
@@ -133,6 +307,28 @@ gles_queue_on_submitted_work_done :: proc(
     return {}
 }
 
+/*
+Validates command buffers, replays them and returns a submission index.
+
+Inputs:
+
+- `queue`: Queue receiving the submission.
+- `commands`: Command buffers to execute in order.
+- `loc`: Caller location reported by validation.
+
+Returns:
+
+- Always `0` on success, because WebGL2 submissions complete synchronously;
+  `{}` (also `0`) when command validation failed.
+
+Note:
+
+- Command buffers are marked submitted before submit-time resource
+  validation, matching the other backends, so a failed submit still
+  consumes them.
+- Shared GL state is reset to a fixed baseline before replaying so no
+  pipeline inherits state from a previous submission.
+*/
 gles_queue_submit_for_index :: proc(
     queue: Queue,
     commands: []Command_Buffer,
@@ -142,6 +338,7 @@ gles_queue_submit_for_index :: proc(
     device_impl := gles_device_get_impl(impl.device, loc)
 
     valid := true
+    // Resolve and validate every command buffer before touching GL state.
     cmd_impls := make([dynamic]^Gles_Command_Buffer_Impl, 0, len(commands), context.temp_allocator)
     defer delete(cmd_impls)
 
@@ -190,6 +387,7 @@ gles_queue_submit_for_index :: proc(
         return {}
     }
 
+    // Run submit-time resource validation across all command buffers.
     validation_cache := Gles_Submit_Validation_Cache{}
     validation_ok := true
     for cb_impl in cmd_impls {
@@ -207,6 +405,7 @@ gles_queue_submit_for_index :: proc(
     // Reset shared GL state to a known baseline before replaying.
     gl.bind_vertex_array(device_impl.main_vao)
     gl.bind_framebuffer(gl.FRAMEBUFFER, {})
+    // Disable every pipeline-owned capability so nothing leaks between submits.
     gl.disable(gl.BLEND)
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.STENCIL_TEST)
@@ -248,6 +447,7 @@ gles_queue_write_buffer_raw :: proc(
     loc := #caller_location,
 ) {
     impl := gles_queue_get_impl(queue, loc)
+    // Validate destination liveness, usage, mapping state, alignment and range.
     buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
@@ -260,6 +460,7 @@ gles_queue_write_buffer_raw :: proc(
         )
         return
     }
+    // A buffer cannot be written while a mapping is active or pending.
     #partial switch _ in buffer_impl.map_state {
     case Buffer_Map_State_Active:
         gpu_report_validation_error(impl.device, "buffer cannot be written while mapped", loc)
@@ -280,6 +481,7 @@ gles_queue_write_buffer_raw :: proc(
         return
     case:
     }
+    // WebGPU requires four-byte aligned write offsets and sizes.
     if offset % 4 != 0 || u64(size) % 4 != 0 {
         gpu_report_validation_error(
             impl.device,
@@ -288,6 +490,7 @@ gles_queue_write_buffer_raw :: proc(
         )
         return
     }
+    // The written range must stay inside the application-visible size.
     if offset > buffer_impl.visible_size || u64(size) > buffer_impl.visible_size - offset {
         gpu_report_validation_error(
             impl.device,
@@ -303,18 +506,39 @@ gles_queue_write_buffer_raw :: proc(
         gpu_report_validation_error(impl.device, "queue write buffer data is nil", loc)
         return
     }
+    // Mirror the bytes into the CPU shadow so later uploads stay coherent.
     start := int(offset)
     end := start + int(size)
     if start < 0 || end > len(buffer_impl.shadow) {
         return
     }
     copy(buffer_impl.shadow[start:end], (cast([^]u8)data)[:int(size)])
+    // Push the written range to GL storage when the buffer still has one.
     if !buffer_impl.destroyed && buffer_impl.gl_buffer != 0 {
         gles_buffer_upload_range(buffer_impl, offset, u64(size))
         gl.bind_buffer(buffer_impl.target, {})
     }
 }
 
+/*
+Writes host bytes into a texture subresource through the queue.
+
+Inputs:
+
+- `queue`: Queue receiving the write.
+- `destination`: Destination subresource (texture, mip, origin, aspect).
+- `data`: Source bytes.
+- `data_layout`: Byte offset, row pitch and rows per image.
+- `write_size`: Copy extent in texels.
+- `loc`: Caller location reported by validation.
+
+Note:
+
+- Rejects missing `Copy_Dst`, multisampled textures, invalid aspects, mip
+  levels outside the range and malformed layout/size ranges.
+- Compressed formats copy into the block shadow and upload the touched
+  blocks; other formats upload the validated region directly.
+*/
 gles_queue_write_texture :: proc(
     queue: Queue,
     destination: Texel_Copy_Texture_Info,
@@ -324,6 +548,7 @@ gles_queue_write_texture :: proc(
     loc := #caller_location,
 ) {
     impl := gles_queue_get_impl(queue, loc)
+    // Validate the destination texture, usage, format aspects, mip and bounds.
     tex_impl, ok := gles_lookup_texture(impl.device, destination.texture, loc)
     if !ok {
         return
@@ -379,6 +604,7 @@ gles_queue_write_texture :: proc(
     ) {
         return
     }
+    // Compressed formats copy into the block shadow and upload per layer.
     if texture_format_is_compressed(tex_impl.desc.format) {
         tex_info := Texel_Copy_Texture_Info {
             texture   = destination.texture,
@@ -414,6 +640,7 @@ gles_queue_write_texture :: proc(
         }
         return
     }
+    // Resolve the texel layout, then validate the row and image pitches.
     block_w, block_h := texture_format_block_dimensions(tex_impl.desc.format, loc)
     block_bytes := texture_format_block_copy_size(tex_impl.desc.format, destination.aspect, loc)
     if block_bytes == 0 {
@@ -465,6 +692,7 @@ gles_queue_write_texture :: proc(
         )
         return
     }
+    // The last addressed byte must still be inside the source slice.
     total :=
         u64(data_layout.offset) +
         u64(write_size.depth_or_array_layers - 1) * u64(rows_per_image) * u64(pitch) +
@@ -474,5 +702,6 @@ gles_queue_write_texture :: proc(
         gpu_report_validation_error(impl.device, "queue write texture data is too small", loc)
         return
     }
+    // Upload the validated region through the shared texture upload path.
     _ = gles_upload_texture_data(tex_impl, destination, data, data_layout, write_size, loc)
 }

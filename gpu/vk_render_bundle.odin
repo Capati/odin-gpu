@@ -64,17 +64,44 @@ vk_render_bundle_set_label :: proc(
     vk_label_set(&device_impl.labels, .Render_Bundle, pack_handle(impl.handle), label)
 }
 
+/*
+Increments the render bundle's reference count.
+
+Inputs:
+
+- `render_bundle`: Render bundle to retain.
+
+Note:
+
+- Balance with `vk_render_bundle_release`.
+*/
 vk_render_bundle_add_ref :: proc(render_bundle: Render_Bundle, loc := #caller_location) {
     impl := vk_render_bundle_get_impl(render_bundle, loc)
+    // Retain the bundle implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a render bundle.
+
+Inputs:
+
+- `render_bundle`: Render bundle handle whose reference is dropped.
+
+Note:
+
+- The last reference destroys the replay command allocator, releases every
+  retained pipeline, bind group and buffer, frees the usage scope and retires
+  the label and device table entry.
+*/
 vk_render_bundle_release :: proc(render_bundle: Render_Bundle, loc := #caller_location) {
     impl := vk_render_bundle_get_impl(render_bundle, loc)
     if release_ref(impl) {
         device_impl := vk_device_get_impl(impl.device, loc)
+        // Free the replay stream and immediate-data storage owned by the bundle.
         bundle_command_allocator_destroy(&impl.commands, loc)
         delete(impl.immediate_data)
+        // Drop every retained resource reference before freeing the arrays.
         for pipeline in impl.pipelines {
             vk_render_pipeline_release(pipeline, loc)
         }
@@ -87,6 +114,7 @@ vk_render_bundle_release :: proc(render_bundle: Render_Bundle, loc := #caller_lo
         delete(impl.pipelines)
         delete(impl.bind_groups)
         delete(impl.buffers)
+        // Free the usage scope and retire its label and table entry.
         render_bundle_scope_free(&impl.scope)
         vk_label_remove(&device_impl.labels, .Render_Bundle, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.render_bundles, impl.handle)

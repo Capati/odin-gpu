@@ -32,8 +32,10 @@ Future_Data_For_Map_Buffer_Async :: struct #all_or_none {
     future_id:     u64,
 }
 
-// Resolves when the device is lost. The callback is the one registered in the
-// device descriptor, if any.
+/*
+Resolves when the device is lost. The callback is the one registered in the
+device descriptor, if any.
+*/
 Future_Data_For_Lost_Device :: struct #all_or_none {
     device:        Device,
     reason:        Device_Lost_Reason,
@@ -41,7 +43,9 @@ Future_Data_For_Lost_Device :: struct #all_or_none {
     callback_info: Device_Lost_Callback_Info,
 }
 
-// Resolves when all work submitted before the registration completes.
+/*
+Resolves when all work submitted before the registration completes.
+*/
 Future_Data_For_Work_Done :: struct {
     device:          Device,
     // Instance that owns the pending future map entry.
@@ -55,12 +59,23 @@ Future_Data_For_Work_Done :: struct {
     owns_device_ref: bool,
 }
 
+/*
+Backend-independent payload carried by a pending future.
+
+The core future registry stores `Future_Impl` entries keyed by `Future.id`.
+*/
 Future_Data :: union #no_nil {
     Future_Data_For_Map_Buffer_Async,
     Future_Data_For_Lost_Device,
     Future_Data_For_Work_Done,
 }
 
+/*
+Callbacks and state for one pending future in the instance future registry.
+
+`resolve` runs outside the future mutex; `wait` advances or waits for the
+producer; poll futures only resolve after `ready` is set.
+*/
 Future_Impl :: struct #all_or_none {
     resolve:  proc(userdata: Future_Data),
     // Called by `instance_wait_any` while this future is pending. Returns true

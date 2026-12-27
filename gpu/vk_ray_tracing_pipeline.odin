@@ -13,34 +13,102 @@ import vk "vendor:vulkan"
 
 import shader "shader"
 
+/*
+Vulkan ray tracing pipelines.
+
+Creates native ray tracing pipelines from reflected WGSL or raw SPIR-V stages,
+resolves or infers the pipeline layout, and builds the shader binding table
+with one ray-generation group, one miss group and a hit group per intersection.
+The pipeline owns its SBT buffer and any inferred bind group layouts while it is
+alive and releases both through the device's deferred-deletion queue.
+*/
+
+/*
+Handle identifying a ray tracing pipeline in the device table.
+
+The handle is distinct from other handle-map keys so it cannot be confused with
+another Vulkan resource.
+*/
 VK_Ray_Tracing_Pipeline_Handle :: distinct hm.Handle64
 
+/*
+Recorded state for one Vulkan ray tracing pipeline.
+
+The implementation owns the native pipeline, the shader binding table buffer and
+device address, and whether it owns an inferred pipeline layout or borrowed an
+explicit one. The base struct carries the shared pipeline fields.
+*/
 VK_Ray_Tracing_Pipeline_Impl :: struct {
+    // Shared pipeline fields: device, layout, empty-layout flag and refcount.
     using base:  _Ray_Tracing_Pipeline_Impl,
+    // Native Vulkan ray tracing pipeline.
     vk_pipeline: vk.Pipeline,
+    // Whether `layout` is an inferred layout owned by this pipeline.
     owns_layout: bool,
+    // Key of this pipeline in the device's ray tracing pipeline table.
     handle:      VK_Ray_Tracing_Pipeline_Handle,
 
     // Internal shader binding table. The pipeline owns it and `trace_rays`
     // fills the regions from these fields.
+    // Host-visible buffer holding the shader group handles.
     sbt:                      VK_Accel_Buffer,
+    // Device address aligned to the SBT base alignment.
     sbt_address:              vk.DeviceAddress,
+    // Aligned byte stride between shader group handles.
     sbt_stride:               u32,
+    // Byte offset of the miss group from `sbt_address`.
     miss_offset:              u64,
+    // Byte offset of the first intersection group from `sbt_address`.
     intersection_offset:      u64,
+    // Number of intersection hit groups stored in the SBT.
     intersection_group_count: u32,
 }
 
+/*
+Rounds `value` up to the next multiple of `alignment`.
+
+Inputs:
+
+- `value`: Value to align.
+- `alignment`: Alignment; values of zero or one leave `value` unchanged.
+
+Returns:
+
+- `value` rounded up to `alignment`.
+
+Note:
+
+- Assumes `alignment` is a power of two when greater than one.
+- Private file helper.
+*/
 @(private = "file")
 vk_align_up_u64 :: proc(value, alignment: u64) -> u64 {
+    // Alignment zero or one leaves the value unchanged.
     if alignment <= 1 {
         return value
     }
     return (value + alignment - 1) & ~(alignment - 1)
 }
 
+/*
+Maps an IR shader stage to its Vulkan ray tracing stage flag.
+
+Inputs:
+
+- `expected`: IR shader stage expected for the pipeline stage.
+
+Returns:
+
+- The matching `vk.ShaderStageFlags` bit for ray generation, miss, any-hit or
+  closest-hit; empty for stages without a ray tracing stage mapping.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 vk_rt_stage_flags :: proc(expected: shader.Ir_Shader_Stage) -> (flags: vk.ShaderStageFlags) {
+    // Map only stages that have a Vulkan ray tracing stage bit.
     #partial switch expected {
     case .Ray_Generation:
         return {.RAYGEN_KHR}
@@ -54,6 +122,33 @@ vk_rt_stage_flags :: proc(expected: shader.Ir_Shader_Stage) -> (flags: vk.Shader
     return
 }
 
+/*
+Validates one ray tracing shader stage and builds its Vulkan stage info.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `device_impl`: Device implementation whose shader module table is queried.
+- `stage`: Ray tracing shader stage descriptor.
+- `expected`: IR shader stage the entry point must match.
+- `public_stage`: Public shader stage stored on the reflected result.
+- `temp`: Temporary allocator for cloned entry-point names.
+
+Returns:
+
+- `reflected`: Reflected stage metadata for layout validation and inference.
+- `create_info`: Vulkan shader stage create info for pipeline creation.
+- `ok`: `true` when the stage is valid and built; `false` after reporting a
+  validation error.
+
+Note:
+
+- Rejects empty modules, modules from another device, released modules, empty
+  entry-point names and entry points with a mismatched stage.
+- Specialization info and the entry-point cstring come from the caller's
+  temporary allocator and stay valid through pipeline creation.
+- Private file helper.
+*/
 @(private = "file")
 vk_rt_stage_build :: proc(
     device: Device,
@@ -113,6 +208,7 @@ vk_rt_stage_build :: proc(
         return
     }
 
+    // Find the entry point and validate its stage against the requested role.
     reflected, ok = vk_reflected_stage_find(
         stage.module,
         stage.entry_point,
@@ -124,6 +220,7 @@ vk_rt_stage_build :: proc(
         return
     }
 
+    // Build override specialization from the module reflection and options.
     specialization_info, specialization_ok := vk_build_specialization_info(
         device,
         module_impl.compiled.reflection,
@@ -134,6 +231,7 @@ vk_rt_stage_build :: proc(
         return
     }
 
+    // Clone the entry-point name into temp storage for the Vulkan call.
     create_info = vk.PipelineShaderStageCreateInfo {
         sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
         stage               = vk_rt_stage_flags(expected),
@@ -145,6 +243,27 @@ vk_rt_stage_build :: proc(
     return
 }
 
+/*
+Validates that an explicit pipeline layout handle can be used for a new pipeline.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `device_impl`: Device implementation whose layout table is queried.
+- `layout`: Explicit layout handle; an empty handle is accepted.
+
+Returns:
+
+- `true` when `layout` is empty or names a live pipeline layout on `device`.
+- `false` after reporting a validation error for a nil, cross-device, stale or
+  released layout.
+
+Note:
+
+- A layout can stay live while another pipeline borrows it; it still cannot be
+  used for a new pipeline after its public references were released.
+- Private file helper.
+*/
 @(private = "file")
 vk_rt_explicit_layout_ok :: proc(
     device: Device,
@@ -200,6 +319,21 @@ vk_rt_explicit_layout_ok :: proc(
     return true
 }
 
+/*
+Undoes a layout ownership or borrow decision after pipeline creation fails.
+
+Inputs:
+
+- `descriptor_layout`: Explicit layout handle supplied by the descriptor.
+- `resolved_layout`: Layout actually passed to pipeline creation.
+- `owns_layout`: Whether `resolved_layout` is an inferred owned layout.
+- `borrow_taken`: Whether an explicit borrow was taken from `descriptor_layout`.
+
+Note:
+
+- An owned inferred layout is released; otherwise a taken explicit borrow is
+  dropped. No return value; private file helper.
+*/
 @(private = "file")
 vk_rt_layout_cleanup :: proc(
     descriptor_layout: Pipeline_Layout,
@@ -208,6 +342,7 @@ vk_rt_layout_cleanup :: proc(
     borrow_taken: bool,
     loc: runtime.Source_Code_Location,
 ) {
+    // Release an inferred layout or drop the explicit layout borrow.
     if owns_layout {
         vk_pipeline_layout_release(resolved_layout, loc)
     } else if borrow_taken {
@@ -215,6 +350,32 @@ vk_rt_layout_cleanup :: proc(
     }
 }
 
+/*
+Creates a Vulkan ray tracing pipeline from a ray tracing descriptor.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Ray generation, miss, intersection stages, layout, recursion
+  depth and label.
+
+Returns:
+
+- A new `Ray_Tracing_Pipeline` handle, or `{}` when validation, pipeline
+  creation or shader-binding-table setup fails.
+
+Note:
+
+- Requires the `Ray_Tracing_Pipelines` feature, the Vulkan ray tracing entry
+  points and valid adapter properties.
+- Builds one ray-generation stage, one miss stage and a triangle hit group per
+  intersection (with optional any-hit stages), then resolves or infers the
+  pipeline layout against reflection.
+- The pending explicit layout borrow is dropped (or an inferred layout released)
+  on every failure path after resolution.
+- Allocates and fills a host-visible shader binding table buffer with shader
+  group handles and copies its device address into the implementation.
+*/
 @(require_results)
 vk_create_ray_tracing_pipeline :: proc(
     device: Device,
@@ -223,6 +384,8 @@ vk_create_ray_tracing_pipeline :: proc(
 ) -> Ray_Tracing_Pipeline {
     impl := vk_device_get_impl(device, loc)
 
+    // Validate the feature, entry points and adapter properties before building
+    // stages or touching descriptor contents.
     if !gpu_validate(
         device,
         device_has_feature(device, .Ray_Tracing_Pipelines),
@@ -259,6 +422,7 @@ vk_create_ray_tracing_pipeline :: proc(
     ) {
         return {}
     }
+    // Recursion depth must fit both the WebGPU and Vulkan limits.
     limits := _device_get_internal_impl(device, loc).limits
     if !gpu_validate(
         device,
@@ -276,6 +440,7 @@ vk_create_ray_tracing_pipeline :: proc(
     ) {
         return {}
     }
+    // Bound the hit group count so SBT sizing cannot overflow u32.
     if !gpu_validate(
         device,
         len(descriptor.intersections) <= 1 << 24,
@@ -293,6 +458,7 @@ vk_create_ray_tracing_pipeline :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Stage and group lists live in temp storage until creation returns.
     reflected_stages: [dynamic]VK_Reflected_Stage
     reflected_stages.allocator = ta
     shader_stages: [dynamic]vk.PipelineShaderStageCreateInfo
@@ -300,6 +466,7 @@ vk_create_ray_tracing_pipeline :: proc(
     groups: [dynamic]vk.RayTracingShaderGroupCreateInfoKHR
     groups.allocator = ta
 
+    // Build ray generation, miss and per-intersection hit groups.
     gen_reflected, gen_info, gen_ok := vk_rt_stage_build(
         device,
         impl,
@@ -393,6 +560,7 @@ vk_create_ray_tracing_pipeline :: proc(
         append(&groups, group)
     }
 
+    // Resolve an explicit layout or infer one from the shader stages.
     resolved_layout, owns_layout, use_fallback, layout_ok := vk_pipeline_layout_resolve_reflected(
         device,
         descriptor.layout,
@@ -404,6 +572,7 @@ vk_create_ray_tracing_pipeline :: proc(
         return {}
     }
 
+    // Select the native layout, taking a borrow for explicit layouts.
     vk_pipeline_layout: vk.PipelineLayout
     layout_borrow_taken := false
     if use_fallback {
@@ -430,6 +599,7 @@ vk_create_ray_tracing_pipeline :: proc(
         basePipelineIndex            = -1,
     }
 
+    // Create the native pipeline synchronously.
     vk_pipeline: vk.Pipeline
     res := impl.fp.CreateRayTracingPipelinesKHR(
         impl.vk_device,
@@ -452,6 +622,7 @@ vk_create_ray_tracing_pipeline :: proc(
         return {}
     }
 
+    // Size and align SBT sections from Vulkan group-handle properties.
     handle_size := u32(props.shaderGroupHandleSize)
     handle_alignment := max(u32(props.shaderGroupHandleAlignment), 1)
     base_alignment := max(u32(props.shaderGroupBaseAlignment), 1)
@@ -462,6 +633,7 @@ vk_create_ray_tracing_pipeline :: proc(
     payload_size := intersection_offset + u64(stride) * u64(intersection_count)
     sbt_size := u64(base_alignment) + payload_size
 
+    // Allocate the SBT buffer and align its device address.
     sbt, sbt_ok := vk_accel_buffer_create(
         device,
         impl,
@@ -511,6 +683,7 @@ vk_create_ray_tracing_pipeline :: proc(
         zero_bytes[i] = 0
     }
 
+    // Fetch each group's shader handle into its SBT slot.
     group_count := len(descriptor.intersections) + 2
     for group_index in 0 ..< group_count {
         group_offset: u64
@@ -545,6 +718,7 @@ vk_create_ray_tracing_pipeline :: proc(
         }
     }
 
+    // Publish the pipeline in the device table and apply its label.
     _, pipeline_handle := add_impl(&impl.ray_tracing_pipelines, VK_Ray_Tracing_Pipeline_Impl {
             device                   = device,
             layout                   = resolved_layout,
@@ -569,15 +743,46 @@ vk_create_ray_tracing_pipeline :: proc(
     return new_handle(Ray_Tracing_Pipeline, device, pipeline_handle)
 }
 
+/*
+Resolves a ray tracing pipeline handle to its Vulkan implementation.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline handle to look up in its device table.
+
+Returns:
+
+- Pointer to the live `VK_Ray_Tracing_Pipeline_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 vk_ray_tracing_pipeline_get_impl :: #force_inline proc "contextless" (
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) -> ^VK_Ray_Tracing_Pipeline_Impl {
+    // Resolve through the owning device's ray tracing pipeline table.
     device_impl := vk_device_get_impl(ray_tracing_pipeline.device, loc)
     return get_handle_impl(&device_impl.ray_tracing_pipelines, ray_tracing_pipeline.handle, loc)
 }
 
+/*
+Returns the generic `_Ray_Tracing_Pipeline_Impl` portion of a pipeline.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline handle to resolve.
+
+Returns:
+
+- Pointer to the shared base implementation.
+
+Note:
+
+- Panics through `vk_ray_tracing_pipeline_get_impl` when the handle is invalid.
+*/
 @(require_results)
 vk_ray_tracing_pipeline_get_internal_impl :: #force_inline proc "contextless" (
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
@@ -586,6 +791,24 @@ vk_ray_tracing_pipeline_get_internal_impl :: #force_inline proc "contextless" (
     return vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
 }
 
+/*
+Returns the bind group layout at `group_index` for the pipeline's layout.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline whose layout is queried.
+- `group_index`: Bind group slot to read.
+
+Returns:
+
+- The child `Bind_Group_Layout` at `group_index`, or `{}` when the pipeline
+  layout is empty or does not declare that group.
+
+Note:
+
+- A `group_index` beyond the device's `max_bind_groups` limit reports a
+  validation error before lookup.
+*/
 @(require_results)
 vk_ray_tracing_pipeline_get_bind_group_layout :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
@@ -593,11 +816,13 @@ vk_ray_tracing_pipeline_get_bind_group_layout :: proc(
     loc := #caller_location,
 ) -> Bind_Group_Layout {
     impl := vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
+    // Reject an index beyond the device limit before touching the layout.
     limits := _device_get_internal_impl(impl.device, loc).limits
     if group_index >= min(limits.max_bind_groups, u32(MAX_BIND_GROUPS)) {
         gpu_report_validation_error(impl.device, "bind group index exceeds max_bind_groups", loc)
         return {}
     }
+    // Pipelines without a layout or with fewer groups return no layout.
     if impl.layout == {} {
         return {}
     }
@@ -608,15 +833,35 @@ vk_ray_tracing_pipeline_get_bind_group_layout :: proc(
     return layout_impl.bind_group_layouts[group_index]
 }
 
+/*
+Returns the pipeline's debug label from the device label store.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline whose label is queried.
+
+Returns:
+
+- The current label string.
+*/
 vk_ray_tracing_pipeline_get_label :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) -> string {
     impl := vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
+    // Labels live in the device label store keyed by the pipeline handle.
     return vk_label_get(&device_impl.labels, .Ray_Tracing_Pipeline, pack_handle(impl.handle))
 }
 
+/*
+Replaces the pipeline's debug label and Vulkan debug-object name.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline whose label is updated.
+- `label`: New label text.
+*/
 vk_ray_tracing_pipeline_set_label :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     label: string,
@@ -624,18 +869,45 @@ vk_ray_tracing_pipeline_set_label :: proc(
 ) {
     impl := vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
     device_impl := vk_device_get_impl(impl.device, loc)
+    // Update both the label store and the Vulkan debug object name.
     vk_label_set(&device_impl.labels, .Ray_Tracing_Pipeline, pack_handle(impl.handle), label)
     vk_utils_set_debug_object_name(&device_impl.fp, .PIPELINE, impl.vk_pipeline, label, loc)
 }
 
+/*
+Increments the ray tracing pipeline's reference count.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline to retain.
+
+Note:
+
+- Balance with `vk_ray_tracing_pipeline_release`.
+*/
 vk_ray_tracing_pipeline_add_ref :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) {
     impl := vk_ray_tracing_pipeline_get_impl(ray_tracing_pipeline, loc)
+    // Retain the pipeline implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a ray tracing pipeline.
+
+Inputs:
+
+- `ray_tracing_pipeline`: Pipeline handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored so cleanup can release unconditionally.
+- The last reference queues the native pipeline and its SBT buffer for deferred
+  destruction, releases an inferred layout or drops an explicit borrow, removes
+  the label and retires the device table entry.
+*/
 vk_ray_tracing_pipeline_release :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,

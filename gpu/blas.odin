@@ -1,15 +1,19 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a bottom-level acceleration structure.
-//
-// A `Blas` stores triangle or axis-aligned bounding box geometry for ray
-// queries and ray tracing pipelines. Create with `device_create_blas`, populate
-// with `command_encoder_build_acceleration_structures`, and reference it from a
-// `Tlas` or a bind group.
+/*
+Handle to a bottom-level acceleration structure.
+
+A `Blas` stores triangle or axis-aligned bounding box geometry for ray
+queries and ray tracing pipelines. Create with `device_create_blas`, populate
+with `command_encoder_build_acceleration_structures`, and reference it from a
+`Tlas` or a bind group.
+*/
 Blas :: distinct Handle
 
-// Flags controlling acceleration-structure building and capabilities.
+/*
+Flags controlling acceleration-structure building and capabilities.
+*/
 Acceleration_Structure_Flag :: enum u8 {
     // Allow incremental updates with a geometry layout that does not change.
     Allow_Update,
@@ -27,9 +31,14 @@ Acceleration_Structure_Flag :: enum u8 {
     Allow_Ray_Hit_Vertex_Return,
 }
 
+/*
+Bit set of flags applied to a BLAS or TLAS.
+*/
 Acceleration_Structure_Flags :: bit_set[Acceleration_Structure_Flag;Flags]
 
-// Flags for one geometry inside a BLAS.
+/*
+Flags for one geometry inside a BLAS.
+*/
 Acceleration_Structure_Geometry_Flag :: enum u8 {
     // The geometry is opaque; no any-hit shaders are invoked for it.
     Opaque,
@@ -37,9 +46,14 @@ Acceleration_Structure_Geometry_Flag :: enum u8 {
     No_Duplicate_Any_Hit_Invocation,
 }
 
+/*
+Bit set of flags applied to one BLAS geometry.
+*/
 Acceleration_Structure_Geometry_Flags :: bit_set[Acceleration_Structure_Geometry_Flag;Flags]
 
-// Flags for one instance inside a TLAS.
+/*
+Flags for one instance inside a TLAS.
+*/
 Acceleration_Structure_Instance_Flag :: enum u8 {
     // Treat triangle front faces as counter-clockwise.
     Front_Face_CCW,
@@ -49,25 +63,34 @@ Acceleration_Structure_Instance_Flag :: enum u8 {
     Force_No_Opaque,
 }
 
+/*
+Bit set of flags applied to one TLAS instance.
+*/
 Acceleration_Structure_Instance_Flags :: bit_set[Acceleration_Structure_Instance_Flag;Flags]
 
-// Selects between a full build and an incremental update when possible.
-// `Build` always rebuilds from scratch; `Prefer_Update` refits only when the
-// structure was previously built with `Allow_Update` and the new build has the
-// same layout signature, falling back to a full build otherwise.
+/*
+Selects between a full build and an incremental update when possible.
+`Build` always rebuilds from scratch; `Prefer_Update` refits only when the
+structure was previously built with `Allow_Update` and the new build has the
+same layout signature, falling back to a full build otherwise.
+*/
 Acceleration_Structure_Update_Mode :: enum i32 {
     Build,
     Prefer_Update,
 }
 
-// Identifies either a BLAS or a TLAS in shared acceleration-structure commands.
+/*
+Identifies either a BLAS or a TLAS in shared acceleration-structure commands.
+*/
 Acceleration_Structure :: union {
     Blas,
     Tlas,
 }
 
-// How `command_encoder_copy_acceleration_structure` copies an acceleration
-// structure.
+/*
+How `command_encoder_copy_acceleration_structure` copies an acceleration
+structure.
+*/
 Acceleration_Structure_Copy_Mode :: enum u8 {
     // Copy the structure without compacting it.
     Clone,
@@ -75,7 +98,9 @@ Acceleration_Structure_Copy_Mode :: enum u8 {
     Compact,
 }
 
-// Describes a destination BLAS created for copying another BLAS.
+/*
+Describes a destination BLAS created for copying another BLAS.
+*/
 Blas_Copy_Descriptor :: struct {
     label:        string,
     // Storage size of the destination in bytes. Zero uses the source's storage
@@ -84,7 +109,9 @@ Blas_Copy_Descriptor :: struct {
     storage_size: u64,
 }
 
-// Size-defining attributes of one triangle geometry in a BLAS.
+/*
+Size-defining attributes of one triangle geometry in a BLAS.
+*/
 Blas_Triangle_Geometry_Size :: struct {
     vertex_format: Vertex_Format,
     vertex_count:  u32,
@@ -95,18 +122,25 @@ Blas_Triangle_Geometry_Size :: struct {
     flags:         Acceleration_Structure_Geometry_Flags,
 }
 
-// Size-defining attributes of one AABB geometry group in a BLAS.
+/*
+Size-defining attributes of one AABB geometry group in a BLAS.
+*/
 Blas_Aabb_Geometry_Size :: struct {
     primitive_count: u32,
     flags:           Acceleration_Structure_Geometry_Flags,
 }
 
+/*
+Size-defining description of one BLAS geometry, triangle or AABB.
+*/
 Blas_Geometry_Size :: union {
     Blas_Triangle_Geometry_Size,
     Blas_Aabb_Geometry_Size,
 }
 
-// Describes a bottom-level acceleration structure for `device_create_blas`.
+/*
+Describes a bottom-level acceleration structure for `device_create_blas`.
+*/
 Blas_Descriptor :: struct {
     label:       string,
     flags:       Acceleration_Structure_Flags,
@@ -116,7 +150,9 @@ Blas_Descriptor :: struct {
     geometry:    []Blas_Geometry_Size,
 }
 
-// Build description for one triangle geometry.
+/*
+Build description for one triangle geometry.
+*/
 Blas_Triangle_Geometry :: struct {
     vertex_format:           Vertex_Format,
     vertex_count:            u32,
@@ -132,7 +168,9 @@ Blas_Triangle_Geometry :: struct {
     transform_buffer_offset: u64,
 }
 
-// Build description for one AABB geometry group.
+/*
+Build description for one AABB geometry group.
+*/
 Blas_Aabb_Geometry :: struct {
     primitive_count:  u32,
     flags:            Acceleration_Structure_Geometry_Flags,

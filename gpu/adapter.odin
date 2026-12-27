@@ -4,21 +4,25 @@ package gpu
 // Core
 import "base:runtime"
 
-// Handle to a physical graphics and/or compute device.
-//
-// Adapters can be created using `instance_create_adapter()` or
-// `instance_enumerate_adapters()`.
-//
-// Adapters can be used to open a connection to the corresponding `Device`
-// on the host system by using `adapter_create_device()`.
-//
-// Does not have to be kept alive: a `Device` holds its own reference to the
-// adapter it was created from.
-//
-// Corresponds to [WebGPU `GPUAdapter`](https://gpuweb.github.io/gpuweb/#gpu-adapter).
+/*
+Handle to a physical graphics and/or compute device.
+
+Adapters can be created using `instance_create_adapter()` or
+`instance_enumerate_adapters()`.
+
+Adapters can be used to open a connection to the corresponding `Device`
+on the host system by using `adapter_create_device()`.
+
+Does not have to be kept alive: a `Device` holds its own reference to the
+adapter it was created from.
+
+Corresponds to [WebGPU `GPUAdapter`](https://gpuweb.github.io/gpuweb/#gpu-adapter).
+*/
 Adapter :: distinct rawptr
 
-// Supported physical device types.
+/*
+Supported physical device types.
+*/
 Device_Type :: enum i32 {
     // Other or Unknown.
     Unknown,
@@ -32,10 +36,12 @@ Device_Type :: enum i32 {
     Cpu,
 }
 
-// Power preference when choosing a physical adapter.
-//
-// Corresponds to [WebGPU `GPUPowerPreference`](
-// https://gpuweb.github.io/gpuweb/#enumdef-gpupowerpreference).
+/*
+Power preference when choosing a physical adapter.
+
+Corresponds to [WebGPU `GPUPowerPreference`](
+https://gpuweb.github.io/gpuweb/#enumdef-gpupowerpreference).
+*/
 Power_Preference :: enum i32 {
     // Power usage is not considered when choosing an adapter.
     None,
@@ -45,7 +51,9 @@ Power_Preference :: enum i32 {
     High_Performance,
 }
 
-// Information about an adapter.
+/*
+Information about an adapter.
+*/
 Adapter_Info :: struct {
     // Adapter name.
     name:              string,

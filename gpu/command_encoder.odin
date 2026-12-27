@@ -4,33 +4,47 @@ package gpu
 // Core
 import "base:runtime"
 
-// Encodes a series of GPU operations.
-//
-// A command encoder can record `Render_Pass`es, `Compute_Pass`es, and transfer
-// operations between driver-managed resources like `Buffer`s and `Texture`s.
-//
-// When finished recording, call `command_encoder_finish` to obtain a
-// `Command_Buffer` which may be submitted for execution.
-//
-// Corresponds to [WebGPU
-// `GPUCommandEncoder`](https://gpuweb.github.io/gpuweb/#command-encoder).
+/*
+Command encoder creation and pass/copy entry points.
+
+A `Command_Encoder` records render passes, compute passes and transfer commands
+into a `Command_Buffer`. Core validates descriptors and shared resource state
+before backends record native commands.
+*/
+
+/*
+Encodes a series of GPU operations.
+
+A command encoder can record `Render_Pass`es, `Compute_Pass`es, and transfer
+operations between driver-managed resources like `Buffer`s and `Texture`s.
+
+When finished recording, call `command_encoder_finish` to obtain a
+`Command_Buffer` which may be submitted for execution.
+
+Corresponds to [WebGPU
+`GPUCommandEncoder`](https://gpuweb.github.io/gpuweb/#command-encoder).
+*/
 Command_Encoder :: distinct Handle
 
-// Describes a `Command_Encoder`.
-//
-// For use with `device_create_command_encoder`.
-//
-// Corresponds to [WebGPU `GPUCommandEncoderDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpucommandencoderdescriptor).
+/*
+Describes a `Command_Encoder`.
+
+For use with `device_create_command_encoder`.
+
+Corresponds to [WebGPU `GPUCommandEncoderDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpucommandencoderdescriptor).
+*/
 Command_Encoder_Descriptor :: struct {
     // Debug label of this command encoder.
     label: string,
 }
 
-// View of a buffer which can be used to copy to/from a texture.
-//
-// Corresponds to [WebGPU `GPUTexelCopyBufferInfo`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuimagecopybuffer).
+/*
+View of a buffer which can be used to copy to/from a texture.
+
+Corresponds to [WebGPU `GPUTexelCopyBufferInfo`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuimagecopybuffer).
+*/
 Texel_Copy_Buffer_Info :: struct {
     // The buffer to be copied to/from.
     buffer: Buffer,
@@ -38,15 +52,20 @@ Texel_Copy_Buffer_Info :: struct {
     layout: Texel_Copy_Buffer_Layout,
 }
 
+/*
+Default texel copy buffer info with no bound buffer.
+*/
 DEFAULT_TEXEL_COPY_BUFFER_INFO :: Texel_Copy_Buffer_Info {
     layout = DEFAULT_TEXEL_COPY_BUFFER_LAYOUT,
     buffer = {},
 }
 
-// View of a texture which can be used to copy to/from a buffer/texture.
-//
-// Corresponds to [WebGPU `GPUTexelCopyTextureInfo`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuimagecopytexture).
+/*
+View of a texture which can be used to copy to/from a buffer/texture.
+
+Corresponds to [WebGPU `GPUTexelCopyTextureInfo`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuimagecopytexture).
+*/
 Texel_Copy_Texture_Info :: struct {
     // The texture to be copied to/from.
     texture:   Texture,
@@ -60,9 +79,25 @@ Texel_Copy_Texture_Info :: struct {
     aspect:    Texture_Aspect,
 }
 
-// Validates that a copy between two ranges of the same texture does not share
-// a subresource. Each 3D mip level and each 1D mip level is a single
-// subresource across all of its slices; only 2D array layers can be disjoint.
+/*
+Validates that a copy between two ranges of the same texture does not share a
+subresource.
+
+Each 3D mip level and each 1D mip level is a single subresource across all of
+its slices; only 2D array layers can be disjoint.
+
+Inputs:
+
+- `device`: Device reporting an overlap error.
+- `source`: Source texture subresource and origin.
+- `destination`: Destination texture subresource and origin.
+- `copy_size`: Extent copied by the operation.
+- `dimension`: Texture dimension selecting the disjoint-layer rule.
+
+Returns:
+
+- `true` when the source and destination ranges do not overlap.
+*/
 @(private = "package")
 _validate_copy_texture_to_texture_overlap :: proc(
     device: Device,
@@ -72,12 +107,16 @@ _validate_copy_texture_to_texture_overlap :: proc(
     dimension: Texture_Dimension,
     loc := #caller_location,
 ) -> bool {
+    // Different textures, mip levels or disjoint aspects can never share a
+    // subresource.
     if source.texture != destination.texture ||
        source.mip_level != destination.mip_level ||
        !texture_init_aspects_overlap(source.aspect, destination.aspect) {
         return true
     }
 
+    // Only 2D array layers are individually addressable; non-overlapping
+    // layer ranges are legal.
     if dimension == .D2 {
         src_z_end := u64(source.origin.z) + u64(copy_size.depth_or_array_layers)
         dst_z_end := u64(destination.origin.z) + u64(copy_size.depth_or_array_layers)
@@ -86,6 +125,7 @@ _validate_copy_texture_to_texture_overlap :: proc(
         }
     }
 
+    // Any remaining same-subresource copy is rejected.
     gpu_report_validation_error(
         device,
         "copy source and destination share a subresource of the same texture",
@@ -94,7 +134,9 @@ _validate_copy_texture_to_texture_overlap :: proc(
     return false
 }
 
-// Subresource range within an image.
+/*
+Subresource range within an image.
+*/
 Image_Subresource_Range :: struct {
     // Aspect of the texture. Color textures must be `Texture_Aspect.All`.
     aspect:            Texture_Aspect,

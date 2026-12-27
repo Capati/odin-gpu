@@ -432,13 +432,38 @@ d3d11_create_bind_group_layout :: proc(
     return new_handle(Bind_Group_Layout, device, layout_handle)
 }
 
+/*
+Returns the layout's debug label.
+
+Inputs:
+
+- `bind_group_layout`: Layout whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_bind_group_layout_get_label :: proc(
     bind_group_layout: Bind_Group_Layout,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label text stored on the implementation.
     return d3d11_bind_group_layout_get_impl(bind_group_layout, loc).label
 }
 
+/*
+Replaces the layout's debug label.
+
+Inputs:
+
+- `bind_group_layout`: Layout whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed, so passing the
+  current label back in is safe.
+*/
 d3d11_bind_group_layout_set_label :: proc(
     bind_group_layout: Bind_Group_Layout,
     label: string,
@@ -446,19 +471,45 @@ d3d11_bind_group_layout_set_label :: proc(
 ) {
     impl := d3d11_bind_group_layout_get_impl(bind_group_layout, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the bind group layout's reference count.
+
+Inputs:
+
+- `bind_group_layout`: Layout to retain.
+
+Note:
+
+- Balance with `d3d11_bind_group_layout_release`.
+*/
 d3d11_bind_group_layout_add_ref :: proc(
     bind_group_layout: Bind_Group_Layout,
     loc := #caller_location,
 ) {
     impl := d3d11_bind_group_layout_get_impl(bind_group_layout, loc)
+    // Retain the bind group layout implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 bind group layout.
+
+Inputs:
+
+- `bind_group_layout`: Layout handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference deletes the entries map and label and retires the device
+  table entry.
+*/
 d3d11_bind_group_layout_release :: proc(
     bind_group_layout: Bind_Group_Layout,
     loc := #caller_location,
@@ -518,6 +569,7 @@ d3d11_pipeline_bind_groups_validate :: proc(
     bound_groups: [MAX_BIND_GROUPS]Bind_Group,
     loc := #caller_location,
 ) -> bool {
+    // No pipeline layout means no bind group requirements.
     if layout == nil {
         return true
     }

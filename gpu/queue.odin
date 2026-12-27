@@ -1,33 +1,39 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a command queue on a device.
-//
-// A `Queue` executes recorded `Command_Buffer` objects and provides host-side
-// copies into buffers and textures. It can be created by calling
-// `device_get_queue()`.
-//
-// Host writes (`queue_write_buffer`, `queue_write_texture`) are staged
-// immediately, but they are not submitted to the GPU until the next
-// `queue_submit()`. Submitting an empty command list is a valid way to flush
-// them.
-//
-// Corresponds to [WebGPU
-// `GPUQueue`](https://gpuweb.github.io/gpuweb/#gpu-queue).
+/*
+Handle to a command queue on a device.
+
+A `Queue` executes recorded `Command_Buffer` objects and provides host-side
+copies into buffers and textures. It can be created by calling
+`device_get_queue()`.
+
+Host writes (`queue_write_buffer`, `queue_write_texture`) are staged
+immediately, but they are not submitted to the GPU until the next
+`queue_submit()`. Submitting an empty command list is a valid way to flush
+them.
+
+Corresponds to [WebGPU
+`GPUQueue`](https://gpuweb.github.io/gpuweb/#gpu-queue).
+*/
 Queue :: distinct Handle
 
-// Describes the default `Queue`.
-//
-// Supplied through `Device_Descriptor.default_queue`.
+/*
+Describes the default `Queue`.
+
+Supplied through `Device_Descriptor.default_queue`.
+*/
 Queue_Descriptor :: struct {
     // Debug label for the queue. Used by graphics debuggers and validation.
     label: string,
 }
 
-// Layout of a texture in a buffer's memory.
-//
-// Corresponds to [WebGPU `GPUTexelCopyBufferLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuimagedatalayout).
+/*
+Layout of a texture in a buffer's memory.
+
+Corresponds to [WebGPU `GPUTexelCopyBufferLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuimagedatalayout).
+*/
 Texel_Copy_Buffer_Layout :: struct {
     // Offset into the buffer that is the start of the texture. Must be a
     // multiple of texture block size. For non-compressed textures, this is 1.

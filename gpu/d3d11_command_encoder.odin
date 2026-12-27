@@ -6,72 +6,186 @@ import "base:runtime"
 import hm "core:container/handle_map"
 import "core:strings"
 
+/*
+D3D11 command encoders and recorded transfer commands.
+
+An encoder records command-buffer work into a backing `D3D11_Command_Buffer_Impl`
+through a typed command allocator. This file validates and records compute/
+render pass boundaries, debug markers, clears, buffer/texture copies, query
+resolves and timestamps, while helpers validate resource liveness, copy
+alignment and texture/buffer texel-copy layout rules.
+*/
+
+/*
+Handle identifying a command encoder in the D3D11 device table.
+*/
 D3D11_Command_Encoder_Handle :: distinct hm.Handle64
+/*
+Handle-to-implementation table for D3D11 command encoders.
+*/
 D3D11_DHM_Command_Encoders   :: DHM_Resource(
     D3D11_Command_Encoder_Impl,
     D3D11_Command_Encoder_Handle,
 )
 
+/*
+Recorded state for one D3D11 command encoder.
+
+The shared base carries device, command-buffer, encoding flags and references;
+the Vulkan-style backend caches its command-buffer implementation and tracks
+debug-group depth and invalidation state.
+*/
 D3D11_Command_Encoder_Impl :: struct {
+    // Shared encoder fields: device, command buffer, active encoding/pass state.
     using base:        _Command_Encoder_Impl,
+    // Key of this encoder in the device command encoder table.
     handle:            D3D11_Command_Encoder_Handle,
+    // Backing command buffer that stores the recorded commands.
     cmdbuf:            ^D3D11_Command_Buffer_Impl,
+    // Owned debug label text.
     label:             string,
+    // Current debug-group nesting depth; finish requires it to be zero.
     debug_group_depth: u32,
+    // Set when encoder recording failed validation.
     invalid:           bool,
 }
 
+/*
+Resolves a command encoder handle to its D3D11 implementation.
+
+Inputs:
+
+- `command_encoder`: Encoder handle to look up in its device table.
+
+Returns:
+
+- Pointer to the live `D3D11_Command_Encoder_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 d3d11_command_encoder_get_impl :: #force_inline proc "contextless" (
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> ^D3D11_Command_Encoder_Impl {
+    // Resolve through the owning device's command encoder table.
     device_impl := d3d11_device_get_impl(command_encoder.device, loc)
     return get_handle_impl(&device_impl.command_encoders, command_encoder.handle, loc)
 }
 
+/*
+Returns the shared `_Command_Encoder_Impl` portion of a command encoder.
+
+Inputs:
+
+- `command_encoder`: Encoder handle to resolve.
+
+Returns:
+
+- Pointer to the shared encoder header.
+
+Note:
+
+- Panics through `d3d11_command_encoder_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_command_encoder_get_internal_impl :: proc "contextless" (
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> ^_Command_Encoder_Impl {
+    // The shared encoder header is embedded in the D3D11 implementation.
     return &d3d11_command_encoder_get_impl(command_encoder, loc).base
 }
 
+/*
+Returns the command-buffer arena allocator used by the encoder.
+
+Inputs:
+
+- `command_encoder`: Encoder whose command-buffer arena is queried.
+
+Returns:
+
+- Allocator backed by the encoder's command-buffer temp arena.
+*/
 @(require_results)
 d3d11_command_encoder_arena_allocator :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> runtime.Allocator {
+    // Delegate to the backing command buffer's temp arena.
     impl := d3d11_command_encoder_get_impl(command_encoder, loc)
     return d3d11_command_buffer_arena_allocator(impl.command_buffer, loc)
 }
 
+/*
+Handles a backend transition request for recorded buffer barriers.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the transitions.
+- `barriers`: Buffer state transitions requested by the caller.
+
+Note:
+
+- D3D11 has no explicit buffer-transition recordings, so this hook is a no-op.
+*/
 d3d11_command_encoder_transition_buffers :: proc(
     command_encoder: Command_Encoder,
     barriers: []Buffer_State_Transition,
     loc := #caller_location,
 ) {
+    // D3D11 orders accesses through resource trackers, not explicit barriers.
     _ = barriers
 }
 
+/*
+Command encoder recording-mode check passed to `d3d11_encoder_check`.
+
+Selects which pass modes must currently be inactive before a call is allowed.
+*/
 enum_d3d11_encoder_mode :: enum u8 {
+    // Command allowed only when neither a render nor compute pass is active.
     None,
+    // Command belongs to a compute pass; rendering and nested compute fail.
     Compute,
+    // Command belongs to a render pass; computing and nested render fail.
     Render,
 }
 
+/*
+Validates the encoder's live recording state for a new command.
+
+Inputs:
+
+- `impl`: Encoder implementation to check.
+- `mode`: Required recording mode (none, compute or render).
+
+Returns:
+
+- `true` when the encoder is encoding and no conflicting pass is active;
+  `false` after reporting a validation error.
+
+Note:
+
+- Finished encoders, active rendering/compute passes and repeated pass modes are
+  rejected through device validation errors.
+*/
 @(require_results)
 d3d11_encoder_check :: proc(
     impl: ^D3D11_Command_Encoder_Impl,
     mode: enum_d3d11_encoder_mode,
     loc := #caller_location,
 ) -> bool {
+    // A finished encoder rejects every recorded command.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return false
     }
     switch mode {
     case .None:
+        // General commands require both pass modes to be inactive.
         if impl.is_rendering {
             gpu_report_validation_error(impl.device, "command encoder is rendering", loc)
             return false
@@ -81,6 +195,7 @@ d3d11_encoder_check :: proc(
             return false
         }
     case .Compute:
+        // Compute work cannot nest or cross into a render pass.
         if impl.is_rendering {
             gpu_report_validation_error(impl.device, "command encoder is rendering", loc)
             return false
@@ -90,6 +205,7 @@ d3d11_encoder_check :: proc(
             return false
         }
     case .Render:
+        // Render work cannot nest or cross into a compute pass.
         if impl.is_computing {
             gpu_report_validation_error(impl.device, "command encoder is computing", loc)
             return false
@@ -102,6 +218,23 @@ d3d11_encoder_check :: proc(
     return true
 }
 
+/*
+Resolves and validates a buffer for encoder use.
+
+Inputs:
+
+- `device`: Encoder device that must own the buffer.
+- `buffer`: Buffer handle to resolve.
+
+Returns:
+
+- `impl`: Live D3D11 buffer implementation, or `nil` when invalid.
+- `ok`: `true` when the buffer is live, owned by `device` and not destroyed.
+
+Note:
+
+- Empty, stale, cross-device and destroyed buffers report validation errors.
+*/
 @(require_results)
 d3d11_lookup_buffer :: proc(
     device: Device,
@@ -111,6 +244,7 @@ d3d11_lookup_buffer :: proc(
     impl: ^D3D11_Buffer_Impl,
     ok: bool,
 ) {
+    // Empty handles cannot name a live buffer.
     if buffer == {} {
         gpu_report_validation_error(device, "buffer is not a live buffer", loc)
         return nil, false
@@ -120,6 +254,7 @@ d3d11_lookup_buffer :: proc(
         &device_impl.buffers,
         unpack_handle(D3D11_Buffer_Handle, buffer.handle),
     )
+    // Stale, foreign-device and destroyed buffers fail lookup.
     if impl == nil {
         gpu_report_validation_error(device, "buffer is not a live buffer", loc)
         return nil, false
@@ -135,6 +270,23 @@ d3d11_lookup_buffer :: proc(
     return impl, true
 }
 
+/*
+Resolves and validates a texture for encoder use.
+
+Inputs:
+
+- `device`: Encoder device that must own the texture.
+- `texture`: Texture handle to resolve.
+
+Returns:
+
+- `impl`: Live D3D11 texture implementation, or `nil` when invalid.
+- `ok`: `true` when the texture is live, owned by `device` and not destroyed.
+
+Note:
+
+- Empty, stale, cross-device and destroyed textures report validation errors.
+*/
 @(require_results)
 d3d11_lookup_texture :: proc(
     device: Device,
@@ -144,6 +296,7 @@ d3d11_lookup_texture :: proc(
     impl: ^D3D11_Texture_Impl,
     ok: bool,
 ) {
+    // Empty handles cannot name a live texture.
     if texture == {} {
         gpu_report_validation_error(device, "texture is not a live texture", loc)
         return nil, false
@@ -153,6 +306,7 @@ d3d11_lookup_texture :: proc(
         &device_impl.textures,
         unpack_handle(D3D11_Texture_Handle, texture.handle),
     )
+    // Stale, foreign-device and destroyed textures fail lookup.
     if impl == nil {
         gpu_report_validation_error(device, "texture is not a live texture", loc)
         return nil, false
@@ -168,6 +322,27 @@ d3d11_lookup_texture :: proc(
     return impl, true
 }
 
+/*
+Resolves and validates a query set for encoder use.
+
+Inputs:
+
+- `device`: Encoder device that must own the query set.
+- `query_set`: Query-set handle to resolve.
+- `expected_type`: Query type required when `check_type` is true.
+- `check_type`: Whether to enforce `expected_type`.
+
+Returns:
+
+- `impl`: Live D3D11 query-set implementation, or `nil` when invalid.
+- `ok`: `true` when the set is live, owned by `device`, not destroyed and (if
+  checked) has the expected type.
+
+Note:
+
+- Empty, stale, cross-device, destroyed and wrong-type sets report validation
+  errors.
+*/
 @(require_results)
 d3d11_lookup_query_set :: proc(
     device: Device,
@@ -179,6 +354,7 @@ d3d11_lookup_query_set :: proc(
     impl: ^D3D11_Query_Set_Impl,
     ok: bool,
 ) {
+    // Empty handles cannot name a live query set.
     if query_set == {} {
         gpu_report_validation_error(device, "query set is not a live query set", loc)
         return nil, false
@@ -188,6 +364,7 @@ d3d11_lookup_query_set :: proc(
         &device_impl.query_sets,
         unpack_handle(D3D11_Query_Set_Handle, query_set.handle),
     )
+    // Stale, foreign-device, destroyed and mismatched-type sets fail lookup.
     if impl == nil {
         gpu_report_validation_error(device, "query set is not a live query set", loc)
         return nil, false
@@ -256,12 +433,14 @@ d3d11_create_command_encoder :: proc(
 ) -> Command_Encoder {
     device_impl := d3d11_device_get_impl(device, loc)
 
+    // Allocate and initialize the command buffer that stores recorded commands.
     cb_impl, cb_handle := add_impl(&device_impl.command_buffers, D3D11_Command_Buffer_Impl {
         base = _Command_Buffer_Impl{device = device},
     })
     d3d11_command_buffer_init(cb_impl, device, device_impl.allocator, loc)
     command_buffer := new_handle(Command_Buffer, device, cb_handle)
 
+    // Publish the encoder with its shared header and backing command buffer.
     encoder_impl, encoder_handle := add_impl(
         &device_impl.command_encoders,
         D3D11_Command_Encoder_Impl {
@@ -324,10 +503,29 @@ d3d11_command_encoder_begin_render_pass :: proc(
     cmd.width = desc.width
     cmd.height = desc.height
 
+    // Open the render pass handle over the encoder.
     return d3d11_render_pass_begin_impl(impl, command_encoder, desc, descriptor.label, loc)
 }
 
-// Timestamp writes are recorded as explicit commands so replay can emit them.
+/*
+Finishes recording and returns the underlying command buffer.
+
+Inputs:
+
+- `command_encoder`: Encoder to finish.
+- `descriptor`: Optional command-buffer descriptor (currently unused).
+
+Returns:
+
+- The recorded `Command_Buffer`, or `{}` when the encoder is already finished,
+  still has an active pass, or is invalid.
+
+Note:
+
+- An unclosed debug group reports a validation error.
+- Folds the global usage scope, retains a command-buffer reference and marks the
+  encoder finished.
+*/
 d3d11_command_encoder_finish :: proc(
     command_encoder: Command_Encoder,
     descriptor: Command_Buffer_Descriptor = {},
@@ -335,6 +533,7 @@ d3d11_command_encoder_finish :: proc(
 ) -> Command_Buffer {
     impl := d3d11_command_encoder_get_impl(command_encoder, loc)
     _ = descriptor
+    // Reject finished encoders and encoders with active passes.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return {}
@@ -358,12 +557,25 @@ d3d11_command_encoder_finish :: proc(
         gpu_report_validation_error(impl.device, "command encoder is invalid", loc)
         return {}
     }
+    // Close recording, flush usage into the command buffer and retain it.
     impl.is_encoding = false
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
     d3d11_command_buffer_add_ref(impl.command_buffer, loc)
     return impl.command_buffer
 }
 
+/*
+Records a debug marker command while the encoder is open.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the marker.
+- `marker_label`: Marker label copied into command-buffer arena storage.
+
+Note:
+
+- A finished encoder reports a validation error.
+*/
 d3d11_command_encoder_insert_debug_marker :: proc(
     command_encoder: Command_Encoder,
     marker_label: string,
@@ -374,10 +586,24 @@ d3d11_command_encoder_insert_debug_marker :: proc(
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
     }
+    // Copy the marker label into the command buffer's arena and record it.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Insert_Debug_Marker_Cmd, loc)
     cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, marker_label)
 }
 
+/*
+Records a debug-group pop command while the encoder is open.
+
+Inputs:
+
+- `command_encoder`: Encoder whose debug-group stack is popped.
+
+Note:
+
+- A finished encoder reports a validation error.
+- Popping an empty stack reports a validation error and marks the encoder
+  invalid.
+*/
 d3d11_command_encoder_pop_debug_group :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
@@ -387,6 +613,7 @@ d3d11_command_encoder_pop_debug_group :: proc(
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
     }
+    // Popping an empty debug group invalidates the encoder.
     if impl.debug_group_depth == 0 {
         gpu_report_validation_error(impl.device, "debug group stack underflow", loc)
         impl.invalid = true
@@ -396,6 +623,19 @@ d3d11_command_encoder_pop_debug_group :: proc(
     _ = command_allocator_allocate(&impl.cmdbuf.commands, Pop_Debug_Group_Cmd, loc)
 }
 
+/*
+Records a debug-group push command while the encoder is open.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the group.
+- `group_label`: Group label copied into command-buffer arena storage.
+
+Note:
+
+- A finished encoder reports a validation error; nesting depth is tracked for
+  finish-time validation.
+*/
 d3d11_command_encoder_push_debug_group :: proc(
     command_encoder: Command_Encoder,
     group_label: string,
@@ -406,11 +646,28 @@ d3d11_command_encoder_push_debug_group :: proc(
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
     }
+    // Track nesting and record the group label in command-buffer arena storage.
     impl.debug_group_depth += 1
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
     cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, group_label)
 }
 
+/*
+Validates and records a buffer clear command.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the clear.
+- `buffer`: Destination buffer; must have `Copy_Dst` usage.
+- `offset`: Byte offset of the clear range.
+- `size`: Clear size or `WHOLE_SIZE`.
+
+Note:
+
+- Requires no active pass, a live destination and 4-byte-aligned offset/size
+  within the visible buffer range.
+- Records a `Clear_Buffer_Cmd` and folds the global usage scope.
+*/
 d3d11_command_encoder_clear_buffer :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
@@ -422,6 +679,7 @@ d3d11_command_encoder_clear_buffer :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve the destination and require clear usage.
     buffer_impl, ok := d3d11_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
@@ -447,6 +705,7 @@ d3d11_command_encoder_clear_buffer :: proc(
         )
         valid = false
     }
+    // Resolve WHOLE_SIZE and validate offset/size bounds and alignment.
     resolved_size: u64
     if valid {
         if size == WHOLE_SIZE {
@@ -474,6 +733,7 @@ d3d11_command_encoder_clear_buffer :: proc(
     if !valid || resolved_size == 0 {
         return
     }
+    // Record the cleared range and flush pending usage state.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Clear_Buffer_Cmd, loc)
     cmd.dst = buffer
     cmd.offset = offset
@@ -481,6 +741,21 @@ d3d11_command_encoder_clear_buffer :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Records a buffer clear without public validation.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the clear.
+- `buffer`: Destination buffer handle.
+- `offset`: Byte offset of the clear range.
+- `size`: Number of bytes to clear.
+
+Note:
+
+- Intended for internal initialization/clear paths that have already validated
+  bounds and usages; no-op when the encoder is not encoding.
+*/
 d3d11_command_encoder_clear_buffer_internal :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
@@ -679,6 +954,24 @@ d3d11_command_encoder_clear_texture :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Validates and records a buffer-to-buffer copy command.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the copy.
+- `src`: Source buffer with `Copy_Src` usage.
+- `src_offset`: Source byte offset.
+- `dst`: Destination buffer with `Copy_Dst` usage.
+- `dst_offset`: Destination byte offset.
+- `size`: Copy byte size.
+
+Note:
+
+- Rejects same-buffer copies, unaligned offsets/sizes, missing usages and
+  out-of-bounds source/destination ranges.
+- Records `Copy_Buffer_To_Buffer_Cmd` and folds the global usage scope.
+*/
 d3d11_command_encoder_copy_buffer_to_buffer :: proc(
     command_encoder: Command_Encoder,
     src: Buffer,
@@ -692,6 +985,7 @@ d3d11_command_encoder_copy_buffer_to_buffer :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve both buffers and validate their usages and ranges.
     src_impl, ok := d3d11_lookup_buffer(impl.device, src, loc)
     if !ok {
         return
@@ -756,6 +1050,7 @@ d3d11_command_encoder_copy_buffer_to_buffer :: proc(
     if !valid {
         return
     }
+    // Record the validated copy and flush pending usage state.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Copy_Buffer_To_Buffer_Cmd, loc)
     cmd.src = src
     cmd.src_offset = src_offset
@@ -765,6 +1060,24 @@ d3d11_command_encoder_copy_buffer_to_buffer :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Resolves a texel-copy buffer info record and validates its required usage.
+
+Inputs:
+
+- `device`: Device used for lookup and validation.
+- `info`: Buffer copy info containing handle and layout.
+- `required_use`: Buffer usages that must be present.
+
+Returns:
+
+- `impl`: Live buffer implementation, or `nil` on failure.
+- `ok`: `true` when the buffer is live and contains every required usage.
+
+Note:
+
+- Missing usage reports a validation error.
+*/
 @(require_results)
 d3d11_validate_texel_buffer_info :: proc(
     device: Device,
@@ -775,6 +1088,7 @@ d3d11_validate_texel_buffer_info :: proc(
     impl: ^D3D11_Buffer_Impl,
     ok: bool,
 ) {
+    // Resolve the buffer and require every bit of the requested usage.
     buffer_impl, buffer_ok := d3d11_lookup_buffer(device, info.buffer, loc)
     if !buffer_ok {
         return nil, false
@@ -1016,6 +1330,7 @@ d3d11_command_encoder_copy_buffer_to_texture :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve source buffer and destination texture with usage checks.
     buffer_impl, buf_ok := d3d11_validate_texel_buffer_info(impl.device, source, {.Copy_Src}, loc)
     if !buf_ok {
         return
@@ -1044,6 +1359,7 @@ d3d11_command_encoder_copy_buffer_to_texture :: proc(
     ) {
         return
     }
+    // Record the validated copy and flush pending usage state.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Copy_Buffer_To_Texture_Cmd, loc)
     cmd.src = source
     cmd.dst = destination
@@ -1051,6 +1367,21 @@ d3d11_command_encoder_copy_buffer_to_texture :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Validates and records a texture-to-buffer copy command.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the copy.
+- `source`: Source texture info; requires `Copy_Src` usage.
+- `destination`: Destination buffer info; requires `Copy_Dst` usage.
+- `copy_size`: Copy extent in texels.
+
+Note:
+
+- Validates handle liveness and layout through shared core validation,
+  records `Copy_Texture_To_Buffer_Cmd` and folds the global usage scope.
+*/
 d3d11_command_encoder_copy_texture_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
@@ -1095,6 +1426,7 @@ d3d11_command_encoder_copy_texture_to_buffer :: proc(
     ) {
         return
     }
+    // Record the validated copy and flush pending usage state.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Copy_Texture_To_Buffer_Cmd, loc)
     cmd.src = source
     cmd.dst = destination
@@ -1102,6 +1434,23 @@ d3d11_command_encoder_copy_texture_to_buffer :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Validates and records a texture-to-texture copy command.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the copy.
+- `source`: Source texture subresource info.
+- `destination`: Destination texture subresource info.
+- `copy_size`: Copy extent in texels.
+
+Note:
+
+- Validates usages, sample-count/format/aspect compatibility, mip and layer
+  bounds, multisampled/depth-stencil whole-subresource rules, overlap and
+  compressed block alignment.
+- Records `Copy_Texture_To_Texture_Cmd` and folds the global usage scope.
+*/
 d3d11_command_encoder_copy_texture_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
@@ -1113,6 +1462,7 @@ d3d11_command_encoder_copy_texture_to_texture :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve both textures; all compatibility checks below use their descriptors.
     src_impl, src_ok := d3d11_lookup_texture(impl.device, source.texture, loc)
     if !src_ok {
         return
@@ -1311,6 +1661,23 @@ d3d11_command_encoder_copy_texture_to_texture :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Validates and records a query-set resolve command.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the resolve.
+- `query_set`: Query set to resolve; occlusion, timestamp or pipeline statistics.
+- `first_query`: First query index to resolve.
+- `query_count`: Number of queries to resolve.
+- `destination`: Destination buffer.
+- `destination_offset`: Byte offset in the destination buffer.
+
+Note:
+
+- Validates query type/range, `Query_Resolve` usage, 256-byte destination
+  alignment and buffer bounds before recording `Resolve_Query_Set_Cmd`.
+*/
 d3d11_command_encoder_resolve_query_set :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
@@ -1324,6 +1691,7 @@ d3d11_command_encoder_resolve_query_set :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve the query set without a type check, then allow resolve types.
     set_impl, set_ok := d3d11_lookup_query_set(impl.device, query_set, .Occlusion, loc, false)
     if !set_ok {
         return
@@ -1342,6 +1710,7 @@ d3d11_command_encoder_resolve_query_set :: proc(
         )
         return
     }
+    // Validate the query range before checking destination alignment and size.
     if first_query >= set_impl.count || query_count > set_impl.count - first_query {
         gpu_report_validation_error(impl.device, "query resolve range is out of range", loc)
         return
@@ -1366,6 +1735,7 @@ d3d11_command_encoder_resolve_query_set :: proc(
         )
         return
     }
+    // Each result occupies eight bytes; check the total destination range.
     total := u64(query_count) * u64(set_impl.results_per_query) * 8
     if destination_offset > buffer_impl.visible_size ||
        total > buffer_impl.visible_size - destination_offset {
@@ -1376,6 +1746,7 @@ d3d11_command_encoder_resolve_query_set :: proc(
         )
         return
     }
+    // Record the validated query resolve and flush pending usage state.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Resolve_Query_Set_Cmd, loc)
     cmd.query_set = query_set
     cmd.start_query = first_query
@@ -1385,6 +1756,19 @@ d3d11_command_encoder_resolve_query_set :: proc(
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.global_scope, loc)
 }
 
+/*
+Validates and records a timestamp write command.
+
+Inputs:
+
+- `command_encoder`: Open encoder receiving the write.
+- `query_set`: Timestamp query set.
+- `query_index`: Query index to write.
+
+Note:
+
+- Requires no active pass, a live timestamp query set and a valid query index.
+*/
 d3d11_command_encoder_write_timestamp :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
@@ -1422,17 +1806,44 @@ d3d11_command_encoder_set_label :: proc(
 ) {
     impl := d3d11_command_encoder_get_impl(command_encoder, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the command encoder's reference count.
+
+Inputs:
+
+- `command_encoder`: Encoder to retain.
+
+Note:
+
+- Balance with `d3d11_command_encoder_release`.
+*/
 d3d11_command_encoder_add_ref :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
     impl := d3d11_command_encoder_get_impl(command_encoder, loc)
+    // Retain the encoder implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 command encoder.
+
+Inputs:
+
+- `command_encoder`: Encoder handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference clears encoding state, releases the owned command buffer,
+  frees the label and retires the device table entry.
+*/
 d3d11_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
+    // Empty handles name no live encoder.
     if command_encoder == {} {
         return
     }
@@ -1441,11 +1852,13 @@ d3d11_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #
         &_impl_dev.command_encoders,
         unpack_handle(D3D11_Command_Encoder_Handle, command_encoder.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
+        // Stop recording, drop the command-buffer ref, label and table entry.
         impl.is_encoding = false
         if impl.command_buffer != {} {
             d3d11_command_buffer_release(impl.command_buffer, loc)

@@ -48,6 +48,7 @@ gles_query_set_get_or_create_query :: proc(
     if set_impl.queries[index] != 0 {
         return set_impl.queries[index]
     }
+    // Create and cache the native query for this slot.
     query := gl.create_query()
     if query == 0 {
         return 0
@@ -90,7 +91,20 @@ gles_create_query_set :: proc(
     return new_handle(Query_Set, device, handle)
 }
 
+/*
+Marks a query set destroyed and deletes its native GL queries.
+
+Inputs:
+
+- `query_set`: Query-set handle to destroy.
+
+Note:
+
+- Empty, stale and already-destroyed sets are ignored; the query array is freed
+  without retiring the handle table entry.
+*/
 gles_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
+    // Empty handles name no live query set.
     if query_set == {} {
         return
     }
@@ -99,6 +113,7 @@ gles_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
         &device_impl.query_sets,
         unpack_handle(Gles_Query_Set_Handle, query_set.handle),
     )
+    // Ignore stale/already-destroyed sets and delete allocated GL queries.
     if impl == nil || impl.destroyed {
         return
     }
@@ -114,29 +129,81 @@ gles_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
     }
 }
 
+/*
+Returns the query set's query count.
+
+Inputs:
+
+- `query_set`: Query set to query.
+*/
 gles_query_set_get_count :: proc(query_set: Query_Set, loc := #caller_location) -> u32 {
+    // Return the configured query count.
     return gles_query_set_get_impl(query_set, loc).count
 }
 
+/*
+Returns the query set's query type.
+
+Inputs:
+
+- `query_set`: Query set to query.
+*/
 gles_query_set_get_type :: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type {
+    // Return the configured query type.
     return gles_query_set_get_impl(query_set, loc).type
 }
 
+/*
+Returns the query set's debug label.
+
+Inputs:
+
+- `query_set`: Query set to query.
+*/
 gles_query_set_get_label :: proc(query_set: Query_Set, loc := #caller_location) -> string {
+    // Return the owned label stored on the implementation.
     return gles_query_set_get_impl(query_set, loc).label
 }
 
+/*
+Replaces the query set's debug label.
+
+Inputs:
+
+- `query_set`: Query set whose label is replaced.
+- `label`: New label text.
+*/
 gles_query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #caller_location) {
     impl := gles_query_set_get_impl(query_set, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the query set's reference count.
+
+Inputs:
+
+- `query_set`: Query set to retain.
+*/
 gles_query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {
     impl := gles_query_set_get_impl(query_set, loc)
+    // Retain the query-set implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 query set.
+
+Inputs:
+
+- `query_set`: Query-set handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference deletes any remaining GL
+  queries, frees the label and retires the table entry.
+*/
 gles_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
     if query_set == {} {
         return
@@ -146,10 +213,12 @@ gles_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
         &device_impl.query_sets,
         unpack_handle(Gles_Query_Set_Handle, query_set.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Delete remaining native queries, free label and retire table entry.
         context.allocator = device_impl.allocator
         if !impl.destroyed && impl.queries != nil {
             for query in impl.queries {

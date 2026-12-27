@@ -58,10 +58,28 @@ d3d11_texture_view_get_if_valid :: #force_inline proc "contextless" (
     )
 }
 
+/*
+Creates a native shader-resource view for a texture view.
+
+Inputs:
+
+- `view`: Texture-view implementation describing the SRV.
+
+Returns:
+
+- The created `IShaderResourceView`.
+
+Note:
+
+- Multisampled textures create single or array MS views based on layer count.
+- Non-multisampled views select 1D/2D-array/cube-array/3D view dimensions and
+  copy mip/layer selectors into the corresponding D3D11 descriptor fields.
+*/
 d3d11_texture_view_create_srv_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IShaderResourceView {
+    // Resolve the backing texture/device and the view-specific SRV format.
     texture_impl := d3d11_texture_get_impl(view.texture, loc)
     device_impl := d3d11_device_get_impl(texture_impl.device, loc)
     desc := texture_impl.desc
@@ -75,6 +93,7 @@ d3d11_texture_view_create_srv_locked :: proc(
     layer_start := view.selector.layer_start
     layer_count := view.selector.layer_count
 
+    // Select the D3D11 SRV dimension from sample count, dimension and layers.
     if desc.sample_count > 1 {
         if layer_count > 1 {
             srv_desc.ViewDimension = .TEXTURE2DMSARRAY
@@ -110,6 +129,7 @@ d3d11_texture_view_create_srv_locked :: proc(
         }
     }
 
+    // Create the native SRV and return it.
     srv: ^d3d11.IShaderResourceView
     d3d_check(
         device_impl.d3d_device->CreateShaderResourceView(
@@ -123,10 +143,22 @@ d3d11_texture_view_create_srv_locked :: proc(
     return srv
 }
 
+/*
+Returns the cached SRV for a texture view, creating it on first use.
+
+Inputs:
+
+- `view`: Texture-view implementation owning the SRV cache.
+
+Returns:
+
+- The cached or newly created `IShaderResourceView`.
+*/
 d3d11_texture_view_get_or_create_srv_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IShaderResourceView {
+    // Reuse the cached SRV or create it on first use.
     if view.srv != nil {
         return view.srv
     }
@@ -134,11 +166,30 @@ d3d11_texture_view_get_or_create_srv_locked :: proc(
     return view.srv
 }
 
+/*
+Creates a native render-target view for a texture view.
+
+Inputs:
+
+- `view`: Texture-view implementation describing the RTV.
+- `depth_slice`: Additional depth slice for 3D texture RTVs.
+
+Returns:
+
+- The created `IRenderTargetView`.
+
+Note:
+
+- Multisampled textures create MS or MS-array RTVs.
+- 3D textures use `depth_slice` as the first W slice and the selector's layer
+  count as the W size.
+*/
 d3d11_texture_view_create_rtv_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     depth_slice: u32,
     loc := #caller_location,
 ) -> ^d3d11.IRenderTargetView {
+    // Resolve the backing texture and compute the slice range for this RTV.
     texture_impl := d3d11_texture_get_impl(view.texture, loc)
     device_impl := d3d11_device_get_impl(texture_impl.device, loc)
     desc := texture_impl.desc
@@ -150,6 +201,7 @@ d3d11_texture_view_create_rtv_locked :: proc(
         Format = d3d11_conv_to_dxgi_format(view.format, loc),
     }
 
+    // Choose the RTV dimension from sample count and backing texture dimension.
     if desc.sample_count > 1 {
         if slice_count > 1 {
             rtv_desc.ViewDimension = .TEXTURE2DMSARRAY
@@ -178,6 +230,7 @@ d3d11_texture_view_create_rtv_locked :: proc(
         }
     }
 
+    // Create the native RTV and return it.
     rtv: ^d3d11.IRenderTargetView
     d3d_check(
         device_impl.d3d_device->CreateRenderTargetView(texture_impl.d3d_resource, &rtv_desc, &rtv),
@@ -187,11 +240,29 @@ d3d11_texture_view_create_rtv_locked :: proc(
     return rtv
 }
 
+/*
+Returns the cached RTV for a texture view or depth slice, creating it if needed.
+
+Inputs:
+
+- `view`: Texture-view implementation owning the RTV cache.
+- `depth_slice`: Depth slice used for 3D textures; ignored for other dimensions.
+
+Returns:
+
+- The cached or newly created `IRenderTargetView`.
+
+Note:
+
+- 3D textures cache one RTV per depth slice in `rtv_slices`; other textures use
+  the single `rtv` slot.
+*/
 d3d11_texture_view_get_or_create_rtv_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     depth_slice: u32,
     loc := #caller_location,
 ) -> ^d3d11.IRenderTargetView {
+    // Non-3D textures use one cached RTV; 3D textures cache per depth slice.
     texture_impl := d3d11_texture_get_impl(view.texture, loc)
     if texture_impl.desc.dimension != .D3 {
         if view.rtv != nil {
@@ -201,6 +272,7 @@ d3d11_texture_view_get_or_create_rtv_locked :: proc(
         return view.rtv
     }
 
+    // Return a cached slice RTV or create and cache a new one.
     if cached, ok := view.rtv_slices[depth_slice]; ok {
         return cached
     }
@@ -209,11 +281,31 @@ d3d11_texture_view_get_or_create_rtv_locked :: proc(
     return rtv
 }
 
+/*
+Creates a native depth-stencil view for a texture view.
+
+Inputs:
+
+- `view`: Texture-view implementation describing the DSV.
+- `depth_read_only`: Whether depth should be read-only.
+- `stencil_read_only`: Whether stencil should be read-only.
+
+Returns:
+
+- The created `IDepthStencilView`.
+
+Note:
+
+- Read-only flags are applied only when the view aspect includes that component.
+- Multisampled textures create MS or MS-array DSVs; 1D/2D views use the texture
+  dimension and selector mip/layer range.
+*/
 d3d11_texture_view_create_dsv_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     depth_read_only, stencil_read_only: bool,
     loc := #caller_location,
 ) -> ^d3d11.IDepthStencilView {
+    // Resolve the backing texture and configure the DSV format and flags.
     texture_impl := d3d11_texture_get_impl(view.texture, loc)
     device_impl := d3d11_device_get_impl(texture_impl.device, loc)
     desc := texture_impl.desc
@@ -229,6 +321,7 @@ d3d11_texture_view_create_dsv_locked :: proc(
         dsv_desc.Flags |= {.STENCIL}
     }
 
+    // Choose the DSV dimension from sample count and texture dimension.
     if desc.sample_count > 1 {
         if view.selector.layer_count > 1 {
             dsv_desc.ViewDimension = .TEXTURE2DMSARRAY
@@ -252,6 +345,7 @@ d3d11_texture_view_create_dsv_locked :: proc(
         }
     }
 
+    // Create the native DSV and return it.
     dsv: ^d3d11.IDepthStencilView
     d3d_check(
         device_impl.d3d_device->CreateDepthStencilView(texture_impl.d3d_resource, &dsv_desc, &dsv),
@@ -261,16 +355,36 @@ d3d11_texture_view_create_dsv_locked :: proc(
     return dsv
 }
 
+/*
+Returns the cached DSV when its read-only flags match, otherwise rebuilds it.
+
+Inputs:
+
+- `view`: Texture-view implementation owning the DSV cache.
+- `depth_read_only`: Whether depth should be read-only.
+- `stencil_read_only`: Whether stencil should be read-only.
+
+Returns:
+
+- The cached or newly created `IDepthStencilView`.
+
+Note:
+
+- A cached DSV with different read-only flags is released before the
+  replacement is created and cached.
+*/
 d3d11_texture_view_get_or_create_dsv_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     depth_read_only, stencil_read_only: bool,
     loc := #caller_location,
 ) -> ^d3d11.IDepthStencilView {
+    // Reuse the cached DSV when its read-only flags match.
     if view.dsv != nil &&
        view.dsv_depth_read_only == depth_read_only &&
        view.dsv_stencil_read_only == stencil_read_only {
         return view.dsv
     }
+    // Flag change: release the old view before rebuilding.
     if view.dsv != nil {
         view.dsv->Release()
         view.dsv = nil
@@ -281,10 +395,28 @@ d3d11_texture_view_get_or_create_dsv_locked :: proc(
     return view.dsv
 }
 
+/*
+Creates a native unordered-access view for a texture view.
+
+Inputs:
+
+- `view`: Texture-view implementation describing the UAV.
+
+Returns:
+
+- The created `IUnorderedAccessView`.
+
+Note:
+
+- Supports 1D, 2D, 2D-array and 3D textures; cube and undefined view dimensions
+  are unreachable.
+- 3D UAVs cover the full mip-sized depth from slice zero.
+*/
 d3d11_texture_view_create_uav_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IUnorderedAccessView {
+    // Resolve the backing texture and the view-specific UAV format.
     texture_impl := d3d11_texture_get_impl(view.texture, loc)
     device_impl := d3d11_device_get_impl(texture_impl.device, loc)
     desc := texture_impl.desc
@@ -293,6 +425,7 @@ d3d11_texture_view_create_uav_locked :: proc(
         Format = d3d11_conv_to_dxgi_format(view.format, loc),
     }
 
+    // Select the UAV dimension and copy mip/layer selectors.
     mip_start := view.selector.mip_start
     switch view.dimension {
     case .D1:
@@ -315,6 +448,7 @@ d3d11_texture_view_create_uav_locked :: proc(
         unreachable()
     }
 
+    // Create the native UAV and return it.
     uav: ^d3d11.IUnorderedAccessView
     d3d_check(
         device_impl.d3d_device->CreateUnorderedAccessView(
@@ -328,10 +462,22 @@ d3d11_texture_view_create_uav_locked :: proc(
     return uav
 }
 
+/*
+Returns the cached UAV for a texture view, creating it on first use.
+
+Inputs:
+
+- `view`: Texture-view implementation owning the UAV cache.
+
+Returns:
+
+- The cached or newly created `IUnorderedAccessView`.
+*/
 d3d11_texture_view_get_or_create_uav_locked :: proc(
     view: ^D3D11_Texture_View_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IUnorderedAccessView {
+    // Reuse the cached UAV or create it on first use.
     if view.uav != nil {
         return view.uav
     }
@@ -374,6 +520,7 @@ d3d11_texture_create_view :: proc(
             layer_count = desc.range.array_layer_count,
         },
     })
+    // Clone a non-empty label and retain the backing texture.
     context.allocator = device_impl.allocator
     if desc.label != "" {
         view_impl.label = strings.clone(desc.label, device_impl.allocator)
@@ -384,22 +531,58 @@ d3d11_texture_create_view :: proc(
     return new_handle(Texture_View, texture_impl.device, view_handle)
 }
 
+/*
+Returns the backing texture of a texture view.
+
+Inputs:
+
+- `texture_view`: Texture view whose texture is queried.
+
+Returns:
+
+- The retained texture handle.
+*/
 d3d11_texture_view_get_texture :: proc(
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> Texture {
+    // Return the retained backing texture handle.
     impl := d3d11_texture_view_get_impl(texture_view, loc)
     return impl.texture
 }
 
+/*
+Returns the texture view's debug label.
+
+Inputs:
+
+- `texture_view`: Texture view whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_texture_view_get_label :: proc(
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the implementation.
     impl := d3d11_texture_view_get_impl(texture_view, loc)
     return impl.label
 }
 
+/*
+Replaces the texture view's debug label.
+
+Inputs:
+
+- `texture_view`: Texture view whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The old label is freed before the replacement is cloned.
+*/
 d3d11_texture_view_set_label :: proc(
     texture_view: Texture_View,
     label: string,
@@ -407,6 +590,7 @@ d3d11_texture_view_set_label :: proc(
 ) {
     impl := d3d11_texture_view_get_impl(texture_view, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Free the old label and clone the replacement when non-empty.
     context.allocator = device_impl.allocator
     if impl.label != "" {
         delete(impl.label, device_impl.allocator)
@@ -417,12 +601,39 @@ d3d11_texture_view_set_label :: proc(
     }
 }
 
+/*
+Increments the texture view's reference count.
+
+Inputs:
+
+- `texture_view`: Texture view to retain.
+
+Note:
+
+- Balance with `d3d11_texture_view_release`.
+*/
 d3d11_texture_view_add_ref :: proc(texture_view: Texture_View, loc := #caller_location) {
     impl := d3d11_texture_view_get_impl(texture_view, loc)
+    // Retain the texture-view implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 texture view.
+
+Inputs:
+
+- `texture_view`: Texture-view handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference defers COM release of all cached native views (including
+  per-slice RTVs), frees the label and RTV cache, releases the backing texture
+  reference and retires the device table entry.
+*/
 d3d11_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_location) {
+    // Empty handles name no live texture view.
     if texture_view == {} {
         return
     }
@@ -431,6 +642,7 @@ d3d11_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_lo
         &_impl_dev.texture_views,
         unpack_handle(D3D11_Texture_View_Handle, texture_view.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }

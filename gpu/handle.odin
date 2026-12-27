@@ -8,6 +8,9 @@ import intr "base:intrinsics"
 import hm "core:container/handle_map"
 import xar "core:container/xar"
 
+/*
+Short alias for the dynamic handle map storage used by resource tables.
+*/
 DHM :: hm.Dynamic_Handle_Map
 
 /*
@@ -48,26 +51,44 @@ DHM_Resource :: struct($T: typeid, $H: typeid) {
     mtx: sync.RW_Mutex,
 }
 
+/*
+Packed slot index and generation stored inside a public handle.
+*/
 Handle_Packed :: u64
 
+/*
+Generic public handle pairing its owning `Device` with the packed slot value.
+*/
 Handle :: struct {
     device: Device,
     handle: Handle_Packed,
 }
 
+/*
+Reinterprets a packed handle value as the requested handle type.
+*/
 unpack_handle :: #force_inline proc "contextless" ($T: typeid, h: Handle_Packed) -> T {
     return transmute(T)h
 }
 
+/*
+Packs a handle-map handle into the shared `Handle_Packed` representation.
+*/
 pack_handle :: #force_inline proc "contextless" (h: $T/hm.Handle64) -> Handle_Packed {
     return transmute(Handle_Packed)h
 }
 
+/*
+Builds a typed handle from a device and a handle-map handle.
+*/
 new_handle :: #force_inline proc "contextless" (
         $T: typeid, device: Device, h: $H/hm.Handle64) -> T {
     return (T)({ device, pack_handle(h) })
 }
 
+/*
+Builds a typed handle from a device and an already packed handle value.
+*/
 new_handle_packed :: #force_inline proc "contextless" (
         $T: typeid, device: Device, h: Handle_Packed) -> T {
     return (T)({ device, h })

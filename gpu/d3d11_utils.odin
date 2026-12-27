@@ -11,6 +11,23 @@ import win32 "core:sys/windows"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
+/*
+Shared D3D11 helpers for error checking, initialization, debug names, annotations,
+resource layout math and format texel/block sizing.
+*/
+
+/*
+Panics when an HRESULT failed.
+
+Inputs:
+
+- `res`: HRESULT returned by a D3D11/DXGI call.
+- `message`: Message reported with the panic.
+
+Note:
+
+- Successful HRESULTs return immediately.
+*/
 d3d_check :: #force_inline proc(
     res: win32.HRESULT,
     message := #caller_expression(res),
@@ -20,9 +37,22 @@ d3d_check :: #force_inline proc(
         return
     }
 
+    // Report the failed HRESULT with the caller's message and location.
     log.panicf("D3D11: [%0x] - %v", u32(res), message, location = loc)
 }
 
+/*
+Reports whether an HRESULT succeeded, logging on failure.
+
+Inputs:
+
+- `res`: HRESULT returned by a D3D11/DXGI call.
+- `message`: Message included in the error log.
+
+Returns:
+
+- `true` when `res` succeeded; `false` after logging the failure.
+*/
 d3d_check_ok :: #force_inline proc(
     res: win32.HRESULT,
     message := #caller_expression(res),
@@ -32,15 +62,31 @@ d3d_check_ok :: #force_inline proc(
         return true
     }
 
+    // Log the failed HRESULT and report failure without panicking.
     log.errorf("D3D11: [%0x] - %v", u32(res), message, location = loc)
 
     return false
 }
 
-// Writes a subresource through Context1::UpdateSubresource1 with
-// D3D11_COPY_DISCARD when `discard_full_subresource` guarantees the entire
-// subresource is replaced (or its old contents are unobservable), and when the
-// optional D3D11.1 path is enabled. Falls back to UpdateSubresource otherwise.
+/*
+Writes a subresource through `UpdateSubresource1` with discard when possible.
+
+Inputs:
+
+- `impl`: Device implementation holding context and feature-path state.
+- `resource`: Destination native resource.
+- `subresource`: Destination subresource index.
+- `dst_box`: Optional destination box.
+- `src_data`: Source data pointer.
+- `src_row_pitch`: Source row pitch in bytes.
+- `src_depth_pitch`: Source depth pitch in bytes.
+- `discard_full_subresource`: Whether the whole subresource is replaced.
+
+Note:
+
+- Uses `UpdateSubresource1` with `D3D11_COPY_DISCARD` when the feature path and
+  discard precondition allow it; otherwise falls back to `UpdateSubresource`.
+*/
 d3d11_update_subresource_locked :: proc(
     impl: ^D3D11_Device_Impl,
     resource: ^d3d11.IResource,
@@ -51,6 +97,7 @@ d3d11_update_subresource_locked :: proc(
     src_depth_pitch: u32,
     discard_full_subresource := false,
 ) {
+    // Prefer the D3D11.1 discard path when the whole subresource is replaced.
     if discard_full_subresource &&
        impl.paths.use_update_subresource1_discard &&
        impl.d3d_context1 != nil {
@@ -66,6 +113,7 @@ d3d11_update_subresource_locked :: proc(
         impl.update_discard_calls += 1
         return
     }
+    // Fall back to the base UpdateSubresource call.
     impl.d3d_context->UpdateSubresource(
         resource,
         subresource,
@@ -76,9 +124,27 @@ d3d11_update_subresource_locked :: proc(
     )
 }
 
+/*
+Creates a DXGI factory, optionally enabling debug layers.
+
+Inputs:
+
+- `debug`: Whether to request debug factory flags.
+- `loc`: Caller location used for error reporting.
+
+Returns:
+
+- The created `IFactory4`.
+
+Note:
+
+- If debug factory creation fails with `ERROR_INVALID_CALL`, creation retries
+  without debug flags and logs that debug layers are disabled.
+*/
 d3d11_create_factory :: proc(debug := ODIN_DEBUG, loc := #caller_location) -> ^dxgi.IFactory4 {
     factory: ^dxgi.IFactory4
 
+    // Request debug layers when enabled.
     factory_flags: dxgi.CREATE_FACTORY
     if debug {
         factory_flags |= {.DEBUG}
@@ -99,11 +165,27 @@ d3d11_create_factory :: proc(debug := ODIN_DEBUG, loc := #caller_location) -> ^d
     return factory
 }
 
+/*
+Sets the D3D11 debug object name for a device child.
+
+Inputs:
+
+- `object`: Native object to name; nil is ignored.
+- `label`: UTF-8 label; empty is ignored.
+- `loc`: Unused caller location kept for call-site consistency.
+
+Note:
+
+- Converts to UTF-16 using the temp allocator and clears any existing debug name
+  before setting the new one.
+*/
 d3d11_debug_name :: proc(object: ^d3d11.IDeviceChild, label: string, loc := #caller_location) {
+    // Ignore missing objects and empty labels.
     if object == nil || label == "" {
         return
     }
 
+    // Convert the UTF-8 label into a temporary UTF-16 buffer.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     text := win32.utf8_to_utf16(label, ta)
@@ -121,11 +203,25 @@ d3d11_debug_name :: proc(object: ^d3d11.IDeviceChild, label: string, loc := #cal
         // different size; drop the old name first (e.g. reused sampler state).
         _ = object->SetPrivateData(d3d11.WKPDID_D3DDebugObjectNameW_UUID, 0, nil)
     }
+    // Set the new wide debug name; errors are ignored.
     _ = object->SetPrivateData(d3d11.WKPDID_D3DDebugObjectNameW_UUID, byte_count, raw_data(text))
     _ = loc
 }
 
+/*
+Opens a user-defined annotation event.
+
+Inputs:
+
+- `annotation`: Native annotation interface; nil is ignored.
+- `label`: Event label; empty is ignored.
+
+Note:
+
+- Label text is converted to a temporary wide string for `BeginEvent`.
+*/
 d3d11_annotation_begin :: proc(annotation: ^d3d11.IUserDefinedAnnotation, label: string) {
+    // Ignore missing annotations and empty labels.
     if annotation == nil || label == "" {
         return
     }
@@ -135,14 +231,35 @@ d3d11_annotation_begin :: proc(annotation: ^d3d11.IUserDefinedAnnotation, label:
     annotation->BeginEvent(text)
 }
 
+/*
+Closes the current user-defined annotation event.
+
+Inputs:
+
+- `annotation`: Native annotation interface; nil is ignored.
+*/
 d3d11_annotation_end :: proc(annotation: ^d3d11.IUserDefinedAnnotation) {
     if annotation == nil {
         return
     }
+    // Close the innermost annotation event.
     annotation->EndEvent()
 }
 
+/*
+Inserts a user-defined annotation marker.
+
+Inputs:
+
+- `annotation`: Native annotation interface; nil is ignored.
+- `label`: Marker label; empty is ignored.
+
+Note:
+
+- Label text is converted to a temporary wide string for `SetMarker`.
+*/
 d3d11_annotation_marker :: proc(annotation: ^d3d11.IUserDefinedAnnotation, label: string) {
+    // Ignore missing annotations and empty labels.
     if annotation == nil || label == "" {
         return
     }
@@ -152,6 +269,21 @@ d3d11_annotation_marker :: proc(annotation: ^d3d11.IUserDefinedAnnotation, label
     annotation->SetMarker(text)
 }
 
+/*
+Ensures a buffer bind-flag set is non-empty.
+
+Inputs:
+
+- `flags`: Requested D3D11 bind flags.
+
+Returns:
+
+- `flags` unchanged, or `{.INDEX_BUFFER}` when no flags were supplied.
+
+Note:
+
+- D3D11 dynamic buffers require at least one bind flag even for CPU-only mapping.
+*/
 d3d11_ensure_nonzero_bind_flags :: proc "contextless" (
     flags: d3d11.BIND_FLAGS,
 ) -> d3d11.BIND_FLAGS {
@@ -163,10 +295,35 @@ d3d11_ensure_nonzero_bind_flags :: proc "contextless" (
     return flags
 }
 
+/*
+Rounds a size up to an alignment boundary.
+
+Inputs:
+
+- `value`: Value to align.
+- `alignment`: Power-of-two alignment.
+
+Returns:
+
+- The smallest multiple of `alignment` at least `value`.
+*/
 d3d11_align_size :: proc "contextless" (value: u64, alignment: u64) -> u64 {
     return (value + alignment - 1) & ~(alignment - 1)
 }
 
+/*
+Computes a D3D11 subresource index.
+
+Inputs:
+
+- `mip_level`: Mip level within an array slice.
+- `array_slice`: Array slice index.
+- `mip_levels`: Total mip levels per slice.
+
+Returns:
+
+- `mip_level + array_slice * mip_levels`.
+*/
 d3d11_subresource_index :: proc "contextless" (
     mip_level: u32,
     array_slice: u32,
@@ -175,11 +332,40 @@ d3d11_subresource_index :: proc "contextless" (
     return mip_level + array_slice * mip_levels
 }
 
+/*
+Returns the size of a mip level from a base dimension.
+
+Inputs:
+
+- `base`: Base mip dimension.
+- `mip_level`: Mip level index.
+
+Returns:
+
+- `max(1, base >> mip_level)`.
+*/
 d3d11_mip_level_size :: proc "contextless" (base: u32, mip_level: u32) -> u32 {
     return max(u32(1), base >> uint(mip_level))
 }
 
+/*
+Returns the byte size per texel (or block) for a texture format.
+
+Inputs:
+
+- `format`: Public texture format.
+
+Returns:
+
+- 1, 2, 4, 8 or 16 bytes for known formats; defaults to 4 for unknown formats.
+
+Note:
+
+- Compressed formats return their block byte size; video formats report one
+  byte per plane texel.
+*/
 d3d11_format_texel_byte_size :: proc "contextless" (format: Texture_Format) -> u32 {
+    // Classify formats by their per-texel or per-block byte size.
     #partial switch format {
     case .R8_Unorm, .R8_Snorm, .R8_Uint, .R8_Sint, .Stencil8:
         return 1
@@ -251,6 +437,17 @@ d3d11_format_texel_byte_size :: proc "contextless" (format: Texture_Format) -> u
     return 4
 }
 
+/*
+Returns block dimensions for a texture format.
+
+Inputs:
+
+- `format`: Public texture format.
+
+Returns:
+
+- Block width and height from the shared format helper.
+*/
 d3d11_format_block_dims :: proc "contextless" (format: Texture_Format) -> (u32, u32) {
     return texture_format_block_dimensions(format)
 }

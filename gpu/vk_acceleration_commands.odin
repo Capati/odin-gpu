@@ -984,10 +984,10 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
 }
 
 /*
-Forgets the recorded last-build inputs of updatable acceleration structures
-touched by a recording that was not submitted.
+Rolls back the optimistic built state and recorded last-build inputs of every
+acceleration structure touched by a recording that was not submitted.
 
-A later update must then be preceded by a full build, so the next update or
+A later use must then be preceded by a full build, so the next update or
 `Prefer_Update` build falls back to a rebuild. The recorded list is cleared
 after the invalidation.
 */
@@ -1001,7 +1001,9 @@ vk_command_buffer_invalidate_acceleration_builds :: proc(
     device_impl := vk_device_get_impl(buf.device, loc)
 
     // Invalidate every structure touched by the cancelled recording; missing
-    // or destroyed entries are ignored.
+    // or destroyed entries are ignored. Recorded builds, updates and copies
+    // never ran, so both the optimistic built flag and the refit signature
+    // must be cleared.
     for structure in buf.accel_builds {
         switch s in structure {
         case Blas:

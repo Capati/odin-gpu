@@ -194,15 +194,50 @@ gles_instance_has_wgsl_language_feature :: proc(
     return false
 }
 
+/*
+Returns the instance features advertised by the WebGL2 backend.
+
+Returns:
+
+- An empty feature set; timed waits and SPIR-V input are unavailable.
+
+Note:
+
+- `timed_wait_any_max_count` is reported as `0` to match.
+*/
 gles_get_instance_features :: proc(loc := #caller_location) -> Instance_Features {
+    // WebGL2 dispatch is synchronous and supports no optional instance features.
     return {}
 }
 
+/*
+Returns the instance limits for the WebGL2 backend.
+
+Returns:
+
+- `Instance_Limits` with `timed_wait_any_max_count` set to `0`.
+
+Note:
+
+- Timed waits are rejected by `gles_instance_wait_any`.
+*/
 gles_get_instance_limits :: proc(loc := #caller_location) -> (limits: Instance_Limits) {
+    // Timed waits have no supported future count.
     limits.timed_wait_any_max_count = 0
     return
 }
 
+/*
+Reports whether a named instance feature is supported.
+
+Inputs:
+
+- `feature`: Instance feature to query.
+
+Returns:
+
+- Always `false`; the WebGL2 backend advertises no instance features.
+*/
 gles_has_instance_feature :: proc(
     feature: Instance_Feature_Name,
     loc := #caller_location,
@@ -211,26 +246,55 @@ gles_has_instance_feature :: proc(
     return false
 }
 
+/*
+Frees the slice returned by supported-instance-feature queries.
+
+Inputs:
+
+- `features`: Feature slice to free.
+- `allocator`: Allocator that owns the slice.
+*/
 gles_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
+    // Free the slice only when one was allocated.
     if features != nil {
         delete(features, allocator)
     }
 }
 
+/*
+Frees the slice inside a `Supported_WGSL_Language_Features` value.
+
+Inputs:
+
+- `features`: Language-feature slice to free.
+- `allocator`: Allocator that owns the slice.
+*/
 gles_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
+    // Free the slice only when one was allocated.
     if features != nil {
         delete(features, allocator)
     }
 }
 
+/*
+Builds the global backend report for a WebGL2 instance.
+
+Inputs:
+
+- `instance`: Instance being reported on (unused).
+
+Returns:
+
+- An empty report; WebGL2 contributes no extra report data.
+*/
 gles_generate_report :: proc(instance: Instance, loc := #caller_location) -> Global_Report {
     _ = instance
     return {}
@@ -240,8 +304,20 @@ gles_generate_report :: proc(instance: Instance, loc := #caller_location) -> Glo
 // Futures
 // -----------------------------------------------------------------------------
 
+/*
+Allocates a fresh unique id for a pending GLES future.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+
+Returns:
+
+- A non-zero future id that has never been handed out before.
+*/
 gles_instance_alloc_future_id :: proc(instance: Instance) -> u64 {
     impl := gles_instance_get_impl(instance)
+    // Reserve the id under the registry mutex.
     sync.mutex_lock(&impl.future_mtx)
     id := impl.next_future_id
     impl.next_future_id += 1
@@ -249,19 +325,54 @@ gles_instance_alloc_future_id :: proc(instance: Instance) -> u64 {
     return id
 }
 
+/*
+Stores a pending future under a previously allocated id.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+- `id`: Future id reserved with `gles_instance_alloc_future_id`.
+- `pending`: Future payload and callbacks to register.
+*/
 gles_instance_register_future_with_id :: proc(instance: Instance, id: u64, pending: Future_Impl) {
     impl := gles_instance_get_impl(instance)
+    // Publish the entry under the registry mutex.
     sync.mutex_lock(&impl.future_mtx)
     impl.pending_futures[id] = pending
     sync.mutex_unlock(&impl.future_mtx)
 }
 
+/*
+Allocates an id and registers a pending future for `instance`.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+- `pending`: Future payload and callbacks to register.
+
+Returns:
+
+- A `Future` handle matching the registered entry.
+*/
 gles_instance_register_future :: proc(instance: Instance, pending: Future_Impl) -> Future {
+    // Combine id allocation and registration into one public helper.
     id := gles_instance_alloc_future_id(instance)
     gles_instance_register_future_with_id(instance, id, pending)
     return Future{id = id}
 }
 
+/*
+Resolves and removes a pending future by id.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+- `id`: Future id to resolve; `0` is ignored.
+
+Note:
+
+- The registered resolve callback runs outside the registry mutex.
+*/
 gles_instance_resolve_future :: proc(instance: Instance, id: u64) {
     if id == 0 {
         return
@@ -269,6 +380,7 @@ gles_instance_resolve_future :: proc(instance: Instance, id: u64) {
     impl := gles_instance_get_impl(instance)
     pending: Future_Impl
     ok: bool
+    // Remove the entry under the mutex, then run the callback unlocked.
     sync.mutex_lock(&impl.future_mtx)
     if id in impl.pending_futures {
         pending = impl.pending_futures[id]
@@ -281,18 +393,38 @@ gles_instance_resolve_future :: proc(instance: Instance, id: u64) {
     }
 }
 
+/*
+Waits for the given GLES futures to complete.
+
+Inputs:
+
+- `instance`: Instance owning the pending future registry.
+- `futures`: Wait-info entries to resolve or poll.
+- `timeout_ns`: Maximum wait time; `0` polls once, `max(u64)` waits.
+
+Returns:
+
+- `.Success` when at least one future completed, `.Timed_Out` when none did,
+  and `.Error` for a finite timeout (timed waits are unsupported).
+
+Note:
+
+- GLES futures complete synchronously; poll futures are advanced through their
+  `wait` callback and resolved once their producer marks them ready.
+*/
 gles_instance_wait_any :: proc(
     instance: Instance,
     futures: []^Future_Wait_Info,
     timeout_ns: u64 = max(u64),
     loc := #caller_location,
 ) -> Wait_Status {
+    // All GLES futures complete synchronously, so timed waits are only
+    // meaningful for already-resolved entries.
     if timeout_ns != 0 && timeout_ns != max(u64) {
-        // All GLES futures complete synchronously, so timed waits are only
-        // meaningful for already-resolved entries.
         return .Error
     }
     impl := gles_instance_get_impl(instance, loc)
+    // Scratch lists hold futures that resolve now and futures to poll.
     to_resolve := make([dynamic]Future_Impl, 0, len(futures), context.temp_allocator)
     to_wait := make([dynamic]Future_Impl, 0, len(futures), context.temp_allocator)
 
@@ -301,6 +433,7 @@ gles_instance_wait_any :: proc(
         clear(&to_wait)
         resolved := false
 
+        // Classify entries under the registry mutex.
         sync.mutex_lock(&impl.future_mtx)
         for info in futures {
             if info == nil || info.completed {
@@ -329,6 +462,7 @@ gles_instance_wait_any :: proc(
         }
         sync.mutex_unlock(&impl.future_mtx)
 
+        // Run callbacks outside the mutex; they may call back into the API.
         for pending in to_resolve {
             if pending.resolve != nil {
                 pending.resolve(pending.userdata)
@@ -342,6 +476,7 @@ gles_instance_wait_any :: proc(
             return .Timed_Out
         }
 
+        // Poll each remaining future once without blocking.
         progressed := false
         for pending in to_wait {
             if pending.wait != nil && pending.wait(pending.userdata, 0) {
@@ -378,15 +513,31 @@ gles_instance_create_adapter :: proc(
     return gles_create_adapter(instance, loc)
 }
 
+/*
+Enumerates the adapters exposed by the WebGL2 backend.
+
+Inputs:
+
+- `instance`: Instance whose adapters are enumerated.
+- `options`: Enumeration options with an optional backend filter.
+- `allocator`: Allocator for the returned adapter slice.
+
+Returns:
+
+- A one-element slice holding the WebGL2 adapter, or `nil` when filtered out
+  or when adapter creation fails.
+*/
 gles_instance_enumerate_adapters :: proc(
     instance: Instance,
     options: Instance_Enumerate_Adapter_Options,
     allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> []Adapter {
+    // Honour an explicit backend filter; an empty set means all backends.
     if options.backends != {} && .GL not_in options.backends {
         return nil
     }
+    // WebGL2 exposes a single adapter wrapping the active context.
     adapter := gles_instance_create_adapter(instance, {}, loc)
     if adapter == nil {
         return nil

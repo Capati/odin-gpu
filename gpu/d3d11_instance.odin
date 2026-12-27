@@ -581,6 +581,14 @@ d3d11_supported_instance_features_free_members :: proc(
     delete(features, allocator)
 }
 
+/*
+Frees the slice returned by supported-WGSL-language-feature queries.
+
+Inputs:
+
+- `features`: Language-feature slice to free.
+- `allocator`: Allocator that owns the slice.
+*/
 d3d11_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
     allocator := context.allocator,
@@ -593,6 +601,26 @@ d3d11_supported_wgsl_language_features_free_members :: proc(
 // Adapter enumeration and creation
 // -----------------------------------------------------------------------------
 
+/*
+Enumerates DXGI adapters matching the adapter request options.
+
+Inputs:
+
+- `factory`: DXGI factory used for enumeration.
+- `options`: Adapter request options controlling fallback and power preference.
+- `allocator`: Allocator for the returned adapter list.
+
+Returns:
+
+- A dynamic array of `IAdapter1` references; the caller owns each reference and
+  the array.
+
+Note:
+
+- `force_fallback_adapter` enumerates only the WARP adapter.
+- Power preference uses `IFactory6` when available, otherwise falls back to
+  plain adapter enumeration.
+*/
 @(private = "file")
 d3d11_dxgi_enum_adapters :: proc(
     factory: ^dxgi.IFactory4,
@@ -602,6 +630,7 @@ d3d11_dxgi_enum_adapters :: proc(
 ) -> [dynamic]^dxgi.IAdapter1 {
     list := make([dynamic]^dxgi.IAdapter1, allocator)
 
+    // Fallback requests enumerate only the WARP software adapter.
     if options.force_fallback_adapter {
         warp: ^dxgi.IAdapter1
         hr := factory->EnumWarpAdapter(dxgi.IAdapter1_UUID, cast(^rawptr)&warp)
@@ -611,6 +640,7 @@ d3d11_dxgi_enum_adapters :: proc(
         return list
     }
 
+    // Map the public power preference to a DXGI GPU preference.
     preference: dxgi.GPU_PREFERENCE = .UNSPECIFIED
     #partial switch options.power_preference {
     case .Low_Power:
@@ -619,6 +649,7 @@ d3d11_dxgi_enum_adapters :: proc(
         preference = .HIGH_PERFORMANCE
     }
 
+    // Prefer IFactory6's preference-aware enumeration when available.
     factory6: ^dxgi.IFactory6
     use_factory6 :=
         win32.SUCCEEDED(factory->QueryInterface(dxgi.IFactory6_UUID, cast(^rawptr)&factory6)) &&
@@ -627,6 +658,7 @@ d3d11_dxgi_enum_adapters :: proc(
         factory6->Release()
     }
 
+    // Enumerate adapters until the factory reports no more matches.
     for i: u32 = 0;; i += 1 {
         adapter: ^dxgi.IAdapter1
         hr: dxgi.HRESULT
@@ -714,10 +746,12 @@ d3d11_instance_create_adapter :: proc(
 ) -> Adapter {
     impl := d3d11_instance_get_impl(instance, loc)
 
+    // Reject requests explicitly targeting another backend.
     if options.backend_type != .Undefined && options.backend_type != .D3D11 {
         return {}
     }
 
+    // Enumerate candidates using scratch storage; release adapter refs after.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
@@ -784,10 +818,12 @@ d3d11_instance_enumerate_adapters :: proc(
 ) -> []Adapter {
     impl := d3d11_instance_get_impl(instance, loc)
 
+    // No backend filter or a matching DX11 filter allows enumeration.
     if options.backends != {} && .DX11 not_in options.backends {
         return nil
     }
 
+    // Enumerate DXGI adapters with scratch storage and release refs afterward.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == ta)
 

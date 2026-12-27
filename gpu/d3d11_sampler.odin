@@ -68,6 +68,7 @@ d3d11_create_sampler :: proc(
         border_color = {0, 0, 0, 0}
     }
 
+    // Build the D3D11 sampler descriptor with clamped anisotropy/LOD values.
     sampler_desc := d3d11.SAMPLER_DESC {
         Filter         = d3d11_conv_to_filter(
             descriptor.min_filter,
@@ -88,6 +89,7 @@ d3d11_create_sampler :: proc(
         MaxLOD         = resolved.lod_max_clamp,
     }
 
+    // Create the native sampler state.
     d3d_sampler_state: ^d3d11.ISamplerState
     d3d_check(
         device_impl.d3d_device->CreateSamplerState(&sampler_desc, &d3d_sampler_state),
@@ -112,14 +114,40 @@ d3d11_create_sampler :: proc(
     return new_handle(Sampler, device, handle)
 }
 
+/*
+Returns the sampler's debug label.
+
+Inputs:
+
+- `sampler`: Sampler whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_sampler_get_label :: proc(sampler: Sampler, loc := #caller_location) -> string {
     impl := d3d11_sampler_get_impl(sampler, loc)
+    // Return the owned label text stored on the implementation.
     return impl.label
 }
 
+/*
+Replaces the sampler's debug label and updates its native debug name.
+
+Inputs:
+
+- `sampler`: Sampler whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The old label is freed before the replacement is cloned; the D3D11 debug name
+  is refreshed when the native sampler exists.
+*/
 d3d11_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_location) {
     impl := d3d11_sampler_get_impl(sampler, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Free the old label, clone the replacement and refresh the debug name.
     context.allocator = device_impl.allocator
     if impl.label != "" {
         delete(impl.label, device_impl.allocator)
@@ -133,12 +161,38 @@ d3d11_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_
     }
 }
 
+/*
+Increments the sampler's reference count.
+
+Inputs:
+
+- `sampler`: Sampler to retain.
+
+Note:
+
+- Balance with `d3d11_sampler_release`.
+*/
 d3d11_sampler_add_ref :: proc(sampler: Sampler, loc := #caller_location) {
     impl := d3d11_sampler_get_impl(sampler, loc)
+    // Retain the sampler implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 sampler.
+
+Inputs:
+
+- `sampler`: Sampler handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference defers COM sampler destruction through the device queue,
+  frees the label and retires the device table entry.
+*/
 d3d11_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
+    // Empty handles name no live sampler.
     if sampler == {} {
         return
     }
@@ -147,11 +201,13 @@ d3d11_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
         &_impl_dev.samplers,
         unpack_handle(D3D11_Sampler_Handle, sampler.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
+        // Defer COM destruction, free the label and retire the table entry.
         context.allocator = device_impl.allocator
         if impl.d3d_sampler_state != nil {
             d3d11_queue_defer_com(device_impl, cast(rawptr)impl.d3d_sampler_state, loc)

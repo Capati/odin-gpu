@@ -8,19 +8,68 @@ import "core:strings"
 
 import shader "shader"
 
+/*
+WebGL2 WGSL compiler integration wrappers for JavaScript builds.
+
+Wraps the in-tree parser, lowering, validator and GLSL ES backend to compile a
+WGSL module into per-entry GLSL ES 3.00 sources plus their binding sidecars.
+Only vertex and fragment entry points are emitted because WebGL2 has no compute
+stage. Returned entry lists are caller-owned and freed with
+`free_wgsl_glsl_entries`.
+*/
+
+/*
+One GLSL ES shader variant produced from a WGSL entry point.
+
+Owns its entry-point name, GLSL ES source text and binding sidecar. Free a whole
+entry list with `free_wgsl_glsl_entries`.
+*/
 Wgsl_GLSL_Entry :: struct {
+    // Owned WGSL entry-point name.
     entry_point: string,
+    // Shader stage of the variant.
     stage:       Shader_Stage,
+    // Owned generated GLSL ES source text.
     source:      string,
+    // Owned binding sidecar consumed by the GLES/WebGL2 backend.
     bindings:    string,
 }
 
+/*
+Builds the validator feature set for a parsed WGSL translation unit on JS.
+
+Inputs:
+
+- `unit`: Parsed translation unit whose enable/requires directives are read.
+
+Returns:
+
+- Default language features plus the features requested by the module.
+*/
 @(private = "file")
 features_from_wgsl_unit_js :: proc(unit: ^shader.Wgsl_Translation_Unit) -> shader.valid_Features {
     return shader.features_from_unit(unit)
 }
 
+/*
+Formats error-severity diagnostics as an owned, human-readable GLSL error.
 
+Inputs:
+
+- `src`: WGSL source used for line excerpts and caret placement.
+- `diagnostics`: Compiler diagnostics to format; non-error entries are skipped.
+- `fallback`: Text returned when no error diagnostic is present.
+- `allocator`: Allocator owning the returned string.
+
+Returns:
+
+- Owned formatted string, cloned from `fallback` when no errors were printed.
+
+Note:
+
+- Free the returned string with `delete(text, allocator)` using the same
+  allocator.
+*/
 @(private = "file")
 format_wgsl_glsl_errors :: proc(
     src: string,
@@ -30,19 +79,35 @@ format_wgsl_glsl_errors :: proc(
 ) -> string {
     sb := strings.builder_make(allocator)
     defer strings.builder_destroy(&sb)
+    // Render each error diagnostic with its source excerpt and caret.
     for message in diagnostics {
         if message.severity != .Error {
             continue
         }
         shader.diag_write_diagnostic(&sb, src, "", message)
     }
+    // Fall back to the fixed message when no error was printed.
     if strings.builder_len(sb) == 0 {
         return strings.clone(fallback, allocator)
     }
     return strings.clone(strings.to_string(sb), allocator)
 }
 
+/*
+Frees a GLSL entry list produced by `wgsl_compile_to_glsl_entries`.
+
+Inputs:
+
+- `entries`: Entry slice to free; nil is ignored.
+- `allocator`: Allocator that owns the entries and their strings.
+
+Note:
+
+- Pass the same allocator that was used to compile the entries. The caller's
+  slice is not cleared because it is passed by value.
+*/
 free_wgsl_glsl_entries :: proc(entries: []Wgsl_GLSL_Entry, allocator: runtime.Allocator) {
+    // Release each owned string, then the entry array itself.
     for entry in entries {
         if entry.entry_point != "" {
             delete(entry.entry_point, allocator)
@@ -59,9 +124,26 @@ free_wgsl_glsl_entries :: proc(entries: []Wgsl_GLSL_Entry, allocator: runtime.Al
     }
 }
 
-// Compiles the render entry points of a WGSL module to GLSL ES 3.00 shader
-// variants for the WebGL2 backend. Compute entry points are skipped; a module
-// with no vertex or fragment entry points is rejected.
+/*
+Compiles the render entry points of a WGSL module to GLSL ES 3.00 variants.
+
+Inputs:
+
+- `src`: WGSL source text, borrowed only for the duration of the call.
+- `allocator`: Allocator owning the returned entries and their strings.
+
+Returns:
+
+- `entries`: Owned per-entry GLSL ES variants on success, or nil on failure.
+- `err`: Empty string on success, or owned formatted error text on failure.
+
+Note:
+
+- Compute entry points are skipped because WebGL2 has no compute stage; a module
+  with no vertex or fragment entry points is rejected. The GLSL ES backend
+  rejects unsupported stages and features. Free results with
+  `free_wgsl_glsl_entries(entries, allocator)`.
+*/
 wgsl_compile_to_glsl_entries :: proc(
     src: string,
     allocator := context.allocator,
@@ -69,6 +151,7 @@ wgsl_compile_to_glsl_entries :: proc(
     entries: []Wgsl_GLSL_Entry,
     err: string,
 ) {
+    // Parse the source and report parse diagnostics immediately.
     parsed := shader.wgsl_parse(src)
     defer shader.wgsl_parse_result_destroy(&parsed)
     if !shader.wgsl_parse_ok(&parsed) {
@@ -80,6 +163,7 @@ wgsl_compile_to_glsl_entries :: proc(
         )
     }
 
+    // Lower to IR and stop on any lowering error diagnostic.
     lowered := shader.lower_module(parsed.unit, src)
     defer shader.lower_result_destroy(&lowered)
     for message in lowered.diagnostics {
@@ -106,6 +190,8 @@ wgsl_compile_to_glsl_entries :: proc(
         )
     }
 
+    // Accumulate render variants; compute entry points are skipped up front and
+    // partial results are freed on any later failure.
     out: [dynamic]Wgsl_GLSL_Entry
     out.allocator = allocator
     for ep in lowered.module.entry_points {
@@ -149,6 +235,7 @@ wgsl_compile_to_glsl_entries :: proc(
         shader.glsl_result_destroy(&compiled)
     }
 
+    // Reject modules that produced no render variant.
     if len(out) == 0 {
         delete(out)
         return nil, strings.clone(

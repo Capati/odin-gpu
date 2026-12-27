@@ -54,6 +54,7 @@ d3d11_query_set_get_or_create_query :: proc(
     if set_impl.queries[index] != nil {
         return set_impl.queries[index]
     }
+    // Occlusion sets use predicates for GPU-side query predication.
     if set_impl.type == .Occlusion {
         // Occlusion queries are occlusion predicates so GPU-side query resolve
         // can use SetPredication without a CPU round-trip.
@@ -69,6 +70,7 @@ d3d11_query_set_get_or_create_query :: proc(
         set_impl.queries[index] = query
         return query
     }
+    // Map timestamp and pipeline-statistics sets to native query types.
     qt: d3d11.QUERY
     #partial switch set_impl.type {
     case .Timestamp:
@@ -78,6 +80,7 @@ d3d11_query_set_get_or_create_query :: proc(
     case:
         return nil
     }
+    // Create and cache the native query for this index.
     desc := d3d11.QUERY_DESC {
         Query     = qt,
         MiscFlags = {},
@@ -124,7 +127,21 @@ d3d11_create_query_set :: proc(
     return new_handle(Query_Set, device, set_handle)
 }
 
+/*
+Marks a query set destroyed and defers release of its native queries.
+
+Inputs:
+
+- `query_set`: Query-set handle to destroy.
+
+Note:
+
+- Empty, stale and already-destroyed sets are ignored.
+- Native queries are deferred through the device queue, and the query array is
+  freed without removing the set table entry or releasing its label yet.
+*/
 d3d11_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
+    // Empty handles name no live query set.
     if query_set == {} {
         return
     }
@@ -133,6 +150,7 @@ d3d11_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
         &_dev.query_sets,
         unpack_handle(D3D11_Query_Set_Handle, query_set.handle),
     )
+    // Probe without panicking; destroying twice is harmless.
     if impl == nil {
         return
     }
@@ -140,6 +158,7 @@ d3d11_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
         return
     }
     impl.destroyed = true
+    // Defer release of every allocated native query and free the array.
     if impl.queries != nil {
         device_impl := d3d11_device_get_impl(impl.device, loc)
         for query in impl.queries {
@@ -152,32 +171,107 @@ d3d11_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
     }
 }
 
+/*
+Returns the query set's query count.
+
+Inputs:
+
+- `query_set`: Query set to query.
+
+Returns:
+
+- The configured number of queries.
+*/
 d3d11_query_set_get_count :: proc(query_set: Query_Set, loc := #caller_location) -> u32 {
+    // Return the configured query count.
     return d3d11_query_set_get_impl(query_set, loc).count
 }
 
+/*
+Returns the query set's query type.
+
+Inputs:
+
+- `query_set`: Query set to query.
+
+Returns:
+
+- The configured `Query_Type`.
+*/
 d3d11_query_set_get_type :: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type {
+    // Return the configured query type.
     return d3d11_query_set_get_impl(query_set, loc).type
 }
 
+/*
+Returns the query set's debug label.
+
+Inputs:
+
+- `query_set`: Query set whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_query_set_get_label :: proc(query_set: Query_Set, loc := #caller_location) -> string {
+    // Return the owned label stored on the implementation.
     return d3d11_query_set_get_impl(query_set, loc).label
 }
 
+/*
+Replaces the query set's debug label.
+
+Inputs:
+
+- `query_set`: Query set whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed.
+*/
 d3d11_query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #caller_location) {
     impl := d3d11_query_set_get_impl(query_set, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the query set's reference count.
+
+Inputs:
+
+- `query_set`: Query set to retain.
+
+Note:
+
+- Balance with `d3d11_query_set_release`.
+*/
 d3d11_query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {
     impl := d3d11_query_set_get_impl(query_set, loc)
+    // Retain the query-set implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 query set.
+
+Inputs:
+
+- `query_set`: Query-set handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference destroys deferred native queries, frees the statistics
+  types and label, and retires the device table entry.
+*/
 d3d11_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
+    // Empty handles name no live query set.
     if query_set == {} {
         return
     }
@@ -186,10 +280,12 @@ d3d11_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
         &_impl_dev.query_sets,
         unpack_handle(D3D11_Query_Set_Handle, query_set.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Defer native-query release, free owned arrays/label and retire entry.
         d3d11_query_set_destroy(query_set, loc)
         device_impl := d3d11_device_get_impl(impl.device, loc)
         if impl.statistics_types != nil {

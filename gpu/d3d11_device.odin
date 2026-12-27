@@ -42,12 +42,22 @@ D3D11_Path_Mode :: enum u8 {
     Force_Off,
 }
 
+/*
+Resolved queue-completion synchronization strategy.
+
+Selects event-query polling, monitored fences or per-submit system events.
+*/
 D3D11_Sync_Mode :: enum u8 {
     Event_Query,
     Monitored_Fence,
     System_Event,
 }
 
+/*
+Test/benchmark override for the queue synchronization mode.
+
+`Auto` lets capability probes choose the mode.
+*/
 D3D11_Sync_Override :: enum u8 {
     Auto,
     Event_Query,
@@ -55,19 +65,40 @@ D3D11_Sync_Override :: enum u8 {
     System_Event,
 }
 
+/*
+Per-thread test/benchmark overrides for optional D3D11.1-11.4 paths.
+
+Each path can be forced on/off or left to automatic capability resolution.
+*/
 D3D11_Path_Overrides :: struct {
+    // Override for Context1::DiscardView clears.
     discard_view:                D3D11_Path_Mode,
+    // Override for UpdateSubresource1(COPY_DISCARD).
     update_subresource1_discard: D3D11_Path_Mode,
+    // Override for CPU-mappable DEFAULT buffers.
     map_on_default_buffers:      D3D11_Path_Mode,
+    // Override for Context1::ClearView clears.
     clear_view:                  D3D11_Path_Mode,
+    // Override for D3D11.3 Read/WriteFromSubresource paths.
     read_write_subresource:      D3D11_Path_Mode,
+    // Override for Device4 device-removed events.
     device_removed_event:        D3D11_Path_Mode,
+    // Override for queue completion synchronization.
     sync_mode:                   D3D11_Sync_Override,
 }
 
+/*
+Resolved optional D3D11.1-11.4 feature paths for one device.
+
+Records enabled discard/clear/read-write-subresource/device-removed-event paths,
+CPU-mappable default-buffer rules and the active queue synchronization mode.
+*/
 D3D11_Optional_Paths :: struct {
+    // Whether Context1::DiscardView clears are used.
     use_discard_view:                bool,
+    // Whether UpdateSubresource1(COPY_DISCARD) is used.
     use_update_subresource1_discard: bool,
+    // Whether DEFAULT buffers can be CPU-mapped.
     use_map_on_default_buffers:      bool,
     // Whether MapWrite buffers may share the DEFAULT CPU-mappable storage on
     // this device (UMA auto, or explicit Force_On on non-UMA for tests/bench).
@@ -96,13 +127,32 @@ d3d11_set_path_overrides :: proc(overrides: D3D11_Path_Overrides) {
     g_d3d11_path_overrides = overrides
 }
 
+/*
+Returns the calling thread's optional-path override configuration.
+
+Returns:
+
+- A copy of the thread-local `D3D11_Path_Overrides`.
+*/
 @(require_results)
 d3d11_get_path_overrides :: proc() -> D3D11_Path_Overrides {
     return g_d3d11_path_overrides
 }
 
+/*
+Unregisters the device-removed event and closes its Win32 handle.
+
+Inputs:
+
+- `impl`: Device implementation whose removed-event state is torn down.
+
+Note:
+
+- No-op when nothing was registered or no event handle exists.
+*/
 @(private = "file")
 d3d11_device_uninit_removed_event :: proc(impl: ^D3D11_Device_Impl, loc := #caller_location) {
+    // Unregister the callback and close the Win32 event handle, if any.
     if impl.device_removed_registered && impl.d3d_device4 != nil {
         impl.d3d_device4->UnregisterDeviceRemoved(impl.device_removed_cookie)
     }
@@ -114,11 +164,24 @@ d3d11_device_uninit_removed_event :: proc(impl: ^D3D11_Device_Impl, loc := #call
     _ = loc
 }
 
+/*
+Creates and registers the asynchronous device-removed event.
+
+Inputs:
+
+- `impl`: Device implementation with resolved optional paths and device4.
+
+Note:
+
+- Disables the path with a warning when event creation or registration fails.
+*/
 @(private = "file")
 d3d11_device_init_removed_event :: proc(impl: ^D3D11_Device_Impl, loc := #caller_location) {
+    // Only initialize when the resolved path and Device4 are available.
     if !impl.paths.use_device_removed_event || impl.d3d_device4 == nil {
         return
     }
+    // Create the manual-reset event and register it with Device4.
     event := win32.CreateEventW(nil, true, false, nil)
     if event == nil {
         log.warnf("D3D11: failed to create device-removed event; disabling path")
@@ -133,18 +196,38 @@ d3d11_device_init_removed_event :: proc(impl: ^D3D11_Device_Impl, loc := #caller
         impl.paths.use_device_removed_event = false
         return
     }
+    // Cache the handle/cookie so teardown can unregister it.
     impl.device_removed_event = event
     impl.device_removed_cookie = cookie
     impl.device_removed_registered = true
     _ = loc
 }
 
+/*
+Resolves optional D3D11.1-11.4 paths from capabilities and overrides.
+
+Inputs:
+
+- `impl`: Device implementation with queried interface pointers.
+- `caps`: Adapter capabilities (UMA, feature supports).
+- `vendor_id`: Adapter vendor ID used for vendor-specific defaults.
+
+Returns:
+
+- Populated `D3D11_Optional_Paths` for the device.
+
+Note:
+
+- Honors thread-local overrides and falls back to auto-selected sync mode when a
+  forced sync mode is unavailable.
+*/
 @(private = "file")
 d3d11_resolve_optional_paths :: proc(
     impl: ^D3D11_Device_Impl,
     caps: D3D11_Adapter_Capabilities,
     vendor_id: u32,
 ) -> D3D11_Optional_Paths {
+    // Start from thread-local overrides and adapter capabilities.
     overrides := d3d11_get_path_overrides()
     paths: D3D11_Optional_Paths
 
@@ -211,6 +294,7 @@ d3d11_resolve_optional_paths :: proc(
     // - Event query remains the final fallback.
     // Non-monitored fences are not usable for CPU completion tracking; they
     // only support shared resource signaling.
+    // Choose the automatic sync mode, then apply any explicit override.
     has_fence_interfaces := impl.d3d_device5 != nil && impl.d3d_context4 != nil
     auto_mode := D3D11_Sync_Mode.Event_Query
     if has_fence_interfaces && caps.supports_monitored_fence {
@@ -241,9 +325,19 @@ d3d11_resolve_optional_paths :: proc(
     return paths
 }
 
+/*
+State for one D3D11 device.
+
+Owns the shared device header, resource handle tables, D3D11 device/context
+interface versions, optional paths, trackers, queue state, zero/host-shadow
+helpers, clear/blit caches and loss/label state.
+*/
 D3D11_Device_Impl :: struct {
+    // Shared device fields: instance, adapter, limits, features, trackers,
+    // callbacks, destroy/lost state and allocator.
     using base: _Device_Impl,
 
+    // Resource handle tables.
     buffers:                D3D11_DHM_Buffers,
     queues:                 D3D11_DHM_Queues,
     samplers:               D3D11_DHM_Samplers,
@@ -264,6 +358,7 @@ D3D11_Device_Impl :: struct {
     query_sets:             D3D11_DHM_Query_Sets,
     shader_modules:         D3D11_DHM_Shader_Modules,
 
+    // Native device/context interfaces across D3D11.0-11.4.
     d3d_device:   ^d3d11.IDevice,
     d3d_device3:  ^D3D11_IDevice3,
     d3d_device4:  ^D3D11_IDevice4,
@@ -313,6 +408,7 @@ D3D11_Device_Impl :: struct {
     // Inline fixed pool for host-writable CPU-read shadows (index/indirect):
     // 16 x 4 KiB general slots + 32 x 64 B slots for small count/small index
     // buffers, so tiny buffers do not consume 4 KiB slots.
+    // Host-shadow pool metadata and inline storage.
     host_shadow_mtx:         sync.Mutex,
     host_shadow_used:        u32,
     host_shadow_small_used:  u32,
@@ -326,6 +422,7 @@ D3D11_Device_Impl :: struct {
     readback_texture_width:  u32,
     readback_texture_height: u32,
 
+    // Clear-pipeline shaders/states/constant buffers.
     clear_vertex_shader:            ^d3d11.IVertexShader,
     clear_pixel_shader_uint:        ^d3d11.IPixelShader,
     clear_pixel_shader_sint:        ^d3d11.IPixelShader,
@@ -399,6 +496,7 @@ d3d11_create_device :: proc(
         return nil
     }
 
+    // Request BGRA support and debug flags when the instance enables them.
     instance_impl := d3d11_instance_get_impl(adapter_impl.instance, loc)
 
     flags: d3d11.CREATE_DEVICE_FLAGS = {.BGRA_SUPPORT}
@@ -406,6 +504,7 @@ d3d11_create_device :: proc(
         flags |= {.DEBUG}
     }
 
+    // Try D3D11.1 then 11.0, retrying without debug layers if creation fails.
     feature_levels := [2]d3d11.FEATURE_LEVEL{d3d11.FEATURE_LEVEL._11_1, ._11_0}
     d3d_device: ^d3d11.IDevice
     d3d_context: ^d3d11.IDeviceContext
@@ -501,6 +600,7 @@ d3d11_create_device :: proc(
         free(impl, adapter_impl.allocator)
     }
 
+    // Populate and insertion-sort the enabled feature set.
     for feature in descriptor.required_features {
         append(&impl.features, feature)
     }
@@ -516,6 +616,7 @@ d3d11_create_device :: proc(
         impl.features[j] = value
     }
 
+    // Query optional D3D11.1-11.4 interfaces and the annotation interface.
     context1: ^d3d11.IDeviceContext1
     if !d3d_check_ok(
         d3d_context->QueryInterface(d3d11.IDeviceContext1_UUID, cast(^rawptr)&context1),
@@ -604,6 +705,7 @@ d3d11_create_device :: proc(
     dhm_init(&impl.query_sets, impl.allocator)
     dhm_init(&impl.shader_modules, impl.allocator)
 
+    // Resolve optional paths, queue state, removed event and clear pipeline.
     impl.paths = d3d11_resolve_optional_paths(
         impl,
         adapter_impl.caps,
@@ -617,32 +719,89 @@ d3d11_create_device :: proc(
         return nil
     }
 
+    // Retain the adapter and mark creation successful.
     d3d11_adapter_add_ref(adapter, loc)
 
     ok = true
     return Device(impl)
 }
 
+/*
+Returns the adapter that created the device.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The retained `Adapter` handle.
+*/
 d3d11_device_get_adapter :: proc(device: Device, loc := #caller_location) -> Adapter {
     impl := d3d11_device_get_impl(device, loc)
     return impl.adapter
 }
 
+/*
+Returns the instance that owns the device.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The retained `Instance` handle.
+*/
 d3d11_device_get_instance :: proc(device: Device, loc := #caller_location) -> Instance {
     impl := d3d11_device_get_impl(device, loc)
     return impl.instance
 }
 
+/*
+Returns the device's enabled features.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The stored `Features` set.
+*/
 d3d11_device_get_features :: proc(device: Device, loc := #caller_location) -> Features {
     impl := d3d11_device_get_impl(device, loc)
     return impl.features
 }
 
+/*
+Returns the device's configured limits.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The stored `Limits`.
+*/
 d3d11_device_get_limits :: proc(device: Device, loc := #caller_location) -> Limits {
     impl := d3d11_device_get_impl(device, loc)
     return impl.limits
 }
 
+/*
+Reports whether a named feature is enabled on the device.
+
+Inputs:
+
+- `device`: Device to query.
+- `feature`: Feature name to check.
+
+Returns:
+
+- `true` when `feature` is present in the device feature set.
+*/
 @(require_results)
 d3d11_device_has_feature :: proc(
     device: Device,
@@ -650,6 +809,7 @@ d3d11_device_has_feature :: proc(
     loc := #caller_location,
 ) -> bool {
     impl := d3d11_device_get_impl(device, loc)
+    // Linear scan over the enabled feature set.
     for f in impl.features {
         if f == feature {
             return true
@@ -658,6 +818,18 @@ d3d11_device_has_feature :: proc(
     return false
 }
 
+/*
+Returns adapter information for the device's adapter.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- `info`: Adapter information allocated with the context allocator.
+- `status`: `.Success` on success.
+*/
 @(require_results)
 d3d11_device_get_adapter_info :: proc(
     device: Device,
@@ -667,9 +839,21 @@ d3d11_device_get_adapter_info :: proc(
     status: Status,
 ) {
     impl := d3d11_device_get_impl(device, loc)
+    // Delegate adapter info queries to the retained adapter.
     return d3d11_adapter_get_info(impl.adapter, context.allocator, loc), .Success
 }
 
+/*
+Attempts to start a graphics-debugger capture.
+
+Inputs:
+
+- `device`: Device to capture.
+
+Returns:
+
+- `false`; D3D11 has no capture hook in this backend.
+*/
 d3d11_device_start_graphics_debugger_capture :: proc(
     device: Device,
     loc := #caller_location,
@@ -677,23 +861,71 @@ d3d11_device_start_graphics_debugger_capture :: proc(
     return false
 }
 
+/*
+Stops a graphics-debugger capture.
+
+Inputs:
+
+- `device`: Device whose capture would stop.
+
+Note:
+
+- No-op; D3D11 has no capture hook in this backend.
+*/
 d3d11_device_stop_graphics_debugger_capture :: proc(device: Device, loc := #caller_location) {}
 
+/*
+Returns the native Metal device.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- `nil`; D3D11 has no Metal device.
+*/
 d3d11_device_get_native_metal_device :: proc(device: Device, loc := #caller_location) -> rawptr {
     return nil
 }
 
+/*
+Returns the backend tag for a D3D11 device.
+
+Returns:
+
+- `.D3D11`.
+*/
 d3d11_device_backend :: proc(device: Device, loc := #caller_location) -> Backend_Type {
     return .D3D11
 }
 
+/*
+Reports whether the device is an embedded device.
+
+Returns:
+
+- `false` for D3D11 devices.
+*/
 @(require_results)
 d3d11_device_is_embedded :: proc(device: Device, loc := #caller_location) -> bool {
     return false
 }
 
+/*
+Marks a device destroyed and reports device loss with `.Destroyed`.
+
+Inputs:
+
+- `device`: Device to destroy.
+
+Note:
+
+- Repeated destroy calls are ignored.
+*/
 d3d11_device_destroy :: proc(device: Device, loc := #caller_location) {
     impl := d3d11_device_get_impl(device, loc)
+    // Repeated destruction is ignored; first destroy reports device loss.
     if impl.destroyed {
         return
     }
@@ -701,7 +933,20 @@ d3d11_device_destroy :: proc(device: Device, loc := #caller_location) {
     d3d11_device_note_lost(device, .Destroyed, "", loc)
 }
 
+/*
+Resolves a pending lost-device future by invoking its callback.
+
+Inputs:
+
+- `userdata`: Future data containing the device, loss reason/message and
+  callback info.
+
+Note:
+
+- Non-lost-device userdata is unreachable.
+*/
 d3d11_device_lost_resolve :: proc(userdata: Future_Data) {
+    // Invoke the stored loss callback with the device value and reason.
     #partial switch data in userdata {
     case Future_Data_For_Lost_Device:
         if data.callback_info.callback != nil {
@@ -719,9 +964,23 @@ d3d11_device_lost_resolve :: proc(userdata: Future_Data) {
     }
 }
 
+/*
+Waits for a pending device-lost future to resolve.
+
+Inputs:
+
+- `userdata`: Future data identifying the device.
+- `timeout_ns`: Timeout in nanoseconds, or `max(u64)` to wait indefinitely.
+
+Returns:
+
+- `true` when the device is lost (or for unrelated userdata); `false` on
+  timeout.
+*/
 d3d11_device_lost_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Lost_Device:
+        // Wait on the instance future condition until lost or timeout.
         impl := d3d11_device_get_impl(data.device)
         instance_impl := d3d11_device_instance_impl(impl)
 
@@ -757,6 +1016,19 @@ d3d11_device_lost_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     return true
 }
 
+/*
+Marks the device lost and resolves its pending lost future when present.
+
+Inputs:
+
+- `device`: Device entering the lost state.
+- `reason`: Loss reason.
+- `message`: Optional loss message.
+
+Note:
+
+- Repeated notifications are ignored; resolution runs outside the future mutex.
+*/
 d3d11_device_note_lost :: proc(
     device: Device,
     reason: Device_Lost_Reason,
@@ -766,6 +1038,7 @@ d3d11_device_note_lost :: proc(
     impl := d3d11_device_get_impl(device, loc)
     instance_impl := d3d11_device_instance_impl(impl, loc)
 
+    // Mark lost under the future lock and detach a pending lost future.
     pending: Future_Impl
     have_pending := false
     {
@@ -791,6 +1064,7 @@ d3d11_device_note_lost :: proc(
             impl.lost_future_id = 0
         }
     }
+    // Resolve the detached future and wake waiters outside the lock.
     if have_pending {
         if pending.resolve != nil {
             pending.resolve(pending.userdata)
@@ -835,18 +1109,44 @@ d3d11_device_get_lost_future :: proc(device: Device, loc := #caller_location) ->
     return {id = id}
 }
 
+/*
+Creates a queue handle for the device's default queue.
+
+Inputs:
+
+- `device`: Device whose queue is requested.
+
+Returns:
+
+- A new `Queue` handle for the device.
+*/
 @(require_results)
 d3d11_device_get_queue :: proc(device: Device, loc := #caller_location) -> Queue {
     impl := d3d11_device_get_impl(device, loc)
     return d3d11_queue_create(device, impl.default_queue_label, loc)
 }
 
+/*
+Polls or waits for device queue work completion.
+
+Inputs:
+
+- `device`: Device whose queue is polled.
+- `wait`: Whether to block until completion.
+- `submission_index`: Optional submission index to wait for.
+
+Returns:
+
+- `true` when the queue is idle/completed through the target; `false` on
+  timeout or incomplete work.
+*/
 d3d11_device_poll :: proc(
     device: Device,
     wait: bool,
     submission_index: ^Submission_Index,
     loc := #caller_location,
 ) -> bool {
+    // Resolve optional target submission and poll or wait for completion.
     impl := d3d11_device_get_impl(device, loc)
     target: u64
     if submission_index != nil && submission_index^ != 0 {
@@ -1001,6 +1301,23 @@ d3d11_device_set_label :: proc(device: Device, label: string, loc := #caller_loc
     }
 }
 
+/*
+Returns the shared zero-filled staging buffer, creating it on first use.
+
+Inputs:
+
+- `impl`: Device implementation.
+
+Returns:
+
+- `buffer`: Shared staging buffer handle.
+- `size`: Buffer size in bytes.
+
+Note:
+
+- Creation/mapping failures panic through `d3d_check`; caller holds the device
+  context lock.
+*/
 @(private = "file")
 d3d11_device_zero_buffer_locked :: proc(
     impl: ^D3D11_Device_Impl,
@@ -1009,10 +1326,12 @@ d3d11_device_zero_buffer_locked :: proc(
     buffer: ^d3d11.IBuffer,
     size: u32,
 ) {
+    // Reuse the cached zero staging buffer when already created.
     if impl.zero_buffer != nil {
         return impl.zero_buffer, impl.zero_buffer_size
     }
 
+    // Create, map and zero a 64 KiB staging buffer.
     size = 64 * 1024
     desc := d3d11.BUFFER_DESC {
         ByteWidth           = size,
@@ -1052,6 +1371,7 @@ d3d11_device_clear_buffer_range_locked :: proc(
     if dst == nil || end <= start {
         return
     }
+    // Copy zero bytes in chunks from the shared staging buffer.
     zero, zero_size := d3d11_device_zero_buffer_locked(impl, loc)
 
     pos := start
@@ -1079,11 +1399,32 @@ d3d11_device_clear_buffer_range_locked :: proc(
     }
 }
 
+/*
+Increments the device's reference count.
+
+Inputs:
+
+- `device`: Device to retain.
+*/
 d3d11_device_add_ref :: proc(device: Device, loc := #caller_location) {
     impl := d3d11_device_get_impl(device, loc)
+    // Retain the device implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 device, destroying it at zero.
+
+Inputs:
+
+- `device`: Device whose reference is dropped.
+
+Note:
+
+- Final teardown uninitializes queue state/removed event, flushes and releases
+  all native interfaces/caches, destroys resource tables/trackers, releases the
+  adapter and frees the implementation.
+*/
 d3d11_device_release :: proc(device: Device, loc := #caller_location) {
     impl := d3d11_device_get_impl(device, loc)
     if release_ref(impl, loc) {
@@ -1091,6 +1432,7 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
         if impl.destroyed {
             impl.destroyed = true
         }
+        // Tear down queue state, removed event, live interfaces and caches.
         d3d11_queue_state_uninit(impl, loc)
         d3d11_device_uninit_removed_event(impl, loc)
         if impl.d3d_context != nil {
@@ -1185,6 +1527,7 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
             impl.d3d_device->Release()
         }
 
+        // Drop the adapter reference and free the device payload.
         d3d11_adapter_release(impl.adapter, loc)
         free(impl, impl.allocator)
     }

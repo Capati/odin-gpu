@@ -89,6 +89,25 @@ d3d11_surface_tearing_supported :: proc(
     return bool(allow)
 }
 
+/*
+Probes and caches whether premultiplied-alpha swapchains are supported.
+
+Inputs:
+
+- `impl`: Surface payload caching the probe result per adapter.
+- `adapter`: Adapter whose support is probed.
+- `adapter_impl`: Adapter implementation providing the probe device.
+
+Returns:
+
+- `true` when a 1x1 premultiplied flip-discard swapchain can be created.
+
+Note:
+
+- Probe creation uses a temporary `STATIC` window and the adapter probe device,
+  flushes its immediate context, and destroys the window.
+- Results are cached until the adapter handle changes.
+*/
 @(private = "file")
 d3d11_surface_premultiplied_supported :: proc(
     impl: ^D3D11_Surface_Impl,
@@ -96,6 +115,7 @@ d3d11_surface_premultiplied_supported :: proc(
     adapter_impl: ^D3D11_Adapter_Impl,
     loc := #caller_location,
 ) -> bool {
+    // Reuse the cached probe result when the adapter is unchanged.
     if impl.premultiplied_probed && impl.premultiplied_adapter == adapter {
         return impl.premultiplied_supported
     }
@@ -141,6 +161,7 @@ d3d11_surface_premultiplied_supported :: proc(
                 nil,
                 &swapchain,
             )
+            // Success proves premultiplied support; flush the probe context.
             if win32.SUCCEEDED(hr) && swapchain != nil {
                 supported = true
                 swapchain->Release()
@@ -154,12 +175,31 @@ d3d11_surface_premultiplied_supported :: proc(
             win32.DestroyWindow(probe_hwnd)
         }
     }
+    // Cache the result keyed by the adapter handle.
     impl.premultiplied_probed = true
     impl.premultiplied_adapter = adapter
     impl.premultiplied_supported = supported
     return supported
 }
 
+/*
+Reports formats, present modes, alpha modes and usages for an adapter.
+
+Inputs:
+
+- `surface`: Surface being queried.
+- `adapter`: Adapter whose compatibility is checked.
+- `allocator`: Allocator for the returned capability slices.
+
+Returns:
+
+- `Surface_Capabilities` with supported formats, color-space caps, present
+  modes, alpha modes and usages; empty when the adapter is incompatible.
+
+Note:
+
+- Caller frees the slices with `d3d11_surface_capabilities_free_members`.
+*/
 d3d11_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
@@ -168,6 +208,7 @@ d3d11_surface_get_capabilities :: proc(
 ) -> Surface_Capabilities {
     impl := d3d11_surface_get_impl(surface)
     caps: Surface_Capabilities
+    // Incompatible or missing adapters report an empty capability set.
     if adapter == {} {
         return caps
     }
@@ -176,6 +217,7 @@ d3d11_surface_get_capabilities :: proc(
         return caps
     }
 
+    // Fill fixed format, color-space, present-mode and alpha-mode lists.
     formats := make([]Texture_Format, 4, allocator)
     formats[0] = .BGRA8_Unorm
     formats[1] = .RGBA8_Unorm
@@ -202,6 +244,7 @@ d3d11_surface_get_capabilities :: proc(
     present_modes[0] = .Fifo
     present_modes[1] = .Immediate
     present_modes[2] = .Mailbox
+    // Add premultiplied alpha only when the probe reports support.
     alpha_count := 1
     if d3d11_surface_premultiplied_supported(impl, adapter, adapter_impl, loc) {
         alpha_count = 2
@@ -220,11 +263,20 @@ d3d11_surface_get_capabilities :: proc(
     return caps
 }
 
+/*
+Frees the slices allocated by a surface capability query.
+
+Inputs:
+
+- `caps`: Capability struct whose slices are freed.
+- `allocator`: Allocator that owns the slices.
+*/
 d3d11_surface_capabilities_free_members :: proc(
     caps: Surface_Capabilities,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
+    // Free each allocated capability slice independently.
     if caps.formats != nil {
         delete(caps.formats, allocator)
     }
@@ -239,8 +291,24 @@ d3d11_surface_capabilities_free_members :: proc(
     }
 }
 
+/*
+Tears down the active swapchain, textures, waitable and owned view formats.
+
+Inputs:
+
+- `impl`: Surface payload being unconfigured.
+
+Note:
+
+- Destroys and releases tracked swapchain textures, deletes their array, closes
+  the frame-latency waitable and frees the owned config view-formats slice.
+- Waits for in-flight queue work and releases/flushes the swapchain so flip-model
+  back buffers can be reclaimed before the next configure.
+- Clears the non-owning device link and configured/acquired/frame-waited state.
+*/
 @(private = "file")
 d3d11_surface_unconfigure_internal :: proc(impl: ^D3D11_Surface_Impl, loc := #caller_location) {
+    // Destroy and release tracked swapchain back-buffer textures.
     for texture in impl.swapchain_textures {
         if texture != {} {
             d3d11_texture_destroy(texture, loc)
@@ -277,6 +345,7 @@ d3d11_surface_unconfigure_internal :: proc(impl: ^D3D11_Surface_Impl, loc := #ca
         }
     }
 
+    // Release the swapchain and flush the immediate context afterward.
     if impl.swapchain != nil {
         impl.swapchain->Release()
         impl.swapchain = nil
@@ -296,6 +365,26 @@ d3d11_surface_unconfigure_internal :: proc(impl: ^D3D11_Surface_Impl, loc := #ca
     impl.frame_waited = false
 }
 
+/*
+Creates the tracked back-buffer texture for the configured swapchain.
+
+Inputs:
+
+- `impl`: Configured surface payload.
+- `device`: Device that will own the texture.
+- `device_impl`: Device implementation receiving the texture table entry.
+
+Returns:
+
+- `true` on success; `false` after reporting a validation error when the back
+  buffer cannot be obtained.
+
+Note:
+
+- Flip-model swapchains expose buffer 0 as the current back buffer; the texture
+  is registered as a swapchain texture with blit SRV/UAV caches and tracker
+  state.
+*/
 @(private = "file")
 d3d11_surface_create_swapchain_textures :: proc(
     impl: ^D3D11_Surface_Impl,
@@ -314,6 +403,7 @@ d3d11_surface_create_swapchain_textures :: proc(
     impl.swapchain_textures = make([]Texture, 1, impl.base.allocator)
     tex2d := cast(^d3d11.ITexture2D)surface_raw
 
+    // Derive internal copy/binding usage from the public surface usage.
     internal_usage: Texture_Uses = {.Color_Target, .Copy_Dst}
     if .Copy_Src in config.usage {
         internal_usage |= {.Copy_Src}
@@ -332,11 +422,13 @@ d3d11_surface_create_swapchain_textures :: proc(
         },
         internal_usage = internal_usage,
     }
+    // Copy allowed view formats into device-owned texture descriptor storage.
     if len(config.view_formats) > 0 {
         owned := make([]Texture_Format, len(config.view_formats), device_impl.allocator)
         copy(owned, config.view_formats)
         desc_impl.desc.view_formats = owned
     }
+    // Publish the tracked swapchain texture and initialize its tracker state.
     tracker_index := shared_tracker_index_allocator_alloc(&device_impl.tracker_indices.textures)
     tex_impl, tex_handle := add_impl(&device_impl.textures, D3D11_Texture_Impl {
         base = _Texture_Impl {
@@ -374,6 +466,23 @@ d3d11_surface_create_swapchain_textures :: proc(
     return true
 }
 
+/*
+Validates and creates the DXGI swapchain and tracked back-buffer texture.
+
+Inputs:
+
+- `surface`: Surface to configure.
+- `config`: Requested swapchain format, size, present mode, alpha mode and usage.
+- `backend_options`: Backend-specific options; D3D11 rejects non-empty options.
+
+Note:
+
+- Validates instance/device match, dimensions, format, color space, alpha mode,
+  usage set and present mode before tearing down any existing configuration.
+- Selects flip-discard swapchain flags, tearing/frame-latency waitable support,
+  buffer count from frame latency, creates `ISwapChain3`, and on failure tears
+  down partially created state and leaves the surface unconfigured.
+*/
 d3d11_surface_configure :: proc(
     surface: Surface,
     config: Surface_Configuration,
@@ -381,6 +490,7 @@ d3d11_surface_configure :: proc(
     loc := #caller_location,
 ) {
     impl := d3d11_surface_get_impl(surface)
+    // Reject missing devices and unsupported backend options up front.
     device := config.device
     if device == nil {
         log.error("surface configuration has no device")
@@ -397,6 +507,7 @@ d3d11_surface_configure :: proc(
     device_impl := d3d11_device_get_impl(device, loc)
     inst_impl := d3d11_instance_get_impl(impl.base.instance, loc)
 
+    // Validate instance, size, format, color space, alpha and usage set.
     valid := true
     if device_impl.instance != impl.base.instance {
         gpu_report_validation_error(device, "surface device belongs to another instance", loc)
@@ -474,10 +585,12 @@ d3d11_surface_configure :: proc(
         return
     }
 
+    // Drop the previous swapchain; unconfigure also frees owned view formats.
     if impl.configured {
         d3d11_surface_unconfigure_internal(impl, loc)
     }
 
+    // Derive frame-latency clamp, buffer count and tearing/present flags.
     latency := max(config.desired_maximum_frame_latency, 1)
     if latency > 15 {
         latency = 15
@@ -498,6 +611,7 @@ d3d11_surface_configure :: proc(
         swapchain_flags |= {.FRAME_LATENCY_WAITABLE_OBJECT}
     }
 
+    // Build swapchain usage and descriptor for a flip-discard swapchain.
     swapchain_usage: dxgi.USAGE = {.RENDER_TARGET_OUTPUT}
     if .Texture_Binding in config.usage || .Copy_Src in config.usage {
         swapchain_usage |= {.SHADER_INPUT}
@@ -527,6 +641,7 @@ d3d11_surface_configure :: proc(
         nil,
         &swapchain1,
     )
+    // Retry without the optional waitable flag when creation rejects it.
     if (win32.FAILED(hr) || swapchain1 == nil) &&
        .FRAME_LATENCY_WAITABLE_OBJECT in swapchain_flags {
         if swapchain1 != nil {
@@ -549,6 +664,7 @@ d3d11_surface_configure :: proc(
         return
     }
 
+    // Require ISwapChain3 for present flags/format setup.
     swapchain3: ^dxgi.ISwapChain3
     if swapchain1->QueryInterface(dxgi.ISwapChain3_UUID, cast(^rawptr)&swapchain3) != win32.S_OK {
         swapchain1->Release()
@@ -557,6 +673,7 @@ d3d11_surface_configure :: proc(
     }
     swapchain1->Release()
 
+    // Configure maximum frame latency and obtain the waitable object if present.
     waitable: win32.HANDLE
     if .FRAME_LATENCY_WAITABLE_OBJECT in swapchain_flags {
         swapchain2: ^dxgi.ISwapChain2
@@ -572,6 +689,7 @@ d3d11_surface_configure :: proc(
         }
     }
 
+    // Copy the surface-owned view-format slice and publish all swapchain state.
     owned_view_formats: []Texture_Format
     if len(config.view_formats) > 0 {
         owned_view_formats = make([]Texture_Format, len(config.view_formats), impl.base.allocator)
@@ -610,6 +728,24 @@ d3d11_surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
     impl.base.config = {}
 }
 
+/*
+Returns the surface's stored configuration when configured.
+
+Inputs:
+
+- `surface`: Surface whose configuration is queried.
+
+Returns:
+
+- The stored `Surface_Configuration`, or a zero configuration when not
+  configured.
+- `true` when configured; `false` otherwise.
+
+Note:
+
+- The returned `view_formats` slice is owned by the surface and stays valid
+  until the next configure/unconfigure/release.
+*/
 d3d11_surface_get_configuration :: proc(
     surface: Surface,
     loc := #caller_location,
@@ -618,28 +754,60 @@ d3d11_surface_get_configuration :: proc(
     bool,
 ) {
     impl := d3d11_surface_get_impl(surface)
+    // Unconfigured surfaces report a zero configuration and false.
     if !impl.configured {
         return {}, false
     }
     return impl.base.config, true
 }
 
+/*
+Waits on the swapchain frame-latency gate when one exists.
+
+Inputs:
+
+- `surface`: Configured surface.
+
+Note:
+
+- No-op when unconfigured or no waitable object exists.
+- Waits up to one second and marks the frame as waited for the next acquire.
+*/
 d3d11_surface_wait_frame :: proc(surface: Surface, loc := #caller_location) {
     impl := d3d11_surface_get_impl(surface)
+    // No-op when unconfigured or without a waitable frame-latency object.
     if !impl.configured || impl.frame_latency_waitable == nil {
         return
     }
+    // Wait up to one second and remember that the gate was waited.
     impl.frame_waited = false
     _ = win32.WaitForSingleObject(impl.frame_latency_waitable, 1000)
     impl.frame_waited = true
     _ = loc
 }
 
+/*
+Acquires the tracked swapchain back-buffer texture for the next frame.
+
+Inputs:
+
+- `surface`: Configured surface.
+
+Returns:
+
+- A `Surface_Texture` with status `.Success` and the swapchain texture, or
+  `.Lost` when unconfigured, already acquired or without a tracked texture.
+
+Note:
+
+- Waits on the frame-latency waitable when it has not already been waited.
+*/
 d3d11_surface_get_current_texture :: proc(
     surface: Surface,
     loc := #caller_location,
 ) -> Surface_Texture {
     impl := d3d11_surface_get_impl(surface)
+    // Unconfigured, acquired or texture-less surfaces report Lost.
     if !impl.configured || impl.swapchain == nil {
         return Surface_Texture{surface = surface, status = .Lost}
     }
@@ -649,6 +817,7 @@ d3d11_surface_get_current_texture :: proc(
     if len(impl.swapchain_textures) == 0 {
         return Surface_Texture{surface = surface, status = .Lost}
     }
+    // Honor the frame-latency gate before handing out the back buffer.
     if impl.frame_latency_waitable != nil && !impl.frame_waited {
         _ = win32.WaitForSingleObject(impl.frame_latency_waitable, 1000)
     }
@@ -662,10 +831,28 @@ d3d11_surface_get_current_texture :: proc(
     }
 }
 
+/*
+Presents the current swapchain image.
+
+Inputs:
+
+- `impl`: Surface payload to present.
+
+Returns:
+
+- `.Success` when presentation succeeded or the window was occluded; `.Error`
+  when unconfigured or presentation failed.
+
+Note:
+
+- Clears the acquired state after calling `Present`;
+  `DXGI_STATUS_OCCLUDED` is treated as success.
+*/
 d3d11_surface_present_index :: proc(impl: ^D3D11_Surface_Impl, loc := #caller_location) -> Status {
     if !impl.configured || impl.swapchain == nil {
         return .Error
     }
+    // Present and clear the acquired state; occluded windows still succeed.
     hr := impl.swapchain->Present(impl.sync_interval, impl.present_flags)
     impl.acquired = false
     if win32.FAILED(hr) && hr != dxgi.STATUS_OCCLUDED {
@@ -674,15 +861,39 @@ d3d11_surface_present_index :: proc(impl: ^D3D11_Surface_Impl, loc := #caller_lo
     return .Success
 }
 
+/*
+Presents the surface's current swapchain image.
+
+Inputs:
+
+- `surface`: Surface to present.
+
+Returns:
+
+- Presentation status from the D3D11 implementation.
+*/
 d3d11_surface_present :: proc(surface: Surface, loc := #caller_location) -> Status {
     impl := d3d11_surface_get_impl(surface)
+    // Present through the shared swapchain helper.
     return d3d11_surface_present_index(impl, loc)
 }
 
+/*
+Presents the surface associated with an acquired `Surface_Texture`.
+
+Inputs:
+
+- `texture`: Acquired surface texture to present.
+
+Returns:
+
+- `.Error` when the texture has no surface; otherwise presentation status.
+*/
 d3d11_surface_texture_present :: proc(
     texture: Surface_Texture,
     loc := #caller_location,
 ) -> Status {
+    // Validate the surface link, then present through the shared helper.
     if texture.surface == {} {
         return .Error
     }

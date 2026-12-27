@@ -66,18 +66,23 @@ Render_Pass_Color_Attachment :: struct {
     ops:            Operations(Color),
 }
 
+/*
+Default color attachment with no view or resolve target.
+*/
 DEFAULT_RENDER_PASS_COLOR_ATTACHMENT :: Render_Pass_Color_Attachment {
     view           = {},
     depth_slice    = DEPTH_SLICE_UNDEFINED,
     resolve_target = {},
 }
 
-// Describes a depth/stencil attachment to a `Render_Pass`.
-//
-// For use with `Render_Pass_Descriptor`.
-//
-// Corresponds to [WebGPU `GPURenderPassDepthStencilAttachment`](
-// https://gpuweb.github.io/gpuweb/#depth-stencil-attachments).
+/*
+Describes a depth/stencil attachment to a `Render_Pass`.
+
+For use with `Render_Pass_Descriptor`.
+
+Corresponds to [WebGPU `GPURenderPassDepthStencilAttachment`](
+https://gpuweb.github.io/gpuweb/#depth-stencil-attachments).
+*/
 Render_Pass_Depth_Stencil_Attachment :: struct {
     // The view to use as an attachment.
     view:              Texture_View,
@@ -99,20 +104,28 @@ Render_Pass_Depth_Stencil_Attachment :: struct {
     stencil_read_only: bool,
 }
 
+/*
+Descriptor payload for render pass draw-count state.
+*/
 Render_Pass_Max_Draw_Count :: struct {
     max_draw_count: u64,
 }
 
+/*
+WebXR compatibility options passed when requesting an adapter.
+*/
 Request_Adapter_WebXR_Options :: struct {
     xr_compatible: bool,
 }
 
-// Describes the attachments of a render pass.
-//
-// For use with `command_encoder_begin_render_pass`.
-//
-// Corresponds to [WebGPU `GPURenderPassDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpurenderpassdescriptor).
+/*
+Describes the attachments of a render pass.
+
+For use with `command_encoder_begin_render_pass`.
+
+Corresponds to [WebGPU `GPURenderPassDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpurenderpassdescriptor).
+*/
 Render_Pass_Descriptor :: struct {
     // Debug label of the render pass.
     label:                    string,
@@ -440,19 +453,37 @@ _Render_Pass_Descriptor_Impl :: struct {
     height:                   u32,
 }
 
-// Resolves the tracked depth/stencil uses of a render pass attachment. Without
-// the [Read_Only_Depth_Stencil] feature, treat the attachment as fully writable
-// so every backend keeps safe combined layouts and conservative conflict rules.
+/*
+Resolves the tracked depth/stencil uses of a render pass attachment.
+
+Without the [Read_Only_Depth_Stencil] feature, treat the attachment as fully
+writable so every backend keeps safe combined layouts and conservative conflict
+rules.
+
+Inputs:
+
+- `device_impl`: Device being recorded on.
+- `ds`: Depth/stencil attachment descriptor.
+- `has_depth`: Whether the selected format has a depth aspect.
+- `has_stencil`: Whether the selected format has a stencil aspect.
+
+Returns:
+
+- The texture uses to record for the attachment.
+*/
 _render_pass_depth_stencil_uses :: proc(
     device_impl: ^_Device_Impl,
     ds: Render_Pass_Depth_Stencil_Attachment,
     has_depth, has_stencil: bool,
 ) -> (uses: Texture_Uses) {
+    // Older backends cannot track per-aspect read-only layouts safely, so
+    // conservatively mark every present aspect writable.
     if !(.Read_Only_Depth_Stencil in device_impl.dl_features) &&
        (has_depth || has_stencil) {
         return {.Depth_Write, .Stencil_Write}
     }
 
+    // Otherwise map each present aspect's read-only flag to its tracked use.
     if has_depth {
         if ds.depth_read_only {
             uses |= {.Depth_Read}
@@ -470,6 +501,23 @@ _render_pass_depth_stencil_uses :: proc(
     return
 }
 
+/*
+Resolves render-pass attachment defaults and validates them against the device.
+
+Inputs:
+
+- `device`: Device recording the pass.
+- `descriptor`: Public render-pass descriptor.
+
+Returns:
+
+- Resolved descriptor data passed to backend render-pass creation.
+
+Note:
+
+- Attachment shape and compatibility are validated in core before this runs, so
+  these assertions only guard internal callers.
+*/
 _resolve_render_pass_descriptor :: proc(
     device: Device,
     descriptor: Render_Pass_Descriptor,
@@ -477,6 +525,8 @@ _resolve_render_pass_descriptor :: proc(
 ) -> _Render_Pass_Descriptor_Impl {
     device_impl := _device_get_internal_impl(device, loc)
 
+    // Core validation already capped the slice against both fixed arrays and
+    // the device limit.
     max_color_attachments := min(MAX_COLOR_ATTACHMENTS, device_impl.limits.max_color_attachments)
     assert(
         u32(len(descriptor.color_attachments)) <= max_color_attachments,
@@ -488,7 +538,7 @@ _resolve_render_pass_descriptor :: proc(
     rpass_data: _Render_Pass_Descriptor_Impl
     rpass_data.label = descriptor.label
 
-    // Copy color attachments
+    // Copy each color attachment and derive the shared framebuffer dimensions.
     for &color in descriptor.color_attachments {
         assert(color.view != {}, "Invalid color attachment view", loc)
 
@@ -509,6 +559,7 @@ _resolve_render_pass_descriptor :: proc(
         append(&rpass_data.color_formats, texture_impl.format)
         rpass_data.sample_count = texture_impl.sample_count
 
+        // Every attachment must agree on framebuffer size.
         if fb_width > 0 {
             assert(size.width == fb_width, "All attachments should have the same width", loc)
         }
@@ -520,7 +571,7 @@ _resolve_render_pass_descriptor :: proc(
         fb_height = size.height
     }
 
-    // set depth stencil
+    // Fold in the optional depth/stencil attachment.
     if descriptor.depth_stencil_attachment != nil {
         ds := descriptor.depth_stencil_attachment^
         rpass_data.depth_stencil_attachment = ds
@@ -528,6 +579,7 @@ _resolve_render_pass_descriptor :: proc(
         ds_view_impl := _texture_view_get_internal_impl(ds.view, loc)
         ds_texture_impl := _texture_get_internal_impl(ds_view_impl.texture, loc)
 
+        // Depth/stencil dimensions follow the same selected-mip rule as color.
         dim := ds_texture_impl.size
         if base_mip := ds_view_impl.selector.mip_start; base_mip > 0 {
             dim.width >>= base_mip
@@ -545,6 +597,7 @@ _resolve_render_pass_descriptor :: proc(
         has_depth := texture_format_has_depth_aspect(ds_texture_impl.format)
         has_stencil := texture_format_has_stencil_aspect(ds_texture_impl.format)
 
+        // Copy bundle-compatibility state for the depth/stencil attachment.
         rpass_data.has_depth_stencil = true
         rpass_data.depth_stencil = Render_Bundle_Depth_Stencil {
             depth_stencil_format = ds_texture_impl.format,
@@ -555,9 +608,11 @@ _resolve_render_pass_descriptor :: proc(
             rpass_data.sample_count = ds_texture_impl.sample_count
         }
 
+        // Track which depth/stencil aspects should be treated as read or write.
         rpass_data.ds_uses =
             _render_pass_depth_stencil_uses(device_impl, ds, has_depth, has_stencil)
 
+        // Writable depth aspects must supply explicit load and store ops.
         if has_depth && !ds.depth_read_only {
             assert(
                 ds.depth_ops.load != .Undefined,
@@ -573,6 +628,7 @@ _resolve_render_pass_descriptor :: proc(
             )
         }
 
+        // Writable stencil aspects must supply explicit load and store ops.
         if has_stencil && !ds.stencil_read_only {
             assert(
                 ds.stencil_ops.load != .Undefined,
@@ -589,14 +645,15 @@ _resolve_render_pass_descriptor :: proc(
         }
     }
 
+    // At least one attachment must have established framebuffer dimensions.
     assert(fb_width != 0, "Invalid framebuffer width", loc)
     assert(fb_height != 0, "Invalid framebuffer height", loc)
 
     rpass_data.width = fb_width
     rpass_data.height = fb_height
-
     rpass_data.occlusion_query_set = descriptor.occlusion_query_set
 
+    // Copy optional timestamp and multiview state.
     if descriptor.timestamp_writes != nil {
         rpass_data.timestamp_writes = descriptor.timestamp_writes^
     }

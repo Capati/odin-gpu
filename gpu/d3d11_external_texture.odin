@@ -214,6 +214,7 @@ d3d11_create_external_texture :: proc(
         size                  = {descriptor.width, descriptor.height},
         num_planes            = num_planes,
     }
+    // Expand the 3x3 gamut matrix into padded row-major columns for HLSL.
     for col in 0 ..< 3 {
         for row in 0 ..< 3 {
             params.gamut_conversion_matrix[col * 4 + row] =
@@ -221,10 +222,12 @@ d3d11_create_external_texture :: proc(
         }
     }
 
+    // Copy the 208-byte parameter block into a 256-byte constant-buffer image.
     data: [D3D11_EXTERNAL_TEXTURE_PARAMS_BUFFER_SIZE]u8
     raw_params := transmute([D3D11_EXTERNAL_TEXTURE_PARAMS_SIZE]u8)params
     copy(data[:D3D11_EXTERNAL_TEXTURE_PARAMS_SIZE], raw_params[:])
 
+    // Create the constant buffer initialized from the packed parameters.
     buffer_desc := d3d11.BUFFER_DESC {
         ByteWidth = D3D11_EXTERNAL_TEXTURE_PARAMS_BUFFER_SIZE,
         Usage     = .DEFAULT,
@@ -259,33 +262,74 @@ d3d11_create_external_texture :: proc(
     return new_handle(External_Texture, device, impl_handle)
 }
 
+/*
+Replaces the external texture's debug label.
+
+Inputs:
+
+- `external_texture`: External texture whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- Empty handles are ignored; the replacement is cloned before the old label is
+  freed.
+*/
 d3d11_external_texture_set_label :: proc(
     external_texture: External_Texture,
     label: string,
     loc := #caller_location,
 ) {
+    // Empty handles name no live external texture.
     if external_texture == {} {
         return
     }
     impl := d3d11_external_texture_get_impl(external_texture, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the external texture's reference count.
+
+Inputs:
+
+- `external_texture`: External texture to retain.
+
+Note:
+
+- Balance with `d3d11_external_texture_release`.
+*/
 d3d11_external_texture_add_ref :: proc(
     external_texture: External_Texture,
     loc := #caller_location,
 ) {
     implementation := d3d11_external_texture_get_impl(external_texture, loc)
+    // Retain the external-texture implementation.
     add_ref(implementation, loc)
 }
 
+/*
+Releases one reference to a D3D11 external texture.
+
+Inputs:
+
+- `external_texture`: External-texture handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference marks the texture destroyed, defers COM parameter-buffer
+  release, releases retained plane views and removes the table entry.
+*/
 d3d11_external_texture_release :: proc(
     external_texture: External_Texture,
     loc := #caller_location,
 ) {
+    // Empty handles name no live external texture.
     if external_texture == {} {
         return
     }

@@ -57,24 +57,59 @@ gles_shader_module_has_stage :: proc(
     return false
 }
 
+/*
+Resolves a shader-module handle to its WebGL2 implementation.
+
+Inputs:
+
+- `shader_module`: Shader-module handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Shader_Module_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_shader_module_get_impl :: #force_inline proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^Gles_Shader_Module_Impl {
+    // Resolve through the owning device's shader-module table.
     device_impl := gles_device_get_impl(shader_module.device, loc)
     return get_handle_impl(&device_impl.shader_modules, shader_module.handle, loc)
 }
 
+/*
+Returns the shared `_Shader_Module_Impl` header of a live module.
+
+Inputs:
+
+- `shader_module`: Shader-module handle to resolve.
+
+Returns:
+
+- Pointer to the shared header, or `nil` for an empty, stale or released
+  handle.
+
+Note:
+
+- Unlike `gles_shader_module_get_impl` this probe never panics, so core
+  validation can reject stale handles safely.
+*/
 @(require_results)
 gles_shader_module_get_internal_impl :: proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^_Shader_Module_Impl {
+    // Empty handles cannot name a live module.
     if shader_module == {} {
         return nil
     }
     device_impl := gles_device_get_impl(shader_module.device, loc)
+    // Probe the table without panicking so stale handles return `nil`.
     impl := dhm_get_if_valid(
         &device_impl.shader_modules,
         unpack_handle(Gles_Shader_Module_Handle, shader_module.handle),
@@ -85,8 +120,18 @@ gles_shader_module_get_internal_impl :: proc "contextless" (
     return &impl.base
 }
 
+/*
+Frees every owned string and array inside a binding-metadata block and
+zeroes it so it can be reused or freed again safely.
+
+Inputs:
+
+- `bindings`: Metadata to free; the struct is reset to its zero value.
+- `allocator`: Allocator that owns the cloned strings and arrays.
+*/
 @(private = "file")
 gles_free_shader_bindings :: proc(bindings: ^Gles_Shader_Bindings, allocator: runtime.Allocator) {
+    // Release the entry-point name and each cloned GLSL name.
     if bindings.entry_point != "" {
         delete(bindings.entry_point, allocator)
     }
@@ -95,6 +140,7 @@ gles_free_shader_bindings :: proc(bindings: ^Gles_Shader_Bindings, allocator: ru
             delete(block.glsl_name, allocator)
         }
     }
+    // Release the block array, then the sampler array.
     if bindings.blocks != nil {
         delete(bindings.blocks, allocator)
     }
@@ -106,14 +152,24 @@ gles_free_shader_bindings :: proc(bindings: ^Gles_Shader_Bindings, allocator: ru
     if bindings.samplers != nil {
         delete(bindings.samplers, allocator)
     }
+    // Reset so the caller cannot double-free the released storage.
     bindings^ = {}
 }
 
+/*
+Frees the compilation messages collected while compiling a module.
+
+Inputs:
+
+- `messages`: Message slice whose strings and storage are freed.
+- `allocator`: Allocator that owns the message strings and the array.
+*/
 @(private = "file")
 gles_free_compilation_messages :: proc(
     messages: []Compilation_Message,
     allocator: runtime.Allocator,
 ) {
+    // Free each owned message string, then the array itself.
     for message in messages {
         if message.message != "" {
             delete(message.message, allocator)
@@ -124,12 +180,23 @@ gles_free_compilation_messages :: proc(
     }
 }
 
+/*
+Frees compiled shader variants, their GL shader objects and metadata.
+
+Inputs:
+
+- `variants`: Variants to destroy.
+- `allocator`: Allocator that owns the variant storage and strings.
+- `delete_shaders`: When true the native GL shader objects are deleted;
+  pass `false` when the GL objects were already torn down with the device.
+*/
 @(private = "file")
 gles_free_shader_variants :: proc(
     variants: []Gles_Shader_Variant,
     allocator: runtime.Allocator,
     delete_shaders := true,
 ) {
+    // Delete the GL shader object, the source text and the metadata.
     for &variant in variants {
         if delete_shaders && variant.shader != 0 {
             gl.delete_shader(variant.shader)
@@ -139,13 +206,27 @@ gles_free_shader_variants :: proc(
         }
         gles_free_shader_bindings(&variant.bindings, allocator)
     }
+    // Free the variant array itself.
     if variants != nil {
         delete(variants, allocator)
     }
 }
 
+/*
+Maps a sidecar stage keyword to a `Shader_Stage`.
+
+Inputs:
+
+- `name`: Stage keyword (`vertex`, `fragment` or `compute`).
+
+Returns:
+
+- The matching stage and `true`, or a zero stage and `false` for an
+  unknown keyword.
+*/
 @(private = "file")
 gles_stage_from_name :: proc(name: string) -> (Shader_Stage, bool) {
+    // Only the three sidecar stage keywords are recognised.
     switch name {
     case "vertex":
         return .Vertex, true
@@ -157,12 +238,46 @@ gles_stage_from_name :: proc(name: string) -> (Shader_Stage, bool) {
     return {}, false
 }
 
+/*
+Parses one unsigned decimal token from a binding sidecar.
+
+Inputs:
+
+- `tok`: Token text to parse.
+
+Returns:
+
+- The parsed value and `true`, or `0` and `false` when `tok` is not a
+  valid unsigned integer.
+*/
 @(private = "file")
 gles_parse_uint_token :: proc(tok: string) -> (u32, bool) {
     value, ok := strconv.parse_uint(tok)
     return u32(value), ok
 }
 
+/*
+Parses a `.glsl.bindings` sidecar into shader binding metadata.
+
+Inputs:
+
+- `device`: Device used to report sidecar validation errors.
+- `text`: Sidecar text; empty text yields metadata-less bindings.
+- `expected_stage`: Stage the module was created for; the sidecar `stage`
+  line must agree with it.
+- `allocator`: Allocator for the cloned entry-point and GLSL names.
+
+Returns:
+
+- The parsed metadata and `true`, or a zeroed struct and `false` when the
+  sidecar is malformed or fails to parse.
+
+Note:
+
+- A sidecar must open with `GLES_GLSL_BINDINGS_HEADER` and carry both a
+  `stage` and an `entry` line; `block` and `sampler` lines record the
+  layout binding each GLSL name maps to.
+*/
 @(private = "file")
 gles_parse_glsl_bindings :: proc(
     device: Device,
@@ -174,12 +289,15 @@ gles_parse_glsl_bindings :: proc(
     out: Gles_Shader_Bindings,
     ok: bool,
 ) {
+    // Start from a metadata-less result tied to the requested stage.
     out = Gles_Shader_Bindings {
         stage = expected_stage,
     }
+    // Empty sidecar text leaves the module without binding metadata.
     if len(strings.trim_space(text)) == 0 {
         return out, true
     }
+    // Locate the first directive line; the version header must come first.
     lines := strings.split_lines(text, context.temp_allocator)
     first_non_empty := -1
     for line, index in lines {
@@ -199,12 +317,14 @@ gles_parse_glsl_bindings :: proc(
         return {}, false
     }
 
+    // Accumulators for `block` and `sampler` lines plus seen-flag tracking.
     blocks := make([dynamic]Gles_Shader_Binding_Block, 0, 4, allocator)
     samplers := make([dynamic]Gles_Shader_Binding_Sampler, 0, 4, allocator)
     have_stage := false
     have_entry := false
     valid := true
 
+    // Parse one directive per non-empty, non-comment line.
     for index in first_non_empty + 1 ..< len(lines) {
         raw := strings.trim_space(lines[index])
         if raw == "" || strings.has_prefix(raw, "#") {
@@ -215,6 +335,7 @@ gles_parse_glsl_bindings :: proc(
             continue
         }
         switch fields[0] {
+        // `stage <name>`: must match the stage the module was created for.
         case "stage":
             if len(fields) != 2 {
                 gpu_report_validation_error(
@@ -236,6 +357,7 @@ gles_parse_glsl_bindings :: proc(
                 break
             }
             have_stage = true
+        // `entry <name>`: GLSL entry point used by pipeline variant lookup.
         case "entry":
             if len(fields) != 2 {
                 gpu_report_validation_error(
@@ -274,6 +396,8 @@ gles_parse_glsl_bindings :: proc(
                 binding   = binding,
                 glsl_name = strings.clone(fields[3], allocator),
             })
+        // `sampler <tex_group> <tex_binding> <samp_group|-> <samp_binding|->`
+        // `<glsl_name>`: sampled texture and its optional sampler binding.
         case "sampler":
             if len(fields) != 6 {
                 gpu_report_validation_error(
@@ -343,6 +467,7 @@ gles_parse_glsl_bindings :: proc(
         }
     }
 
+    // Stage and entry metadata are both mandatory.
     if valid && (!have_stage || !have_entry) {
         gpu_report_validation_error(
             device,
@@ -364,12 +489,32 @@ gles_parse_glsl_bindings :: proc(
     return out, true
 }
 
+/*
+Injects `#define` lines for the supplied shader defines.
+
+Inputs:
+
+- `source`: GLSL ES source text.
+- `defines`: Defines to emit after the leading `#version` line.
+
+Returns:
+
+- The original source when `defines` is empty, otherwise a source whose
+  defines follow the first line (or precede the text when the source has
+  no newline).
+
+Note:
+
+- The result is allocated with the temp allocator.
+*/
 @(private = "file")
 gles_inject_defines :: proc(source: string, defines: []Shader_Define) -> string {
+    // Without defines the source is passed through untouched.
     if len(defines) == 0 {
         return source
     }
     sb := strings.builder_make(context.temp_allocator)
+    // Place the defines right after the leading `#version` line.
     first_line_end := strings.index_byte(source, '\n')
     if first_line_end >= 0 {
         strings.write_string(&sb, source[:first_line_end + 1])
@@ -382,6 +527,7 @@ gles_inject_defines :: proc(source: string, defines: []Shader_Define) -> string 
         }
         strings.write_string(&sb, source[first_line_end + 1:])
     } else {
+        // Source without a newline: prepend the defines instead.
         for d in defines {
             if d.value != "" {
                 fmt.sbprintf(&sb, "#define %s %s\n", d.name, d.value)
@@ -394,6 +540,20 @@ gles_inject_defines :: proc(source: string, defines: []Shader_Define) -> string 
     return strings.to_string(sb)
 }
 
+/*
+Compiles a GLSL ES source string with optional defines.
+
+Inputs:
+
+- `device`: Device used to report compilation errors.
+- `source`: GLSL ES source text.
+- `stage`: Vertex or fragment stage to compile for.
+- `defines`: Defines injected before the source body.
+
+Returns:
+
+- The native GL shader object, or `0` when creation or compilation fails.
+*/
 @(private)
 gles_compile_shader_source_with_defines :: proc(
     device: Device,
@@ -402,6 +562,7 @@ gles_compile_shader_source_with_defines :: proc(
     defines: []Shader_Define,
     loc := #caller_location,
 ) -> gl.Shader {
+    // Inject defines and create the native shader object.
     source_text := gles_inject_defines(source, defines)
     target: u32 = gl.VERTEX_SHADER if stage == .Vertex else gl.FRAGMENT_SHADER
     shader := gl.create_shader(target)
@@ -409,6 +570,7 @@ gles_compile_shader_source_with_defines :: proc(
         gpu_report_validation_error(device, "failed to create GL shader", loc)
         return 0
     }
+    // Upload the source, compile it and report the info log on failure.
     gl.shader_source(shader, source_text)
     gl.compile_shader(shader)
     info_buf: [4096]u8
@@ -425,6 +587,25 @@ gles_compile_shader_source_with_defines :: proc(
     return shader
 }
 
+/*
+Compiles a multiview copy of a vertex shader.
+
+Inputs:
+
+- `device`: Device used to report compilation errors.
+- `source`: Vertex source of a compiled variant, defines already injected.
+- `view_count`: Number of multiview views; at least two.
+
+Returns:
+
+- A new GL vertex shader with `GL_OVR_multiview2` enabled and
+  `layout(num_views = N) in;` declared, or `0` on failure.
+
+Note:
+
+- The extension and layout lines are only injected when the source does
+  not already contain `layout(num_views`.
+*/
 @(private)
 gles_compile_multiview_vertex_shader :: proc(
     device: Device,
@@ -432,6 +613,7 @@ gles_compile_multiview_vertex_shader :: proc(
     view_count: u32,
     loc := #caller_location,
 ) -> gl.Shader {
+    // Expose the view count to the shader source.
     defines := [1]Shader_Define {
         {
             name  = "ODA_MULTIVIEW_VIEW_COUNT",
@@ -439,8 +621,10 @@ gles_compile_multiview_vertex_shader :: proc(
         },
     }
     source_text := gles_inject_defines(source, defines[:])
+    // Add the multiview extension and layout unless already present.
     if !strings.contains(source_text, "layout(num_views") {
         sb := strings.builder_make(context.temp_allocator)
+        // Insert after the `#version` line so the header stays first.
         header_end := 0
         if first_line_end := strings.index_byte(source_text, '\n'); first_line_end >= 0 {
             header_end = first_line_end + 1
@@ -451,9 +635,29 @@ gles_compile_multiview_vertex_shader :: proc(
         strings.write_string(&sb, source_text[header_end:])
         source_text = strings.to_string(sb)
     }
+    // Compile the rewritten source; the defines are already in place.
     return gles_compile_shader_source_with_defines(device, source_text, .Vertex, nil, loc)
 }
 
+/*
+Compiles one entry point into a shader variant and appends it.
+
+Inputs:
+
+- `device`: Device used to report compilation errors.
+- `shader_text`: GLSL ES source for the entry point.
+- `bindings_text`: Binding sidecar text for the entry point.
+- `stage`: Shader stage of the variant.
+- `defines`: Extra defines injected into the source.
+- `allocator`: Allocator for the variant's owned strings and metadata.
+- `variants`: Variant list the compiled variant is appended to.
+- `messages`: Compilation-message list receiving non-fatal info logs.
+
+Returns:
+
+- `true` when the variant was compiled and appended; `false` after
+  reporting a validation error, in which case nothing is retained.
+*/
 @(private = "file")
 gles_compile_variant_into :: proc(
     device: Device,
@@ -466,6 +670,7 @@ gles_compile_variant_into :: proc(
     messages: ^[dynamic]Compilation_Message,
     loc := #caller_location,
 ) -> bool {
+    // WebGL2 has no compute stage, and the source must not be empty.
     if stage != .Vertex && stage != .Fragment {
         gpu_report_validation_error(
             device,
@@ -474,6 +679,7 @@ gles_compile_variant_into :: proc(
         )
         return false
     }
+    // Parse the sidecar before touching the GL context.
     if len(shader_text) == 0 {
         gpu_report_validation_error(device, "GLSL ES shader source is empty", loc)
         return false
@@ -484,6 +690,7 @@ gles_compile_variant_into :: proc(
         return false
     }
 
+    // Compile the source for the requested stage.
     source_text := gles_inject_defines(shader_text, defines)
     target: u32 = gl.VERTEX_SHADER if stage == .Vertex else gl.FRAGMENT_SHADER
     shader := gl.create_shader(target)
@@ -495,6 +702,7 @@ gles_compile_variant_into :: proc(
     gl.shader_source(shader, source_text)
     gl.compile_shader(shader)
 
+    // Capture compile status and info log; fail hard on errors.
     info_buf: [4096]u8
     compiled := gl.get_shader_compile_status(shader)
     info_log := gl.get_shader_info_log(shader, info_buf[:])
@@ -510,6 +718,7 @@ gles_compile_variant_into :: proc(
         return false
     }
 
+    // Append the compiled variant and record any info-only log output.
     append(variants, Gles_Shader_Variant {
         shader   = shader,
         stage    = stage,
@@ -525,6 +734,24 @@ gles_compile_variant_into :: proc(
     return true
 }
 
+/*
+Compiles a shader module from GLSL or WGSL source.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Public shader-module descriptor.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` when compilation fails or no
+  render variant could be produced.
+
+Note:
+
+- WGSL modules are lowered to GLSL ES entries first; modules without a
+  vertex or fragment entry point are rejected.
+*/
 @(private = "file")
 gles_compile_shader_module :: proc(
     device: Device,
@@ -532,12 +759,14 @@ gles_compile_shader_module :: proc(
     loc := #caller_location,
 ) -> Shader_Module {
     device_impl := gles_device_get_impl(device, loc)
+    // Variant and message lists use the device allocator.
     variants: [dynamic]Gles_Shader_Variant
     variants.allocator = device_impl.allocator
     messages: [dynamic]Compilation_Message
     messages.allocator = device_impl.allocator
 
     ok := false
+    // Pick the compilation path from the descriptor's source language.
     #partial switch src in descriptor.source {
     case Shader_Source_GLSL:
         ok = gles_compile_variant_into(
@@ -584,6 +813,7 @@ gles_compile_shader_module :: proc(
                 break
             }
         }
+    // Other source languages cannot be consumed by WebGL2.
     case:
         gpu_report_validation_error(
             device,
@@ -593,12 +823,14 @@ gles_compile_shader_module :: proc(
         return {}
     }
 
+    // Roll back partial results when compilation produced no module.
     if !ok || len(variants) == 0 {
         gles_free_shader_variants(variants[:], device_impl.allocator)
         gles_free_compilation_messages(messages[:], device_impl.allocator)
         return {}
     }
 
+    // Publish the module and take ownership of the variant storage.
     impl, handle := add_impl(&device_impl.shader_modules, Gles_Shader_Module_Impl {
         base = _Shader_Module_Impl{device = device},
         handle = {},
@@ -617,6 +849,18 @@ gles_compile_shader_module :: proc(
     return new_handle(Shader_Module, device, handle)
 }
 
+/*
+Compiles a WebGL2 shader module for the public creation path.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Public shader-module descriptor.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` on failure.
+*/
 gles_create_shader_module :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
@@ -625,21 +869,48 @@ gles_create_shader_module :: proc(
     return gles_compile_shader_module(device, descriptor, loc)
 }
 
+/*
+Compiles a WebGL2 shader module ignoring the runtime-check request.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Public shader-module descriptor.
+- `runtime_checks`: Ignored; WebGL2 compiles the same shader either way.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` on failure.
+*/
 gles_create_shader_module_trusted :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     runtime_checks: Shader_Runtime_Checks,
     loc := #caller_location,
 ) -> Shader_Module {
+    // WebGL2 compiles the same shader regardless of the requested checks.
     _ = runtime_checks
     return gles_compile_shader_module(device, descriptor, loc)
 }
 
+/*
+Rejects SPIR-V shader modules on the WebGL2 backend.
+
+Inputs:
+
+- `device`: Device used to report the validation error.
+- `descriptor`: Ignored SPIR-V descriptor.
+
+Returns:
+
+- `{}`; SPIR-V modules cannot be consumed by WebGL2.
+*/
 gles_create_shader_module_spirv :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor_SpirV,
     loc := #caller_location,
 ) -> Shader_Module {
+    // SPIR-V modules are not consumable by WebGL2.
     _ = descriptor
     gpu_report_validation_error(
         device,
@@ -649,12 +920,30 @@ gles_create_shader_module_spirv :: proc(
     return {}
 }
 
+/*
+Reports the compilation messages collected for a shader module.
+
+Inputs:
+
+- `shader_module`: Module whose messages are reported.
+- `callback_info`: Callback invoked synchronously with the messages.
+
+Returns:
+
+- An empty `Future`; the callback has already run.
+
+Note:
+
+- The message slice is owned by the module and stays valid until the
+  module is released.
+*/
 gles_shader_module_get_compilation_info :: proc(
     shader_module: Shader_Module,
     callback_info: Compilation_Info_Callback_Info,
     loc := #caller_location,
 ) -> Future {
     impl := gles_shader_module_get_impl(shader_module, loc)
+    // Report the module's collected messages synchronously.
     info := Compilation_Info {
         messages = impl.messages,
     }
@@ -664,28 +953,76 @@ gles_shader_module_get_compilation_info :: proc(
     return {}
 }
 
+/*
+Returns the shader module's debug label.
+
+Inputs:
+
+- `shader_module`: Module whose label is queried.
+
+Returns:
+
+- The owned label string.
+*/
 gles_shader_module_get_label :: proc(
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the module implementation.
     return gles_shader_module_get_impl(shader_module, loc).label
 }
 
+/*
+Replaces the shader module's debug label.
+
+Inputs:
+
+- `shader_module`: Module whose label is replaced.
+- `label`: New label text, cloned by the module.
+
+Note:
+
+- The previous label is freed before the new one is cloned, so `label`
+  must not alias the module's current label.
+*/
 gles_shader_module_set_label :: proc(
     shader_module: Shader_Module,
     label: string,
     loc := #caller_location,
 ) {
     impl := gles_shader_module_get_impl(shader_module, loc)
+    // Resolve the allocator that owns the label text.
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Free the old label and clone the replacement.
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the shader module's reference count.
+
+Inputs:
+
+- `shader_module`: Module to retain.
+*/
 gles_shader_module_add_ref :: proc(shader_module: Shader_Module, loc := #caller_location) {
+    // Retain the module implementation.
     impl := gles_shader_module_get_impl(shader_module, loc)
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 shader module.
+
+Inputs:
+
+- `shader_module`: Module handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored; the last reference deletes the GL
+  shader objects, frees the variant metadata, messages and label, and
+  retires the device table entry.
+*/
 gles_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_location) {
     if shader_module == {} {
         return
@@ -699,6 +1036,7 @@ gles_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_
         return
     }
     if release_ref(impl, loc) {
+        // Last reference: free variants, GL shaders, messages, label, entry.
         context.allocator = device_impl.allocator
         gles_free_shader_variants(impl.variants, device_impl.allocator, !impl.destroyed)
         impl.variants = nil

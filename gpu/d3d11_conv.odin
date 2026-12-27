@@ -7,12 +7,37 @@ package gpu
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
+/*
+Public-to-D3D11/DXGI conversion helpers.
+
+Maps texture/vertex/index formats, view and aspect formats, compare/stencil/blend
+enums, sampler addressing/filtering, primitive/rasterizer enums and buffer/
+texture usage flags into native D3D11 and DXGI values.
+*/
+
+/*
+Maps a public texture format to its typed DXGI format.
+
+Inputs:
+
+- `format`: Public texture format; must not be `.Undefined`.
+
+Returns:
+
+- Matching `dxgi.FORMAT`, or `.UNKNOWN` for unsupported formats.
+
+Note:
+
+- Depth/stencil and SRGB variants map to their typed DXGI counterparts.
+- Video formats NV12 and P010 map directly.
+*/
 d3d11_conv_to_dxgi_format :: proc "contextless" (
     format: Texture_Format,
     loc := #caller_location,
 ) -> dxgi.FORMAT {
     assert_contextless(format != .Undefined, "Invalid texture format", loc)
 
+    // Map each public format family to its typed DXGI format.
     #partial switch format {
     case .R8_Unorm:
         return .R8_UNORM
@@ -162,14 +187,30 @@ d3d11_conv_to_dxgi_format :: proc "contextless" (
     return .UNKNOWN
 }
 
-// Resource-creation format: typeless where the format can be view-cast, so a
-// view can select sRGB/non-sRGB or a depth-stencil aspect.
+/*
+Maps a public texture format to its typeless DXGI resource-creation format.
+
+Inputs:
+
+- `format`: Public texture format; must not be `.Undefined`.
+
+Returns:
+
+- Typeless `dxgi.FORMAT` where the format supports view casting, otherwise the
+  typed format from `d3d11_conv_to_dxgi_format`.
+
+Note:
+
+- Typeless resources allow views to select sRGB/non-sRGB or a depth-stencil
+  aspect.
+*/
 d3d11_conv_format_typeless :: proc "contextless" (
     format: Texture_Format,
     loc := #caller_location,
 ) -> dxgi.FORMAT {
     assert_contextless(format != .Undefined, "Invalid texture format", loc)
 
+    // Map view-castable format families to typeless DXGI formats.
     #partial switch format {
     case .R8_Unorm, .R8_Snorm, .R8_Uint, .R8_Sint:
         return .R8_TYPELESS
@@ -217,11 +258,28 @@ d3d11_conv_format_typeless :: proc "contextless" (
         return .BC7_TYPELESS
     }
 
+    // Formats without typeless variants fall back to the typed mapping.
     return d3d11_conv_to_dxgi_format(format, loc)
 }
 
-// Format used when creating a view (SRV/UAV/DSV/RTV) of `format`. Depth/stencil
-// combined formats need aspect-specific view formats.
+/*
+Maps a public format and aspect to the DXGI format for SRV/UAV/DSV/RTV views.
+
+Inputs:
+
+- `format`: Public texture format.
+- `aspect`: Aspect selected by the view.
+
+Returns:
+
+- Aspect-specific DXGI format for combined depth/stencil formats, otherwise the
+  typed format.
+
+Note:
+
+- Stencil-only views use `X24_TYPELESS_G8_UINT`/`X32_TYPELESS_G8X24_UINT`;
+  depth views use the non-stencil depth read format.
+*/
 d3d11_conv_format_for_view :: proc "contextless" (
     format: Texture_Format,
     aspect: Texture_Aspect,
@@ -229,6 +287,7 @@ d3d11_conv_format_for_view :: proc "contextless" (
 ) -> dxgi.FORMAT {
     assert_contextless(format != .Undefined, "Invalid texture format", loc)
 
+    // Combined depth/stencil formats require aspect-specific view formats.
     #partial switch format {
     case .Depth24Plus, .Stencil8:
         if aspect == .Stencil_Only {
@@ -254,8 +313,22 @@ d3d11_conv_format_for_view :: proc "contextless" (
     return d3d11_conv_to_dxgi_format(format, loc)
 }
 
-// Depth-stencil view format: DSVs must use the depth-stencil format, never the
-// depth read-only SRV format.
+/*
+Maps a public format to the DXGI format used by depth-stencil views.
+
+Inputs:
+
+- `format`: Public texture format.
+
+Returns:
+
+- The typed DXGI depth-stencil format from `d3d11_conv_to_dxgi_format`.
+
+Note:
+
+- DSVs must use the combined depth-stencil format, never the read-only depth
+  SRV format.
+*/
 d3d11_conv_format_for_dsv :: proc "contextless" (
     format: Texture_Format,
     loc := #caller_location,
@@ -263,13 +336,30 @@ d3d11_conv_format_for_dsv :: proc "contextless" (
     return d3d11_conv_to_dxgi_format(format, loc)
 }
 
-// Depth/stencil combined formats require aspect-specific SRV formats; other
-// formats map directly.
+/*
+Maps a public format/aspect set to the DXGI format for SRV/UAV creation.
+
+Inputs:
+
+- `format`: Public texture format.
+- `aspects`: Aspect bits requested for the view.
+
+Returns:
+
+- Stencil-only or depth-only format when a combined depth/stencil (or
+  depth24/stencil8) format has a single active aspect; otherwise the typed
+  format.
+
+Note:
+
+- Non-depth formats map directly.
+*/
 d3d11_conv_format_for_srv_uav :: proc "contextless" (
     format: Texture_Format,
     aspects: Format_Aspects,
     loc := #caller_location,
 ) -> dxgi.FORMAT {
+    // Only combined depth/stencil formats need aspect-specific SRV/UAV formats.
     if texture_format_is_combined_depth_stencil_format(format, loc) ||
        format == .Depth24Plus ||
        format == .Stencil8 {
@@ -283,10 +373,22 @@ d3d11_conv_format_for_srv_uav :: proc "contextless" (
     return d3d11_conv_to_dxgi_format(format, loc)
 }
 
+/*
+Maps a public vertex attribute format to a DXGI format.
+
+Inputs:
+
+- `format`: Public vertex format.
+
+Returns:
+
+- Matching `dxgi.FORMAT`, or `.UNKNOWN` when unsupported.
+*/
 d3d11_conv_to_vertex_format :: proc "contextless" (
     format: Vertex_Format,
     loc := #caller_location,
 ) -> dxgi.FORMAT {
+    // Map public vertex formats component-by-component to DXGI formats.
     #partial switch format {
     case .Uint8:
         return .R8_UINT
@@ -377,10 +479,22 @@ d3d11_conv_to_vertex_format :: proc "contextless" (
     return .UNKNOWN
 }
 
+/*
+Maps a public index format to a DXGI format.
+
+Inputs:
+
+- `format`: Public index format.
+
+Returns:
+
+- `R16_UINT` or `R32_UINT`, or `.UNKNOWN` when unsupported.
+*/
 d3d11_conv_to_index_format :: proc "contextless" (
     format: Index_Format,
     loc := #caller_location,
 ) -> dxgi.FORMAT {
+    // Index buffers support only 16- and 32-bit unsigned indices.
     #partial switch format {
     case .Uint16:
         return .R16_UINT
@@ -390,10 +504,26 @@ d3d11_conv_to_index_format :: proc "contextless" (
     return .UNKNOWN
 }
 
+/*
+Maps a public compare function to D3D11.
+
+Inputs:
+
+- `compare`: Public compare function.
+
+Returns:
+
+- Matching `d3d11.COMPARISON_FUNC`.
+
+Note:
+
+- `.Undefined` normalizes to `.ALWAYS`.
+*/
 d3d11_conv_to_compare_function :: proc "contextless" (
     compare: Compare_Function,
     loc := #caller_location,
 ) -> d3d11.COMPARISON_FUNC {
+    // Undefined compare behavior defaults to Always.
     #partial switch compare {
     case .Undefined:
         return .ALWAYS
@@ -417,10 +547,22 @@ d3d11_conv_to_compare_function :: proc "contextless" (
     return .ALWAYS
 }
 
+/*
+Maps a public stencil operation to D3D11.
+
+Inputs:
+
+- `op`: Public stencil operation.
+
+Returns:
+
+- Matching `d3d11.STENCIL_OP`; unknown values fall back to `.KEEP`.
+*/
 d3d11_conv_to_stencil_op :: proc "contextless" (
     op: Stencil_Operation,
     loc := #caller_location,
 ) -> d3d11.STENCIL_OP {
+    // Map public stencil operations to their D3D11 equivalents.
     #partial switch op {
     case .Keep:
         return .KEEP
@@ -442,10 +584,23 @@ d3d11_conv_to_stencil_op :: proc "contextless" (
     return .KEEP
 }
 
+/*
+Maps a public blend factor to D3D11.
+
+Inputs:
+
+- `factor`: Public color/alpha blend factor.
+
+Returns:
+
+- Matching `d3d11.BLEND`; `.Undefined` maps to `.ONE` and unknown values fall
+  back to `.ONE`.
+*/
 d3d11_conv_to_blend :: proc "contextless" (
     factor: Blend_Factor,
     loc := #caller_location,
 ) -> d3d11.BLEND {
+    // Map color/alpha blend factors; Undefined defaults to One.
     #partial switch factor {
     case .Undefined, .One:
         return .ONE
@@ -485,6 +640,23 @@ d3d11_conv_to_blend :: proc "contextless" (
     return .ONE
 }
 
+/*
+Maps a public blend factor for the alpha channel to D3D11.
+
+Inputs:
+
+- `factor`: Public blend factor.
+
+Returns:
+
+- Alpha-specific D3D11 blend factor for color-style factors; otherwise the
+  normal factor mapping.
+
+Note:
+
+- `Src`/`Dst` and their inverse/alpha counterparts map to their explicit-alpha
+  equivalents.
+*/
 d3d11_conv_to_blend_alpha :: proc "contextless" (
     factor: Blend_Factor,
     loc := #caller_location,
@@ -508,10 +680,22 @@ d3d11_conv_to_blend_alpha :: proc "contextless" (
     return d3d11_conv_to_blend(factor, loc)
 }
 
+/*
+Maps a public blend operation to D3D11.
+
+Inputs:
+
+- `op`: Public blend operation.
+
+Returns:
+
+- Matching `d3d11.BLEND_OP`; unknown values fall back to `.ADD`.
+*/
 d3d11_conv_to_blend_op :: proc "contextless" (
     op: Blend_Operation,
     loc := #caller_location,
 ) -> d3d11.BLEND_OP {
+    // Map public blend operations; unknown values default to Add.
     #partial switch op {
     case .Add:
         return .ADD
@@ -527,17 +711,41 @@ d3d11_conv_to_blend_op :: proc "contextless" (
     return .ADD
 }
 
+/*
+Returns the number of channels in a public texture format.
+
+Inputs:
+
+- `format`: Public texture format.
+
+Returns:
+
+- Count of red/green/blue/alpha channels present.
+*/
 d3d11_format_component_count :: proc "contextless" (
     format: Texture_Format,
     loc := #caller_location,
 ) -> int {
+    // Count only RGBA channel bits reported by the shared format helper.
     return card(texture_format_channels(format, loc) & TEXTURE_CHANNEL_RGBA)
 }
 
+/*
+Maps public color-write enable flags to a D3D11 write mask byte.
+
+Inputs:
+
+- `writes`: Channel-write flags.
+
+Returns:
+
+- Bitmask with D3D11 red/green/blue/alpha bits set.
+*/
 d3d11_conv_to_color_write_mask :: proc "contextless" (
     writes: Color_Writes,
     loc := #caller_location,
 ) -> u8 {
+    // Set the D3D11 write-enable bit for each requested channel.
     mask: u8
     if .Red in writes {
         mask |= 1 << u8(d3d11.COLOR_WRITE_ENABLE.RED)
@@ -554,10 +762,22 @@ d3d11_conv_to_color_write_mask :: proc "contextless" (
     return mask
 }
 
+/*
+Maps a public sampler address mode to D3D11.
+
+Inputs:
+
+- `mode`: Public address mode.
+
+Returns:
+
+- Matching `d3d11.TEXTURE_ADDRESS_MODE`; unknown values fall back to `.CLAMP`.
+*/
 d3d11_conv_to_address_mode :: proc "contextless" (
     mode: Address_Mode,
     loc := #caller_location,
 ) -> d3d11.TEXTURE_ADDRESS_MODE {
+    // Map sampler address modes; unknown values default to Clamp.
     #partial switch mode {
     case .Clamp_To_Edge:
         return .CLAMP
@@ -571,6 +791,27 @@ d3d11_conv_to_address_mode :: proc "contextless" (
     return .CLAMP
 }
 
+/*
+Selects the D3D11 sampler filter from min/mag/mip, comparison and anisotropy.
+
+Inputs:
+
+- `min`: Minification filter mode.
+- `mag`: Magnification filter mode.
+- `mip`: Mipmap filter mode.
+- `compare`: Whether a comparison sampler is requested.
+- `anisotropy`: Anisotropy clamp value.
+
+Returns:
+
+- Matching `d3d11.FILTER` enumeration value.
+
+Note:
+
+- Anisotropy greater than one selects anisotropic (or comparison anisotropic)
+  filtering; otherwise min/mag/mip combinations select point/linear filters and
+  comparison variants.
+*/
 d3d11_conv_to_filter :: proc "contextless" (
     min: Filter_Mode,
     mag: Filter_Mode,
@@ -579,6 +820,8 @@ d3d11_conv_to_filter :: proc "contextless" (
     anisotropy: u16,
     loc := #caller_location,
 ) -> d3d11.FILTER {
+    // Anisotropy above one selects anisotropic filtering before point/linear
+    // combinations are considered.
     if anisotropy > 1 {
         if compare {
             return .COMPARISON_ANISOTROPIC
@@ -636,10 +879,26 @@ d3d11_conv_to_filter :: proc "contextless" (
     return .MIN_MAG_MIP_POINT
 }
 
+/*
+Maps a public primitive topology to D3D11.
+
+Inputs:
+
+- `topology`: Public primitive topology.
+
+Returns:
+
+- Matching `d3d11.PRIMITIVE_TOPOLOGY`.
+
+Note:
+
+- Unknown topologies are unreachable.
+*/
 d3d11_conv_to_primitive_topology :: proc "contextless" (
     topology: Primitive_Topology,
     loc := #caller_location,
 ) -> d3d11.PRIMITIVE_TOPOLOGY {
+    // Map the five public primitive topologies directly.
     #partial switch topology {
     case .Point_List:
         return .POINTLIST
@@ -655,10 +914,22 @@ d3d11_conv_to_primitive_topology :: proc "contextless" (
     unreachable()
 }
 
+/*
+Maps a public cull mode to D3D11.
+
+Inputs:
+
+- `cull`: Public cull mode.
+
+Returns:
+
+- Matching `d3d11.CULL_MODE`; unknown values fall back to `.NONE`.
+*/
 d3d11_conv_to_cull_mode :: proc "contextless" (
     cull: Cull_Mode,
     loc := #caller_location,
 ) -> d3d11.CULL_MODE {
+    // Map cull modes; unknown values default to no culling.
     #partial switch cull {
     case .None:
         return .NONE
@@ -670,10 +941,26 @@ d3d11_conv_to_cull_mode :: proc "contextless" (
     return .NONE
 }
 
+/*
+Maps a public polygon mode to D3D11.
+
+Inputs:
+
+- `mode`: Public polygon mode.
+
+Returns:
+
+- `.SOLID` or `.WIREFRAME`; `.Point` maps to `.SOLID`.
+
+Note:
+
+- D3D11 has no point-fill rasterizer mode; callers gate `.Point` on the feature.
+*/
 d3d11_conv_to_fill_mode :: proc "contextless" (
     mode: Polygon_Mode,
     loc := #caller_location,
 ) -> d3d11.FILL_MODE {
+    // Map fill modes; Point falls back to solid fill.
     #partial switch mode {
     case .Fill:
         return .SOLID
@@ -687,10 +974,28 @@ d3d11_conv_to_fill_mode :: proc "contextless" (
     return .SOLID
 }
 
+/*
+Maps public buffer usages to D3D11 bind flags.
+
+Inputs:
+
+- `uses`: Requested buffer usages.
+
+Returns:
+
+- Combined `d3d11.BIND_FLAGS` for vertex/index/constant/UAV/SRV bindings.
+
+Note:
+
+- GPU-writable storage buffers must not also be mappable; asserts otherwise.
+- Copy-only buffers receive SRV+UAV flags so compute-shader buffer<->texture
+  blits can bind them.
+*/
 d3d11_conv_to_buffer_bind_flags :: proc "contextless" (
     uses: Buffer_Uses,
     loc := #caller_location,
 ) -> d3d11.BIND_FLAGS {
+    // Accumulate bind flags for each requested buffer usage.
     bind_flags: d3d11.BIND_FLAGS
 
     if .Vertex in uses {
@@ -724,10 +1029,23 @@ d3d11_conv_to_buffer_bind_flags :: proc "contextless" (
     return bind_flags
 }
 
+/*
+Maps public buffer usages to D3D11 resource misc flags.
+
+Inputs:
+
+- `uses`: Requested buffer usages.
+
+Returns:
+
+- Misc flags enabling raw views for storage/copy-only buffers and draw-
+  indirect arguments for indirect buffers.
+*/
 d3d11_conv_to_buffer_misc_flags :: proc "contextless" (
     uses: Buffer_Uses,
     loc := #caller_location,
 ) -> d3d11.RESOURCE_MISC_FLAGS {
+    // Enable raw views for storage/copy buffers and indirect-args for indirect.
     misc_flags: d3d11.RESOURCE_MISC_FLAGS
 
     if (uses & (Buffer_Uses{.Storage_Read_Write, .Storage_Read_Only})) != {} {
@@ -743,10 +1061,23 @@ d3d11_conv_to_buffer_misc_flags :: proc "contextless" (
     return misc_flags
 }
 
+/*
+Maps public texture usages to D3D11 bind flags.
+
+Inputs:
+
+- `uses`: Requested texture usages.
+
+Returns:
+
+- Combined `d3d11.BIND_FLAGS` for render-target, depth-stencil, UAV and SRV
+  bindings.
+*/
 d3d11_conv_to_texture_bind_flags :: proc "contextless" (
     uses: Texture_Uses,
     loc := #caller_location,
 ) -> d3d11.BIND_FLAGS {
+    // Accumulate render-target, depth-stencil, UAV and SRV bind flags.
     bind_flags: d3d11.BIND_FLAGS
 
     if .Color_Target in uses {

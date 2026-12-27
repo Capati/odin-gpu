@@ -123,12 +123,14 @@ gles_validate_bind_group_set :: proc(
             }
         }
     }
+    // Walk dynamic buffer bindings in entry order and validate each offset.
     dyn_index := 0
     for entry in group_impl.entries {
         raw, is_buffer := entry.raw.(Gles_Raw_Buffer_Binding)
         if !is_buffer || !raw.is_dynamic {
             continue
         }
+        // Defensive check: the count rule above should already guarantee this.
         if dyn_index >= len(offsets) {
             gpu_report_validation_error(
                 device,

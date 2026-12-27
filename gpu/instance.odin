@@ -29,16 +29,30 @@ Backend :: enum i32 {
     BrowserWebGPU,
 }
 
-// Represents the backends the gpu will use.
-//
-// An empty set means "every backend supported by this build".
+/*
+Represents the backends the gpu will use.
+
+An empty set means "every backend supported by this build".
+*/
 Backends :: bit_set[Backend;Flags]
 
+/*
+Every backend supported by this build. An empty `Backends` set has the same
+meaning.
+*/
 BACKENDS_ALL       :: Backends{}
+/*
+Backends that support the full WebGPU API on current hardware.
+*/
 BACKENDS_PRIMARY   :: Backends{.Vulkan, .Metal, .DX12, .BrowserWebGPU}
+/*
+Fallback backends that target older or more constrained platforms.
+*/
 BACKENDS_SECONDARY :: Backends{.GL}
 
-// Instance debugging flags.
+/*
+Instance debugging flags.
+*/
 Instance_Flag :: enum i32 {
     // Generate debug information in shaders and objects.
     //
@@ -141,22 +155,30 @@ Instance_Flag :: enum i32 {
     Strict_Webgpu_Compliance,
 }
 
-// Instance debugging flags.
-//
-// These are not part of the WebGPU standard.
-//
-// Defaults to enabling debugging-related flags if `ODIN_DEBUG` or the
-// corresponding `GPU_*` config is set. Flags that the active backend does not
-// implement are ignored.
+/*
+Instance debugging flags.
+
+These are not part of the WebGPU standard.
+
+Defaults to enabling debugging-related flags if `ODIN_DEBUG` or the
+corresponding `GPU_*` config is set. Flags that the active backend does not
+implement are ignored.
+*/
 Instance_Flags :: bit_set[Instance_Flag;Flags]
 
-// Enable recommended debugging and validation flags.
+/*
+Enable recommended debugging and validation flags.
+*/
 INSTANCE_FLAGS_DEFAULT :: Instance_Flags{.Debug, .Validation}
 
-// Enable recommended debugging and validation flags.
+/*
+Enable recommended debugging and validation flags.
+*/
 INSTANCE_FLAGS_DEBUGGING :: Instance_Flags{.Debug, .Validation, .Validation_Indirect_Call}
 
-// Enable advanced debugging and validation flags (potentially very slow).
+/*
+Enable advanced debugging and validation flags (potentially very slow).
+*/
 INSTANCE_FLAGS_ADVANCED_DEBUGGING :: Instance_Flags {
     .Debug,
     .Validation,
@@ -164,10 +186,12 @@ INSTANCE_FLAGS_ADVANCED_DEBUGGING :: Instance_Flags {
     .GPU_Based_Validation,
 }
 
-// Memory budget thresholds used by backends to avoid high memory pressure.
-//
-// Enforced only by backends that support memory budgeting; the Vulkan backend
-// currently does not.
+/*
+Memory budget thresholds used by backends to avoid high memory pressure.
+
+Enforced only by backends that support memory budgeting; the Vulkan backend
+currently does not.
+*/
 Memory_Budget_Thresholds :: struct {
     // Percentage of the reported memory budget at which resource creation
     // starts returning out-of-memory errors.
@@ -176,10 +200,12 @@ Memory_Budget_Thresholds :: struct {
     for_device_loss:       u8,
 }
 
-// Selects which OpenGL ES 3 minor version to request.
-//
-// When using ANGLE as an OpenGL ES/EGL implementation, explicitly requesting
-// `Version1` can provide a non-conformant ES 3.1 on APIs like D3D11.
+/*
+Selects which OpenGL ES 3 minor version to request.
+
+When using ANGLE as an OpenGL ES/EGL implementation, explicitly requesting
+`Version1` can provide a non-conformant ES 3.1 on APIs like D3D11.
+*/
 Gles3_Minor_Version :: enum i32 {
     // No explicit minor version is requested, the driver automatically picks
     // the highest available.
@@ -192,7 +218,9 @@ Gles3_Minor_Version :: enum i32 {
     Version2,
 }
 
-// Dictate the behavior of fences in OpenGL.
+/*
+Dictate the behavior of fences in OpenGL.
+*/
 GL_Fence_Behaviour :: enum i32 {
     // Fences in OpenGL behave normally. If you don't know what to pick, this is
     // what you want.
@@ -205,9 +233,11 @@ GL_Fence_Behaviour :: enum i32 {
     Auto_Finish,
 }
 
-// Configuration for the OpenGL/OpenGLES backend.
-//
-// Part of `Backend_Options`.
+/*
+Configuration for the OpenGL/OpenGLES backend.
+
+Part of `Backend_Options`.
+*/
 GL_Backend_Options :: struct {
     // Which OpenGL ES 3 minor version to request, if using OpenGL ES.
     gles_minor_version: Gles3_Minor_Version,
@@ -216,7 +246,9 @@ GL_Backend_Options :: struct {
     fence_behaviour:    GL_Fence_Behaviour,
 }
 
-// Selects which DX12 shader compiler to use.
+/*
+Selects which DX12 shader compiler to use.
+*/
 Dx12_Compiler :: enum i32 {
     // Use statically-linked DXC if available. Otherwise check for dynamically
     // linked DXC on the PATH. Finally, fallback to FXC.
@@ -238,7 +270,9 @@ Dx12_Compiler :: enum i32 {
     Dxc,
 }
 
-// Selects which kind of swapchain to use on DX12.
+/*
+Selects which kind of swapchain to use on DX12.
+*/
 Dx12_Swapchain_Kind :: enum i32 {
     // Use a DXGI swapchain made directly from the window's HWND.
     //
@@ -256,7 +290,9 @@ Dx12_Swapchain_Kind :: enum i32 {
     Dxgi_From_Visual,
 }
 
-// .DXC shader model
+/*
+.DXC shader model
+*/
 Dxc_Max_Shader_Model :: enum i32 {
     V6_0,
     V6_1,
@@ -268,9 +304,11 @@ Dxc_Max_Shader_Model :: enum i32 {
     V6_7,
 }
 
-// Configuration for the DX12 backend.
-//
-// Part of `Backend_Options`.
+/*
+Configuration for the DX12 backend.
+
+Part of `Backend_Options`.
+*/
 Dx12_Backend_Options :: struct {
     // Which DX12 shader compiler to use.
     shader_compiler:      Dx12_Compiler,
@@ -285,13 +323,17 @@ Dx12_Backend_Options :: struct {
     dxc_max_shader_model: Dxc_Max_Shader_Model,
 }
 
-// Default number of command encoder resets over which spare split command
-// buffers are observed before trimming the command pool.
+/*
+Default number of command encoder resets over which spare split command
+buffers are observed before trimming the command pool.
+*/
 DEFAULT_VULKAN_COMMAND_POOL_TRIM_WINDOW :: 64
 
-// Configuration for the Vulkan backend.
-//
-// Part of `Backend_Options`.
+/*
+Configuration for the Vulkan backend.
+
+Part of `Backend_Options`.
+*/
 Vulkan_Backend_Options :: struct {
     // Function pointer used to load Vulkan instance-level functions (equivalent
     // to `vkGetInstanceProcAddr`).
@@ -308,9 +350,11 @@ Vulkan_Backend_Options :: struct {
     command_pool_trim_window: u32,
 }
 
-// Options that are passed to a given backend.
-//
-// Part of `Instance_Descriptor`.
+/*
+Options that are passed to a given backend.
+
+Part of `Instance_Descriptor`.
+*/
 Backend_Options :: struct {
     // Options for the OpenGL/OpenGLES backend.
     gl:     GL_Backend_Options,
@@ -320,7 +364,9 @@ Backend_Options :: struct {
     vulkan: Vulkan_Backend_Options,
 }
 
-// An Xlib display handle.
+/*
+An Xlib display handle.
+*/
 Xlib_Display_Handle :: struct {
     // Pointer to the Xlib `Display` connected to the X server.
     display: rawptr,
@@ -328,7 +374,9 @@ Xlib_Display_Handle :: struct {
     screen:  i32,
 }
 
-// An XCB display handle.
+/*
+An XCB display handle.
+*/
 Xcb_Display_Handle :: struct {
     // Pointer to the XCB `xcb_connection_t` connected to the X server.
     connection: rawptr,
@@ -336,23 +384,29 @@ Xcb_Display_Handle :: struct {
     screen:     int,
 }
 
-// A Wayland display handle.
+/*
+A Wayland display handle.
+*/
 Wayland_Display_Handle :: struct {
     // Pointer to the Wayland `wl_display` representing the connection to the
     // Wayland compositor.
     display: rawptr,
 }
 
-// An HTML canvas handle.
+/*
+An HTML canvas handle.
+*/
 HTML_Canvas_Handle :: struct {
     // CSS selector identifying the HTML `<canvas>` element.
     selector: string,
 }
 
-// A native display handle.
-//
-// Identifies the native display or platform connection associated with the
-// instance.
+/*
+A native display handle.
+
+Identifies the native display or platform connection associated with the
+instance.
+*/
 Native_Display_Handle :: union {
     Xlib_Display_Handle,
     Xcb_Display_Handle,
@@ -360,7 +414,9 @@ Native_Display_Handle :: union {
     HTML_Canvas_Handle,
 }
 
-// Options for creating an instance.
+/*
+Options for creating an instance.
+*/
 Instance_Descriptor :: struct {
     // Which backends to enable.
     //
@@ -380,15 +436,17 @@ Instance_Descriptor :: struct {
     display:                  Native_Display_Handle,
 }
 
-// Additional information required when requesting an adapter.
-//
-// For use with `instance_create_adapter`.
-//
-// Some options are advisory (power preference); others are hard filters
-// (`force_fallback_adapter`, `compatible_surface`, `backend_type`).
-//
-// Corresponds to [WebGPU `GPURequestAdapterOptions`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpurequestadapteroptions).
+/*
+Additional information required when requesting an adapter.
+
+For use with `instance_create_adapter`.
+
+Some options are advisory (power preference); others are hard filters
+(`force_fallback_adapter`, `compatible_surface`, `backend_type`).
+
+Corresponds to [WebGPU `GPURequestAdapterOptions`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpurequestadapteroptions).
+*/
 Request_Adapter_Options :: struct {
     // The feature level to request (`Compatibility` or `Core`).
     //
@@ -412,6 +470,10 @@ Request_Adapter_Options :: struct {
     compatible_surface:     Surface,
 }
 
+/*
+Default adapter request: core feature level, no power preference, no fallback
+requirement, no backend filter and no required surface.
+*/
 DEFAULT_REQUEST_ADAPTER_OPTIONS :: Request_Adapter_Options {
     feature_level          = .Core,
     power_preference       = .None,
@@ -420,9 +482,11 @@ DEFAULT_REQUEST_ADAPTER_OPTIONS :: Request_Adapter_Options {
     compatible_surface     = {},
 }
 
-// Specifies the requested feature level when requesting a GPU adapter.
-//
-// Used in the `feature_level` field of `Request_Adapter_Options`.
+/*
+Specifies the requested feature level when requesting a GPU adapter.
+
+Used in the `feature_level` field of `Request_Adapter_Options`.
+*/
 Feature_Level :: enum i32 {
     // Requests the "Core" profile. This is the full standard WebGPU feature set
     // that requires modern graphics APIs such as Vulkan, Metal, or Direct3D 12
@@ -434,10 +498,12 @@ Feature_Level :: enum i32 {
     Compatibility,
 }
 
-// Instance-level features that are not part of the core WebGPU API.
-//
-// Query the supported set with `get_instance_features()` and test individual
-// features with `has_instance_feature()`.
+/*
+Instance-level features that are not part of the core WebGPU API.
+
+Query the supported set with `get_instance_features()` and test individual
+features with `has_instance_feature()`.
+*/
 Instance_Feature_Name :: enum i32 {
     // Enable use of `instance_wait_any` with `timeout_ns > 0`.
     Timed_Wait_Any,
@@ -450,11 +516,20 @@ Instance_Feature_Name :: enum i32 {
     Multiple_Devices_Per_Adapter,
 }
 
+/*
+Number of entries in `Instance_Feature_Name`; sizes `Instance_Features`.
+*/
 INSTANCE_FEATURE_COUNT :: len(Instance_Feature_Name)
 
+/*
+Fixed-capacity list of instance-level features, sized to hold every
+`Instance_Feature_Name` value.
+*/
 Instance_Features :: [dynamic; INSTANCE_FEATURE_COUNT]Instance_Feature_Name
 
-// Resource registry counts returned by `generate_report`.
+/*
+Resource registry counts returned by `generate_report`.
+*/
 Registry_Report :: struct {
     num_allocated:          uint,
     num_kept_from_user:     uint,
@@ -462,7 +537,9 @@ Registry_Report :: struct {
     element_size:           uint,
 }
 
-// Per-resource-type registry counts returned by `generate_report`.
+/*
+Per-resource-type registry counts returned by `generate_report`.
+*/
 Hub_Report :: struct {
     adapters:           Registry_Report,
     devices:            Registry_Report,
@@ -483,30 +560,38 @@ Hub_Report :: struct {
     samplers:           Registry_Report,
 }
 
-// Snapshot of registry bookkeeping, including surfaces and the hub.
+/*
+Snapshot of registry bookkeeping, including surfaces and the hub.
+*/
 Global_Report :: struct {
     surfaces: Registry_Report,
     hub:      Hub_Report,
 }
 
-// Features advertised by `get_instance_features`.
-//
-// The slice is owned by the backend; release it with
-// `supported_instance_features_free_members()`.
+/*
+Features advertised by `get_instance_features`.
+
+The slice is owned by the backend; release it with
+`supported_instance_features_free_members()`.
+*/
 Supported_Instance_Features :: struct {
     features: []Instance_Feature_Name,
 }
 
-// WGSL language extensions advertised by
-// `instance_get_wgsl_language_features`.
-//
-// The slice is owned by the backend; release it with
-// `supported_wgsl_language_features_free_members()`.
+/*
+WGSL language extensions advertised by
+`instance_get_wgsl_language_features`.
+
+The slice is allocated with the allocator passed to the getter; release it
+with `supported_wgsl_language_features_free_members()` using that allocator.
+*/
 Supported_WGSL_Language_Features :: struct {
     features: []WGSL_Language_Feature_Name,
 }
 
-// Limits that can be requested or queried for a `Instance`.
+/*
+Limits that can be requested or queried for a `Instance`.
+*/
 Instance_Limits :: struct {
     // Maximum number of `Future`s that may be passed to a single
     // `instance_wait_any` call when `timeout_ns > 0` (a timed wait).

@@ -5,67 +5,178 @@ package gpu
 // Core
 import gl "lib/gl"
 
+/*
+Public-to-GL state conversion helpers shared by the WebGL2 backend.
+
+This file owns the resolved GL descriptor structs plus the pure conversion
+procs used by textures, samplers, render pipelines, queues and the adapter:
+texture and vertex format mapping, blend/depth/stencil/primitive state,
+filter and address modes, texture target selection and per-format
+capability reporting.
+*/
+
+/*
+Resolved GL texture format mapping.
+
+Pairs the sized internal format used for storage with the external format and
+component type used to upload pixel data.
+*/
 Gles_Texture_Format_Desc :: struct {
+    // Sized internal format passed to `tex_storage_*` and renderbuffers.
     internal:   u32,
+    // External pixel format used by `tex_sub_image_*`; zero when compressed.
     external:   u32,
+    // Pixel component type used by `tex_sub_image_*`; zero when compressed.
     data_type:  u32,
+    // Whether the format is block-compressed.
     compressed: bool,
 }
 
+/*
+Vertex attribute interpretation used when enabling attribute arrays.
+
+`Float` attributes are converted to floating point by the fixed-function
+pipeline; `Integer` attributes stay integral for integer shader inputs.
+*/
 Gles_Vertex_Attrib_Kind :: enum u8 {
+    // Attribute is read as floating point (`glVertexAttribPointer`).
     Float,
+    // Attribute is read as an integer (`glVertexAttribIPointer`).
     Integer,
 }
 
+/*
+Resolved GL vertex attribute format.
+
+Carries the component count, GL component type and whether the attribute
+feeds an integer shader input.
+*/
 Gles_Vertex_Format_Desc :: struct {
+    // Number of components per vertex attribute (1-4).
     element_count: i32,
+    // GL component type of the attribute.
     element_type:  u32,
+    // Whether the attribute uses the integer attribute pointer path.
     attrib_kind:   Gles_Vertex_Attrib_Kind,
 }
 
+/*
+Resolved GL blend state for the color or alpha channel.
+
+Holds the GL source and destination factors plus the GL blend equation.
+*/
 Gles_Blend_Component_Desc :: struct {
+    // GL source blend factor.
     src:      u32,
+    // GL destination blend factor.
     dst:      u32,
+    // GL blend equation (`FUNC_ADD`, `MIN`, `MAX`, ...).
     equation: u32,
 }
 
+/*
+Resolved GL blend state for both channels of a color target.
+*/
 Gles_Blend_Desc :: struct {
+    // Blend state applied to the RGB channels.
     color: Gles_Blend_Component_Desc,
+    // Blend state applied to the alpha channel.
     alpha: Gles_Blend_Component_Desc,
 }
 
+/*
+Resolved GL state for one color target.
+*/
 Gles_Color_Target_Desc :: struct {
+    // Enabled color write mask bits.
     mask:  Color_Writes,
+    // Blend state, absent when the target has blending disabled.
     blend: Maybe(Gles_Blend_Desc),
 }
 
+/*
+Resolved GL depth-stencil state for the depth test.
+*/
 Gles_Depth_State_Desc :: struct {
+    // GL comparison function used by the depth test.
     func: u32,
+    // Whether depth writes are enabled.
     mask: bool,
 }
 
+/*
+Resolved GL stencil state for one face.
+*/
 Gles_Stencil_Side_Desc :: struct {
+    // GL comparison function used by the stencil test.
     func:          u32,
+    // Stencil read mask.
     mask_read:     u32,
+    // Stencil write mask.
     mask_write:    u32,
+    // Stencil reference value; filled in when the draw is recorded.
     reference:     u32,
+    // Operation applied when the stencil and depth tests both pass.
     pass_op:       u32,
+    // Operation applied when the stencil test fails.
     fail_op:       u32,
+    // Operation applied when the stencil test passes and the depth test fails.
     depth_fail_op: u32,
 }
 
+/*
+Resolved GL stencil state for the front and back faces.
+*/
 Gles_Stencil_State_Desc :: struct {
+    // Stencil state used for front-facing triangles.
     front: Gles_Stencil_Side_Desc,
+    // Stencil state used for back-facing triangles.
     back:  Gles_Stencil_Side_Desc,
 }
 
+/*
+Resolved GL primitive assembly state.
+
+`cull_face` is zero when culling is disabled, and `polygon_mode` is always
+`gl.FILL` because WebGL2 has no polygon mode and the pipeline rejects the
+other modes at creation time.
+*/
 Gles_Primitive_State_Desc :: struct {
+    // GL front-face winding (`gl.CW` or `gl.CCW`).
     front_face:      u32,
+    // GL face to cull, or zero when culling is disabled.
     cull_face:       u32,
+    // Whether fragments outside the depth range are clamped, not clipped.
     unclipped_depth: bool,
+    // GL polygon rasterization mode; only `gl.FILL` is reachable.
     polygon_mode:    u32,
 }
 
+/*
+Maps a public texture format to its GL internal/external format and type.
+
+Inputs:
+
+- `format`: Public texture format to translate.
+- `caps`: Probed WebGL capabilities deciding extension-gated formats.
+- `loc`: Caller location for validation messages.
+
+Returns:
+
+- `desc`: Resolved GL format mapping.
+- `ok`: `false` when the format is `.Undefined`, extension-gated and
+  unsupported, or has no WebGL2 mapping.
+
+Note:
+
+- Compressed formats report `external` and `data_type` as zero because they
+  are uploaded through the compressed entry points with the internal format
+  only.
+- BGRA8 storage is RGBA8 on WebGL2; the external `BGRA` format performs the
+  channel swizzle during uploads.
+- Extension-gated formats are rejected rather than substituted, so callers
+  can report the exact format as unsupported.
+*/
 gles_texture_format_desc :: proc(
     format: Texture_Format,
     caps: ^Gles_Capabilities,
@@ -74,9 +185,11 @@ gles_texture_format_desc :: proc(
     desc: Gles_Texture_Format_Desc,
     ok: bool,
 ) {
+    // The undefined format never resolves to a GL format.
     if format == .Undefined {
         return {}, false
     }
+    // Default to an RGBA8 upload layout; each case overrides what it needs.
     desc.external = gl.RGBA
     desc.data_type = gl.UNSIGNED_BYTE
     #partial switch format {
@@ -396,12 +509,32 @@ gles_texture_format_desc :: proc(
         case .ASTC12x12_Unorm_Srgb:
             desc.internal = gl.COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR
         }
+    // Formats without a WebGL2 mapping fail the conversion.
     case:
         return {}, false
     }
+    // Every handled format produced a complete mapping.
     return desc, true
 }
 
+/*
+Maps a public vertex format to its GL attribute description.
+
+Inputs:
+
+- `format`: Public vertex format to translate.
+- `loc`: Caller location for future validation messages.
+
+Returns:
+
+- `desc`: Resolved component count, GL component type and attribute kind.
+- `ok`: `false` for formats without a WebGL2 mapping.
+
+Note:
+
+- `Unorm8x4BGRA` reuses the unsigned-byte path; the BGRA ordering only
+  describes how the vertex data is laid out in memory.
+*/
 gles_vertex_format_desc :: proc(
     format: Vertex_Format,
     loc := #caller_location,
@@ -409,6 +542,7 @@ gles_vertex_format_desc :: proc(
     desc: Gles_Vertex_Format_Desc,
     ok: bool,
 ) {
+    // Every case states the component count, GL type and attribute kind.
     #partial switch format {
     case .Unorm8:
         desc = {1, gl.UNSIGNED_BYTE, .Float}
@@ -492,13 +626,31 @@ gles_vertex_format_desc :: proc(
         desc = {4, gl.UNSIGNED_INT_2_10_10_10_REV, .Float}
     case .Unorm8x4BGRA:
         desc = {4, gl.UNSIGNED_BYTE, .Float}
+    // Formats WebGL2 cannot express leave the caller to report the failure.
     case:
         return {}, false
     }
     return desc, true
 }
 
+/*
+Maps a public blend factor to its GL blend factor enum.
+
+Inputs:
+
+- `factor`: Public blend factor.
+
+Returns:
+
+- The GL blend factor; unknown factors fall back to `gl.ONE`.
+
+Note:
+
+- The `.Src1`/`.One_Minus_Src1` factors need `EXT_blend_func_extended`, which
+  the adapter probes but does not advertise as a feature.
+*/
 gles_conv_to_blend_factor :: proc(factor: Blend_Factor) -> u32 {
+    // Translate each public blend factor to the matching GL enum.
     #partial switch factor {
     case .Zero:
         return gl.ZERO
@@ -535,11 +687,25 @@ gles_conv_to_blend_factor :: proc(factor: Blend_Factor) -> u32 {
     case .One_Minus_Src1_Alpha:
         return gl.ONE_MINUS_SRC1_ALPHA
     }
+    // Unknown factors degrade to the neutral `ONE` factor.
     return gl.ONE
 }
 
+/*
+Converts one blend component to resolved GL blend state.
+
+Inputs:
+
+- `component`: Public blend component (source/destination factors and
+  operation).
+
+Returns:
+
+- The resolved GL factors and blend equation.
+*/
 gles_conv_to_blend_component :: proc(component: Blend_Component) -> Gles_Blend_Component_Desc {
     out: Gles_Blend_Component_Desc
+    // Convert both factors first, then the blend equation.
     out.src = gles_conv_to_blend_factor(component.src_factor)
     out.dst = gles_conv_to_blend_factor(component.dst_factor)
     #partial switch component.operation {
@@ -559,14 +725,38 @@ gles_conv_to_blend_component :: proc(component: Blend_Component) -> Gles_Blend_C
     return out
 }
 
+/*
+Converts a public blend state into resolved GL color and alpha state.
+
+Inputs:
+
+- `blend`: Public blend state.
+
+Returns:
+
+- The resolved `Gles_Blend_Desc`.
+*/
 gles_conv_to_blend_desc :: proc(blend: Blend_State) -> Gles_Blend_Desc {
+    // Color and alpha channels convert independently.
     return {
         color = gles_conv_to_blend_component(blend.color),
         alpha = gles_conv_to_blend_component(blend.alpha),
     }
 }
 
+/*
+Maps a public stencil operation to its GL enum.
+
+Inputs:
+
+- `operation`: Public stencil operation.
+
+Returns:
+
+- The GL stencil operation; unknown operations fall back to `gl.KEEP`.
+*/
 gles_conv_to_stencil_op :: proc(operation: Stencil_Operation) -> u32 {
+    // Translate each public stencil operation to the matching GL enum.
     #partial switch operation {
     case .Zero:
         return gl.ZERO
@@ -583,10 +773,23 @@ gles_conv_to_stencil_op :: proc(operation: Stencil_Operation) -> u32 {
     case .Decrement_Wrap:
         return gl.DECR_WRAP
     }
+    // Unknown operations leave the stencil buffer untouched.
     return gl.KEEP
 }
 
+/*
+Maps a public compare function to its GL enum.
+
+Inputs:
+
+- `fun`: Public compare function.
+
+Returns:
+
+- The GL compare function; unknown functions fall back to `gl.ALWAYS`.
+*/
 gles_conv_to_compare_func :: proc(fun: Compare_Function) -> u32 {
+    // Translate each public compare function to the matching GL enum.
     #partial switch fun {
     case .Never:
         return gl.NEVER
@@ -603,10 +806,28 @@ gles_conv_to_compare_func :: proc(fun: Compare_Function) -> u32 {
     case .Not_Equal:
         return gl.NOTEQUAL
     }
+    // Unknown compare functions always pass.
     return gl.ALWAYS
 }
 
+/*
+Converts a public stencil state into per-face GL stencil state.
+
+Inputs:
+
+- `state`: Public stencil state with its shared read/write masks.
+
+Returns:
+
+- The resolved `Gles_Stencil_State_Desc`.
+
+Note:
+
+- The stencil reference value is not part of the pipeline state; it is
+  applied per draw together with the recorded reference.
+*/
 gles_conv_to_stencil_state :: proc(state: Stencil_State) -> Gles_Stencil_State_Desc {
+    // Both faces are converted with the same state-level read/write masks.
     make_side :: proc(
         side: Stencil_Face_State,
         read_mask, write_mask: u32,
@@ -626,6 +847,27 @@ gles_conv_to_stencil_state :: proc(state: Stencil_State) -> Gles_Stencil_State_D
     }
 }
 
+/*
+Converts a public primitive state into GL rasterization state.
+
+Inputs:
+
+- `state`: Public primitive state (front face, cull mode, polygon mode,
+  unclipped depth).
+
+Returns:
+
+- The resolved `Gles_Primitive_State_Desc`.
+
+Note:
+
+- WebGPU and GL classify faces by the same visual winding on the target, so
+  `front_face` maps one to one. The shader writer only remaps the depth
+  range and viewports are converted from top-left to bottom-left origins, so
+  no clip-space Y flip is applied anywhere in this backend.
+- WebGL2 has no polygon mode; the pipeline rejects non-fill modes, so
+  `polygon_mode` only ever resolves to `gl.FILL`.
+*/
 gles_conv_to_primitive_state :: proc(state: Primitive_State) -> Gles_Primitive_State_Desc {
     out: Gles_Primitive_State_Desc
     // spirv-cross --fixup-clipspace only remaps depth here; clip-space Y is not
@@ -636,6 +878,7 @@ gles_conv_to_primitive_state :: proc(state: Primitive_State) -> Gles_Primitive_S
     case .CCW:
         out.front_face = gl.CCW
     }
+    // Cull mode selects the discarded face; `.None` leaves culling disabled.
     switch state.cull_mode {
     case .Front:
         out.cull_face = gl.FRONT
@@ -644,6 +887,7 @@ gles_conv_to_primitive_state :: proc(state: Primitive_State) -> Gles_Primitive_S
     case .None:
         out.cull_face = 0
     }
+    // Only fill mode is reachable because pipeline creation rejects the rest.
     switch state.polygon_mode {
     case .Fill:
         out.polygon_mode = gl.FILL
@@ -656,10 +900,23 @@ gles_conv_to_primitive_state :: proc(state: Primitive_State) -> Gles_Primitive_S
     return out
 }
 
+/*
+Maps a public primitive topology to its GL draw mode.
+
+Inputs:
+
+- `topology`: Public primitive topology.
+- `loc`: Caller location for future validation messages.
+
+Returns:
+
+- The GL topology enum; unknown values fall back to `gl.TRIANGLES`.
+*/
 gles_conv_to_primitive_topology :: proc(
     topology: Primitive_Topology,
     loc := #caller_location,
 ) -> u32 {
+    // Point, line and triangle lists/strips map to their GL topology enums.
     switch topology {
     case .Point_List:
         return gl.POINTS
@@ -675,6 +932,25 @@ gles_conv_to_primitive_topology :: proc(
     return gl.TRIANGLES
 }
 
+/*
+Converts public filter modes into GL minification/magnification filters.
+
+Inputs:
+
+- `min`: Public minification filter.
+- `mag`: Public magnification filter.
+- `mip`: Public mipmap filter.
+
+Returns:
+
+- `min_filter`: GL minification filter folding in the mipmap mode.
+- `mag_filter`: GL magnification filter.
+
+Note:
+
+- The magnification filter ignores `mip`; only minification combines the
+  filter and mipmap modes into a single GL enum.
+*/
 gles_conv_to_filter_modes :: proc(
     min, mag: Filter_Mode,
     mip: Mipmap_Filter_Mode,
@@ -682,12 +958,14 @@ gles_conv_to_filter_modes :: proc(
     min_filter: u32,
     mag_filter: u32,
 ) {
+    // Magnification ignores the mipmap mode entirely.
     switch mag {
     case .Nearest:
         mag_filter = gl.NEAREST
     case .Linear:
         mag_filter = gl.LINEAR
     }
+    // Minification selects one of the four GL mipmap minification filters.
     switch {
     case min == .Nearest && mip == .Nearest:
         min_filter = gl.NEAREST_MIPMAP_NEAREST
@@ -701,6 +979,24 @@ gles_conv_to_filter_modes :: proc(
     return
 }
 
+/*
+Maps a public address mode to its GL wrap mode.
+
+Inputs:
+
+- `mode`: Public address mode.
+
+Returns:
+
+- The GL wrap mode; `Clamp_To_Edge` and unknown values fall back to
+  `gl.CLAMP_TO_EDGE`.
+
+Note:
+
+- `gl.CLAMP_TO_BORDER` only exists in WebGL2 through
+  `EXT_texture_border_clamp`; the sampler applies border clamping only when
+  `Gles_Capabilities.has_border_clamp` is set.
+*/
 gles_conv_to_address_mode :: proc(mode: Address_Mode) -> u32 {
     #partial switch mode {
     case .Repeat:
@@ -710,9 +1006,30 @@ gles_conv_to_address_mode :: proc(mode: Address_Mode) -> u32 {
     case .Clamp_To_Border:
         return gl.CLAMP_TO_BORDER
     }
+    // `Clamp_To_Edge` and unknown modes fall back to the GL default.
     return gl.CLAMP_TO_EDGE
 }
 
+/*
+Selects the GL texture target for a resolved texture descriptor.
+
+Inputs:
+
+- `desc`: Resolved texture descriptor.
+- `loc`: Caller location for future validation messages.
+
+Returns:
+
+- `target`: GL texture target, or zero when the dimension is unsupported.
+- `ok`: `false` for 1D textures, which WebGL2 cannot represent.
+
+Note:
+
+- WebGL2 has no texture views, so cube-ness is a storage property here: a
+  square 2D texture with exactly six layers becomes `TEXTURE_CUBE_MAP`. The
+  texture-binding view-dimension helper applies the same six-layer rule, so
+  storage and sampling agree, and cube-array views are rejected.
+*/
 gles_texture_target_from_desc :: proc(
     desc: _Texture_Descriptor_Impl,
     loc := #caller_location,
@@ -720,13 +1037,16 @@ gles_texture_target_from_desc :: proc(
     target: u32,
     ok: bool,
 ) {
+    // WebGL2 has no 1D textures; 2D and 3D dimensions map to GL targets.
     #partial switch desc.dimension {
     case .D1:
         return 0, false
     case .D2:
+        // A square 2D texture with exactly six layers is a cube map.
         if desc.size.width == desc.size.height && desc.size.depth_or_array_layers == 6 {
             return gl.TEXTURE_CUBE_MAP, true
         }
+        // Layered 2D textures become 2D array textures.
         if desc.size.depth_or_array_layers > 1 {
             return gl.TEXTURE_2D_ARRAY, true
         }
@@ -738,16 +1058,42 @@ gles_texture_target_from_desc :: proc(
     }
 }
 
+/*
+Reports whether a GL texture target addresses layers as a third dimension.
+
+Inputs:
+
+- `target`: GL texture target.
+
+Returns:
+
+- `true` for `TEXTURE_2D_ARRAY` and `TEXTURE_3D`, which use the layered
+  upload and framebuffer-attachment paths.
+*/
 gles_is_layered_target :: proc(target: u32) -> bool {
+    // Cube maps and plain 2D textures address their layers as faces or tiles.
     return target == gl.TEXTURE_2D_ARRAY || target == gl.TEXTURE_3D
 }
 
+/*
+Reports whether a texture format needs the integer render-target paths.
+
+Inputs:
+
+- `format`: Public texture format to classify.
+
+Returns:
+
+- `is_int`: Whether the format is an integer color format.
+- `is_signed`: Whether that integer format is signed.
+*/
 gles_format_is_int_render_target :: proc(
     format: Texture_Format,
 ) -> (
     is_int: bool,
     is_signed: bool,
 ) {
+    // Unsigned integer formats need integer clears but no signed conversion.
     #partial switch format {
     case .R8_Uint,
          .R16_Uint,
@@ -771,9 +1117,33 @@ gles_format_is_int_render_target :: proc(
          .RGBA32_Sint:
         return true, true
     }
+    // Non-integer formats use the normalized render-target paths.
     return false, false
 }
 
+/*
+Reports the format capabilities the WebGL2 backend can actually honour.
+
+Inputs:
+
+- `caps`: Probed WebGL capabilities deciding extension-gated formats.
+- `features`: Enabled device features; unused because WebGL2 support is
+  decided purely by the probed capabilities.
+- `format`: Public texture format to query.
+- `loc`: Caller location for validation messages.
+
+Returns:
+
+- The supported `Texture_Format_Capabilities`; empty when the format is
+  `.Undefined` or unsupported by this backend.
+
+Note:
+
+- Storage bindings are never reported: WebGL2 has no storage images.
+- Multisample flags follow `GL_MAX_SAMPLES`; depth/stencil formats report
+  multisampling but no multisample resolve, matching WebGPU.
+- Compressed formats are sample/copy only and never render targets.
+*/
 gles_texture_format_capabilities :: proc(
     caps: ^Gles_Capabilities,
     features: Features,
@@ -790,9 +1160,11 @@ gles_texture_format_capabilities :: proc(
     }
     _ = features
 
+    // Every supported format can be a copy source and destination.
     base := Texture_Format_Capabilities{.Copy_Src, .Copy_Dst}
     unfilterable := base | {.Sampled}
     filterable := unfilterable | {.Sampled_Linear}
+    // Multisample flags available to renderable formats on this context.
     sample_flags := Texture_Format_Capabilities{.Multisample_X2, .Multisample_X4}
     if caps.max_samples >= 8 {
         sample_flags |= {.Multisample_X8}
@@ -808,6 +1180,7 @@ gles_texture_format_capabilities :: proc(
         {.Multisample_Resolve}
     depth := base | {.Sampled, .Depth_Stencil_Attachment} | sample_flags
 
+    // Depth/stencil formats are sampled and attached, never multisample-resolved.
     if texture_format_is_depth_stencil_format(format) {
         return depth
     }
@@ -816,6 +1189,7 @@ gles_texture_format_capabilities :: proc(
         return filterable
     }
 
+    // Color formats pick their feature set from the probed capabilities.
     result: Texture_Format_Capabilities
     #partial switch format {
     case .R8_Unorm, .RG8_Unorm, .RGBA8_Unorm, .RGBA8_Unorm_Srgb, .RGB10A2_Unorm:

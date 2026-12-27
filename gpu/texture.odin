@@ -47,7 +47,9 @@ Texture_Descriptor :: struct {
     view_formats:    []Texture_Format,
 }
 
-// Default texture descriptor: one mip level, one sample, no usage or formats.
+/*
+Default texture descriptor: one mip level, one sample, no usage or formats.
+*/
 DEFAULT_TEXTURE_DESCRIPTOR :: Texture_Descriptor {
     label           = "",
     size            = DEFAULT_EXTENT_3D,
@@ -59,14 +61,25 @@ DEFAULT_TEXTURE_DESCRIPTOR :: Texture_Descriptor {
     view_formats    = {},
 }
 
-// Returns the number of array layers stored by a texture descriptor.
-//
-// 1D and 3D textures have one layer; 2D textures use
-// `size.depth_or_array_layers`.
+/*
+Returns the number of array layers stored by a texture descriptor.
+
+1D and 3D textures have one layer; 2D textures use
+`size.depth_or_array_layers`.
+
+Inputs:
+
+- `self`: Texture descriptor to inspect.
+
+Returns:
+
+- Number of array layers represented by the descriptor.
+*/
 texture_descriptor_array_layer_count :: #force_inline proc "contextless" (
     self: Texture_Descriptor,
     loc := #caller_location,
 ) -> u32 {
+    // Dimension must be resolved before layer counting.
     assert_contextless(self.dimension != .Undefined, "Invalid texture dimension", loc)
     #partial switch self.dimension {
     case .D1, .D3:
@@ -235,18 +248,17 @@ _resolve_texture_descriptor :: proc(
         loc,
     )
 
-    // Zero means "the default", which is one sample.
+    // Zero counts mean the WebGPU defaults: one sample and one mip level.
     sample_count := desc.sample_count
     if sample_count == 0 {
         sample_count = 1
     }
-
-    // Zero means "the default", which is one mip level.
     mip_level_count := desc.mip_level_count
     if mip_level_count == 0 {
         mip_level_count = 1
     }
 
+    // Per-dimension size/limit checks.
     limits := _device_get_internal_impl(device, loc).limits
     #partial switch desc.dimension {
     case .D1:
@@ -302,7 +314,7 @@ _resolve_texture_descriptor :: proc(
         )
     }
 
-    // Validate mip levels don't exceed maximum possible
+    // Mip chains cannot exceed the largest chain supported by the dimensions.
     max_depth := desc.dimension == .D3 ? desc.size.depth_or_array_layers : 1
     max_levels := max_mip_levels(desc.size.width, desc.size.height, max_depth)
     valid &= gpu_validate(
@@ -313,7 +325,6 @@ _resolve_texture_descriptor :: proc(
     )
 
     if texture_format_is_multi_planar(desc.format) {
-        // Formats that require a sampler YCbCr conversion are single-mip.
         valid &= gpu_validate(
             device,
             mip_level_count == 1,
@@ -322,7 +333,7 @@ _resolve_texture_descriptor :: proc(
         )
     }
 
-    // Format-specific feature validation
+    // The format must be usable on this device with every requested usage.
     format_features, format_features_ok := device_describe_format_features(
         device,
         desc.format,
@@ -336,6 +347,7 @@ _resolve_texture_descriptor :: proc(
         loc,
     )
 
+    // 3D compressed formats require their family's sliced-3D feature.
     if desc.dimension == .D3 && texture_format_is_compressed(desc.format) {
         required := texture_format_required_features(desc.format, loc)
         features := device_get_features(device, loc)
@@ -362,6 +374,7 @@ _resolve_texture_descriptor :: proc(
         )
     }
 
+    // Compressed and renderable formats are restricted by dimension.
     if desc.dimension != .D2 && desc.dimension != .D3 {
         valid &= gpu_validate(
             device,
@@ -377,7 +390,7 @@ _resolve_texture_descriptor :: proc(
         )
     }
 
-    // Validate multisampling constraints
+    // Multisampled textures are 2D, single-layer, single-mip and non-storage.
     if sample_count > 1 {
         valid &= gpu_validate(
             device,
@@ -406,6 +419,7 @@ _resolve_texture_descriptor :: proc(
         valid &= gpu_validate(device, sample_count == 4, "Only 4x multisampling is supported", loc)
     }
 
+    // Every listed view format must be compatible with the base format and usage.
     for view_format in desc.view_formats {
         view_features, view_ok := device_describe_format_features(device, view_format, loc)
         valid &= gpu_validate(device, view_ok, "Unsupported texture view format", loc)
@@ -424,6 +438,8 @@ _resolve_texture_descriptor :: proc(
         )
     }
 
+    // Compressed textures must be block-aligned; 3D variants also need the
+    // family-specific sliced-3D feature.
     if texture_format_is_compressed(desc.format) {
         block_width, block_height := texture_format_block_dimensions(desc.format)
 

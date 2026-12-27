@@ -58,9 +58,27 @@ wgsl_compile_result_destroy :: proc(result: ^Wgsl_Compile_Result) {
     if result.diagnostics != nil {
         delete(result.diagnostics, allocator)
     }
+    // Zero the header so destroying it again is a safe no-op.
     result^ = {}
 }
 
+/*
+Copies compiler diagnostics into result-owned storage.
+
+Inputs:
+
+- `diagnostics`: Source diagnostics to clone; empty input returns nil.
+- `allocator`: Allocator for the returned slice and cloned messages.
+
+Returns:
+
+- Owned diagnostic slice with cloned `message` strings, or nil when empty.
+
+Note:
+
+- `code` strings are stable identifiers and `span` values index the source, so
+  only each diagnostic's `message` string is cloned.
+*/
 @(private = "file")
 clone_diagnostics :: proc(
     diagnostics: []shader.Diag_Diagnostic,
@@ -69,6 +87,7 @@ clone_diagnostics :: proc(
     if len(diagnostics) == 0 {
         return nil
     }
+    // Allocate one slot per diagnostic, then clone the owned message text.
     out := make([]shader.Diag_Diagnostic, len(diagnostics), allocator)
     for message, i in diagnostics {
         out[i] = message
@@ -79,13 +98,41 @@ clone_diagnostics :: proc(
     return out
 }
 
+/*
+Builds the validator feature set for a parsed WGSL translation unit.
+
+Inputs:
+
+- `unit`: Parsed translation unit whose enable/requires directives are read.
+
+Returns:
+
+- Default language features plus the features requested by the module.
+*/
 @(private = "file")
 features_from_wgsl_unit :: proc(unit: ^shader.Wgsl_Translation_Unit) -> shader.valid_Features {
     return shader.features_from_unit(unit)
 }
 
+/*
+Clears language features that the target device has not enabled.
+
+Inputs:
+
+- `device`: Device whose enabled features gate hardware-dependent features; an
+  empty device leaves `f` unchanged.
+- `f`: Feature set to filter in place.
+
+Note:
+
+- `atomic_vec2u_min_max` lowers to 64-bit atomics, so it requires both
+  `Shader_Int64` and `Shader_Int64_Atomic_Min_Max`.
+- On Vulkan, missing `uniform_buffer_standard_layout` support also disables the
+  relaxed uniform buffer layout feature.
+*/
 @(private = "file")
 filter_features_for_device :: proc(device: Device, f: ^shader.Features_Features) {
+    // An empty device means no filtering (standalone compiler use).
     if device == {} {
         return
     }
@@ -93,7 +140,7 @@ filter_features_for_device :: proc(device: Device, f: ^shader.Features_Features)
         f.f16 = false
     }
     if !device_has_feature(device, .Shader_Int64) {
-        // i64/u64 atomic min/max requires the 64-bit integer type as well.
+        // 64-bit atomics require the 64-bit integer type as well.
         f.int64 = false
         f.atomic_vec2u_min_max = false
     }
@@ -146,11 +193,31 @@ filter_features_for_device :: proc(device: Device, f: ^shader.Features_Features)
     }
 }
 
+/*
+Copies a live device's validation limits, or returns a fallback.
+
+Inputs:
+
+- `device`: Device whose negotiated limits are read; an empty device selects
+  `fallback`.
+- `fallback`: Limits used when `device` is empty.
+
+Returns:
+
+- Validation limits populated from the device or from `fallback`.
+
+Note:
+
+- Only the limits checked by `shader.validate` are copied; zero values are
+  replaced with WebGPU defaults by the validator.
+*/
 @(private = "file")
 limits_for_device :: proc(device: Device, fallback: shader.Valid_Limits) -> shader.Valid_Limits {
+    // Empty devices use the caller-provided fallback limits.
     if device == {} {
         return fallback
     }
+    // Copy only the limit fields consumed by IR validation.
     limits := _device_get_internal_impl(device).limits
     return shader.Valid_Limits {
         max_compute_workgroup_size_x          = limits.max_compute_workgroup_size_x,
@@ -162,7 +229,17 @@ limits_for_device :: proc(device: Device, fallback: shader.Valid_Limits) -> shad
     }
 }
 
+/*
+Reports whether a diagnostic list contains at least one error.
 
+Inputs:
+
+- `diagnostics`: Diagnostics to scan.
+
+Returns:
+
+- `true` when any diagnostic has `.Error` severity.
+*/
 @(private = "file")
 has_error_diagnostic :: proc(diagnostics: []shader.Diag_Diagnostic) -> bool {
     for message in diagnostics {
@@ -173,17 +250,52 @@ has_error_diagnostic :: proc(diagnostics: []shader.Diag_Diagnostic) -> bool {
     return false
 }
 
+/*
+Formats WGSL diagnostics with the standard WGSL fallback message.
+
+Inputs:
+
+- `src`: WGSL source used to render source excerpts.
+- `diagnostics`: Diagnostics to format.
+- `allocator`: Allocator for the returned string.
+
+Returns:
+
+- Owned formatted error text, or the fallback when no error is present.
+
+Note:
+
+- The caller owns the returned string and frees it with `delete(..., allocator)`.
+*/
 @(private = "file")
 format_wgsl_errors :: proc(
     src: string,
     diagnostics: []shader.Diag_Diagnostic,
     allocator: runtime.Allocator,
 ) -> string {
+    // Delegate to the public formatter with the WGSL fallback message.
     return wgsl_compile_format_errors(src, diagnostics, "WGSL compilation failed", allocator)
 }
 
-// Formats compiler diagnostics using the current allocator. Returns an owned
-// string; free it with `delete` using the same allocator.
+/*
+Formats error-severity diagnostics as an owned, human-readable string.
+
+Inputs:
+
+- `src`: WGSL source used for line excerpts and caret placement.
+- `diagnostics`: Compiler diagnostics to format; non-error entries are skipped.
+- `fallback`: Text returned when no error diagnostic is present.
+- `allocator`: Allocator owning the returned string.
+
+Returns:
+
+- Owned formatted string, cloned from `fallback` when no errors were printed.
+
+Note:
+
+- Free the returned string with `delete(text, allocator)` using the same
+  allocator.
+*/
 wgsl_compile_format_errors :: proc(
     src: string,
     diagnostics: []shader.Diag_Diagnostic,
@@ -192,23 +304,41 @@ wgsl_compile_format_errors :: proc(
 ) -> string {
     sb := strings.builder_make(allocator)
     defer strings.builder_destroy(&sb)
+    // Render each error diagnostic with its source excerpt and caret.
     for message in diagnostics {
         if message.severity != .Error {
             continue
         }
         shader.diag_write_diagnostic(&sb, src, "", message)
     }
+    // Fall back to the fixed message when no error was printed.
     if strings.builder_len(sb) == 0 {
         return strings.clone(fallback, allocator)
     }
     return strings.clone(strings.to_string(sb), allocator)
 }
 
-// Compiles WGSL source to SPIR-V together with runtime reflection.
-//
-// The result owns the SPIR-V words, reflection data, cloned diagnostics and
-// the IR module backing reflection strings. Destroy it with
-// `wgsl_compile_result_destroy`.
+/*
+Compiles WGSL source to SPIR-V together with runtime reflection.
+
+Inputs:
+
+- `src`: WGSL source text. The result keeps an owned copy for IR/reflection
+  names, so the caller may release `src` after this returns.
+- `options`: Device feature/limit filtering and SPIR-V generator options.
+
+Returns:
+
+- Owned compile result. Check it with `wgsl_compile_result_ok` and release it
+  with `wgsl_compile_result_destroy`.
+
+Note:
+
+- Runs parse, lower, validate, SPIR-V generation and reflection in order. On
+  failure `spirv_words` is empty, `reflection` and `module` are nil and
+  `diagnostics` holds cloned diagnostics. Validation warnings are preserved in
+  `diagnostics` on success.
+*/
 @(require_results)
 compile_wgsl_module :: proc(
     src: string,
@@ -245,6 +375,8 @@ compile_wgsl_module :: proc(
         return result
     }
 
+    // Generate SPIR-V, synthesising a diagnostic when the backend reports
+    // failure without any message.
     compiled := shader.spirv_compile(lowered.module, options.spirv)
     defer shader.spirv_result_destroy(&compiled)
     if !shader.spirv_result_ok(&compiled) || len(compiled.words) == 0 {
@@ -313,9 +445,28 @@ free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator := context.
     }
 }
 
-// Compiles all entry points of a WGSL module to HLSL source variants plus
-// their binding sidecars. The caller owns the entries and frees them with
-// free_wgsl_hlsl_entries.
+/*
+Compiles every entry point of a WGSL module to HLSL plus binding sidecars.
+
+Inputs:
+
+- `src`: WGSL source text, borrowed only for the duration of the call.
+- `uav_slot_count`: Highest UAV register count available to D3D11; UAVs are
+  allocated from the top down. Zero selects the HLSL backend default (8).
+- `allocator`: Allocator owning the returned entries and their strings.
+
+Returns:
+
+- `entries`: Owned per-entry HLSL variants on success, or nil on failure.
+- `err`: Empty string on success, or owned formatted error text on failure.
+
+Note:
+
+- Parses, lowers and validates before compiling each entry individually with
+  FXC Shader Model 5.0 flat D3D11 registers. The HLSL backend rejects unsupported
+  stages and features. Free results with
+  `free_wgsl_hlsl_entries(entries, allocator)`.
+*/
 wgsl_compile_to_hlsl_entries :: proc(
     src: string,
     uav_slot_count: u32 = 8,
@@ -324,6 +475,7 @@ wgsl_compile_to_hlsl_entries :: proc(
     entries: []Wgsl_HLSL_Entry,
     err: string,
 ) {
+    // Parse, lower and validate the module before generating HLSL.
     parsed := shader.wgsl_parse(src)
     defer shader.wgsl_parse_result_destroy(&parsed)
     if !shader.wgsl_parse_ok(&parsed) {
@@ -344,10 +496,13 @@ wgsl_compile_to_hlsl_entries :: proc(
         return nil, format_wgsl_errors(src, checked.diagnostics[:], allocator)
     }
 
+    // D3D11 needs at least one entry point to create module variants.
     if len(lowered.module.entry_points) == 0 {
         return nil, strings.clone("WGSL module has no entry points", allocator)
     }
 
+    // Accumulate one entry per compiled output; partial results are freed on
+    // any later failure.
     out: [dynamic]Wgsl_HLSL_Entry
     out.allocator = allocator
     for ep in lowered.module.entry_points {
@@ -367,6 +522,8 @@ wgsl_compile_to_hlsl_entries :: proc(
             free_wgsl_hlsl_entries(out[:], allocator)
             return nil, err_text
         }
+        // Clone each output into caller-owned storage; skip stages the D3D11
+        // backend cannot represent instead of mislabelling them as vertex.
         for output in compiled.outputs {
             stage: Shader_Stage
             #partial switch output.stage {

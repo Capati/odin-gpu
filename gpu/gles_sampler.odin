@@ -71,6 +71,7 @@ gles_create_sampler :: proc(
         i32(gles_conv_to_address_mode(descriptor.address_mode_w)),
     )
 
+    // Configure border color and LOD clamps when supported.
     if descriptor.border_color != .Undefined && device_impl.caps.has_border_clamp {
         border: [4]f32
         #partial switch descriptor.border_color {
@@ -87,6 +88,7 @@ gles_create_sampler :: proc(
     gl.sampler_parameter_f32(gl_sampler, gl.TEXTURE_MIN_LOD, descriptor.lod_min_clamp)
     gl.sampler_parameter_f32(gl_sampler, gl.TEXTURE_MAX_LOD, resolved.lod_max_clamp)
 
+    // Configure anisotropy within the device capability limit.
     anisotropy := descriptor.anisotropy_clamp
     if anisotropy == 0 {
         anisotropy = 1
@@ -101,6 +103,7 @@ gles_create_sampler :: proc(
         }
     }
 
+    // Enable comparison mode/functions when requested.
     if descriptor.compare != .Undefined {
         gl.sampler_parameter_i32(
             gl_sampler,
@@ -134,6 +137,7 @@ gles_create_sampler :: proc(
         gl.delete_sampler(gl_sampler)
         return {}
     }
+    // Set handle and clone the optional label.
     impl.handle = handle
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, device_impl.allocator)
@@ -141,22 +145,59 @@ gles_create_sampler :: proc(
     return new_handle(Sampler, device, handle)
 }
 
+/*
+Returns the sampler's debug label.
+
+Inputs:
+
+- `sampler`: Sampler to query.
+*/
 gles_sampler_get_label :: proc(sampler: Sampler, loc := #caller_location) -> string {
+    // Return the owned label stored on the implementation.
     return gles_sampler_get_impl(sampler, loc).label
 }
 
+/*
+Replaces the sampler's debug label.
+
+Inputs:
+
+- `sampler`: Sampler whose label is replaced.
+- `label`: New label text.
+*/
 gles_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_location) {
     impl := gles_sampler_get_impl(sampler, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
     gles_replace_label(&impl.label, label, device_impl.allocator)
 }
 
+/*
+Increments the sampler's reference count.
+
+Inputs:
+
+- `sampler`: Sampler to retain.
+*/
 gles_sampler_add_ref :: proc(sampler: Sampler, loc := #caller_location) {
     impl := gles_sampler_get_impl(sampler, loc)
+    // Retain the sampler implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 sampler.
+
+Inputs:
+
+- `sampler`: Sampler handle whose reference is dropped.
+
+Note:
+
+- Empty/stale handles are ignored; the last reference deletes the GL sampler,
+  frees the label and retires the table entry.
+*/
 gles_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
+    // Empty handles name no live sampler.
     if sampler == {} {
         return
     }
@@ -165,10 +206,12 @@ gles_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
         &device_impl.samplers,
         unpack_handle(Gles_Sampler_Handle, sampler.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Delete native sampler, free label and retire the table entry.
         context.allocator = device_impl.allocator
         if impl.gl_sampler != 0 {
             gl.delete_sampler(impl.gl_sampler)

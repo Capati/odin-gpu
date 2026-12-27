@@ -160,6 +160,13 @@ d3d11_command_encoder_update_acceleration_structures :: proc(
     )
 }
 
+/*
+Reports that acceleration structure copies is unsupported by the Direct3D 11 backend.
+
+Note:
+
+- Reports a validation error on the owning device.
+*/
 d3d11_command_encoder_copy_acceleration_structure :: proc(
     command_encoder: Command_Encoder,
     source: Acceleration_Structure,
@@ -177,6 +184,13 @@ d3d11_command_encoder_copy_acceleration_structure :: proc(
     )
 }
 
+/*
+Reports that acceleration structure property queries is unsupported by the Direct3D 11 backend.
+
+Note:
+
+- Reports a validation error on the owning device.
+*/
 d3d11_command_encoder_write_acceleration_structure_properties :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,

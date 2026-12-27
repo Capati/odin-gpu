@@ -5,35 +5,65 @@ package gpu
 // Vendor
 import vk "vendor:vulkan"
 
-// What the begin-recording helper hands back to the pass object.
+/*
+Vulkan command-transcript execution.
+
+This file turns recorded command structures into native Vulkan calls: render
+pass begin setup (render-pass and framebuffer cache keys, clear values, query
+resets and initial transitions), pending-transition flushes and the main
+command transcript loop.
+*/
+
+/*
+What the begin-recording helper hands back to the pass object.
+*/
 VK_Render_Pass_Begin_State :: struct {
+    // Cached Vulkan render pass selected for the command.
     vk_render_pass:   vk.RenderPass,
+    // Cached framebuffer matching the command's attachments.
     vk_framebuffer:   vk.Framebuffer,
+    // Swapchain textures touched by the pass that need present tracking.
     present_textures: [MAX_ATTACHMENT_COUNT]Texture,
+    // Number of valid entries in `present_textures`.
     present_count:    u32,
 }
 
-// A render-pass clear value has to match the attachment's sample type: integer
-// formats read the union's int32/uint32 arm, floating-point formats the float32
-// arm. Putting float bits into an integer attachment would clear it to the bit
-// pattern of the float instead of the requested value.
+/*
+Converts a color clear to the union arm matching the attachment's sample type.
+
+Integer formats read the union's int32/uint32 arm, floating-point formats the
+float32 arm. Putting float bits into an integer attachment would clear it to
+the bit pattern of the float instead of the requested value.
+
+Inputs:
+
+- `format`: Texture format of the attachment being cleared.
+- `color`: Public color clear value.
+
+Returns:
+
+- A Vulkan clear value with the correctly typed arm populated.
+*/
 @(private)
 vk_clear_color_value :: proc(format: Texture_Format, color: Color) -> vk.ClearValue {
     sample_type := texture_format_sample_type(format, .All, nil)
     #partial switch sample_type {
     case .Uint:
+        // Unsigned integer attachments use the uint32 arm.
         return {
             color = {
                 uint32 = {u32(color.r), u32(color.g), u32(color.b), u32(color.a)},
             },
         }
     case .Sint:
+        // Signed integer attachments use the int32 arm.
         return {
             color = {
                 int32 = {i32(color.r), i32(color.g), i32(color.b), i32(color.a)},
             },
         }
     }
+    // Floating-point, depth-only clear values use the float32 arm.
     return {
         color = {
             float32 = {f32(color.r), f32(color.g), f32(color.b), f32(color.a)},
@@ -41,6 +71,31 @@ vk_clear_color_value :: proc(format: Texture_Format, color: Color) -> vk.ClearVa
     }
 }
 
+/*
+Records the native Vulkan commands that begin a render pass.
+
+Builds the render-pass cache key and framebuffer attachment query from every
+color, resolve and depth-stencil attachment, creates/reuses the cached render
+pass and framebuffer, emits query resets and pre-pass transitions, then calls
+`CmdBeginRenderPass` with default dynamic state.
+
+Inputs:
+
+- `device`: Public device that owns the command buffer.
+- `cmdbuf`: Core command-buffer implementation being recorded into.
+- `rpass`: Recorded render-pass begin descriptor.
+- `state`: Receives the selected render pass, framebuffer and swapchain
+  textures for the pass object.
+
+Note:
+
+- All attachments must agree on sample count and resolve targets must be
+  single-sampled and match the framebuffer dimensions.
+- Query slots used by the pass are reset before the pass begins because resets
+  cannot be recorded inside a render pass.
+- Pending transitions computed at `render_pass_end` are encoded just before the
+  pass starts.
+*/
 vk_render_pass_begin_record :: proc(
     device: Device,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -52,6 +107,7 @@ vk_render_pass_begin_record :: proc(
 
     rp_key: VK_Render_Pass_Key
     fb_query: VK_Framebuffer_Cache
+    // Multiview mask is part of the render-pass cache key only when present.
     if mask, has_multiview := rpass.multiview_mask.?; has_multiview {
         rp_key.multiview_mask = mask
     }
@@ -68,6 +124,7 @@ vk_render_pass_begin_record :: proc(
         view_impl := vk_texture_view_get_impl(color.view, rpass.loc)
         texture_impl := vk_texture_get_impl(view_impl.texture, rpass.loc)
 
+        // Swapchain attachments must be tracked so the pass can present them.
         if texture_impl.is_swapchain {
             append(&present_textures, view_impl.texture)
         }
@@ -85,6 +142,7 @@ vk_render_pass_begin_record :: proc(
         // the transition itself.
         color_final_layout: vk.ImageLayout = .COLOR_ATTACHMENT_OPTIMAL
 
+        // Record this color attachment in the render-pass cache key.
         rp_key.colors[i].base = {
             format       = texture_impl.vk_image_format,
             layout       = .COLOR_ATTACHMENT_OPTIMAL,
@@ -93,10 +151,12 @@ vk_render_pass_begin_record :: proc(
             store_op     = color.ops.store,
         }
 
+        // Clear values mirror attachment order, including resolve entries below.
         append(&vk_clear_values, vk_clear_color_value(texture_impl.format, color.ops.clear_value))
 
         vk_framebuffer_query_add_attachment(&fb_query, color.view, view_impl.vk_image_view)
 
+        // A resolve target adds a second attachment description and view.
         has_resolve := color.resolve_target != {}
         if has_resolve {
             resolve_view_impl := vk_texture_view_get_impl(color.resolve_target, rpass.loc)
@@ -111,6 +171,7 @@ vk_render_pass_begin_record :: proc(
                 u32(resolve_texture_impl.vk_extent.height) >> resolve_view_impl.selector.mip_start,
             )
 
+            // Resolve targets must match the pass extent and be single-sampled.
             assert(
                 resolve_width == rpass.width && resolve_height == rpass.height,
                 "Resolve target must match framebuffer dimensions",
@@ -122,6 +183,7 @@ vk_render_pass_begin_record :: proc(
                 rpass.loc,
             )
 
+            // A swapchain resolve target is also a presented texture.
             if resolve_texture_impl.is_swapchain {
                 append(&present_textures, resolve_view_impl.texture)
             }
@@ -167,6 +229,7 @@ vk_render_pass_begin_record :: proc(
         if has_depth {aspect_mask += {.DEPTH}}
         if has_stencil {aspect_mask += {.STENCIL}}
 
+        // Pick the attachment layout from the read-only aspect flags.
         ds_layout: vk.ImageLayout
         switch {
         case depth_read_only && stencil_read_only:
@@ -183,6 +246,7 @@ vk_render_pass_begin_record :: proc(
             append(&present_textures, ds_view_impl.texture)
         }
 
+        // Read-only aspects load and discard; writable aspects honor the attachment ops.
         depth_load_op := Load_Op.Dont_Care
         depth_store_op := Store_Op.Discard
         stencil_load_op := Load_Op.Dont_Care
@@ -214,6 +278,7 @@ vk_render_pass_begin_record :: proc(
         // If there are no color attachments, the sample count has to come from
         // the DS attachment.
         if len(rpass.color_attachments) == 0 {
+            // Depth-stencil is the only attachment; adopt its sample count.
             rp_key.sample_count = ds_texture_impl.sample_count
         } else {
             assert(
@@ -232,8 +297,10 @@ vk_render_pass_begin_record :: proc(
         vk_framebuffer_query_add_attachment(&fb_query, ds.view, ds_view_impl.vk_image_view)
     }
 
+    // Reuse or create the cached render pass matching the attachment key.
     vk_render_pass := vk_render_pass_cache_get_or_create(device_impl, &rp_key, rpass.loc)
 
+    // Reuse or create the framebuffer for the attachment views and extent.
     vk_framebuffer_query_set_extent(&fb_query, rpass.width, rpass.height)
 
     vk_framebuffer := vk_framebuffer_cache_get_or_create(
@@ -312,6 +379,7 @@ vk_render_pass_begin_record :: proc(
             extent = {rpass.width, rpass.height},
         })
 
+    // Export the selected pass objects and presented textures to the pass state.
     state.vk_render_pass = vk_render_pass
     state.vk_framebuffer = vk_framebuffer
     state.present_count = u32(len(present_textures))
@@ -320,8 +388,16 @@ vk_render_pass_begin_record :: proc(
     }
 }
 
-// Encode the transitions a scope fold left pending, then clear them. Used by
-// immediate verbs that need their barriers before their own command.
+/*
+Encode the transitions a scope fold left pending, then clear them.
+
+Used by immediate verbs that need their barriers before their own command.
+
+Inputs:
+
+- `device_impl`: Vulkan device implementation used to encode barriers.
+- `cmdbuf`: Command-buffer implementation holding pending tracker transitions.
+*/
 vk_flush_pending_transitions :: proc(
     device_impl: ^VK_Device_Impl,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -329,27 +405,55 @@ vk_flush_pending_transitions :: proc(
 ) {
     buffer_transitions := cmdbuf.tracker.buffers.temp[:]
     texture_transitions := cmdbuf.tracker.textures.temp[:]
+    // Nothing pending means no barrier command is needed.
     if len(buffer_transitions) == 0 && len(texture_transitions) == 0 {
         return
     }
 
+    // Encode both transition lists and then drop them from the tracker.
     vk_encode_barriers(device_impl, cmdbuf, texture_transitions, buffer_transitions, loc)
 
     buffer_tracker_clear_pending(&cmdbuf.tracker.buffers)
     texture_tracker_clear_pending(&cmdbuf.tracker.textures)
 }
 
-// Issue every command recorded since the last call, in order. This is what makes
-// recording immediate: verbs call it as they go instead of leaving a transcript
-// for submit.
+/*
+Issue every command recorded since the last call, in order.
+
+This is what makes recording immediate: verbs call it as they go instead of
+leaving a transcript for submit.
+
+Inputs:
+
+- `device`: Public device that owns the command buffer.
+- `cmdbuf`: Core command-buffer implementation to execute.
+*/
 vk_execute_pending :: proc(
     device: Device,
     cmdbuf: ^VK_Command_Buffer_Impl,
     loc := #caller_location,
 ) {
+    // The transcript interpreter is the single execution path.
     vk_record_commands_run(device, cmdbuf, loc)
 }
 
+/*
+Walks the recorded command transcript and issues native Vulkan commands.
+
+Maintains per-pass compute state (pipeline layout, bind-group slots and active
+query), translates each recorded command to its `vkCmd*` call and updates the
+command buffer's tracker for copies that define texture or buffer contents.
+
+Inputs:
+
+- `device`: Public device that owns the command buffer.
+- `cmdbuf`: Core command-buffer implementation whose transcript is executed.
+
+Note:
+
+- Commands are executed in recording order; unimplemented record kinds abort
+  through `unimplemented`.
+*/
 vk_record_commands_run :: proc(
     device: Device,
     cmdbuf: ^VK_Command_Buffer_Impl,
@@ -369,6 +473,7 @@ vk_record_commands_run :: proc(
     LOOP: for curr in array_iterate_by_ptr(&cmdbuf.commands.iterator) {
         #partial switch &cmd in curr {
         case Begin_Compute_Pass_Cmd:
+            // Encode pass-start barriers, then reset compute state and timestamps.
             vk_encode_barriers(
                 device_impl,
                 cmdbuf,
@@ -392,10 +497,12 @@ vk_record_commands_run :: proc(
             }
 
         case End_Compute_Pass_Cmd:
+            // Drop per-pass compute state when the pass ends.
             compute_layout = {}
             compute_bind_group_slots = {}
 
         case Set_Compute_Pipeline_Cmd:
+            // Bind the pipeline and remember its layout for later descriptor flushes.
             pipeline_impl := vk_compute_pipeline_get_impl(cmd.pipeline, cmd.loc)
             device_impl.fp.CmdBindPipeline(
                 cmdbuf.current_cmdbuf,
@@ -407,6 +514,7 @@ vk_record_commands_run :: proc(
         case Set_Bind_Group_Cmd:
             assert(cmd.index < MAX_BIND_GROUPS, "Bind group index out of range", cmd.loc)
 
+            // Sticky assignment: the descriptor set is flushed at dispatch time.
             slot := &compute_bind_group_slots[cmd.index]
             if cmd.bind_group == {} {
                 slot^ = {}
@@ -421,6 +529,7 @@ vk_record_commands_run :: proc(
             }
 
         case Dispatch_Workgroups_Cmd:
+            // Flush assigned bind groups against the active compute layout first.
             vk_flush_bind_groups(
                 device_impl,
                 cmdbuf,
@@ -438,6 +547,7 @@ vk_record_commands_run :: proc(
             )
 
         case Dispatch_Workgroups_Indirect_Cmd:
+            // Flush assigned bind groups, then read dispatch dimensions from the buffer.
             vk_flush_bind_groups(
                 device_impl,
                 cmdbuf,
@@ -455,6 +565,7 @@ vk_record_commands_run :: proc(
             )
 
         case Set_Immediate_Cmd:
+            // Push constants are only meaningful once a compute pipeline is bound.
             if compute_layout != {} {
                 layout_impl := vk_pipeline_layout_get_impl(compute_layout, cmd.loc)
                 device_impl.fp.CmdPushConstants(
@@ -477,6 +588,7 @@ vk_record_commands_run :: proc(
             unimplemented(loc = cmd.loc)
 
         case Write_Timestamp_Cmd:
+            // Write the timestamp into its query slot with default stage ordering.
             vk_record_write_timestamp(
                 device_impl,
                 cmdbuf,
@@ -492,6 +604,7 @@ vk_record_commands_run :: proc(
             unimplemented(loc = cmd.loc)
 
         case Begin_Pipeline_Statistics_Query_Cmd:
+            // Close any previous statistics query before opening the new one.
             if active_compute_query_set != {} {
                 vk_record_end_query(
                     device_impl,
@@ -512,6 +625,7 @@ vk_record_commands_run :: proc(
             )
 
         case End_Pipeline_Statistics_Query_Cmd:
+            // End the active statistics query and clear its tracked slot.
             if active_compute_query_set != {} {
                 vk_record_end_query(
                     device_impl,
@@ -530,6 +644,7 @@ vk_record_commands_run :: proc(
             src_impl := vk_buffer_get_impl(cmd.src, cmd.loc)
             dst_impl := vk_buffer_get_impl(cmd.dst, cmd.loc)
 
+            // Record the single copy region and mark the destination range defined.
             copy_region := vk.BufferCopy {
                 srcOffset = vk.DeviceSize(cmd.src_offset),
                 dstOffset = vk.DeviceSize(cmd.dst_offset),
@@ -556,6 +671,7 @@ vk_record_commands_run :: proc(
             src_impl := vk_buffer_get_impl(cmd.src.buffer, cmd.loc)
             dst_impl := vk_texture_get_impl(cmd.dst.texture, cmd.loc)
 
+            // Convert row pitch from bytes to texels using the format block dimensions.
             block_width, block_height := texture_format_block_dimensions(dst_impl.format)
             block_size := texture_format_block_copy_size(dst_impl.format, cmd.dst.aspect)
 
@@ -635,6 +751,7 @@ vk_record_commands_run :: proc(
             src_impl := vk_texture_get_impl(cmd.src.texture, cmd.loc)
             dst_impl := vk_buffer_get_impl(cmd.dst.buffer, cmd.loc)
 
+            // Mirror the upload layout conversion when packing image data into the buffer.
             block_width, block_height := texture_format_block_dimensions(src_impl.format)
             block_size := texture_format_block_copy_size(src_impl.format, cmd.src.aspect)
 
@@ -678,6 +795,7 @@ vk_record_commands_run :: proc(
             src_impl := vk_texture_get_impl(cmd.src.texture, cmd.loc)
             dst_impl := vk_texture_get_impl(cmd.dst.texture, cmd.loc)
 
+            // 3D copies use depth slices instead of array layers.
             is_3d := dst_impl.dimension == .D3
 
             copy_region := vk.ImageCopy {
@@ -729,15 +847,19 @@ vk_record_commands_run :: proc(
             )
 
         case Clear_Buffer_Cmd:
+            // Fill the validated range with zeros.
             vk_record_clear_buffer(device_impl, cmdbuf.current_cmdbuf, cmd, cmd.loc)
 
         case Clear_Texture_Cmd:
+            // Texture clears go through the transfer commands, not this record kind.
             unimplemented(loc = cmd.loc)
 
         case Resolve_Query_Set_Cmd:
+            // Resolve query results into the destination buffer.
             vk_record_resolve_query_set(device_impl, cmdbuf, cmd, cmd.loc)
 
         case Transition_Buffer_Cmd:
+            // Record explicit buffer-state transitions captured at encode time.
             vk_record_transition_buffer(
                 device_impl,
                 cmdbuf.current_cmdbuf,

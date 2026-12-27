@@ -1,15 +1,19 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a ray tracing pipeline.
-//
-// A `Ray_Tracing_Pipeline` bundles a ray generation shader, a miss shader and
-// zero or more triangle intersection groups. Create it with
-// `device_create_ray_tracing_pipeline` and trace rays with a
-// `Ray_Tracing_Pass`.
+/*
+Handle to a ray tracing pipeline.
+
+A `Ray_Tracing_Pipeline` bundles a ray generation shader, a miss shader and
+zero or more triangle intersection groups. Create it with
+`device_create_ray_tracing_pipeline` and trace rays with a
+`Ray_Tracing_Pass`.
+*/
 Ray_Tracing_Pipeline :: distinct Handle
 
-// One shader stage of a ray tracing pipeline.
+/*
+One shader stage of a ray tracing pipeline.
+*/
 Ray_Tracing_Stage :: struct {
     // The compiled shader module for this stage.
     module:              Shader_Module,
@@ -22,7 +26,9 @@ Ray_Tracing_Stage :: struct {
     compilation_options: Pipeline_Compilation_Options,
 }
 
-// Describes one triangle intersection group of a ray tracing pipeline.
+/*
+Describes one triangle intersection group of a ray tracing pipeline.
+*/
 Ray_Tracing_Intersection_Descriptor :: struct {
     // Stage invoked for the closest hit on a triangle.
     closest_hit: Ray_Tracing_Stage,
@@ -30,9 +36,11 @@ Ray_Tracing_Intersection_Descriptor :: struct {
     any_hit:     Maybe(Ray_Tracing_Stage),
 }
 
-// Describes a ray tracing pipeline.
-//
-// For use with `device_create_ray_tracing_pipeline`.
+/*
+Describes a ray tracing pipeline.
+
+For use with `device_create_ray_tracing_pipeline`.
+*/
 Ray_Tracing_Pipeline_Descriptor :: struct {
     // Debug label of the pipeline.
     label:               string,

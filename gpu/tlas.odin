@@ -1,14 +1,18 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a top-level acceleration structure.
-//
-// A `Tlas` contains instances of `Blas` handles with per-instance transforms
-// and masks. Create it with `device_create_tlas` and build it with
-// `command_encoder_build_acceleration_structures`.
+/*
+Handle to a top-level acceleration structure.
+
+A `Tlas` contains instances of `Blas` handles with per-instance transforms
+and masks. Create it with `device_create_tlas` and build it with
+`command_encoder_build_acceleration_structures`.
+*/
 Tlas :: distinct Handle
 
-// Describes a top-level acceleration structure for `device_create_tlas`.
+/*
+Describes a top-level acceleration structure for `device_create_tlas`.
+*/
 Tlas_Descriptor :: struct {
     label:         string,
     // Maximum number of instances that can be built into this TLAS.
@@ -17,7 +21,9 @@ Tlas_Descriptor :: struct {
     update_mode:   Acceleration_Structure_Update_Mode,
 }
 
-// One instance in a TLAS build.
+/*
+One instance in a TLAS build.
+*/
 Tlas_Instance :: struct {
     // Geometry to instance. Must be a live, built BLAS.
     blas:               Blas,

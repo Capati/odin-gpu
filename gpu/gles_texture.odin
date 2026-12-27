@@ -6,21 +6,65 @@ package gpu
 import "core:strings"
 import gl "lib/gl"
 
+/*
+WebGL2 textures: creation, queries and lifetime management.
+
+Textures allocate either an immutable-storage GL texture (`texStorage2D`/
+`texStorage3D`) or a renderbuffer when the format is `Stencil8` or the texture
+is multisampled. Compressed formats also own a packed host shadow used by the
+copy commands, and swapchain textures wrap an externally owned GL texture.
+*/
+
+/*
+State for one WebGL2 texture.
+
+Wraps the shared texture header with the GL object names, the resolved format
+description, the copy extent and the optional compressed shadow.
+*/
 Gles_Texture_Impl :: struct {
+    // Shared texture fields: descriptor, device, tracker slot, selector, refs.
     using base:        _Texture_Impl,
+    // Key of this texture in the device texture table.
     handle:            Gles_Texture_Handle,
+    // Native WebGL2 texture object; zero for renderbuffer-backed textures.
     gl_texture:        gl.Texture,
+    // Native WebGL2 renderbuffer object; zero for texture-backed textures.
     gl_renderbuffer:   gl.Renderbuffer,
+    // GL texture target, or zero for renderbuffer-backed textures.
     target:            u32,
+    // Whether the texture is backed by a renderbuffer instead of a texture.
     is_renderbuffer:   bool,
+    // Whether this impl owns the GL object and must delete it on teardown.
     owns_gl:           bool,
+    // Resolved internal format description used by texture commands.
     format_desc:       Gles_Texture_Format_Desc,
+    // Copy extent of the full texture, used for copy-size validation.
     copy_size:         Copy_Extent,
+    // Owning surface for swapchain textures; `{}` for application textures.
     swapchain_surface: Surface,
+    // Packed host shadow for compressed formats; nil for uncompressed formats.
     compressed_shadow: []u8,
 }
 
-// Tightly packed block layout for one compressed mip level.
+/*
+Computes the tightly packed block layout of one compressed mip level.
+
+Inputs:
+
+- `desc`: Texture descriptor supplying size, dimension and layer count.
+- `format`: Compressed texture format.
+- `mip`: Mip level to describe.
+
+Returns:
+
+- Block counts in X and Y, the mip layer count, the row pitch in bytes and the
+  total byte size of the mip level.
+
+Note:
+
+- Mip dimensions clamp to one texel, matching the GL mip-chain rules.
+- The layout is tightly packed: each row of blocks follows the previous one.
+*/
 gles_texture_compressed_mip_layout :: proc(
     desc: Texture_Descriptor,
     format: Texture_Format,
@@ -33,13 +77,16 @@ gles_texture_compressed_mip_layout :: proc(
     row_pitch: u64,
     mip_bytes: u64,
 ) {
+    // Resolve the block geometry of the format.
     block_w, block_h := texture_format_block_dimensions(format, loc)
     block_bytes := u64(texture_format_block_copy_size(format, .All, loc))
+    // Mip dimensions shrink by the mip index and clamp to one texel.
     mip_w := max(u32(1), desc.size.width >> mip)
     mip_h := max(u32(1), desc.size.height >> mip)
     blocks_x = (mip_w + block_w - 1) / block_w
     blocks_y = (mip_h + block_h - 1) / block_h
     row_pitch = u64(blocks_x) * block_bytes
+    // 3D textures slice by depth; every other dimension slices by array layer.
     if desc.dimension == .D3 {
         layer_count = max(u32(1), desc.size.depth_or_array_layers >> mip)
     } else {
@@ -49,6 +96,18 @@ gles_texture_compressed_mip_layout :: proc(
     return
 }
 
+/*
+Computes the total host shadow size of a compressed texture.
+
+Inputs:
+
+- `desc`: Texture descriptor supplying size, dimension and mip count.
+- `format`: Compressed texture format.
+
+Returns:
+
+- Total byte size of the packed shadow covering every mip level and layer.
+*/
 gles_texture_compressed_shadow_size :: proc(
     desc: Texture_Descriptor,
     format: Texture_Format,
@@ -56,6 +115,7 @@ gles_texture_compressed_shadow_size :: proc(
 ) -> u64 {
     total: u64
     mips := max(u32(1), desc.mip_level_count)
+    // Sum the packed size of every mip level.
     for mip in 0 ..< mips {
         _, _, _, _, mip_bytes := gles_texture_compressed_mip_layout(desc, format, mip, loc)
         total += mip_bytes
@@ -63,6 +123,25 @@ gles_texture_compressed_shadow_size :: proc(
     return total
 }
 
+/*
+Computes the byte offset of one compressed mip level and layer.
+
+Inputs:
+
+- `desc`: Texture descriptor supplying size, dimension and mip count.
+- `format`: Compressed texture format.
+- `mip`: Mip level to address.
+- `layer`: Array layer or depth slice to address.
+
+Returns:
+
+- The byte offset into the shadow, the row pitch, the block counts in X and Y
+  and whether the mip/layer pair exists.
+
+Note:
+
+- Out-of-range mips or layers leave `ok` false and the offset partially computed.
+*/
 gles_texture_compressed_shadow_offset :: proc(
     desc: Texture_Descriptor,
     format: Texture_Format,
@@ -77,14 +156,17 @@ gles_texture_compressed_shadow_offset :: proc(
     ok: bool,
 ) {
     mips := max(u32(1), desc.mip_level_count)
+    // Reject mips past the end of the chain.
     if mip >= mips {
         return
     }
     offset = 0
+    // Accumulate the sizes of all preceding mip levels.
     for m in 0 ..< mip {
         _, _, _, _, mip_bytes := gles_texture_compressed_mip_layout(desc, format, m, loc)
         offset += mip_bytes
     }
+    // Resolve the geometry of the requested mip level.
     layer_count: u32
     blocks_x, blocks_y, layer_count, row_pitch, _ = gles_texture_compressed_mip_layout(
         desc,
@@ -92,6 +174,7 @@ gles_texture_compressed_shadow_offset :: proc(
         mip,
         loc,
     )
+    // Reject layers past the end of the mip level.
     if layer >= layer_count {
         return
     }
@@ -149,6 +232,7 @@ gles_texture_describe :: proc(
         )
         return {}, false
     }
+    // Multisampled textures are renderbuffer-only on WebGL2.
     if resolved.sample_count > 1 {
         if resolved.sample_count > device_impl.caps.max_samples {
             gpu_report_validation_error(
@@ -175,6 +259,7 @@ gles_texture_describe :: proc(
             return {}, false
         }
     }
+    // Multi-planar (YUV) formats have no WebGL2 representation.
     if texture_format_is_multi_planar(resolved.format) {
         gpu_report_validation_error(
             device,
@@ -183,6 +268,7 @@ gles_texture_describe :: proc(
         )
         return {}, false
     }
+    // The format must map onto a supported internal format.
     if _, ok := gles_texture_format_desc(resolved.format, &device_impl.caps, loc); !ok {
         gpu_report_validation_error(
             device,
@@ -191,6 +277,7 @@ gles_texture_describe :: proc(
         )
         return {}, false
     }
+    // The descriptor must map onto a supported GL texture target.
     if _, target_ok := gles_texture_target_from_desc(resolved, loc); !target_ok {
         gpu_report_validation_error(
             device,
@@ -230,9 +317,11 @@ gles_create_texture :: proc(
     gl_texture := gl.Texture(0)
     gl_renderbuffer := gl.Renderbuffer(0)
     is_multisampled := resolved.sample_count > 1
+    // Stencil-only formats and multisampled textures are renderbuffer-backed.
     is_renderbuffer := resolved.format == .Stencil8 || is_multisampled
 
     if is_renderbuffer {
+        // Renderbuffer path: no texture target, no mip chain.
         gl_renderbuffer = gl.create_renderbuffer()
         if gl_renderbuffer == 0 {
             gpu_report_validation_error(device, "failed to create GL renderbuffer", loc)
@@ -253,6 +342,7 @@ gles_create_texture :: proc(
         gl.bind_renderbuffer(gl.RENDERBUFFER, {})
         target = 0
     } else {
+        // Texture path: create the object and allocate immutable storage.
         gl_texture = gl.create_texture()
         if gl_texture == 0 {
             gpu_report_validation_error(device, "failed to create GL texture", loc)
@@ -264,6 +354,7 @@ gles_create_texture :: proc(
 
         layers_or_depth := resolved.size.depth_or_array_layers
         if target == gl.TEXTURE_2D || target == gl.TEXTURE_CUBE_MAP {
+            // A zero-sized mip chain cannot be allocated; drop the object.
             if resolved.mip_level_count > 1 && (w < 1 || h < 1) {
                 gl.bind_texture(target, {})
                 gl.delete_texture(gl_texture)
@@ -292,6 +383,7 @@ gles_create_texture :: proc(
         _ = depth_or_layers
     }
 
+    // Publish the texture and transfer ownership of the GL object.
     layer_count := texture_descriptor_array_layer_count(resolved.desc)
     tracker_index := shared_tracker_index_allocator_alloc(&device_impl.tracker_indices.textures)
     impl, handle := add_impl(&device_impl.textures, Gles_Texture_Impl {
@@ -316,6 +408,7 @@ gles_create_texture :: proc(
         format_desc = format_desc,
         copy_size = texture_descriptor_copy_extent(resolved.desc),
     })
+    // Release the GL object and tracker slot when the table insert fails.
     if impl == nil {
         shared_tracker_index_allocator_free(&device_impl.tracker_indices.textures, tracker_index)
         if gl_texture != 0 {
@@ -330,6 +423,7 @@ gles_create_texture :: proc(
     if descriptor.label != "" {
         impl.desc_impl.desc.label = strings.clone(descriptor.label, device_impl.allocator)
     }
+    // Compressed formats need a packed host shadow for the copy commands.
     if format_desc.compressed {
         shadow_size := gles_texture_compressed_shadow_size(resolved.desc, resolved.format, loc)
         if shadow_size > 0 {
@@ -339,9 +433,29 @@ gles_create_texture :: proc(
     return new_handle(Texture, device, handle)
 }
 
-// Creates a synthetic texture handle wrapping an externally owned GL texture
-// (used by the WebGL swapchain). The caller keeps ownership of the GL object
-// until the surface is reconfigured/released.
+/*
+Creates a synthetic texture handle wrapping an externally owned GL texture.
+
+Inputs:
+
+- `device`: Device that will own the handle.
+- `surface`: Surface that owns the wrapped GL texture.
+- `gl_texture`: Native GL texture name owned by the surface.
+- `target`: GL texture target of the wrapped texture.
+- `format`: Color format of the swapchain texture.
+- `size`: Extent of the swapchain texture.
+
+Returns:
+
+- A new `Texture` handle, or `{}` when the format is unsupported.
+
+Note:
+
+- Used by the WebGL swapchain; the caller keeps ownership of the GL object until
+  the surface is reconfigured or released.
+- The impl sets `owns_gl = false`, so teardown never deletes the surface's GL
+  texture.
+*/
 gles_create_swapchain_texture :: proc(
     device: Device,
     surface: Surface,
@@ -352,10 +466,12 @@ gles_create_swapchain_texture :: proc(
     loc := #caller_location,
 ) -> Texture {
     device_impl := gles_device_get_impl(device, loc)
+    // The format must map onto a supported internal format.
     format_desc, ok := gles_texture_format_desc(format, &device_impl.caps, loc)
     if !ok {
         return {}
     }
+    // Swapchain textures are single-mip, single-layer render targets.
     desc_impl := _Texture_Descriptor_Impl {
         desc = {
             size            = size,
@@ -388,6 +504,7 @@ gles_create_swapchain_texture :: proc(
         copy_size = {width = size.width, height = size.height, depth = 1},
         swapchain_surface = surface,
     })
+    // Release the tracker slot when the table insert fails.
     if impl == nil {
         shared_tracker_index_allocator_free(&device_impl.tracker_indices.textures, tracker_index)
         return {}
@@ -424,62 +541,199 @@ gles_texture_destroy :: proc(texture: Texture, loc := #caller_location) {
     }
 }
 
+/*
+Returns the normalized descriptor the texture was created with.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- Copy of the stored `Texture_Descriptor`.
+*/
 gles_texture_get_descriptor :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_Descriptor {
+    // The normalized descriptor lives in the shared texture header.
     impl := gles_texture_get_impl(texture, loc)
     return impl.desc
 }
 
+/*
+Returns the texture's depth or array-layer count.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- Depth for 3D textures; array layer count otherwise.
+*/
 gles_texture_get_depth_or_array_layers :: proc(texture: Texture, loc := #caller_location) -> u32 {
+    // Depth and array layers share one descriptor field.
     impl := gles_texture_get_impl(texture, loc)
     return impl.size.depth_or_array_layers
 }
 
+/*
+Returns the texture's dimension.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- The `Texture_Dimension` from the normalized descriptor.
+*/
 gles_texture_get_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_Dimension {
+    // Read the dimension straight from the normalized descriptor.
     impl := gles_texture_get_impl(texture, loc)
     return impl.dimension
 }
 
+/*
+Returns the texture's format.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- The `Texture_Format` the texture was created with.
+*/
 gles_texture_get_format :: proc(texture: Texture, loc := #caller_location) -> Texture_Format {
+    // Read the format straight from the normalized descriptor.
     impl := gles_texture_get_impl(texture, loc)
     return impl.format
 }
 
+/*
+Returns the texture's height in texels.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- Height of mip level zero.
+*/
 gles_texture_get_height :: proc(texture: Texture, loc := #caller_location) -> u32 {
+    // Height of mip level zero from the descriptor extent.
     impl := gles_texture_get_impl(texture, loc)
     return impl.size.height
 }
 
+/*
+Returns the texture's mip level count.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- Number of mip levels in the texture.
+*/
 gles_texture_get_mip_level_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
+    // The mip count is stored in the normalized descriptor.
     impl := gles_texture_get_impl(texture, loc)
     return impl.mip_level_count
 }
 
+/*
+Returns the texture's sample count.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- Sample count; `1` for non-multisampled textures.
+*/
 gles_texture_get_sample_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
+    // The sample count is stored in the normalized descriptor.
     impl := gles_texture_get_impl(texture, loc)
     return impl.sample_count
 }
 
+/*
+Returns the texture's extent at mip level zero.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- The `Extent_3D` stored in the normalized descriptor.
+*/
 gles_texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Extent_3D {
+    // Copy the stored extent so callers cannot mutate the descriptor.
     impl := gles_texture_get_impl(texture, loc)
     return impl.size
 }
 
+/*
+Returns the texture's usage set.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- The `Texture_Usages` the application requested at creation.
+*/
 gles_texture_get_usage :: proc(texture: Texture, loc := #caller_location) -> Texture_Usages {
+    // Report the public usage set, not the internal usage bits.
     impl := gles_texture_get_impl(texture, loc)
     return impl.usage
 }
 
+/*
+Returns the texture's width in texels.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- Width of mip level zero.
+*/
 gles_texture_get_width :: proc(texture: Texture, loc := #caller_location) -> u32 {
+    // Width of mip level zero from the descriptor extent.
     impl := gles_texture_get_impl(texture, loc)
     return impl.size.width
 }
 
+/*
+Returns the view dimension a default texture binding would use.
+
+Inputs:
+
+- `texture`: Texture to query.
+
+Returns:
+
+- `.D2`, `.D2_Array`, `.D3` or `.D1`; cube-compatible 2D textures report
+  `.Cube` when they have exactly six layers and `.Cube_Array` otherwise.
+
+Note:
+
+- 1D dimensions are still reported even though the backend rejects creating
+  them, so the result matches the descriptor that would be validated.
+*/
 gles_texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
@@ -491,6 +745,7 @@ gles_texture_get_texture_binding_view_dimension :: proc(
     case .D3:
         return .D3
     case .D2:
+        // Cube-compatible 2D textures bind as cubes, otherwise as arrays.
         if texture_descriptor_is_cube_compatible(impl.desc_impl) {
             return .Cube if impl.size.depth_or_array_layers == 6 else .Cube_Array
         }
@@ -500,29 +755,91 @@ gles_texture_get_texture_binding_view_dimension :: proc(
     }
 }
 
+/*
+Returns the native Metal texture behind this texture.
+
+Inputs:
+
+- `texture`: Texture to query; unused on WebGL2.
+
+Returns:
+
+- Always `nil`; WebGL2 textures have no Metal object.
+
+Note:
+
+- Present for parity with the Metal/D3D11 backends; callers must not rely on a
+  non-nil result.
+*/
 gles_texture_get_native_metal_texture :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> rawptr {
+    // WebGL2 has no Metal interop.
     return nil
 }
 
+/*
+Returns the texture's debug label.
+
+Inputs:
+
+- `texture`: Texture whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 gles_texture_get_label :: proc(texture: Texture, loc := #caller_location) -> string {
+    // Return the owned label text stored in the normalized descriptor.
     return gles_texture_get_impl(texture, loc).desc.label
 }
 
+/*
+Replaces the texture's debug label.
+
+Inputs:
+
+- `texture`: Texture whose label is replaced.
+- `label`: New label text.
+*/
 gles_texture_set_label :: proc(texture: Texture, label: string, loc := #caller_location) {
     impl := gles_texture_get_impl(texture, loc)
     device_impl := gles_device_get_impl(impl.device, loc)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.desc_impl.desc.label, label, device_impl.allocator)
 }
 
+/*
+Increments the texture's reference count.
+
+Inputs:
+
+- `texture`: Texture to retain.
+*/
 gles_texture_add_ref :: proc(texture: Texture, loc := #caller_location) {
     impl := gles_texture_get_impl(texture, loc)
+    // Retain the texture implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 texture, including surface-owned ones.
+
+Inputs:
+
+- `texture`: Texture handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored without panicking.
+- Unlike `gles_texture_release`, this drops swapchain textures too; the surface
+  uses it when it reconfigures or is destroyed.
+- The last reference frees the tracker slot, deletes the owned GL object, frees
+  the label and compressed shadow and retires the table entry.
+*/
 gles_texture_release_internal :: proc(texture: Texture, loc := #caller_location) {
+    // Empty handles name no live texture.
     if texture == {} {
         return
     }
@@ -531,10 +848,12 @@ gles_texture_release_internal :: proc(texture: Texture, loc := #caller_location)
         &device_impl.textures,
         unpack_handle(Gles_Texture_Handle, texture.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Free the tracker slot, the owned GL object, the label and the shadow.
         context.allocator = device_impl.allocator
         shared_tracker_index_allocator_free(
             &device_impl.tracker_indices.textures,
@@ -558,7 +877,22 @@ gles_texture_release_internal :: proc(texture: Texture, loc := #caller_location)
     }
 }
 
+/*
+Releases one application reference to a WebGL2 texture.
+
+Inputs:
+
+- `texture`: Texture handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored without panicking.
+- Surface-owned (swapchain) textures stay alive until the surface is
+  reconfigured or released; user code holding the swapchain texture handle does
+  not own it.
+*/
 gles_texture_release :: proc(texture: Texture, loc := #caller_location) {
+    // Empty handles name no live texture.
     if texture == {} {
         return
     }
@@ -567,6 +901,7 @@ gles_texture_release :: proc(texture: Texture, loc := #caller_location) {
         &device_impl.textures,
         unpack_handle(Gles_Texture_Handle, texture.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }

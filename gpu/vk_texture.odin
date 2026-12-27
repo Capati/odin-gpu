@@ -160,25 +160,23 @@ VK_Texture_Impl :: struct {
 /*
 Creates a Vulkan texture and registers it with the device.
 
-The public descriptor is validated through `_resolve_texture_descriptor`, and
-the texture takes ownership of a copy of `view_formats` so callers may free
-their slice after this returns. The image is created with optimal tiling and
-GPU-only memory from VMA or the internal allocator, receives the create flags
-needed for cube views, 3D slice rendering, mutable/view formats and
-multi-planar planes, and is seeded into the device tracker and label store in
-the undefined-layout state.
+The descriptor is already validated and resolved by core
+`_resolve_texture_descriptor`, and the texture takes ownership of a copy of
+`view_formats` so callers may free their slice after this returns. The image is
+created with optimal tiling and GPU-only memory from VMA or the internal
+allocator, receives the create flags needed for cube views, 3D slice rendering,
+mutable/view formats and multi-planar planes, and is seeded into the device
+tracker and label store in the undefined-layout state.
 
 Inputs:
 
 - `device`: Device that will own the texture.
-- `descriptor`: Application texture description; invalid descriptors report a
-  validation error and return `{}`.
-- `loc`: Caller location forwarded to validation, allocation and tracker
-  helpers.
+- `descriptor`: Validated texture descriptor from core validation.
+- `loc`: Caller location forwarded to allocation and tracker helpers.
 
 Returns:
 
-- The new `Texture`, or `{}` when validation or image creation failed.
+- The new `Texture`, or `{}` when image creation failed.
 
 Note:
 

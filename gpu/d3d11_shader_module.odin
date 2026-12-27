@@ -12,111 +12,269 @@ import win32 "core:sys/windows"
 import "vendor:directx/d3d11"
 import d3dcompiler "vendor:directx/d3d_compiler"
 
+/*
+D3D11 shader-module creation, reflection metadata and compiled-shader caching.
+
+Shader modules accept WGSL (compiled through the shared HLSL backend and parsed
+per-entry binding maps) or precompiled DXBC bytecode with its binding map. This
+file parses/validates binding metadata, creates and caches native shader objects
+per stage/variant, compiles HLSL to DXBC, reports compilation messages and owns
+module/variant/compiled-shader lifetimes.
+*/
+
+/*
+Handle identifying a shader module in the D3D11 device table.
+*/
 D3D11_Shader_Module_Handle :: distinct hm.Handle64
+/*
+Handle-to-implementation table for D3D11 shader modules.
+*/
 D3D11_DHM_Shader_Modules   :: DHM_Resource(D3D11_Shader_Module_Impl, D3D11_Shader_Module_Handle)
 
+/*
+Reflected vertex-shader input parameter.
+
+Stores the semantic name/index, register component type/mask and optional
+WGSL shader location used to build D3D11 input layouts.
+*/
 D3D11_Input_Param :: struct {
+    // Semantic name copied from the binding map.
     semantic_name:       string,
+    // Semantic index suffix.
     semantic_index:      u32,
+    // Register component type for input-layout format selection.
     component_type:      d3d11.REGISTER_COMPONENT_TYPE,
+    // Component presence mask.
     mask:                u8,
+    // Optional WGSL shader_location attribute.
     shader_location:     u32,
+    // Whether shader_location was supplied.
     has_shader_location: bool,
 }
 
+/*
+Role of a reflected shader binding within a flat D3D11 binding map.
+
+External textures expand into plane SRVs and a parameter CBV; normal bindings
+use `Default`.
+*/
 D3D11_Binding_Role :: enum u8 {
+    // Ordinary user binding.
     Default,
+    // First external-texture plane SRV.
     External_Plane0,
+    // Second external-texture plane SRV.
     External_Plane1,
+    // Third external-texture plane SRV.
     External_Plane2,
+    // External-texture parameter CBV.
     External_Params,
 }
 
+/*
+Reflected shader binding entry.
+
+Maps a public group/binding to its D3D11 register class, slot and optional
+external-texture role.
+*/
 D3D11_Shader_Binding :: struct {
+    // Public bind-group index.
     group:   u32,
+    // Public binding index within the group.
     binding: u32,
+    // D3D11 register class.
     class:   D3D11_Binding_Class,
+    // D3D11 register slot.
     slot:    u32,
+    // Binding role (default or external-texture component).
     role:    D3D11_Binding_Role,
 }
 
+/*
+External-texture metadata parsed from the binding map.
+
+Records the public group/binding, three plane SRV register slots and the
+external parameter CBV slot.
+*/
 D3D11_External_Texture_Meta :: struct {
+    // Public bind-group index.
     group:   u32,
+    // Public binding index.
     binding: u32,
+    // Plane SRV register slots.
     planes:  [3]u32,
+    // Parameter CBV register slot.
     params:  u32,
 }
 
+/*
+Reflected native shader resource register entry.
+*/
 D3D11_Resource_Binding :: struct {
+    // Register class of the native shader resource.
     class: D3D11_Binding_Class,
+    // Register slot.
     slot:  u32,
 }
 
+/*
+Reflected vertex-shader builtin usage flags.
+
+Indicates SV_VertexID/SV_InstanceID usage and whether the D3D11 builtin-offset
+contract metadata is present.
+*/
 D3D11_DXBC_Builtins :: struct {
+    // Whether the vertex shader reads SV_VertexID.
     uses_vertex_id:      bool,
+    // Whether the vertex shader reads SV_InstanceID.
     uses_instance_id:    bool,
+    // Whether the D3D11 builtin-offset contract is present.
     has_offset_contract: bool,
 }
 
+/*
+Parsed DXBC binding-map metadata.
+
+Contains binding/resource/input arrays and reflected builtin flags.
+*/
 D3D11_DXBC_Metadata :: struct {
+    // Binding entries from group/binding/class/slot lines.
     bindings:  []D3D11_Shader_Binding,
+    // Native resource register entries.
     resources: []D3D11_Resource_Binding,
+    // Reflected vertex input parameters.
     inputs:    []D3D11_Input_Param,
+    // Reflected builtin usage flags.
     builtins:  D3D11_DXBC_Builtins,
 }
 
+/*
+Compiled native shader object plus owned reflection metadata.
+
+Caches the stage bytecode, native VS/PS/CS object, copied inputs, resource
+bindings and borrowed binding metadata.
+*/
 D3D11_Compiled_Shader :: struct {
+    // Compiled shader stage.
     stage:          Shader_Stage,
+    // Owned copy of the DXBC bytecode.
     bytecode:       []u8,
+    // Native vertex shader (when stage is Vertex).
     vertex_shader:  ^d3d11.IVertexShader,
+    // Native pixel shader (when stage is Fragment).
     pixel_shader:   ^d3d11.IPixelShader,
+    // Native compute shader (when stage is Compute).
     compute_shader: ^d3d11.IComputeShader,
+    // Copied vertex input parameters.
     inputs:         [dynamic]D3D11_Input_Param,
+    // Copied native resource bindings.
     resources:      [dynamic]D3D11_Resource_Binding,
+    // Borrowed binding-map entries owned by the module/variant.
     bindings:       []D3D11_Shader_Binding,
 }
 
+/*
+One entry-point variant of a WGSL shader module.
+
+Owns the entry-point name, DXBC bytecode, binding metadata and lazily compiled
+shader object for the variant.
+*/
 D3D11_Shader_Variant :: struct {
+    // Owned entry-point name.
     entry_point: string,
+    // Shader stage of the variant.
     stage:       Shader_Stage,
+    // Owned DXBC bytecode.
     dxbc:        []u8,
+    // Owned binding metadata.
     bindings:    []D3D11_Shader_Binding,
+    // Owned resource metadata.
     resources:   []D3D11_Resource_Binding,
+    // Owned input metadata.
     inputs:      []D3D11_Input_Param,
+    // Reflected builtin flags.
     builtins:    D3D11_DXBC_Builtins,
+    // Lazily compiled native shader metadata.
     compiled:    ^D3D11_Compiled_Shader,
 }
 
+/*
+State for one D3D11 shader module.
+
+Stores shared module metadata, owned label, DXBC reflection data, optional
+lazily compiled single shader, WGSL variants, compilation messages and allocator.
+*/
 D3D11_Shader_Module_Impl :: struct {
+    // Shared module fields: device, destroyed state and refcount.
     using base:  _Shader_Module_Impl,
+    // Key of this module in the device shader-module table.
     handle:      D3D11_Shader_Module_Handle,
+    // Owned debug label text.
     label:       string,
+    // Single-stage DXBC shader stage.
     stage:       Shader_Stage,
+    // Owned DXBC bytecode for single-stage modules.
     dxbc:        []u8,
+    // Owned binding metadata for single-stage modules.
     bindings:    []D3D11_Shader_Binding,
+    // Owned resource metadata for single-stage modules.
     resources:   []D3D11_Resource_Binding,
+    // Owned input metadata for single-stage modules.
     inputs:      []D3D11_Input_Param,
+    // Reflected builtin flags.
     builtins:    D3D11_DXBC_Builtins,
+    // Lazily compiled single-stage shader.
     dxbc_shader: ^D3D11_Compiled_Shader,
+    // WGSL entry-point variants.
     variants:    []D3D11_Shader_Variant,
+    // Owned compilation diagnostic messages.
     messages:    [dynamic]Compilation_Message,
+    // Allocator owning module metadata and compiled shaders.
     allocator:   runtime.Allocator,
 }
 
+/*
+Resolves a shader-module handle to its D3D11 implementation.
+
+Inputs:
+
+- `shader_module`: Shader-module handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Shader_Module_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 d3d11_shader_module_get_impl :: #force_inline proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^D3D11_Shader_Module_Impl {
+    // Resolve through the owning device's shader-module table.
     device_impl := d3d11_device_get_impl(shader_module.device, loc)
     return get_handle_impl(&device_impl.shader_modules, shader_module.handle, loc)
 }
 
+/*
+Safely returns the shared shader-module header for a live handle.
+
+Inputs:
+
+- `shader_module`: Shader-module handle to resolve.
+
+Returns:
+
+- Pointer to the shared shader-module header, or `nil` when empty/stale.
+*/
 @(require_results)
 d3d11_shader_module_get_internal_impl :: proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> ^_Shader_Module_Impl {
+    // Empty handles resolve to nil without touching the table.
     if shader_module == {} {
         return nil
     }
@@ -125,14 +283,28 @@ d3d11_shader_module_get_internal_impl :: proc "contextless" (
         &device_impl.shader_modules,
         unpack_handle(D3D11_Shader_Module_Handle, shader_module.handle),
     )
+    // Stale handles resolve to nil.
     if impl == nil {
         return nil
     }
     return &impl.base
 }
 
+/*
+Parses an unsigned decimal u32, rejecting empty or non-digit strings.
+
+Inputs:
+
+- `s`: Decimal string to parse.
+
+Returns:
+
+- `val`: Parsed value.
+- `ok`: `true` when the whole string is a valid u32.
+*/
 @(private = "file")
 d3d11_parse_u32_full :: proc(s: string) -> (val: u32, ok: bool) {
+    // Reject empty strings and any non-digit characters.
     if len(s) == 0 {
         return 0, false
     }
@@ -146,8 +318,20 @@ d3d11_parse_u32_full :: proc(s: string) -> (val: u32, ok: bool) {
     return val, true
 }
 
+/*
+Maps a binding-map class letter to a D3D11 register class.
+
+Inputs:
+
+- `s`: Register class name (`b`, `t`, `s`, `u`).
+
+Returns:
+
+- Matching `D3D11_Binding_Class` and success flag.
+*/
 @(private = "file")
 d3d11_binding_class_from_name :: proc(s: string) -> (D3D11_Binding_Class, bool) {
+    // Map HLSL binding class letters to D3D11 register classes.
     switch s {
     case "b":
         return .Cbv, true
@@ -161,8 +345,20 @@ d3d11_binding_class_from_name :: proc(s: string) -> (D3D11_Binding_Class, bool) 
     return .Cbv, false
 }
 
+/*
+Maps a binding-map component code to a D3D11 register component type.
+
+Inputs:
+
+- `s`: Component code (`f`, `u`, `s`, `x`).
+
+Returns:
+
+- Matching `d3d11.REGISTER_COMPONENT_TYPE` and success flag.
+*/
 @(private = "file")
 d3d11_component_type_from_code :: proc(s: string) -> (d3d11.REGISTER_COMPONENT_TYPE, bool) {
+    // Map reflected component codes to register component types.
     switch s {
     case "f":
         return .FLOAT32, true
@@ -176,8 +372,21 @@ d3d11_component_type_from_code :: proc(s: string) -> (d3d11.REGISTER_COMPONENT_T
     return .UNKNOWN, false
 }
 
+/*
+Frees parsed DXBC metadata slices and string copies.
+
+Inputs:
+
+- `meta`: Metadata to destroy.
+- `allocator`: Allocator that owns its allocations.
+
+Note:
+
+- Resets `meta` to a zero value after freeing.
+*/
 @(private = "file")
 d3d11_destroy_dxbc_metadata :: proc(meta: ^D3D11_DXBC_Metadata, allocator: runtime.Allocator) {
+    // Free semantic names, then the input/resource/binding slices.
     for &input in meta.inputs {
         if len(input.semantic_name) > 0 {
             delete(input.semantic_name, allocator)
@@ -195,6 +404,19 @@ d3d11_destroy_dxbc_metadata :: proc(meta: ^D3D11_DXBC_Metadata, allocator: runti
     meta^ = {}
 }
 
+/*
+Frees partially parsed binding-map state and returns an error result.
+
+Inputs:
+
+- `bindings`, `resources`, `inputs`: Partially populated dynamic arrays.
+- `allocator`: Allocator owning the arrays and input names.
+- `message`: Error message to return.
+
+Returns:
+
+- Zero metadata, `message`, and `false`.
+*/
 @(private = "file")
 d3d11_parse_binding_map_error :: proc(
     bindings: ^[dynamic]D3D11_Shader_Binding,
@@ -207,6 +429,7 @@ d3d11_parse_binding_map_error :: proc(
     string,
     bool,
 ) {
+    // Release any names and dynamic arrays accumulated before the error.
     for &input in inputs^ {
         if len(input.semantic_name) > 0 {
             delete(input.semantic_name, allocator)
@@ -218,6 +441,24 @@ d3d11_parse_binding_map_error :: proc(
     return {}, message, false
 }
 
+/*
+Scans the binding map for `# oda external` metadata lines.
+
+Inputs:
+
+- `text`: Binding-map text.
+- `ta`: Temporary allocator for parsed fields/output storage.
+
+Returns:
+
+- `externals`: Parsed external-texture metadata records.
+- `err_msg`: Error text on malformed metadata.
+- `ok`: `true` when scanning succeeded.
+
+Note:
+
+- Requires flat D3D11 register space 0 for all plane/parameter registers.
+*/
 @(private = "file")
 d3d11_scan_external_metadata :: proc(
     text: string,
@@ -227,6 +468,7 @@ d3d11_scan_external_metadata :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    // Scan line-by-line for `# oda external` records.
     out := make([dynamic]D3D11_External_Texture_Meta, 0, 2, ta)
     i := 0
     for i < len(text) {
@@ -244,6 +486,7 @@ d3d11_scan_external_metadata :: proc(
         if len(fields) < 3 || fields[0] != "#" || fields[1] != "oda" || fields[2] != "external" {
             continue
         }
+        // Expect group/binding + three plane (space/reg) + params (space/reg).
         if len(fields) != 13 {
             return nil, "DXBC binding map external texture metadata is malformed", false
         }
@@ -272,12 +515,22 @@ d3d11_scan_external_metadata :: proc(
     return out[:], "", true
 }
 
+/*
+Appends a resource register entry to a metadata list if not already present.
+
+Inputs:
+
+- `resources`: Resource metadata list.
+- `class`: Register class.
+- `slot`: Register slot.
+*/
 @(private = "file")
 d3d11_add_resource_metadata :: proc(
     resources: ^[dynamic]D3D11_Resource_Binding,
     class: D3D11_Binding_Class,
     slot: u32,
 ) {
+    // Deduplicate resource metadata by class and register slot.
     for existing in resources^ {
         if existing.class == class && existing.slot == slot {
             return
@@ -286,6 +539,25 @@ d3d11_add_resource_metadata :: proc(
     append(resources, D3D11_Resource_Binding{class = class, slot = slot})
 }
 
+/*
+Parses and validates a DXBC binding-map text block.
+
+Inputs:
+
+- `text`: Binding-map text.
+- `allocator`: Allocator for returned metadata and string copies.
+
+Returns:
+
+- `metadata`: Parsed bindings, resources, inputs and builtins.
+- `err_msg`: Error description when parsing fails.
+- `ok`: `true` when the map is valid.
+
+Note:
+
+- Validates format v2, required builtins metadata, register limits, duplicate
+  bindings/slots and external-texture expansion metadata.
+*/
 @(private = "file")
 d3d11_parse_binding_map :: proc(
     text: string,
@@ -295,15 +567,18 @@ d3d11_parse_binding_map :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    // Scan external metadata first using temporary field storage.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     externals, external_err, external_ok := d3d11_scan_external_metadata(text, ta)
     if !external_ok {
         return {}, external_err, false
     }
+    // Allocate output metadata arrays with the module allocator.
     bindings := make([dynamic]D3D11_Shader_Binding, 0, 8, allocator)
     resources := make([dynamic]D3D11_Resource_Binding, 0, 8, allocator)
     inputs := make([dynamic]D3D11_Input_Param, 0, 8, allocator)
+    // Parse the format header, builtins and per-line binding metadata.
     header_ok := false
     has_builtins := false
     builtins: D3D11_DXBC_Builtins
@@ -517,6 +792,7 @@ d3d11_parse_binding_map :: proc(
                     "DXBC binding map line is malformed",
                 )
             }
+            // Parse and validate one group/binding/class/slot entry.
             group, group_ok := d3d11_parse_u32_full(fields[0])
             binding, binding_ok := d3d11_parse_u32_full(fields[1])
             class, class_ok := d3d11_binding_class_from_name(fields[2])
@@ -539,6 +815,7 @@ d3d11_parse_binding_map :: proc(
                     "DXBC binding map group exceeds max_bind_groups",
                 )
             }
+            // Enforce per-class D3D11 register limits.
             switch class {
             case .Cbv:
                 if slot >= D3D11_INTERNAL_CBV_SLOT {
@@ -627,6 +904,7 @@ d3d11_parse_binding_map :: proc(
             "DXBC binding map is missing reflected builtins metadata",
         )
     }
+    // Expand external-texture records into plane/parameter bindings.
     for ext in externals {
         if ext.group >= MAX_BIND_GROUPS {
             return d3d11_parse_binding_map_error(
@@ -702,6 +980,7 @@ d3d11_parse_binding_map :: proc(
                 "DXBC binding map external texture metadata does not match its binding entry",
             )
         }
+        // Primary SRV becomes plane 0; add planes 1/2 and params CBV.
         bindings[primary].role = .External_Plane0
         expanded := [3]D3D11_Shader_Binding {
             {
@@ -745,6 +1024,7 @@ d3d11_parse_binding_map :: proc(
         d3d11_add_resource_metadata(&resources, .Srv, ext.planes[2])
         d3d11_add_resource_metadata(&resources, .Cbv, ext.params)
     }
+    // Return slice views of the validated metadata arrays.
     return D3D11_DXBC_Metadata {
             bindings  = bindings[:],
             resources = resources[:],
@@ -753,6 +1033,26 @@ d3d11_parse_binding_map :: proc(
         }, "", true
 }
 
+/*
+Validates reflected DXBC bindings against a pipeline layout and shader stage.
+
+Inputs:
+
+- `module`: Shader module owning the compiled shader.
+- `compiled`: Compiled shader metadata.
+- `stage`: Pipeline stage being created.
+- `layout`: Resolved pipeline layout, or `nil` for the empty layout.
+
+Returns:
+
+- `err_msg`: Validation error text.
+- `ok`: `true` when all bindings match the layout and stage visibility.
+
+Note:
+
+- Checks resource/binding consistency, register limits and external-texture
+  role/class expectations.
+*/
 @(private = "file")
 d3d11_validate_dxbc_bindings :: proc(
     module: ^D3D11_Shader_Module_Impl,
@@ -764,6 +1064,7 @@ d3d11_validate_dxbc_bindings :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    // Verify every native resource appears in the reflected bindings.
     for resource in compiled.resources {
         found := false
         for binding in compiled.bindings {
@@ -788,6 +1089,7 @@ d3d11_validate_dxbc_bindings :: proc(
     if adapter_impl.caps.max_feature_level < ._11_1 {
         max_uav_slots = u32(d3d11.PS_CS_UAV_REGISTER_COUNT)
     }
+    // Validate register limits, layout declarations, roles and stage visibility.
     for binding in compiled.bindings {
         switch binding.class {
         case .Cbv:
@@ -855,18 +1157,52 @@ d3d11_validate_dxbc_bindings :: proc(
     return "", true
 }
 
+/*
+Appends a trimmed compilation error message to a module's message list.
+
+Inputs:
+
+- `module`: Shader module receiving the message.
+- `message_text`: Raw error text.
+
+Note:
+
+- Empty/whitespace messages are ignored.
+*/
 @(private = "file")
 d3d11_append_compile_message :: proc(module: ^D3D11_Shader_Module_Impl, message_text: string) {
     text := strings.trim_space(message_text)
     if text == "" {
         return
     }
+    // Clone the trimmed message text into module-owned storage.
     append(&module.messages, Compilation_Message {
         message      = strings.clone(text, module.allocator),
         message_type = .Error,
     })
 }
 
+/*
+Creates a native D3D11 shader and compiled metadata from DXBC bytecode.
+
+Inputs:
+
+- `module`: Shader module owning the allocator/messages.
+- `stage`: Shader stage.
+- `dxbc`: DXBC bytecode.
+- `bindings`, `resources`, `inputs`: Reflected metadata slices.
+
+Returns:
+
+- `compiled`: New compiled shader, or `nil` on failure.
+- `err_msg`: Compilation error text.
+- `ok`: `true` on success.
+
+Note:
+
+- Creates the stage-specific native shader, copies bytecode/inputs/resources and
+  borrows the binding slice.
+*/
 @(private = "file")
 d3d11_create_compiled_shader_from :: proc(
     module: ^D3D11_Shader_Module_Impl,
@@ -883,6 +1219,7 @@ d3d11_create_compiled_shader_from :: proc(
 ) {
     device_impl := d3d11_device_get_impl(module.device, loc)
 
+    // Allocate the compiled header and create the stage-specific native shader.
     compiled = new(D3D11_Compiled_Shader, module.allocator)
     compiled^ = D3D11_Compiled_Shader {
         stage    = stage,
@@ -927,6 +1264,7 @@ d3d11_create_compiled_shader_from :: proc(
         return nil, "", false
     }
 
+    // Copy bytecode plus input/resource metadata into module-owned storage.
     compiled.bytecode = make([]u8, len(dxbc), module.allocator)
     copy(compiled.bytecode, dxbc)
     compiled.inputs = make([dynamic]D3D11_Input_Param, 0, len(inputs), module.allocator)
@@ -947,6 +1285,18 @@ d3d11_create_compiled_shader_from :: proc(
     return compiled, "", true
 }
 
+/*
+Creates a compiled shader for the module's single DXBC stage.
+
+Inputs:
+
+- `module`: Shader module implementation.
+- `stage`: Stage to compile.
+
+Returns:
+
+- `compiled`: Compiled shader, error message and success flag.
+*/
 d3d11_create_compiled_shader :: proc(
     module: ^D3D11_Shader_Module_Impl,
     stage: Shader_Stage,
@@ -956,6 +1306,7 @@ d3d11_create_compiled_shader :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    // Compile the module's single-stage DXBC bytecode with its metadata.
     return d3d11_create_compiled_shader_from(
         module,
         stage,
@@ -967,6 +1318,26 @@ d3d11_create_compiled_shader :: proc(
     )
 }
 
+/*
+Returns or lazily creates the compiled shader for a stage/entry point.
+
+Inputs:
+
+- `module`: Shader module implementation.
+- `stage`: Required pipeline stage.
+- `layout`: Resolved pipeline layout for binding validation.
+- `entry_point`: Entry-point name for WGSL variants (empty selects the first
+  matching stage).
+
+Returns:
+
+- `compiled`: Cached/created compiled shader, error message and success flag.
+
+Note:
+
+- Validates the shader's bindings against the layout/stage visibility on every
+  use; caches the native shader on the module/variant.
+*/
 d3d11_shader_module_get_compiled_shader :: proc(
     module: ^D3D11_Shader_Module_Impl,
     stage: Shader_Stage,
@@ -978,6 +1349,7 @@ d3d11_shader_module_get_compiled_shader :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    // WGSL modules select a variant by stage/entry point and cache its shader.
     if len(module.variants) > 0 {
         variant: ^D3D11_Shader_Variant
         for &candidate in module.variants {
@@ -994,6 +1366,7 @@ d3d11_shader_module_get_compiled_shader :: proc(
             gpu_report_validation_error(module.device, msg, loc)
             return nil, msg, false
         }
+        // Lazily compile the selected variant's native shader.
         if variant.compiled == nil {
             created, msg, created_ok := d3d11_create_compiled_shader_from(
                 module,
@@ -1020,6 +1393,7 @@ d3d11_shader_module_get_compiled_shader :: proc(
         }
         return variant.compiled, "", true
     }
+    // Single-stage modules lazily compile their DXBC shader once.
     if module.dxbc_shader == nil {
         created, msg, created_ok := d3d11_create_compiled_shader(module, module.stage, loc)
         if !created_ok {
@@ -1047,6 +1421,27 @@ d3d11_shader_module_get_compiled_shader :: proc(
     return module.dxbc_shader, "", true
 }
 
+/*
+Compiles HLSL source to DXBC bytecode with D3DCompile.
+
+Inputs:
+
+- `device_impl`: Device implementation providing allocator and diagnostics.
+- `source`: HLSL source text.
+- `stage`: Shader stage selecting the compiler profile.
+- `entry_name`: Entry-point name for diagnostics.
+
+Returns:
+
+- `dxbc`: Owned bytecode copy on success.
+- `err_msg`: Owned error text on failure.
+- `ok`: `true` when valid DXBC was produced.
+
+Note:
+
+- Uses strictness flags and debug/skip-opt flags in debug builds; validates the
+  DXBC magic before returning.
+*/
 d3d11_compile_hlsl_to_dxbc :: proc(
     device_impl: ^D3D11_Device_Impl,
     source: string,
@@ -1058,6 +1453,7 @@ d3d11_compile_hlsl_to_dxbc :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    // Select the compiler profile for the shader stage.
     profile := "vs_5_0"
     #partial switch stage {
     case .Vertex:
@@ -1067,6 +1463,7 @@ d3d11_compile_hlsl_to_dxbc :: proc(
     case .Compute:
         profile = "cs_5_0"
     }
+    // Build compiler args/flags (debug builds keep debug info and skip opt).
     ep_cstr := strings.clone_to_cstring("oda_main", context.temp_allocator)
     prof_cstr := strings.clone_to_cstring(profile, context.temp_allocator)
     src_bytes := transmute([]u8)source
@@ -1091,6 +1488,7 @@ d3d11_compile_hlsl_to_dxbc :: proc(
         &code_blob,
         &error_blob,
     )
+    // Compose diagnostics from the error blob and release both blobs.
     if hr != win32.S_OK {
         msg := fmt.aprintf(
             "D3D11 HLSL compilation failed for entry point '%s' (%s)",
@@ -1119,6 +1517,7 @@ d3d11_compile_hlsl_to_dxbc :: proc(
         }
         return nil, msg, false
     }
+    // Validate the compiled DXBC blob and copy bytecode into device storage.
     if error_blob != nil {
         error_blob->Release()
     }
@@ -1141,6 +1540,14 @@ d3d11_compile_hlsl_to_dxbc :: proc(
     return dxbc, "", true
 }
 
+/*
+Frees binding/resource/input metadata for a shader variant.
+
+Inputs:
+
+- `bindings`, `resources`, `inputs`: Metadata slices to free.
+- `allocator`: Allocator owning them and input semantic name copies.
+*/
 @(private = "file")
 d3d11_free_variant_metadata :: proc(
     bindings: []D3D11_Shader_Binding,
@@ -1148,6 +1555,7 @@ d3d11_free_variant_metadata :: proc(
     inputs: []D3D11_Input_Param,
     allocator: runtime.Allocator,
 ) {
+    // Free slices and input semantic-name copies.
     if bindings != nil {
         delete(bindings, allocator)
     }
@@ -1164,6 +1572,25 @@ d3d11_free_variant_metadata :: proc(
     }
 }
 
+/*
+Compiles a WGSL shader module into D3D11 shader variants.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Module descriptor with label.
+- `src`: WGSL source.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` on compilation/metadata failure.
+
+Note:
+
+- Lowers WGSL to HLSL entries, parses/validates each binding map, checks the
+  D3D11 builtin-offset contract for vertex variants and compiles each entry to
+  DXBC; failures free all partial variants.
+*/
 @(private = "file")
 d3d11_create_shader_module_wgsl :: proc(
     device: Device,
@@ -1195,6 +1622,7 @@ d3d11_create_shader_module_wgsl :: proc(
 
     variants := make([dynamic]D3D11_Shader_Variant, 0, len(entries), device_impl.allocator)
     ok := true
+    // Parse each entry's binding metadata and validate builtin contracts.
     for entry in entries {
         metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
             entry.bindings,
@@ -1250,6 +1678,7 @@ d3d11_create_shader_module_wgsl :: proc(
             builtins    = metadata.builtins,
         })
     }
+    // Failure rollback frees partial variants and their metadata.
     if !ok || len(variants) == 0 {
         for &variant in variants {
             if len(variant.entry_point) > 0 {
@@ -1269,6 +1698,7 @@ d3d11_create_shader_module_wgsl :: proc(
         return {}
     }
 
+    // Publish the WGSL module with its variant/entry-point metadata.
     impl_ptr, module_handle := add_impl(&device_impl.shader_modules, D3D11_Shader_Module_Impl {
         base = _Shader_Module_Impl{device = device},
         allocator = device_impl.allocator,
@@ -1278,11 +1708,30 @@ d3d11_create_shader_module_wgsl :: proc(
     return new_handle(Shader_Module, device, module_handle)
 }
 
+/*
+Creates a D3D11 shader module from either WGSL or DXBC source.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Shader-module descriptor.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` when the source kind is unsupported or
+  metadata validation fails.
+
+Note:
+
+- WGSL dispatches to the WGSL compilation path; DXBC parses its binding map,
+  validates vertex builtin metadata and copies bytecode/reflection metadata.
+*/
 d3d11_create_shader_module_impl :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     loc := #caller_location,
 ) -> Shader_Module {
+    // Dispatch WGSL sources to the WGSL compiler path.
     device_impl := d3d11_device_get_impl(device, loc)
     if wgsl_src, is_wgsl := descriptor.source.(Shader_Source_WGSL); is_wgsl {
         return d3d11_create_shader_module_wgsl(device, descriptor, wgsl_src, loc)
@@ -1346,6 +1795,18 @@ d3d11_create_shader_module_impl :: proc(
     return new_handle(Shader_Module, device, module_handle)
 }
 
+/*
+Creates a D3D11 shader module.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Shader-module descriptor.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` on validation failure.
+*/
 d3d11_create_shader_module :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
@@ -1354,21 +1815,52 @@ d3d11_create_shader_module :: proc(
     return d3d11_create_shader_module_impl(device, descriptor, loc)
 }
 
+/*
+Creates a D3D11 shader module with runtime checks recorded.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Shader-module descriptor.
+- `runtime_checks`: Requested runtime checks.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` on validation failure.
+
+Note:
+
+- D3D11 ignores the trusted-check optimization and delegates to normal creation.
+*/
 d3d11_create_shader_module_trusted :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     runtime_checks: Shader_Runtime_Checks,
     loc := #caller_location,
 ) -> Shader_Module {
+    // D3D11 has no trusted-compilation shortcut; delegate to normal creation.
     _ = runtime_checks
     return d3d11_create_shader_module_impl(device, descriptor, loc)
 }
 
+/*
+Rejects SPIR-V shader module creation on D3D11.
+
+Inputs:
+
+- `device`: Device used to report the validation error.
+- `descriptor`: SPIR-V module descriptor.
+
+Returns:
+
+- `{}` after reporting that SPIR-V is unsupported.
+*/
 d3d11_create_shader_module_spirv :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor_SpirV,
     loc := #caller_location,
 ) -> Shader_Module {
+    // SPIR-V is not accepted by the D3D11 backend.
     _ = descriptor
     gpu_report_validation_error(
         device,
@@ -1378,12 +1870,30 @@ d3d11_create_shader_module_spirv :: proc(
     return {}
 }
 
+/*
+Reports compilation messages for a shader module.
+
+Inputs:
+
+- `shader_module`: Shader module to query.
+- `callback_info`: Optional completion callback.
+
+Returns:
+
+- An empty `Future` (completion is synchronous).
+
+Note:
+
+- Invokes the callback with `.Success` and the module's message slice when
+  provided.
+*/
 d3d11_shader_module_get_compilation_info :: proc(
     shader_module: Shader_Module,
     callback_info: Compilation_Info_Callback_Info,
     loc := #caller_location,
 ) -> Future {
     impl := d3d11_shader_module_get_impl(shader_module, loc)
+    // Report the module's collected compilation messages synchronously.
     info := Compilation_Info {
         messages = impl.messages[:],
     }
@@ -1393,13 +1903,37 @@ d3d11_shader_module_get_compilation_info :: proc(
     return {}
 }
 
+/*
+Returns the shader module's debug label.
+
+Inputs:
+
+- `shader_module`: Module whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_shader_module_get_label :: proc(
     shader_module: Shader_Module,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the module implementation.
     return d3d11_shader_module_get_impl(shader_module, loc).label
 }
 
+/*
+Replaces the shader module's debug label.
+
+Inputs:
+
+- `shader_module`: Module whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- Clones the replacement before freeing the old label.
+*/
 d3d11_shader_module_set_label :: proc(
     shader_module: Shader_Module,
     label: string,
@@ -1407,17 +1941,40 @@ d3d11_shader_module_set_label :: proc(
 ) {
     impl := d3d11_shader_module_get_impl(shader_module, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the shader module's reference count.
+
+Inputs:
+
+- `shader_module`: Module to retain.
+*/
 d3d11_shader_module_add_ref :: proc(shader_module: Shader_Module, loc := #caller_location) {
     impl := d3d11_shader_module_get_impl(shader_module, loc)
+    // Retain the shader-module implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 shader module.
+
+Inputs:
+
+- `shader_module`: Shader-module handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference releases compiled shaders/variant metadata and messages,
+  frees DXBC/reflection data and label, and retires the device table entry.
+*/
 d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_location) {
+    // Empty handles name no live module.
     if shader_module == {} {
         return
     }
@@ -1426,11 +1983,14 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
         &_impl_dev.shader_modules,
         unpack_handle(D3D11_Shader_Module_Handle, shader_module.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
+        // Release compiled shaders, variant metadata, messages, reflection data
+        // and label, then retire the table entry.
         if impl.dxbc_shader != nil {
             d3d11_release_compiled_shader(impl, impl.dxbc_shader, loc)
         }
@@ -1480,12 +2040,26 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
     }
 }
 
+/*
+Releases a compiled shader's native objects and owned metadata.
+
+Inputs:
+
+- `module`: Owning shader module.
+- `compiled`: Compiled shader to release.
+
+Note:
+
+- Defers COM release of native VS/PS/CS objects, frees copied inputs/resources/
+  bytecode and the compiled header.
+*/
 @(private = "file")
 d3d11_release_compiled_shader :: proc(
     module: ^D3D11_Shader_Module_Impl,
     compiled: ^D3D11_Compiled_Shader,
     loc := #caller_location,
 ) {
+    // Defer COM releases for the native shader objects.
     if compiled.vertex_shader != nil {
         d3d11_defer_com_release(module.device, compiled.vertex_shader, loc)
     }

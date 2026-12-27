@@ -83,6 +83,22 @@ d3d11_format_support_has :: #force_inline proc "contextless" (
     return mask & u32(flag) != 0
 }
 
+/*
+Reports whether a `FORMAT_SUPPORT2` bit is set in `mask`.
+
+Inputs:
+
+- `mask`: Extended format-support bitmask returned by D3D11.
+- `flag`: Extended support flag to test.
+
+Returns:
+
+- `true` when the flag bit is present; `false` otherwise.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_format_support2_has :: #force_inline proc "contextless" (
     mask: u32,
@@ -91,6 +107,24 @@ d3d11_format_support2_has :: #force_inline proc "contextless" (
     return mask & u32(flag) != 0
 }
 
+/*
+Queries D3D11 `FORMAT_SUPPORT` bits for one DXGI format.
+
+Inputs:
+
+- `device`: Probe device used for the query.
+- `format`: DXGI format to check.
+
+Returns:
+
+- `support`: Raw format-support bitmask, or zero on failure.
+- `ok`: `true` when the format is known and the query succeeded; `false` on
+  `.UNKNOWN` or a failed call.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_adapter_check_format_support :: proc(
     device: ^d3d11.IDevice,
@@ -99,6 +133,7 @@ d3d11_adapter_check_format_support :: proc(
     support: u32,
     ok: bool,
 ) {
+    // Unknown formats and failed queries report no support bits.
     if format == .UNKNOWN {
         return 0, false
     }
@@ -108,11 +143,27 @@ d3d11_adapter_check_format_support :: proc(
     return support, true
 }
 
+/*
+Probes optional D3D11 feature structures and format support into `out.caps`.
+
+Inputs:
+
+- `out`: Adapter implementation whose capability struct is populated.
+
+Note:
+
+- Queries doubles, feature options, options1/2/3/5 and the D3D11.1 device
+  interface when available.
+- Probes format support for BGRA8 storage, P010, RG11B10 renderability, 16-bit
+  norm sampling, NV12 sampling and BC1 sampling.
+- Failed probes leave their capability bits at the default false value.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_adapter_probe_caps :: proc(out: ^D3D11_Adapter_Impl, loc := #caller_location) {
     device := out.probe_device
 
-    // Feature data
+    // Query optional feature structs; failed calls leave defaults in place.
     doubles: d3d11.FEATURE_DATA_DOUBLES
     if win32.SUCCEEDED(device->CheckFeatureSupport(.DOUBLES, &doubles, size_of(doubles))) {
         out.caps.supports_f64 = bool(doubles.DoublePrecisionFloatShaderOps)
@@ -129,6 +180,7 @@ d3d11_adapter_probe_caps :: proc(out: ^D3D11_Adapter_Impl, loc := #caller_locati
         out.caps.supports_box_copies = bool(options.CopyWithOverlap)
     }
 
+    // Device3 support gates conservative rasterization below.
     device3: ^D3D11_IDevice3
     if win32.SUCCEEDED(device->QueryInterface(D3D11_IDevice3_UUID, cast(^rawptr)&device3)) &&
        device3 != nil {
@@ -285,6 +337,7 @@ d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
         max_multiview_view_count                            = 0,
     }
 
+    // Fill the copy and bounds-check alignments used by validation.
     out.alignments = Alignments {
         buffer_copy_offset             = 4,
         buffer_copy_pitch              = COPY_BYTES_PER_ROW_ALIGNMENT,
@@ -292,10 +345,26 @@ d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
     }
 }
 
+/*
+Populates and sorts the adapter's supported WebGPU feature list.
+
+Inputs:
+
+- `out`: Adapter implementation whose `features` list is appended to and
+  sorted.
+
+Note:
+
+- Appends baseline D3D11 features, skips `Primitive_Index` on Intel adapters,
+  and adds optional features from the probed capability bits.
+- Storage features require feature level 11.1 or later.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_adapter_fill_features :: proc(out: ^D3D11_Adapter_Impl) {
     caps := out.caps
 
+    // Baseline features always available on the D3D11 backend.
     append(&out.features, Feature_Name.Depth_Clip_Control)
     append(&out.features, Feature_Name.Float32_Blendable)
     append(&out.features, Feature_Name.Clip_Distances)
@@ -321,6 +390,7 @@ d3d11_adapter_fill_features :: proc(out: ^D3D11_Adapter_Impl) {
     append(&out.features, Feature_Name.Immediates)
     append(&out.features, Feature_Name.External_Texture)
 
+    // Optional features follow the probed capability bits.
     if caps.supports_bgra8_storage {
         append(&out.features, Feature_Name.BGRA8_Unorm_Storage)
     }
@@ -350,11 +420,26 @@ d3d11_adapter_fill_features :: proc(out: ^D3D11_Adapter_Impl) {
         append(&out.features, Feature_Name.Vertex_Writable_Storage)
     }
 
+    // Keep the list sorted for binary-search feature queries.
     slice.sort(out.features[:])
 }
 
+/*
+Fills the downlevel feature set supported by the D3D11 adapter.
+
+Inputs:
+
+- `out`: Adapter implementation whose `dl_features` set is replaced.
+
+Note:
+
+- Adds vertex storage at feature level 11.1 and WebGPU texture-format support
+  when BC formats are available.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_adapter_fill_dl_features :: proc(out: ^D3D11_Adapter_Impl) {
+    // Baseline downlevel features shared with the WebGPU model.
     out.dl_features = {
         .Compute_Shaders,
         .Base_Vertex,
@@ -375,6 +460,7 @@ d3d11_adapter_fill_dl_features :: proc(out: ^D3D11_Adapter_Impl) {
         .Read_Only_Depth_Stencil,
         .Texture_Compression,
     }
+    // Feature-level and format-dependent downlevel additions.
     if out.caps.max_feature_level >= ._11_1 {
         out.dl_features |= {.Vertex_Storage}
     }
@@ -413,6 +499,7 @@ d3d11_create_adapter :: proc(
         return out, false
     }
 
+    // Query adapter4 for fence support flags when available.
     fence_flags: dxgi.ADAPTER_FLAGS3
     adapter4: ^dxgi.IAdapter4
     if win32.SUCCEEDED(
@@ -428,8 +515,10 @@ d3d11_create_adapter :: proc(
 
     name_buf: [256]u8
     name := win32.utf16_to_utf8_buf(name_buf[:], desc.Description[:])
+    // WARP identifies the Microsoft Basic Render Driver software adapter.
     is_warp := strings.contains(name, "Microsoft Basic Render Driver")
 
+    // Extract the UMD driver version components when available.
     driver_version: [4]u16
     umd_version: win32.LARGE_INTEGER
     if hr := dxgi_adapter1->CheckInterfaceSupport(dxgi.IDevice_UUID, &umd_version);
@@ -511,6 +600,7 @@ d3d11_create_adapter :: proc(
     out.caps.supports_monitored_fence = .SUPPORT_MONITORED_FENCES in fence_flags
     out.caps.supports_non_monitored_fence = .SUPPORT_NON_MONITORED_FENCES in fence_flags
 
+    // Probe optional capabilities and enforce the one required option.
     d3d11_adapter_probe_caps(&out, loc)
     if !out.caps.supports_constant_buffer_offsetting {
         log.errorf("D3D11 [%s]: ConstantBufferOffsetting is required", name)
@@ -530,7 +620,19 @@ d3d11_create_adapter :: proc(
     return out, true
 }
 
+/*
+Releases the DXGI adapter and probe device owned by a D3D11 adapter.
+
+Inputs:
+
+- `impl`: Adapter implementation to tear down.
+
+Note:
+
+- Both references are nil-checked and cleared, so repeated calls are safe.
+*/
 d3d11_adapter_uninit :: proc(impl: ^D3D11_Adapter_Impl, loc := #caller_location) {
+    // Drop the probe device, then the retained DXGI adapter.
     if impl.probe_device != nil {
         impl.probe_device->Release()
         impl.probe_device = nil
@@ -541,12 +643,41 @@ d3d11_adapter_uninit :: proc(impl: ^D3D11_Adapter_Impl, loc := #caller_location)
     }
 }
 
+/*
+Returns the sorted feature list supported by the adapter.
+
+Inputs:
+
+- `adapter`: Adapter whose features are queried.
+
+Returns:
+
+- The adapter's sorted feature slice, owned by the adapter.
+*/
 @(require_results)
 d3d11_adapter_get_features :: proc(adapter: Adapter, loc := #caller_location) -> Features {
     impl := d3d11_adapter_get_impl(adapter, loc)
     return impl.features
 }
 
+/*
+Returns adapter information with caller-owned strings allocated from `allocator`.
+
+Inputs:
+
+- `adapter`: Adapter whose information is queried.
+- `allocator`: Allocator used for the returned name and driver strings.
+
+Returns:
+
+- An `Adapter_Info` describing the DXGI adapter.
+
+Note:
+
+- Release the strings with `adapter_info_free_members` using the same allocator.
+- Vulkan-style fields not exposed by D3D11 are left empty; subgroup sizes use
+  the default values.
+*/
 @(require_results)
 d3d11_adapter_get_info :: proc(
     adapter: Adapter,
@@ -555,6 +686,7 @@ d3d11_adapter_get_info :: proc(
 ) -> Adapter_Info {
     impl := d3d11_adapter_get_impl(adapter, loc)
 
+    // Convert the UTF-16 adapter name and build caller-owned info strings.
     buf: [256]u8
     name := win32.utf16_to_utf8_buf(buf[:], impl.desc.Description[:])
 
@@ -580,11 +712,24 @@ d3d11_adapter_get_info :: proc(
     return info
 }
 
+/*
+Frees the caller-owned strings inside an `Adapter_Info`.
+
+Inputs:
+
+- `adapter_info`: Information returned by `d3d11_adapter_get_info`.
+- `allocator`: Allocator that created the strings.
+
+Note:
+
+- Empty strings are skipped, so partially populated info values are safe.
+*/
 d3d11_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
+    // Free each non-empty string with the allocator that created it.
     if len(adapter_info.name) > 0 {
         delete(adapter_info.name, allocator)
     }
@@ -599,11 +744,39 @@ d3d11_adapter_info_free_members :: proc(
     }
 }
 
+/*
+Returns the limits computed for the adapter.
+
+Inputs:
+
+- `adapter`: Adapter whose limits are queried.
+
+Returns:
+
+- A copy of the adapter's `Limits`.
+*/
 d3d11_adapter_get_limits :: proc(adapter: Adapter, loc := #caller_location) -> Limits {
     impl := d3d11_adapter_get_impl(adapter, loc)
     return impl.limits
 }
 
+/*
+Reports whether the adapter supports `feature`.
+
+Inputs:
+
+- `adapter`: Adapter whose feature list is searched.
+- `feature`: Feature to look for.
+
+Returns:
+
+- `true` when `feature` is in the adapter's sorted feature list; `false`
+  otherwise.
+
+Note:
+
+- The feature list is sorted, so the lookup is a binary search.
+*/
 @(require_results)
 d3d11_adapter_has_feature :: proc(
     adapter: Adapter,
@@ -611,27 +784,65 @@ d3d11_adapter_has_feature :: proc(
     loc := #caller_location,
 ) -> bool {
     impl := d3d11_adapter_get_impl(adapter, loc)
+    // The feature list is sorted at creation, so use a binary search.
     _, found := slice.binary_search(impl.features[:], feature)
     return found
 }
 
+/*
+Creates a D3D11 device from the adapter.
+
+Inputs:
+
+- `adapter`: Adapter that will own the new device.
+- `descriptor`: Device descriptor forwarded to D3D11 device creation.
+
+Returns:
+
+- The new `Device` handle, or `{}` when creation fails.
+*/
 @(require_results)
 d3d11_adapter_create_device :: proc(
     adapter: Adapter,
     descriptor: Device_Descriptor = {},
     loc := #caller_location,
 ) -> Device {
+    // Forward device creation to the D3D11 backend implementation.
     return d3d11_create_device(adapter, descriptor, loc)
 }
 
+/*
+Returns the adapter's debug label.
+
+Inputs:
+
+- `adapter`: Adapter whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_adapter_get_label :: proc(adapter: Adapter, loc := #caller_location) -> string {
     impl := d3d11_adapter_get_impl(adapter, loc)
     return impl.label
 }
 
+/*
+Replaces the adapter's debug label.
+
+Inputs:
+
+- `adapter`: Adapter whose label is replaced.
+- `label`: New label; an empty string clears the stored label.
+
+Note:
+
+- The old label is freed and the new value cloned with the adapter's allocator.
+*/
 d3d11_adapter_set_label :: proc(adapter: Adapter, label: string, loc := #caller_location) {
     impl := d3d11_adapter_get_impl(adapter, loc)
     context.allocator = impl.allocator
+    // Free the old label, then clone the replacement when non-empty.
     if impl.label != "" {
         delete(impl.label, impl.allocator)
     }
@@ -674,11 +885,13 @@ d3d11_adapter_texture_format_capabilities :: proc(
     impl := d3d11_adapter_get_impl(adapter, loc)
     device := impl.probe_device
 
+    // Convert to the DXGI format; unknown mappings have no capabilities.
     dxgi_format := d3d11_conv_to_dxgi_format(format, loc)
     if dxgi_format == .UNKNOWN {
         return {}
     }
 
+    // Probe SRV/UAV support using the view format appropriate for the aspects.
     srv_uav_format: dxgi.FORMAT
     if texture_format_is_combined_depth_stencil_format(format, loc) {
         srv_uav_format = d3d11_conv_format_for_srv_uav(format, {.Depth}, loc)
@@ -690,6 +903,7 @@ d3d11_adapter_texture_format_capabilities :: proc(
         )
     }
 
+    // Base format support is required; SRV/UAV support may use another format.
     support, ok := d3d11_adapter_check_format_support(device, dxgi_format)
     if !ok {
         return {}
@@ -700,6 +914,7 @@ d3d11_adapter_texture_format_capabilities :: proc(
         support_srv_uav, _ = d3d11_adapter_check_format_support(device, srv_uav_format)
     }
 
+    // Query extended format support for typed UAV storage and atomics.
     out_support2: u32
     if srv_uav_format != .UNKNOWN {
         info := d3d11.FEATURE_DATA_FORMAT_SUPPORT2 {
@@ -710,6 +925,7 @@ d3d11_adapter_texture_format_capabilities :: proc(
         }
     }
 
+    // Every supported D3D11 format can copy; derive the remaining flags.
     caps |= {.Copy_Src, .Copy_Dst}
 
     is_texture :=
@@ -749,6 +965,7 @@ d3d11_adapter_texture_format_capabilities :: proc(
         caps |= {.Storage_Atomic}
     }
 
+    // A missing MSAA load or target support disables all MSAA counts below.
     no_msaa_load :=
         .Sampled in caps && !d3d11_format_support_has(support_srv_uav, .MULTISAMPLE_LOAD)
     no_msaa_target :=
@@ -760,6 +977,7 @@ d3d11_adapter_texture_format_capabilities :: proc(
         caps |= {.Multisample_Resolve}
     }
 
+    // Probe each fixed MSAA count; a zero quality-level count means unsupported.
     check_samples :: proc(
         device: ^d3d11.IDevice,
         dxgi_format: dxgi.FORMAT,

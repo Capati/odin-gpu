@@ -2,15 +2,26 @@
 #+vet explicit-allocators
 package gpu
 
-// Internal D3D11 helper shaders are authored in WGSL and compiled at runtime
-// through the same WGSL -> HLSL -> D3DCompile path as user shaders. The
-// generated HLSL uses flat D3D11 register allocation: binding 0 (uniform)
-// lands in b0, the read resource in t0 and the written resource in u0 when
-// `uav_slot_count` is 1.
-
 import "core:fmt"
 import "core:strings"
 
+/*
+Internal D3D11 helper shaders and WGSL blit-shader generation.
+
+Clear pipelines use fixed WGSL vertex/pixel shaders compiled at runtime through
+the shared WGSL -> HLSL -> D3DCompile path. Blit dispatch shaders are generated
+per shader key for buffer-to-texture and texture-to-buffer copies, supporting
+component widths, signed/unsigned/unorm/float handling, BGRA swizzling, sRGB
+conversion and 2D-array or 3D textures. Generated HLSL uses flat D3D11 register
+allocation: binding 0 (uniform) lands in b0, the read resource in t0 and the
+written resource in u0 when `uav_slot_count` is 1.
+*/
+
+/*
+Fullscreen-triangle vertex shader used by D3D11 clear pipelines.
+
+Generates a three-vertex triangle covering clip space from `vertex_index`.
+*/
 D3D11_CLEAR_VS_WGSL :: `
 @vertex
 fn main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
@@ -20,6 +31,11 @@ fn main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 }
 `
 
+/*
+Pixel shader for clearing unsigned-integer color attachments.
+
+Reads the clear value from uniform binding 0 and writes it to location 0.
+*/
 D3D11_CLEAR_PS_UINT_WGSL :: `
 struct ClearParams {
     value: vec4<u32>,
@@ -31,6 +47,11 @@ fn main() -> @location(0) vec4<u32> {
 }
 `
 
+/*
+Pixel shader for clearing signed-integer color attachments.
+
+Reads the clear value from uniform binding 0 and writes it to location 0.
+*/
 D3D11_CLEAR_PS_SINT_WGSL :: `
 struct ClearParams {
     value: vec4<i32>,
@@ -42,6 +63,28 @@ fn main() -> @location(0) vec4<i32> {
 }
 `
 
+/*
+Compiles an internal WGSL shader to DXBC bytecode.
+
+Inputs:
+
+- `impl`: Device implementation providing the D3D11 compiler path.
+- `source`: WGSL source text.
+- `stage`: Entry-point shader stage to compile.
+
+Returns:
+
+- `dxbc`: Compiled bytecode allocated with the current context allocator, or
+  `nil` on failure.
+- `ok`: `true` when a matching entry point compiled successfully.
+
+Note:
+
+- Compiles WGSL to HLSL entries with `wgsl_compile_to_hlsl_entries`, frees the
+  intermediate entries, then compiles the matching entry with
+  `d3d11_compile_hlsl_to_dxbc`.
+- Compilation errors are printed to stderr.
+*/
 d3d11_compile_internal_wgsl :: proc(
     impl: ^D3D11_Device_Impl,
     source: string,
@@ -51,6 +94,7 @@ d3d11_compile_internal_wgsl :: proc(
     dxbc: []u8,
     ok: bool,
 ) {
+    // Compile WGSL to HLSL entries using the caller's allocator.
     allocator := context.allocator
     entries, err := wgsl_compile_to_hlsl_entries(source, 1, allocator)
     if len(err) > 0 {
@@ -60,6 +104,7 @@ d3d11_compile_internal_wgsl :: proc(
     }
     defer free_wgsl_hlsl_entries(entries, allocator)
 
+    // Find the requested shader stage and compile its entry point to DXBC.
     for entry in entries {
         if entry.stage != stage {
             continue
@@ -80,12 +125,29 @@ d3d11_compile_internal_wgsl :: proc(
         }
         return compiled, true
     }
+    // No matching stage entry means the internal shader is incomplete.
     fmt.eprintf("D3D11 internal WGSL module has no %v entry point\n", stage)
     return nil, false
 }
 
+/*
+Returns the WGSL vector component name for a channel index.
+
+Inputs:
+
+- `ch`: Channel index (0-3).
+
+Returns:
+
+- `x`, `y`, `z` or `w`.
+
+Note:
+
+- Out-of-range indices are unreachable.
+*/
 @(private = "file")
 d3d11_blit_component_name :: proc "contextless" (ch: int) -> string {
+    // Map channel indices to WGSL vector component names.
     switch ch {
     case 0:
         return "x"
@@ -99,11 +161,28 @@ d3d11_blit_component_name :: proc "contextless" (ch: int) -> string {
     unreachable()
 }
 
+/*
+Returns the byte offset of a component inside a source/destination texel.
+
+Inputs:
+
+- `key`: Blit shader key describing format layout.
+- `ch`: Public component index.
+
+Returns:
+
+- Byte offset within the texel.
+
+Note:
+
+- BGRA 8-bit four-channel layouts swap the red and blue byte offsets.
+*/
 @(private = "file")
 d3d11_blit_component_byte_offset :: proc "contextless" (
     key: D3D11_Blit_Shader_Key,
     ch: int,
 ) -> int {
+    // BGRA8 texels store red/blue in swapped byte positions.
     if key.bgra && key.bits == 8 && key.channels == 4 {
         switch ch {
         case 0:
@@ -119,8 +198,20 @@ d3d11_blit_component_byte_offset :: proc "contextless" (
     return ch * (int(key.bits) / 8)
 }
 
+/*
+Maps a blit component kind to its WGSL scalar type.
+
+Inputs:
+
+- `key`: Blit shader key.
+
+Returns:
+
+- `u32`, `i32` or `f32` matching the component kind.
+*/
 @(private = "file")
 d3d11_blit_wgsl_component_class :: proc "contextless" (key: D3D11_Blit_Shader_Key) -> string {
+    // Choose the WGSL scalar type matching the component conversion semantics.
     switch key.component {
     case .Uint:
         return "u32"
@@ -132,8 +223,24 @@ d3d11_blit_wgsl_component_class :: proc "contextless" (key: D3D11_Blit_Shader_Ke
     unreachable()
 }
 
+/*
+Maps a blit component kind and bit width to a WGSL storage texture format.
+
+Inputs:
+
+- `key`: Blit shader key.
+
+Returns:
+
+- A `rgba{8,16,32}{uint,sint,unorm,float}` storage texture format name.
+
+Note:
+
+- 16-bit unorm/float maps to `rgba16float`.
+*/
 @(private = "file")
 d3d11_blit_wgsl_storage_format :: proc "contextless" (key: D3D11_Blit_Shader_Key) -> string {
+    // Choose the WGSL storage texture format from component kind and bit width.
     switch key.component {
     case .Uint:
         switch key.bits {
@@ -166,8 +273,20 @@ d3d11_blit_wgsl_storage_format :: proc "contextless" (key: D3D11_Blit_Shader_Key
     unreachable()
 }
 
+/*
+Returns the WGSL integer mask for a component byte width.
+
+Inputs:
+
+- `bits`: Component width in bits (8, 16 or 32).
+
+Returns:
+
+- `0xffu`, `0xffffu` or `0xffffffffu`.
+*/
 @(private = "file")
 d3d11_blit_wgsl_byte_mask :: proc "contextless" (bits: u8) -> string {
+    // Mask components to their declared bit width before packing bytes.
     switch bits {
     case 8:
         return "0xffu"
@@ -179,8 +298,16 @@ d3d11_blit_wgsl_byte_mask :: proc "contextless" (bits: u8) -> string {
     unreachable()
 }
 
+/*
+Appends the WGSL sRGB-to-linear helper to a shader builder.
+
+Inputs:
+
+- `bldr`: Shader source builder receiving `srgb_comp_to_linear`.
+*/
 @(private = "file")
 d3d11_blit_write_wgsl_srgb_to_linear :: proc(bldr: ^strings.Builder) {
+    // Emit the standard piecewise sRGB-to-linear conversion helper.
     strings.write_string(
         bldr,
         `fn srgb_comp_to_linear(s: f32) -> f32 {
@@ -190,8 +317,16 @@ d3d11_blit_write_wgsl_srgb_to_linear :: proc(bldr: ^strings.Builder) {
     )
 }
 
+/*
+Appends the WGSL linear-to-sRGB helper to a shader builder.
+
+Inputs:
+
+- `bldr`: Shader source builder receiving `srgb_comp_from_linear`.
+*/
 @(private = "file")
 d3d11_blit_write_wgsl_srgb_from_linear :: proc(bldr: ^strings.Builder) {
+    // Emit the standard piecewise linear-to-sRGB conversion helper.
     strings.write_string(
         bldr,
         `fn srgb_comp_from_linear(l: f32) -> f32 {
@@ -202,7 +337,28 @@ d3d11_blit_write_wgsl_srgb_from_linear :: proc(bldr: ^strings.Builder) {
     )
 }
 
+/*
+Generates the WGSL compute shader for a blit variation.
+
+Inputs:
+
+- `key`: Blit direction, dimension, component kind, bit width, channel count,
+  BGRA flag and sRGB flag.
+
+Returns:
+
+- Generated WGSL source allocated with the current context allocator.
+
+Note:
+
+- Buffer-to-texture loads packed bytes, converts components and writes a
+  storage texture; texture-to-buffer loads texels, converts components and
+  writes masked bytes into the destination buffer.
+- 3D textures use a 3D texture object; 2D arrays use a 2D-array texture object
+  (dispatch invokes one plane/slice per layer).
+*/
 d3d11_blit_build_wgsl :: proc(key: D3D11_Blit_Shader_Key) -> string {
+    // Derive texel byte count and WGSL component type from the shader key.
     bldr := strings.builder_make(0, 4096, context.allocator)
     texel_size := int(key.channels) * (int(key.bits) / 8)
     loop_ty := d3d11_blit_wgsl_component_class(key)
@@ -219,6 +375,7 @@ d3d11_blit_build_wgsl :: proc(key: D3D11_Blit_Shader_Key) -> string {
     )
     fmt.sbprintf(&bldr, "const TEXEL_SIZE: u32 = %du;\n", texel_size)
 
+    // Emit bindings, helpers and entry point for the selected direction.
     switch key.direction {
     case .Buffer_To_Texture:
         tex_dim := key.dimension == .D3 ? "3d" : "2d_array"
@@ -251,6 +408,7 @@ fn load32(off: u32) -> u32 {
 }
 `,
         )
+        // Match the component type to the destination storage format.
         if key.srgb {
             d3d11_blit_write_wgsl_srgb_to_linear(&bldr)
         }
@@ -267,6 +425,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         id.x * TEXEL_SIZE;
 `,
         )
+        // Choose the zero literal matching the WGSL component type.
         zero_literal := "0u"
         switch key.component {
         case .Sint, .Snorm:
@@ -277,6 +436,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             zero_literal = "0u"
         }
         fmt.sbprintf(&bldr, "    var v = vec4<%s>(%s);\n", loop_ty, zero_literal)
+        // Load and convert each channel from packed source bytes.
         for ch in 0 ..< int(key.channels) {
             off := d3d11_blit_component_byte_offset(key, ch)
             load_fn: string
@@ -341,6 +501,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
             }
         }
+        // Store the converted texel at the destination origin/coordinates.
         if key.dimension == .D3 {
             strings.write_string(
                 &bldr,
@@ -375,6 +536,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if key.srgb {
             d3d11_blit_write_wgsl_srgb_from_linear(&bldr)
         }
+        // Emit the texel loader and convert each channel into masked byte values.
         strings.write_string(&bldr, "fn texel_byte_at(x: u32, y: u32, z: u32, b: u32) -> u32 {\n")
         if key.dimension == .D3 {
             strings.write_string(
@@ -427,6 +589,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
             }
         }
+        // Map each byte of the destination word to its source channel/byte shift.
         for bi in 0 ..< texel_size {
             ch: int
             byte_shift: int
@@ -455,6 +618,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             fmt.sbprintf(&bldr, "%du", byte_shift)
             strings.write_string(&bldr, ") & 0xffu; }\n")
         }
+        // Fallback for byte indices outside the texel width.
         strings.write_string(&bldr, "    return 0u;\n}\n")
         strings.write_string(
             &bldr,

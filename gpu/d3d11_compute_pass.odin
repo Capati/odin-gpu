@@ -6,32 +6,105 @@ import intr "base:intrinsics"
 import hm "core:container/handle_map"
 import "core:strings"
 
+/*
+D3D11 compute-pass recording and lifetime management.
+
+A compute pass is opened from a command encoder, records pipelines, bind groups,
+immediates, dispatches, timestamps, pipeline-statistics queries and debug
+markers into the shared command buffer, and validates live resources and usage
+conflicts before recording each operation.
+*/
+
+/*
+Handle identifying a compute pass in the D3D11 device table.
+*/
 D3D11_Compute_Pass_Handle :: distinct hm.Handle64
+/*
+Handle-to-implementation table for D3D11 compute passes.
+*/
 D3D11_DHM_Compute_Passes  :: DHM_Resource(D3D11_Compute_Pass_Impl, D3D11_Compute_Pass_Handle)
 
+/*
+Recording state for one D3D11 compute pass.
+
+Tracks the owning encoder, active pipeline/layout, bound groups, debug-group
+depth, timestamp writes and the shared command buffer receiving recorded work.
+*/
 D3D11_Compute_Pass_Impl :: struct {
+    // Shared pass fields: device and owning encoder handle.
     using base:           _Compute_Pass_Impl,
+    // Key of this pass in the device compute-pass table.
     handle:               D3D11_Compute_Pass_Handle,
+    // Owned debug label text.
     label:                string,
+    // Whether the pass is open and accepting compute commands.
     is_computing:         bool,
+    // Set when pass validation failed and further recording is rejected.
     is_invalid:           bool,
+    // Current debug-group nesting depth.
     debug_group_depth:    u32,
+    // Currently bound compute pipeline handle.
     active_pipeline:      Compute_Pipeline,
+    // Layout of the active pipeline, or nil for the empty layout.
     active_layout:        ^D3D11_Pipeline_Layout_Impl,
+    // Bound groups by bind-group index for usage and validation checks.
     bound_groups:         [MAX_BIND_GROUPS]Bind_Group,
+    // Backing command buffer receiving recorded compute commands.
     cmdbuf:               ^D3D11_Command_Buffer_Impl,
+    // Timestamp writes captured from the pass descriptor.
     timestamp_writes:     Render_Pass_Timestamp_Writes,
+    // Whether timestamp writes were supplied for this pass.
     has_timestamp_writes: bool,
 }
 
+/*
+Resolves a compute-pass handle to its D3D11 implementation.
+
+Inputs:
+
+- `compute_pass`: Compute-pass handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Compute_Pass_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 d3d11_compute_pass_get_impl :: #force_inline proc "contextless" (
     compute_pass: Compute_Pass,
     loc := #caller_location,
 ) -> ^D3D11_Compute_Pass_Impl {
+    // Resolve through the owning device's compute-pass table.
     device_impl := d3d11_device_get_impl(compute_pass.device, loc)
     return get_handle_impl(&device_impl.compute_passes, compute_pass.handle, loc)
 }
 
+/*
+Validates a bind-group binding and its dynamic offsets for compute use.
+
+Inputs:
+
+- `device`: Device used for validation and ownership checks.
+- `device_impl`: Device implementation holding limits and bind-group tables.
+- `group`: Bind group to bind, or `{}` to clear the slot.
+- `group_index`: Bind-group slot index.
+- `offsets`: Dynamic offsets supplied for the group.
+
+Returns:
+
+- `group_impl`: Live bind-group implementation, or `nil` for an empty slot.
+- `ok`: `true` when the slot, group liveness, device ownership, resource
+  liveness and dynamic offsets are valid.
+
+Note:
+
+- Destroyed buffers, destroyed texture views and destroyed external-texture
+  planes are rejected.
+- Dynamic bindings are checked against the device's uniform/storage offset
+  alignment limits and buffer sizes.
+*/
 @(require_results)
 d3d11_validate_bind_group_set :: proc(
     device: Device,
@@ -140,11 +213,13 @@ d3d11_compute_pass_begin_impl :: proc(
     loc := #caller_location,
 ) -> Compute_Pass {
     device_impl := d3d11_device_get_impl(encoder_impl.device, loc)
+    // Publish the pass implementation over the encoder's command buffer.
     pass_impl, pass_handle := add_impl(&device_impl.compute_passes, D3D11_Compute_Pass_Impl {
             base = _Compute_Pass_Impl{device = encoder_impl.device, encoder = command_encoder},
             is_computing = true,
             cmdbuf = encoder_impl.cmdbuf,
         })
+    // Clone the label and record the beginning timestamp write when requested.
     pass_impl.label = strings.clone(descriptor.label, device_impl.allocator)
     if descriptor.timestamp_writes != nil {
         tw := descriptor.timestamp_writes^
@@ -156,16 +231,34 @@ d3d11_compute_pass_begin_impl :: proc(
             cmd.query_index = tw.beginning_of_pass_write_index
         }
     }
+    // Mark the encoder as computing and return the public pass handle.
     encoder_impl.is_computing = true
     return new_handle(Compute_Pass, encoder_impl.device, pass_handle)
 }
 
+/*
+Creates an invalid compute-pass tombstone for a failed begin.
+
+Inputs:
+
+- `impl`: Encoder implementation that failed to begin a pass.
+- `command_encoder`: Public encoder handle stored on the tombstone.
+
+Returns:
+
+- A `Compute_Pass` handle marked invalid.
+
+Note:
+
+- Marks the encoder invalid and does not open an active compute pass.
+*/
 @(require_results)
 d3d11_command_encoder_fail_compute_pass :: proc(
     impl: ^D3D11_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> Compute_Pass {
+    // Invalidate the encoder and publish an invalid pass tombstone.
     impl.invalid = true
     device_impl := d3d11_device_get_impl(impl.device, loc)
     pass_impl, pass_handle := add_impl(&device_impl.compute_passes, D3D11_Compute_Pass_Impl {
@@ -177,6 +270,25 @@ d3d11_command_encoder_fail_compute_pass :: proc(
     return new_handle(Compute_Pass, impl.device, pass_handle)
 }
 
+/*
+Merges the pass's bound-group and extra-buffer usage into the command buffer.
+
+Inputs:
+
+- `impl`: Compute pass whose usage is merged.
+- `extra_buffer`: Optional additional buffer used by the operation.
+- `extra_uses`: Usage flags for `extra_buffer`.
+
+Returns:
+
+- `true` when usage merged successfully; `false` after reporting a usage
+  conflict and clearing the pass scope.
+
+Note:
+
+- The pass usage scope is cleared, merged from each active bound group and then
+  folded into the command-buffer tracker.
+*/
 @(require_results)
 d3d11_compute_pass_merge_usage :: proc(
     impl: ^D3D11_Compute_Pass_Impl,
@@ -184,6 +296,7 @@ d3d11_compute_pass_merge_usage :: proc(
     extra_uses: Buffer_Uses = {},
     loc := #caller_location,
 ) -> bool {
+    // Start from an empty pass scope and merge each bound group's usage.
     scope := &impl.cmdbuf.pass_scope
     usage_scope_clear(scope)
     device_impl := d3d11_device_get_impl(impl.device, loc)
@@ -215,6 +328,7 @@ d3d11_compute_pass_merge_usage :: proc(
             }
         }
     }
+    // Merge the optional extra buffer usage used by indirect dispatch.
     if extra_buffer != {} {
         buffer_impl, ok := d3d11_lookup_buffer(impl.device, extra_buffer, loc)
         if ok {
@@ -236,10 +350,26 @@ d3d11_compute_pass_merge_usage :: proc(
             }
         }
     }
+    // Fold the merged pass scope into the command-buffer tracker.
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, scope, loc)
     return true
 }
 
+/*
+Validates and records a direct compute dispatch.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `workgroup_count_x`: Workgroup count on X.
+- `workgroup_count_y`: Workgroup count on Y.
+- `workgroup_count_z`: Workgroup count on Z.
+
+Note:
+
+- Requires an active pipeline, satisfied bind groups, compatible usage and
+  workgroup counts within the device limit.
+*/
 d3d11_compute_pass_dispatch_workgroups :: proc(
     compute_pass: Compute_Pass,
     workgroup_count_x: u32,
@@ -256,6 +386,7 @@ d3d11_compute_pass_dispatch_workgroups :: proc(
         gpu_report_validation_error(impl.device, "no compute pipeline is set", loc)
         return
     }
+    // Validate bound groups, dispatch limits and usage before recording.
     if !d3d11_pipeline_bind_groups_validate(
         impl.device,
         impl.active_layout,
@@ -353,6 +484,7 @@ d3d11_compute_pass_set_bind_group :: proc(
         return
     }
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Validate the group slot, liveness and dynamic offsets.
     if _, ok := d3d11_validate_bind_group_set(
         impl.device,
         device_impl,
@@ -363,6 +495,7 @@ d3d11_compute_pass_set_bind_group :: proc(
     ); !ok {
         return
     }
+    // The recorded command owns the bind-group reference until replay cleanup.
     if group != {} {
         d3d11_bind_group_add_ref(group, loc)
     }
@@ -375,6 +508,22 @@ d3d11_compute_pass_set_bind_group :: proc(
     cmd.dynamic_offsets = d3d11_cmdbuf_dup_u32(impl.cmdbuf, dynamic_offsets)
 }
 
+/*
+Validates and records immediate constant data for the compute pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `offset`: Destination offset in the immediate data.
+- `data`: Source immediate bytes.
+- `size`: Byte size of the immediate data.
+
+Note:
+
+- Requires an active pipeline/layout, 4-byte-aligned offset and size, and a range
+  within the layout's immediate size.
+- Data bytes are copied into command-buffer arena storage when provided.
+*/
 d3d11_compute_pass_set_immediates :: proc(
     compute_pass: Compute_Pass,
     offset: u32,
@@ -387,6 +536,7 @@ d3d11_compute_pass_set_immediates :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Immediates require an active layout and aligned in-range data.
     if impl.active_pipeline == {} || impl.active_layout == nil {
         gpu_report_validation_error(impl.device, "no compute pipeline is set", loc)
         return
@@ -403,6 +553,7 @@ d3d11_compute_pass_set_immediates :: proc(
         )
         return
     }
+    // Record the offset and copy provided immediate bytes into the arena.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Immediate_Cmd, loc)
     cmd.offset = offset
     if size > 0 && data != nil {
@@ -411,6 +562,19 @@ d3d11_compute_pass_set_immediates :: proc(
     }
 }
 
+/*
+Validates, retains and records the compute pipeline for the pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `pipeline`: Compute pipeline to bind.
+
+Note:
+
+- Rejects empty or stale pipelines and pipelines owned by another device.
+- Retains the pipeline and caches its layout for later validation.
+*/
 d3d11_compute_pass_set_pipeline :: proc(
     compute_pass: Compute_Pass,
     pipeline: Compute_Pipeline,
@@ -421,6 +585,7 @@ d3d11_compute_pass_set_pipeline :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Resolve the pipeline without panicking and verify its device.
     if pipeline == {} {
         gpu_report_validation_error(impl.device, "compute pipeline is not live", loc)
         return
@@ -437,6 +602,7 @@ d3d11_compute_pass_set_pipeline :: proc(
         gpu_report_validation_error(impl.device, "compute pipeline belongs to another device", loc)
         return
     }
+    // Retain the pipeline for the recorded command and cache its layout.
     d3d11_compute_pipeline_add_ref(pipeline, loc)
     impl.active_pipeline = pipeline
     impl.active_layout = pipeline_impl.layout_impl
@@ -444,6 +610,19 @@ d3d11_compute_pass_set_pipeline :: proc(
     cmd.pipeline = pipeline
 }
 
+/*
+Validates and records a timestamp write inside the compute pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `query_set`: Timestamp query set.
+- `query_index`: Query index to write.
+
+Note:
+
+- Requires a live timestamp query set and a valid query index.
+*/
 d3d11_compute_pass_write_timestamp :: proc(
     compute_pass: Compute_Pass,
     query_set: Query_Set,
@@ -496,6 +675,17 @@ d3d11_compute_pass_begin_pipeline_statistics_query :: proc(
     cmd.query_index = query_index
 }
 
+/*
+Records the end of the current pipeline-statistics query.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+
+Note:
+
+- Reports an error when the pass has already ended or is invalid.
+*/
 d3d11_compute_pass_end_pipeline_statistics_query :: proc(
     compute_pass: Compute_Pass,
     loc := #caller_location,
@@ -505,15 +695,30 @@ d3d11_compute_pass_end_pipeline_statistics_query :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Record the matching query end.
     _ = command_allocator_allocate(&impl.cmdbuf.commands, End_Pipeline_Statistics_Query_Cmd, loc)
 }
 
+/*
+Ends the compute pass, emits closing commands and restores encoder state.
+
+Inputs:
+
+- `compute_pass`: Compute pass to end.
+
+Note:
+
+- An unclosed debug group reports an error and marks the pass invalid.
+- Records the end-of-pass timestamp when requested, records `End_Compute_Pass_Cmd`,
+  clears computing state on the pass and encoder, and folds pass usage.
+*/
 d3d11_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     impl := d3d11_compute_pass_get_impl(compute_pass, loc)
     if !impl.is_computing || impl.is_invalid {
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Unclosed debug groups invalidate the pass and reset the depth.
     if impl.debug_group_depth != 0 {
         gpu_report_validation_error(
             impl.device,
@@ -523,6 +728,7 @@ d3d11_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_locati
         impl.debug_group_depth = 0
         impl.is_invalid = true
     }
+    // Record the end-of-pass timestamp, pass end and restore encoder state.
     if impl.has_timestamp_writes &&
        impl.timestamp_writes.end_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED {
         cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
@@ -531,11 +737,24 @@ d3d11_compute_pass_end :: proc(compute_pass: Compute_Pass, loc := #caller_locati
     }
     _ = command_allocator_allocate(&impl.cmdbuf.commands, End_Compute_Pass_Cmd, loc)
     encoder_impl := d3d11_command_encoder_get_impl(impl.encoder, loc)
+    // Clear computing state and fold pass usage into the command buffer.
     impl.is_computing = false
     encoder_impl.is_computing = false
     d3d11_command_buffer_fold_usage_scope(impl.cmdbuf, &impl.cmdbuf.pass_scope, loc)
 }
 
+/*
+Records a debug marker inside the compute pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `marker_label`: Marker label copied into command-buffer arena storage.
+
+Note:
+
+- Reports an error when the pass has ended or is invalid.
+*/
 d3d11_compute_pass_insert_debug_marker :: proc(
     compute_pass: Compute_Pass,
     marker_label: string,
@@ -546,10 +765,23 @@ d3d11_compute_pass_insert_debug_marker :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Copy the marker label into arena storage and record it.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Insert_Debug_Marker_Cmd, loc)
     cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, marker_label)
 }
 
+/*
+Records a debug-group push inside the compute pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `group_label`: Group label copied into command-buffer arena storage.
+
+Note:
+
+- Increments the pass debug-group depth for end-time validation.
+*/
 d3d11_compute_pass_push_debug_group :: proc(
     compute_pass: Compute_Pass,
     group_label: string,
@@ -560,17 +792,30 @@ d3d11_compute_pass_push_debug_group :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Track nesting and record the group label in arena storage.
     impl.debug_group_depth += 1
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
     cmd.label = d3d11_cmdbuf_dup_string(impl.cmdbuf, group_label)
 }
 
+/*
+Records a debug-group pop inside the compute pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+
+Note:
+
+- Popping an empty stack reports an error and marks the pass invalid.
+*/
 d3d11_compute_pass_pop_debug_group :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     impl := d3d11_compute_pass_get_impl(compute_pass, loc)
     if !impl.is_computing || impl.is_invalid {
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Popping an empty debug group invalidates the pass.
     if impl.debug_group_depth == 0 {
         gpu_report_validation_error(impl.device, "debug group stack underflow", loc)
         impl.is_invalid = true
@@ -580,13 +825,37 @@ d3d11_compute_pass_pop_debug_group :: proc(compute_pass: Compute_Pass, loc := #c
     _ = command_allocator_allocate(&impl.cmdbuf.commands, Pop_Debug_Group_Cmd, loc)
 }
 
+/*
+Returns the compute pass's debug label.
+
+Inputs:
+
+- `compute_pass`: Pass whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_compute_pass_get_label :: proc(
     compute_pass: Compute_Pass,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the pass implementation.
     return d3d11_compute_pass_get_impl(compute_pass, loc).label
 }
 
+/*
+Replaces the compute pass's debug label.
+
+Inputs:
+
+- `compute_pass`: Pass whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed.
+*/
 d3d11_compute_pass_set_label :: proc(
     compute_pass: Compute_Pass,
     label: string,
@@ -594,17 +863,44 @@ d3d11_compute_pass_set_label :: proc(
 ) {
     impl := d3d11_compute_pass_get_impl(compute_pass, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the compute pass's reference count.
+
+Inputs:
+
+- `compute_pass`: Pass to retain.
+
+Note:
+
+- Balance with `d3d11_compute_pass_release`.
+*/
 d3d11_compute_pass_add_ref :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
     impl := d3d11_compute_pass_get_impl(compute_pass, loc)
+    // Retain the compute-pass implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute-pass handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference clears active computing state, frees the label and retires
+  the device table entry.
+*/
 d3d11_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_location) {
+    // Empty handles name no live pass.
     if compute_pass == {} {
         return
     }
@@ -613,10 +909,12 @@ d3d11_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_lo
         &_impl_dev.compute_passes,
         unpack_handle(D3D11_Compute_Pass_Handle, compute_pass.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Close active computing state before freeing the label and table entry.
         if impl.is_computing {
             encoder_impl := d3d11_command_encoder_get_impl(impl.encoder, loc)
             impl.is_computing = false
@@ -628,10 +926,26 @@ d3d11_compute_pass_release :: proc(compute_pass: Compute_Pass, loc := #caller_lo
     }
 }
 
+/*
+Returns the shared `_Compute_Pass_Impl` portion of a compute pass.
+
+Inputs:
+
+- `compute_pass`: Compute-pass handle to resolve.
+
+Returns:
+
+- Pointer to the shared compute-pass header.
+
+Note:
+
+- Panics through `d3d11_compute_pass_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_compute_pass_get_internal_impl :: proc "contextless" (
     compute_pass: Compute_Pass,
     loc := #caller_location,
 ) -> ^_Compute_Pass_Impl {
+    // The shared pass header is embedded in the D3D11 implementation.
     return &d3d11_compute_pass_get_impl(compute_pass, loc).base
 }

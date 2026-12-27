@@ -147,41 +147,72 @@ VK_Device_Impl :: struct {
 
     // Resource tables keyed by handle. Each entry owns or references one object
     // that the rest of the backend can look up from its public handle.
+    // Bind groups keyed by their public handle.
     bind_groups:            VK_DHM_Bind_Groups,
+    // Bottom-level acceleration structures keyed by their public handle.
     blas_s:                 VK_DHM_Blas,
+    // Top-level acceleration structures keyed by their public handle.
     tlas_s:                 VK_DHM_Tlas,
+    // Bind group layouts keyed by their public handle.
     bind_group_layouts:     VK_DHM_Bind_Group_Layouts,
+    // Buffers keyed by their public handle.
     buffers:                VK_DHM_Buffers,
+    // Command buffers keyed by their public handle.
     command_buffers:        VK_DHM_Command_Buffers,
+    // Command encoders keyed by their public handle.
     command_encoders:       VK_DHM_Command_Encoders,
+    // Compute passes keyed by their public handle.
     compute_passes:         VK_DHM_Compute_Passes,
+    // Compute pipelines keyed by their public handle.
     compute_pipelines:      VK_DHM_Compute_Pipelines,
+    // Ray tracing pipelines keyed by their public handle.
     ray_tracing_pipelines:  VK_DHM_Ray_Tracing_Pipelines,
+    // Ray tracing passes keyed by their public handle.
     ray_tracing_passes:     VK_DHM_Ray_Tracing_Passes,
+    // Pipeline layouts keyed by their public handle.
     pipeline_layouts:       VK_DHM_Pipeline_Layouts,
+    // Queue wrappers keyed by their public handle.
     queues:                 VK_DHM_Queues,
+    // Render passes keyed by their public handle.
     render_passes:          VK_DHM_Render_Passes,
+    // Render pipelines keyed by their public handle.
     render_pipelines:       VK_DHM_Render_Pipelines,
+    // Samplers keyed by their public handle.
     samplers:               VK_DHM_Samplers,
+    // Render bundles keyed by their public handle.
     render_bundles:         VK_DHM_Render_Bundles,
+    // Render bundle encoders keyed by their public handle.
     render_bundle_encoders: VK_DHM_Render_Bundle_Encoders,
+    // Query sets keyed by their public handle.
     query_sets:             VK_DHM_Query_Sets,
     // Query sets destroyed by the caller. Their handles may still be referenced
     // by a recorded command buffer, so keep the tombstone until submit checks it.
     destroyed_query_sets:   map[Query_Set]bool,
+    // Shader modules keyed by their public handle.
     shader_modules:         VK_DHM_Shader_Modules,
+    // Texture views keyed by their public handle.
     texture_views:          VK_DHM_Texture_Views,
+    // Textures keyed by their public handle.
     textures:               VK_DHM_Textures,
 
     // Handles and subsystems created during device initialization.
+    // Default queue wrapper and its deferred-write batches.
     queue:                       VK_Queue_Default_Impl,
+    // Native Vulkan logical device handle.
     vk_device:                   vk.Device,
+    // Shared pipeline cache, or `{}` when pipeline caching is unavailable.
     pipeline_cache:              vk.PipelineCache,
+    // Loaded device entry points paired with `vk_device`.
     fp:                          VK_Device_VTable,
+    // Command-buffer pools, submission tracking and device-idle waits.
     submitter:                   VK_Submit_Context,
+    // Pooled descriptor sets shared by bind groups.
     descriptor:                  VK_Descriptor_Allocator,
+    // Deferred Vulkan resource destruction queue.
     deferred:                    VK_Deferred_Deletor,
+    // VMA allocator when `USE_VMA` is enabled.
     vma_allocator:               vma.Allocator,
+    // Internal GPU allocator when `USE_VMA` is disabled.
     gpu_allocator:               gpua.VK_Allocator,
     // Mask subtracted from non-coherent flush and invalidate offsets.
     non_coherent_atom_size_mask: vk.DeviceSize,
@@ -197,7 +228,9 @@ VK_Device_Impl :: struct {
 
     // Default layouts shared by pipelines that do not need descriptors or push
     // constants.
+    // Empty pipeline layout used by pipelines with no descriptor or push set.
     vk_empty_pipeline_layout:       vk.PipelineLayout,
+    // Empty descriptor set layout used for unoccupied bind-group slots.
     vk_empty_descriptor_set_layout: vk.DescriptorSetLayout,
 
     // Resource caches.
@@ -206,14 +239,19 @@ VK_Device_Impl :: struct {
     // MRU handles, not keys: a cache hit reorders this on every pass, and
     // shifting 8-byte handles is far cheaper than shifting 360-byte keys.
     render_pass_cache_order:     [VK_RENDER_PASS_CACHE_MAX]vk.RenderPass,
+    // Number of populated entries in `render_pass_cache_order`.
     render_pass_cache_order_len: u32,
     // Small recent-pass cache used to avoid touching the map on repeated keys.
     render_pass_recent:          [VK_RENDER_PASS_RECENT_MAX]VK_Render_Pass_Recent,
+    // Next ring slot to replace in `render_pass_recent`.
     render_pass_recent_next:     u8,
     // Separate locks keep cache access independent. They are dropped before
     // Vulkan object destruction or deferred-deletion enqueueing.
+    // Guards `render_pass_cache` and its MRU/recent order.
     render_pass_cache_mtx:       sync.RW_Mutex,
+    // Guards framebuffer-cache ownership during submit-slot access.
     framebuffer_cache_mtx:       sync.RW_Mutex,
+    // Sampler deduplication cache keyed by resolved sampler state.
     sampler_cache:               VK_Sampler_Cache,
     // Labels for resources that are only a pool key.
     labels:                      VK_Label_Store,
@@ -284,7 +322,6 @@ The buffer stays owned by the device and is destroyed during device teardown.
 Inputs:
 
 - `device_impl`: Device implementation owning the zero buffer.
-- `loc`: Caller location forwarded to buffer creation and error reporting.
 
 Returns:
 
@@ -301,9 +338,11 @@ vk_device_zero_buffer :: proc(
     ok: bool,
 ) {
     sync.guard(&device_impl.zero_buffer_mtx)
+    // Reuse the cached buffer once it has been created.
     if device_impl.zero_buffer.buffer != {} {
         return device_impl.zero_buffer.buffer, u64(device_impl.zero_buffer.size), true
     }
+    // Create the host-visible transfer source on first use.
     created, created_ok := vk_accel_buffer_create(
         device       = Device(device_impl),
         device_impl  = device_impl,
@@ -316,7 +355,9 @@ vk_device_zero_buffer :: proc(
     if !created_ok {
         return {}, 0, false
     }
+    // Clear the mapped memory once so later copies read known zeros.
     mem.set(created.mapped, 0, int(created.size))
+    // Publish the buffer on the device before returning it to the caller.
     device_impl.zero_buffer = created
     return created.buffer, u64(created.size), true
 }
@@ -336,7 +377,6 @@ Inputs:
 
 - `adapter`: Adapter supplying the physical device and cached capabilities.
 - `descriptor`: Requested features, limits, labels and callbacks for the device.
-- `loc`: Caller location forwarded to lookup assertions and error reports.
 
 Returns:
 
@@ -1291,6 +1331,14 @@ Returns the limits accepted when the device was created.
 
 The result is a plain copy, so callers can compare or store it without keeping
 a reference to the device implementation.
+
+Inputs:
+
+- `device`: Device whose creation-time limits are queried.
+
+Returns:
+
+- A copy of the `Limits` accepted when `device` was created.
 */
 vk_device_get_limits :: proc(device: Device, loc := #caller_location) -> Limits {
     impl := vk_device_get_impl(device, loc)
@@ -1301,6 +1349,21 @@ vk_device_get_limits :: proc(device: Device, loc := #caller_location) -> Limits 
 Reports whether `feature` was enabled when the device was created.
 
 The device's feature list is kept sorted, so this lookup is a binary search.
+
+Inputs:
+
+- `device`: Device whose feature list is searched.
+- `feature`: Feature to look for.
+
+Returns:
+
+- `true` when `feature` was enabled at device creation; `false`
+  otherwise.
+
+Note:
+
+- The enabled feature list is kept sorted, so the lookup is a binary
+  search.
 */
 vk_device_has_feature :: proc(
     device: Device,
@@ -1308,12 +1371,21 @@ vk_device_has_feature :: proc(
     loc := #caller_location,
 ) -> bool {
     impl := vk_device_get_impl(device, loc)
+    // The enabled feature list is sorted at creation, so a binary search suffices.
     _, found := slice.binary_search(impl.features[:], feature)
     return found
 }
 
 /*
 Returns the adapter that created `device`.
+
+Inputs:
+
+- `device`: Device whose creator adapter is queried.
+
+Returns:
+
+- The `Adapter` that created `device`.
 */
 vk_device_get_adapter :: proc(device: Device, loc := #caller_location) -> Adapter {
     impl := vk_device_get_impl(device, loc)
@@ -1322,6 +1394,14 @@ vk_device_get_adapter :: proc(device: Device, loc := #caller_location) -> Adapte
 
 /*
 Returns the instance that owns the device's adapter.
+
+Inputs:
+
+- `device`: Device whose owning instance is queried.
+
+Returns:
+
+- The `Instance` that owns the device's adapter.
 */
 vk_device_get_instance :: proc(device: Device, loc := #caller_location) -> Instance {
     impl := vk_device_get_impl(device, loc)
@@ -1333,6 +1413,19 @@ Returns the sorted feature list enabled on `device`.
 
 The slice is owned by the device and remains valid until the device is
 released.
+
+Inputs:
+
+- `device`: Device whose enabled features are queried.
+
+Returns:
+
+- The sorted slice of features enabled on `device`.
+
+Note:
+
+- The returned slice is owned by the device and remains valid until
+  the device is released.
 */
 vk_device_get_features :: proc(device: Device, loc := #caller_location) -> Features {
     impl := vk_device_get_impl(device, loc)
@@ -1341,37 +1434,107 @@ vk_device_get_features :: proc(device: Device, loc := #caller_location) -> Featu
 
 /*
 Creates a bind group through `vk_create_bind_group`.
+
+Inputs:
+
+- `device`: Device that will own the bind group.
+- `descriptor`: Bind group descriptor to resolve against its layout.
+
+Returns:
+
+- A new `Bind_Group` handle, or `{}` when validation or allocation
+  fails.
 */
 vk_device_create_bind_group :: vk_create_bind_group
 
 /*
 Creates a bind group layout through `vk_create_bind_group_layout`.
+
+Inputs:
+
+- `device`: Device that will own the layout.
+- `descriptor`: Layout descriptor.
+- `entries`: Binding entries for the layout.
+
+Returns:
+
+- A new `Bind_Group_Layout` handle, or `{}` when validation or
+  creation fails.
 */
 vk_device_create_bind_group_layout :: vk_create_bind_group_layout
 
 /*
 Creates a buffer through `vk_create_buffer`.
+
+Inputs:
+
+- `device`: Device that will own the buffer.
+- `descriptor`: Resolved buffer descriptor from the core path.
+
+Returns:
+
+- A new `Buffer` handle, or `{}` when allocation fails.
 */
 vk_device_create_buffer :: vk_create_buffer
 
 /*
 Creates a command encoder through `vk_create_command_encoder`.
+
+Inputs:
+
+- `device`: Device that will own the encoder.
+- `descriptor`: Encoder descriptor providing the label.
+
+Returns:
+
+- A live `Command_Encoder` handle.
 */
 vk_device_create_command_encoder :: vk_create_command_encoder
 
 /*
 Creates a compute pipeline through `vk_create_compute_pipeline`.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Compute pipeline description to validate and create.
+
+Returns:
+
+- The new `Compute_Pipeline` handle, or `{}` when validation or
+  creation fails.
 */
 vk_device_create_compute_pipeline :: vk_create_compute_pipeline
 
 /*
 Starts asynchronous compute pipeline creation through
 `vk_create_compute_pipeline_async`.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Compute pipeline description to create.
+- `callback_info`: Optional callback and user data for the result.
+
+Returns:
+
+- An empty `Future`; creation completes synchronously in this
+  backend.
 */
 vk_device_create_compute_pipeline_async :: vk_create_compute_pipeline_async
 
 /*
 Creates a pipeline layout through `vk_create_pipeline_layout`.
+
+Inputs:
+
+- `device`: Device that will own the layout.
+- `descriptor`: Pipeline layout description including group layouts.
+
+Returns:
+
+- The new `Pipeline_Layout` handle, or `{}` when validation or
+  creation fails.
 */
 vk_device_create_pipeline_layout :: vk_create_pipeline_layout
 
@@ -1446,6 +1609,14 @@ Marks the device as destroyed and notifies its lost-device future.
 
 Repeated calls are ignored. This does not tear down Vulkan resources; callers
 release those through `device_release`.
+
+Inputs:
+
+- `device`: Device to mark as destroyed.
+
+Note:
+
+- Repeated calls are ignored; this does not tear down Vulkan resources.
 */
 vk_device_destroy :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
@@ -1463,6 +1634,20 @@ Builds an `Adapter_Info` for the adapter that created `device`.
 The returned strings are allocated with the caller's context allocator and
 should be freed with `adapter_info_free_members`. Vulkan information retrieval
 is synchronous here, so the status is always `.Success`.
+
+Inputs:
+
+- `device`: Device whose adapter information is queried.
+
+Returns:
+
+- `info`: Adapter information built for the device's adapter.
+- `status`: Always `.Success` because Vulkan retrieval is synchronous.
+
+Note:
+
+- The returned strings are allocated with the caller's context
+  allocator and should be freed with `adapter_info_free_members`.
 */
 vk_device_get_adapter_info :: proc(
     device: Device,
@@ -1480,10 +1665,22 @@ Runs the callback attached to a resolved lost-device future.
 
 The callback receives a pointer to a local copy of the device handle so it can
 observe the handle without mutating the future's stored userdata.
+
+Inputs:
+
+- `userdata`: Future payload for the lost-device future.
+
+Note:
+
+- The callback receives a pointer to a local copy of the device handle
+  so it can observe the handle without mutating stored userdata.
+- Other future payload variants are unreachable.
 */
 vk_device_lost_resolve :: proc(userdata: Future_Data) {
+    // Only lost-device futures are resolved through this entry point.
     #partial switch data in userdata {
     case Future_Data_For_Lost_Device:
+        // Pass a local copy of the handle so the callback cannot mutate stored data.
         if data.callback_info.callback != nil {
             device := data.device
             data.callback_info.callback(
@@ -1569,7 +1766,11 @@ Inputs:
 - `device`: Device entering the lost state.
 - `reason`: Why the device was lost.
 - `message`: Diagnostic text forwarded to the callback; empty when none.
-- `loc`: Caller location used for handle lookup assertions.
+
+Note:
+
+- Only the first loss notification is delivered; the future callback
+  runs after `future_mtx` is released.
 */
 vk_device_note_lost :: proc(
     device: Device,
@@ -1629,7 +1830,6 @@ alive. Once the device is already lost, an empty future is returned.
 Inputs:
 
 - `device`: Device to observe.
-- `loc`: Caller location used for handle lookups.
 
 Returns:
 
@@ -1683,10 +1883,20 @@ Creates a handle for the default queue and applies its configured label.
 Each call allocates a queue wrapper in the device's queue table and wraps it in
 a new `Queue` handle. The queue itself shares the device's single Vulkan queue
 family and submission context.
+
+Inputs:
+
+- `device`: Device that owns the queue table.
+
+Returns:
+
+- A new `Queue` handle owning a queue table entry; each call allocates
+  another handle.
 */
 @(require_results)
 vk_device_get_queue :: proc(device: Device, loc := #caller_location) -> Queue {
     impl := vk_device_get_impl(device, loc)
+    // Each call publishes a new wrapper around the device's default queue.
     _, queue_handle := add_impl(&impl.queues, VK_Queue_Impl {
         device = device,
     })
@@ -1873,6 +2083,15 @@ vk_device_backend :: proc(device: Device, loc := #caller_location) -> Backend_Ty
 Reports whether the device belongs to an embedded platform.
 
 The Vulkan backend only creates standalone devices, so this is always `false`.
+
+Inputs:
+
+- `device`: Device to inspect.
+
+Returns:
+
+- `true` when the device belongs to an embedded platform; always
+  `false` for Vulkan, which only creates standalone devices.
 */
 @(require_results)
 vk_device_is_embedded :: proc(device: Device, loc := #caller_location) -> bool {
@@ -1884,6 +2103,16 @@ Replaces the callback invoked when a future lost-device notification runs.
 
 The callback is copied under `state_mtx`. Futures already requested keep the
 callback they captured when they were registered.
+
+Inputs:
+
+- `device`: Device whose lost-device callback is replaced.
+- `callback_info`: New callback and user data.
+
+Note:
+
+- The callback is copied under `state_mtx`; futures already requested
+  keep the callback captured at registration.
 */
 vk_device_set_lost_callback :: proc(
     device: Device,
@@ -1892,6 +2121,7 @@ vk_device_set_lost_callback :: proc(
 ) {
     impl := vk_device_get_impl(device, loc)
     sync.guard(&impl.state_mtx)
+    // Store the callback under the device state lock.
     impl.lost_callback_info = callback_info
 }
 
@@ -1900,6 +2130,16 @@ Replaces the callback used for errors not captured by an active error scope.
 
 The callback is copied under `state_mtx` and consulted by the shared error
 reporting path.
+
+Inputs:
+
+- `device`: Device whose error callback is replaced.
+- `callback_info`: New callback and user data.
+
+Note:
+
+- The callback is copied under `state_mtx` and consulted by the shared
+  error reporting path.
 */
 vk_device_set_uncaptured_error_callback :: proc(
     device: Device,
@@ -1908,6 +2148,7 @@ vk_device_set_uncaptured_error_callback :: proc(
 ) {
     impl := vk_device_get_impl(device, loc)
     sync.guard(&impl.state_mtx)
+    // Store the callback under the device state lock.
     impl.uncaptured_error_callback = callback_info
 }
 
@@ -1916,9 +2157,23 @@ Returns the device's debug label.
 
 The returned string stays valid until the label is replaced or the device is
 released.
+
+Inputs:
+
+- `device`: Device whose label is queried.
+
+Returns:
+
+- The device's current debug label.
+
+Note:
+
+- The string stays valid until the label is replaced or the device is
+  released.
 */
 vk_device_get_label :: proc(device: Device, loc := #caller_location) -> string {
     impl := vk_device_get_impl(device, loc)
+    // Read the label under the shared state lock.
     sync.shared_guard(&impl.state_mtx)
     return impl.label
 }
@@ -1929,6 +2184,18 @@ Copies `label` into the device, replacing any previous label.
 The new value is cloned before the old label is freed so passing the current
 label back in is safe. An empty label clears the stored value. When debug utils
 are available, the new label is also attached to the Vulkan device object.
+
+Inputs:
+
+- `device`: Device whose label is replaced.
+- `label`: New label; an empty string clears the stored label.
+
+Note:
+
+- The new value is cloned before the old label is freed, so passing
+  the current label back in is safe.
+- The Vulkan debug-object name is updated best effort when debug utils
+  are available.
 */
 vk_device_set_label :: proc(device: Device, label: string, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
@@ -1949,6 +2216,15 @@ vk_device_set_label :: proc(device: Device, label: string, loc := #caller_locati
 
 /*
 Increments the device's reference count.
+
+Inputs:
+
+- `device`: Device to retain.
+
+Note:
+
+- Increments the implementation reference count; balance with
+  `vk_device_release`.
 */
 vk_device_add_ref :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
@@ -1962,6 +2238,15 @@ Entries are detached while the cache locks are held, then queued on the
 device's deferred-deletion list after unlocking so cache teardown never nests
 cache locks inside the deferred queue lock. The caches stay usable for new
 entries after the call.
+
+Inputs:
+
+- `device`: Device whose render-pass caches are cleared.
+
+Note:
+
+- Entries are detached under the cache locks and queued for deferred
+  deletion after unlocking; the caches stay usable for new entries.
 */
 vk_device_clear_render_passes :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
@@ -2001,10 +2286,20 @@ Adds one reference held by a pending work-done future.
 
 The separate `work_done_refs` counter lets device release recognize when only
 futures keep it alive and cancel them so teardown can proceed.
+
+Inputs:
+
+- `device`: Device to retain for a pending work-done future.
+
+Note:
+
+- Private helper; adds one reference and increments `work_done_refs`
+  so `vk_device_release` can cancel future holds.
 */
 @(private)
 vk_device_add_work_done_ref :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
+    // Retain the device, then account for the future-owned reference.
     add_ref(impl, loc)
     intrinsics.atomic_add(&impl.work_done_refs, 1)
 }
@@ -2014,10 +2309,20 @@ Releases the device reference owned by a resolved work-done future.
 
 The future's `owns_device_ref` flag must have been cleared first if the entry
 was canceled, so this runs exactly once per acquired reference.
+
+Inputs:
+
+- `device`: Device whose work-done reference is dropped.
+
+Note:
+
+- Decrements `work_done_refs`, then releases the device reference; the
+  last reference runs teardown.
 */
 @(private)
 vk_device_release_work_done_ref :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
+    // Drop the future bookkeeping count before releasing the device reference.
     intrinsics.atomic_sub(&impl.work_done_refs, 1)
     if release_ref(impl, loc) {
         vk_device_teardown(impl, loc)
@@ -2026,10 +2331,20 @@ vk_device_release_work_done_ref :: proc(device: Device, loc := #caller_location)
 
 /*
 Releases one temporary reference taken by a work-done wait in progress.
+
+Inputs:
+
+- `device`: Device whose temporary wait reference is dropped.
+
+Note:
+
+- Releases a temporary wait reference and runs teardown when it was
+  the last reference.
 */
 @(private)
 vk_device_release_temp_ref :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)
+    // Release the temporary wait reference and tear down if it was the last one.
     if release_ref(impl, loc) {
         vk_device_teardown(impl, loc)
     }
@@ -2042,6 +2357,23 @@ reference bookkeeping.
 The future map entries stay in place so `instance_wait_any` still delivers
 their callbacks; with `owns_device_ref` cleared and `device` zeroed, resolution
 never touches the device again.
+
+Inputs:
+
+- `impl`: Device implementation whose pending work-done futures are
+  canceled.
+
+Returns:
+
+- The number of pending futures whose device reference was canceled.
+
+Note:
+
+- Entries stay in the future map with `ready` set so
+  `instance_wait_any` still delivers their callbacks.
+- `future_mtx` guards the scan; callbacks never touch the device after
+  cancellation because `device` is zeroed and `owns_device_ref` is
+  cleared.
 */
 @(private = "file")
 vk_device_cancel_work_done_futures :: proc(
@@ -2081,6 +2413,16 @@ Destroys `impl` after its last reference is gone.
 
 Shared by public release, future-reference release and canceled work-done
 handoff so teardown runs exactly once.
+
+Inputs:
+
+- `impl`: Device implementation with no remaining references.
+
+Note:
+
+- Private helper; waits for idle work, drops pending host writes,
+  destroys Vulkan objects in reverse creation order, and frees `impl`
+  with its saved allocator.
 */
 @(private = "file")
 vk_device_teardown :: proc(impl: ^VK_Device_Impl, loc := #caller_location) {
@@ -2211,7 +2553,11 @@ alive or later dereference freed state.
 Inputs:
 
 - `device`: Device handle whose reference is released.
-- `loc`: Caller location forwarded to teardown helpers.
+
+Note:
+
+- The last reference runs `vk_device_teardown`; stalled work-done
+  futures are canceled so teardown can proceed.
 */
 vk_device_release :: proc(device: Device, loc := #caller_location) {
     impl := vk_device_get_impl(device, loc)

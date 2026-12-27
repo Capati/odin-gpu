@@ -542,7 +542,8 @@ Records the layout of `geometry` as the last submitted build of `blas_impl`.
 
 Called after a build command is encoded when the BLAS allows updates, so a
 later refit can compare against it. The build is only considered submitted once
-the command buffer is submitted; cancellation clears `has_last_build`.
+the command buffer is submitted; cancellation clears `has_last_build` and
+`built` via `vk_command_buffer_invalidate_acceleration_builds`.
 */
 vk_blas_record_build_signature :: proc(blas_impl: ^VK_Blas_Impl, geometry: []Blas_Geometry) {
     if len(blas_impl.last_build_signature) != len(geometry) {

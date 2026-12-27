@@ -2,12 +2,14 @@
 #+vet explicit-allocators
 package gpu
 
-// Compile-time ABI contract for `wasm/webgpu.js`.
-//
-// The JS shim decodes and encodes these structs by hand out of linear memory,
-// so field order, field sizes and offsets below are a hard contract: changing
-// any of them requires the matching edit in `wasm/webgpu.js`. Every block names
-// the shim function that reads or writes it.
+/*
+Compile-time ABI contract for `wasm/webgpu.js`.
+
+The JS shim decodes and encodes these structs by hand out of linear memory, so
+field order, field sizes and offsets below are a hard contract: changing any of
+them requires the matching edit in `wasm/webgpu.js`. Every block names the shim
+function that reads or writes it.
+*/
 
 // -----------------------------------------------------------------------------
 // genericGetLimits / LimitsInline (webgpu.js `LIMIT_FIELDS`)

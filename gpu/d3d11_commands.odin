@@ -7,6 +7,36 @@ import win32 "core:sys/windows"
 
 import "vendor:directx/d3d11"
 
+/*
+D3D11 command replay, bind/state application and submit validation.
+
+Replays recorded command allocators onto the immediate context: applies bind
+groups, immediates, render targets/blend/depth state, vertex/index state,
+viewport/scissor, draws/indirects, compute dispatches, transfers, queries,
+bundles and debug annotations. Also owns deferred upload/readback paths, strip
+restart translation, retained-command cleanup and submit-time resource checks.
+*/
+
+/*
+Mutable replay state for one command-buffer replay.
+
+Inputs:
+
+- ``device_impl`: Device implementation owning the context/d3d_context.`
+- ``render_pipeline`/`compute_pipeline`: Currently bound pipeline implementations.`
+- ``bind_groups`/`group_offsets`: Bound bind-group implementations and dynamic offsets.`
+- ``render_targets`/`depth_stencil`: Current render-pass output views.`
+- ``vertex_buffers`/`index_buffer`: Current geometry bindings and offsets.`
+- ``immediate_data`: CPU mirror of immediate/cbuffer constants.`
+- ``viewport`/`scissor`: Lazy render state and dirty flags.`
+- ``bindings_dirty`/render state dirty flags: Deferred D3D11 state application tracking.`
+- ``bound_*_high`: Highest bound register per stage used to unbind only touched slots.`
+- ``query_resolves`: Pending query resolves collected during replay.`
+
+Note:
+
+- Initialized per command-buffer replay and reused by nested bundle replay.
+*/
 D3D11_Replay_Context :: struct {
     device_impl:             ^D3D11_Device_Impl,
     render_pipeline:         ^D3D11_Render_Pipeline_Impl,
@@ -65,36 +95,82 @@ D3D11_Replay_Context :: struct {
     bind_targets:             D3D11_Replay_Bind_Targets,
 }
 
+/*
+Recorded color resolve from a render-pass attachment.
+
+Inputs:
+
+- ``src`/`dst`: Source and resolve-target textures.`
+- ``src_mip`/`src_layer`/`src_mips`: Source subresource and mip count.`
+- ``dst_mip`/`dst_layer`/`dst_mips`: Destination subresource and mip count.`
+- ``format`: DXGI resolve format.`
+*/
 D3D11_Replay_Resolve :: struct {
+    // Source texture handle.
     src:       Texture,
+    // Source mip level, array layer and mip count.
     src_mip:   u32,
     src_layer: u32,
     src_mips:  u32,
+    // Destination texture handle.
     dst:       Texture,
+    // Destination mip level, array layer and mip count.
     dst_mip:   u32,
     dst_layer: u32,
     dst_mips:  u32,
+    // Resolve format.
     format:    Texture_Format,
 }
 
+/*
+Per-render-pass replay bookkeeping.
+
+Inputs:
+
+- ``width`/`height`: Render target dimensions.`
+- ``has_ds`: Whether the pass has a depth/stencil attachment.`
+- ``occlusion_query_set`: Configured occlusion query set.`
+- ``active_occlusion_query`: Currently open occlusion query.`
+- ``resolves`: Recorded color resolves.`
+- ``discard_rtvs`/`discard_dsv`: Views to discard at pass end.`
+*/
 D3D11_Replay_Pass :: struct {
+    // Render target dimensions.
     width:                  u32,
     height:                 u32,
+    // Whether a depth/stencil attachment is present.
     has_ds:                 bool,
+    // Configured occlusion query set and active query.
     occlusion_query_set:    Query_Set,
     active_occlusion_query: ^d3d11.IQuery,
+    // Recorded color resolves.
     resolves:               [MAX_COLOR_ATTACHMENTS]D3D11_Replay_Resolve,
     resolve_count:          u32,
+    // Views to discard at pass end.
     discard_rtvs:           [MAX_COLOR_ATTACHMENTS]^d3d11.IRenderTargetView,
     discard_rtv_count:      u32,
     discard_dsv:            ^d3d11.IDepthStencilView,
 }
 
+/*
+Returns the dynamic offset for a binding.
+
+Inputs:
+
+- ``group`: Bind group implementation with sorted dynamic bindings.`
+- ``offsets`: Supplied dynamic offsets.`
+- ``binding`: Binding index to look up.`
+
+Returns:
+
+- The matching dynamic offset, or `0` when absent.
+*/
 d3d11_replay_dynamic_offset :: proc(
     group: ^D3D11_Bind_Group_Impl,
     offsets: []u32,
     binding: u32,
 ) -> u32 {
+    // Return the dynamic offset matching the binding.
     for dyn_binding, i in group.dynamic_bindings {
         if dyn_binding.binding == binding && i < len(offsets) {
             return offsets[i]
@@ -103,6 +179,23 @@ d3d11_replay_dynamic_offset :: proc(
     return 0
 }
 
+/*
+Maps a buffer storage for replay writes.
+
+Inputs:
+
+- ``impl`: Buffer implementation to map.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `ptr`: Mapped CPU pointer, or `nil` on failure.
+- `ok`: `true` when mapped.
+
+Note:
+
+- Selects the staging or mappable-default storage type and records the temporary mapping.
+*/
 @(private = "file")
 d3d11_replay_buffer_write_begin_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
@@ -111,6 +204,7 @@ d3d11_replay_buffer_write_begin_locked :: proc(
     ptr: rawptr,
     ok: bool,
 ) {
+    // Ensure initialized storage, select mapping type and map the buffer.
     device_impl := d3d11_device_get_impl(impl.device, loc)
     d3d11_buffer_ensure_zero_initialized_locked(impl, loc)
     storage_type := D3D11_Buffer_Storage_Type.Staging
@@ -138,8 +232,20 @@ d3d11_replay_buffer_write_begin_locked :: proc(
     return mapped.pData, true
 }
 
+/*
+Ends a replay buffer write mapping.
+
+Inputs:
+
+- ``impl`: Buffer implementation whose mapping ends.`
+
+Note:
+
+- Unmaps the temporary storage, marks it updated and invalidates host shadows.
+*/
 @(private = "file")
 d3d11_replay_buffer_write_end_locked :: proc(impl: ^D3D11_Buffer_Impl, loc := #caller_location) {
+    // Unmap temporary storage and mark the buffer updated.
     device_impl := d3d11_device_get_impl(impl.device, loc)
     storage := &impl.storages[impl.temporary_map_storage]
     if storage.d3d_buffer != nil {
@@ -150,6 +256,23 @@ d3d11_replay_buffer_write_end_locked :: proc(impl: ^D3D11_Buffer_Impl, loc := #c
     impl.temporary_map_storage = .Staging
 }
 
+/*
+Maps a buffer for replay reads.
+
+Inputs:
+
+- ``impl`: Buffer implementation to read.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `ptr`: Mapped or upload-data pointer, or `nil` on failure.
+- `ok`: `true` when readable.
+
+Note:
+
+- Upload buffers return their host data directly.
+*/
 @(private = "file")
 d3d11_replay_buffer_read_begin_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
@@ -158,6 +281,7 @@ d3d11_replay_buffer_read_begin_locked :: proc(
     ptr: rawptr,
     ok: bool,
 ) {
+    // Return upload host data or map GPU storage for reading.
     if impl.is_upload {
         if len(impl.upload_data) == 0 {
             return nil, false
@@ -189,6 +313,13 @@ d3d11_replay_buffer_read_begin_locked :: proc(
     return mapped.pData, true
 }
 
+/*
+Ends a replay buffer read mapping.
+
+Inputs:
+
+- ``impl`: Buffer implementation whose mapping ends.`
+*/
 @(private = "file")
 d3d11_replay_buffer_read_end_locked :: proc(impl: ^D3D11_Buffer_Impl, loc := #caller_location) {
     device_impl := d3d11_device_get_impl(impl.device, loc)
@@ -199,11 +330,28 @@ d3d11_replay_buffer_read_end_locked :: proc(impl: ^D3D11_Buffer_Impl, loc := #ca
     impl.temporary_map_storage = .Staging
 }
 
+/*
+Creates or returns the shared immediate constant buffer.
+
+Inputs:
+
+- ``impl`: Device implementation.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- The internal constant-buffer handle.
+
+Note:
+
+- Creation failures panic through `d3d_check`.
+*/
 @(private = "file")
 d3d11_replay_ensure_immediate_buffer_locked :: proc(
     impl: ^D3D11_Device_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IBuffer {
+    // Lazily create the internal immediate constant buffer.
     if impl.immediate_buffer != nil {
         return impl.immediate_buffer
     }
@@ -224,6 +372,19 @@ d3d11_replay_ensure_immediate_buffer_locked :: proc(
     return buffer
 }
 
+/*
+Uploads/binds immediate data and builtin draw/dispatch values.
+
+Inputs:
+
+- ``ctx`: Replay context holding immediate data and builtin values.`
+- ``layout`: Active pipeline layout, or `nil`.`
+- ``for_compute`: Whether to bind the internal CBV for compute stage.`
+
+Note:
+
+- Only uploads when the 96-byte parameter block changed; binds slot 13 for VS/PS or CS.
+*/
 @(private = "file")
 d3d11_replay_apply_immediates_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -231,6 +392,7 @@ d3d11_replay_apply_immediates_locked :: proc(
     for_compute: bool,
     loc := #caller_location,
 ) {
+    // Pack immediate/builtin data, upload when changed and bind the CBV slot.
     impl := ctx.device_impl
     cbuffer := d3d11_replay_ensure_immediate_buffer_locked(impl, loc)
 
@@ -289,20 +451,51 @@ d3d11_replay_apply_immediates_locked :: proc(
     }
 }
 
+/*
+Scratch arrays for applying one stage's bind groups.
+
+Inputs:
+
+- ``cbvs`/`cbv_firsts`/`cbv_nums`: Constant buffer bindings and ranges.`
+- ``srvs`/`samplers`/`uavs`: Resource/sampler/UAV binding arrays.`
+- ``*_high`: Highest active slot for each binding class.`
+*/
 @(private = "file")
 D3D11_Replay_Bind_Targets :: struct {
+    // Constant buffers and their first-constant/count ranges.
     cbvs:         [D3D11_MAX_CBV_SLOTS]^d3d11.IBuffer,
     cbv_firsts:   [D3D11_MAX_CBV_SLOTS]u32,
     cbv_nums:     [D3D11_MAX_CBV_SLOTS]u32,
+    // Shader resource views.
     srvs:         [D3D11_MAX_SRV_SLOTS]^d3d11.IShaderResourceView,
+    // Sampler states.
     samplers:     [D3D11_MAX_SAMPLER_SLOTS]^d3d11.ISamplerState,
+    // Unordered access views.
     uavs:         [D3D11_MAX_UAV_SLOTS]^d3d11.IUnorderedAccessView,
+    // Highest active slot for each binding class.
     cbv_high:     u32,
     srv_high:     u32,
     sampler_high: u32,
     uav_high:     u32,
 }
 
+/*
+Resolves one bind-group entry into native replay bindings.
+
+Inputs:
+
+- ``ctx`: Replay context with dynamic offsets.`
+- ``stage_index`: Stage index (0=VS, 1=PS, 2=CS).`
+- ``group_impl`/`group_index`: Bind-group implementation and slot.`
+- ``binding`: Public binding index.`
+- ``entry`: Resolved bind-group entry.`
+- ``class`/`slot`/`role`: Reflected binding class, register slot and role.`
+- ``targets`: Per-stage target arrays receiving native views/buffers.`
+
+Note:
+
+- External textures expand to plane SRVs and a parameter CBV; textures are zero-initialized.
+*/
 @(private = "file")
 d3d11_replay_bind_entry_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -453,6 +646,20 @@ d3d11_replay_bind_entry_locked :: proc(
     }
 }
 
+/*
+Applies all reflected bind groups for one shader stage.
+
+Inputs:
+
+- ``ctx`: Replay context with bind groups and target scratch storage.`
+- ``stage_index`: Stage index (0=VS, 1=PS, 2=CS).`
+- ``compiled`: Compiled shader whose bindings drive the slot ranges.`
+
+Note:
+
+- Clears only the slot ranges declared by the shader, fills targets then issues the
+  stage bind calls.
+*/
 @(private = "file")
 d3d11_replay_apply_bind_groups_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -627,12 +834,27 @@ d3d11_replay_apply_bind_groups_locked :: proc(
     }
 }
 
+/*
+Applies render targets, UAV overlap, blend and depth-stencil state.
+
+Inputs:
+
+- ``ctx`: Replay context with dirty flags and output views.`
+- ``pipeline`: Active render pipeline.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Handles fragment UAV slots overlapping render-target slots via
+  OMSetRenderTargetsAndUnorderedAccessViews.
+*/
 @(private = "file")
 d3d11_replay_apply_render_outputs_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     pipeline: ^D3D11_Render_Pipeline_Impl,
     loc := #caller_location,
 ) {
+    // Apply render targets/UAVs, blend state and depth-stencil state.
     if !ctx.render_targets_dirty && !ctx.render_blend_dirty && !ctx.render_depth_dirty {
         return
     }
@@ -747,12 +969,26 @@ d3d11_replay_apply_render_outputs_locked :: proc(
     }
 }
 
+/*
+Applies all deferred state required before a draw.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``indexed`: Whether an index buffer is required.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when draw state is ready; `false` when required buffers are unavailable.
+*/
 @(private = "file")
 d3d11_replay_prepare_draw_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     indexed: bool,
     loc := #caller_location,
 ) -> bool {
+    // Flush dirty bind groups, immediates, outputs, geometry and viewport state.
     pipeline := ctx.render_pipeline
     if pipeline == nil {
         return false
@@ -816,6 +1052,22 @@ d3d11_replay_prepare_draw_locked :: proc(
     return true
 }
 
+/*
+Copies builtin draw/dispatch arguments into the immediate CB.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``src_buffer`: GPU buffer holding builtin arguments.`
+- ``src_offset`: Byte offset in the source buffer.`
+- ``dst_offset`: Byte offset in the internal CB.`
+- ``size`: Byte count to copy.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Invalidates the CPU mirror cache because the GPU copy changed the CB.
+*/
 @(private = "file")
 d3d11_replay_copy_builtin_immediates_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -848,6 +1100,20 @@ d3d11_replay_copy_builtin_immediates_locked :: proc(
     ctx.immediate_uploaded_valid = false
 }
 
+/*
+Executes one indirect draw from argument words.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``family`: Draw command family (draw/indexed).`
+- ``args`: Raw argument words read from the indirect buffer.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Updates builtin immediates and dispatches direct or indexed draws.
+*/
 @(private = "file")
 d3d11_replay_draw_args :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -855,6 +1121,7 @@ d3d11_replay_draw_args :: proc(
     args: []u32,
     loc := #caller_location,
 ) {
+    // Execute one indirect draw from argument words.
     d3d_ctx := ctx.device_impl.d3d_context
     layout: ^D3D11_Pipeline_Layout_Impl
     if ctx.render_pipeline != nil {
@@ -889,6 +1156,21 @@ d3d11_replay_draw_args :: proc(
     }
 }
 
+/*
+Maps a buffer range for replay reads.
+
+Inputs:
+
+- ``impl`: Buffer implementation.`
+- ``offset`: Byte offset.`
+- ``size`: Byte size.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `data`: Mapped slice, or `nil`.
+- `ok`: `true` when mapped (zero-size is trivially ok).
+*/
 @(private = "file")
 d3d11_replay_buffer_map_read_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
@@ -899,6 +1181,7 @@ d3d11_replay_buffer_map_read_locked :: proc(
     data: []u8,
     ok: bool,
 ) {
+    // Map the requested buffer range for reading.
     if size == 0 {
         return nil, true
     }
@@ -909,11 +1192,37 @@ d3d11_replay_buffer_map_read_locked :: proc(
     return (cast([^]u8)ptr)[:int(size)], true
 }
 
+/*
+Unmaps a previously read-mapped buffer.
+
+Inputs:
+
+- ``impl`: Buffer implementation.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_buffer_unmap_read_locked :: proc(impl: ^D3D11_Buffer_Impl, loc := #caller_location) {
     d3d11_buffer_unmap_read_range_locked(impl, loc)
 }
 
+/*
+Reads a buffer range from host shadow or GPU mapping.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``impl`: Buffer implementation.`
+- ``offset`: Byte offset.`
+- ``size`: Byte count.`
+- ``seed_shadow`: Whether to seed the host shadow on full-buffer reads.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `data`: Readable bytes, or `nil`.
+- `mapped`: Whether the bytes are UV-mapped and need unmapping.
+- `ok`: `true` on success.
+*/
 @(private = "file")
 d3d11_replay_buffer_read_cpu_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -927,6 +1236,7 @@ d3d11_replay_buffer_read_cpu_locked :: proc(
     mapped: bool,
     ok: bool,
 ) {
+    // Read buffer bytes from host shadow or mapped storage.
     if size == 0 {
         return nil, false, true
     }
@@ -960,6 +1270,21 @@ d3d11_replay_buffer_read_cpu_locked :: proc(
     return mapped_data, true, true
 }
 
+/*
+Copies a buffer range into caller storage during replay.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``impl`: Buffer implementation.`
+- ``offset`: Byte offset.`
+- ``out`: Destination bytes.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when the range was read; `false` when out-of-bounds or unmappable.
+*/
 @(private = "file")
 d3d11_replay_read_buffer_bytes_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -968,6 +1293,7 @@ d3d11_replay_read_buffer_bytes_locked :: proc(
     out: []u8,
     loc := #caller_location,
 ) -> bool {
+    // Bounds-check and copy buffer bytes into output storage.
     if u64(len(out)) == 0 {
         return true
     }
@@ -992,8 +1318,20 @@ d3d11_replay_read_buffer_bytes_locked :: proc(
     return true
 }
 
+/*
+Reports whether strip restart translation is needed.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+
+Returns:
+
+- `true` for strip topologies with an explicit strip index format.
+*/
 @(private = "file")
 d3d11_replay_strip_restart_active :: proc(ctx: ^D3D11_Replay_Context) -> bool {
+    // Check whether strip restart splitting is required.
     pipeline := ctx.render_pipeline
     if pipeline == nil || pipeline.strip_index_format == .Undefined {
         return false
@@ -1004,12 +1342,22 @@ d3d11_replay_strip_restart_active :: proc(ctx: ^D3D11_Replay_Context) -> bool {
     return pipeline.topology == .Triangle_Strip || pipeline.topology == .Line_Strip
 }
 
+/*
+Appends a non-empty index run to the restart-run list.
+
+Inputs:
+
+- ``runs`: Destination run list.`
+- ``first_index`: First index of the run.`
+- ``index_count`: Number of indices in the run.`
+*/
 @(private = "file")
 d3d11_replay_index_add_run :: proc(
     runs: ^[dynamic]D3D11_Index_Restart_Run,
     first_index: u32,
     index_count: u32,
 ) {
+    // Append a non-empty index run.
     if index_count > 0 {
         append(runs, D3D11_Index_Restart_Run {
             first_index = first_index,
@@ -1018,6 +1366,25 @@ d3d11_replay_index_add_run :: proc(
     }
 }
 
+/*
+Builds and caches index runs split on restart values.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``buffer_impl`: Index buffer implementation.`
+- ``index_count`: Number of indices.`
+- ``first_index`: First index to scan.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when runs were built successfully.
+
+Note:
+
+- Caches runs by buffer revision, index offset/format and draw range.
+*/
 @(private = "file")
 d3d11_replay_build_strip_restart_runs_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1026,6 +1393,7 @@ d3d11_replay_build_strip_restart_runs_locked :: proc(
     first_index: u32,
     loc := #caller_location,
 ) -> bool {
+    // Build or reuse cached index runs split on restart values.
     device_impl := ctx.device_impl
     d3d11_buffer_ensure_zero_initialized_locked(buffer_impl, loc)
     buffer_impl.host_shadow_seen = true
@@ -1132,6 +1500,16 @@ d3d11_replay_build_strip_restart_runs_locked :: proc(
     return true
 }
 
+/*
+Executes an indexed draw, splitting strip restarts when needed.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``index_count`/`instance_count`: Draw counts.`
+- ``first_index`/`base_vertex`/`first_instance`: Draw offsets.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_draw_indexed_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1142,6 +1520,7 @@ d3d11_replay_draw_indexed_locked :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
+    // Draw indexed directly or split strip-restart runs.
     d3d_ctx := ctx.device_impl.d3d_context
     if !d3d11_replay_strip_restart_active(ctx) || index_count == 0 || instance_count == 0 {
         d3d_ctx->DrawIndexedInstanced(
@@ -1180,6 +1559,25 @@ d3d11_replay_draw_indexed_locked :: proc(
     }
 }
 
+/*
+Executes a single indirect draw directly on the GPU.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``buffer_impl`: Indirect-argument buffer.`
+- ``offset`: Byte offset of arguments.`
+- ``family`: Draw family.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when GPU indirect draw was issued; `false` when storage is unavailable.
+
+Note:
+
+- Copies builtin first-vertex/first-instance values from the argument buffer first.
+*/
 @(private = "file")
 d3d11_replay_draw_indirect_gpu_single_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1188,6 +1586,7 @@ d3d11_replay_draw_indirect_gpu_single_locked :: proc(
     family: Draw_Command_Family,
     loc := #caller_location,
 ) -> bool {
+    // Copy builtin arguments and issue a GPU indirect draw.
     storage := d3d11_buffer_get_gpu_storage_locked(buffer_impl, false, loc)
     if storage == nil || storage.d3d_buffer == nil {
         return false
@@ -1208,6 +1607,28 @@ d3d11_replay_draw_indirect_gpu_single_locked :: proc(
     return true
 }
 
+/*
+Reads a texture directly into a CPU-mapped buffer through subresource reads.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``src`: Source texture.`
+- ``mip`: Source mip level.`
+- ``origin`/`size`: Source copy region.`
+- ``dst`: Destination buffer.`
+- ``dst_offset`: Destination byte offset.`
+- ``bytes_per_row_in`/`rows_per_image_in`: Destination layout.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when the CPU read succeeded.
+
+Note:
+
+- Requires a CPU-mappable texture and D3D11.3 read/write-subresource support.
+*/
 @(private = "file")
 d3d11_replay_read_texture_to_buffer_cpu_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1221,6 +1642,7 @@ d3d11_replay_read_texture_to_buffer_cpu_locked :: proc(
     rows_per_image_in: u32,
     loc := #caller_location,
 ) -> bool {
+    // Read texture subresources through the CPU-mappable path.
     impl := ctx.device_impl
     if !src.cpu_mappable || !impl.paths.use_rw_subresource || impl.d3d_device3 == nil {
         return false
@@ -1300,6 +1722,24 @@ d3d11_replay_read_texture_to_buffer_cpu_locked :: proc(
     return true
 }
 
+/*
+Reads a texture into a buffer through a reusable staging texture.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``src`: Source texture.`
+- ``mip`: Source mip level.`
+- ``origin`/`size`: Source copy region.`
+- ``dst`: Destination buffer.`
+- ``dst_offset`: Destination byte offset.`
+- ``bytes_per_row_in`/`rows_per_image_in`: Destination layout.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when the staging readback copied all slices.
+*/
 @(private = "file")
 d3d11_replay_read_texture_to_buffer_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1313,6 +1753,7 @@ d3d11_replay_read_texture_to_buffer_locked :: proc(
     rows_per_image_in: u32,
     loc := #caller_location,
 ) -> bool {
+    // Read texture slices through the reusable staging texture.
     impl := ctx.device_impl
     d3d_ctx := impl.d3d_context
     d3d11_texture_ensure_zero_initialized_locked(src, loc)
@@ -1422,6 +1863,19 @@ d3d11_replay_read_texture_to_buffer_locked :: proc(
     return true
 }
 
+/*
+Replays a buffer-to-texture copy.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Recorded copy command.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Prefers the compute blit path, then a CPU write path, then UpdateSubresource writes.
+*/
 @(private = "file")
 d3d11_replay_copy_buffer_to_texture_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1540,12 +1994,22 @@ d3d11_replay_copy_buffer_to_texture_locked :: proc(
     }
 }
 
+/*
+Replays a texture-to-texture copy.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Recorded copy command.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_copy_texture_to_texture_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     command: Copy_Texture_To_Texture_Cmd,
     loc := #caller_location,
 ) {
+    // Replay texture-to-texture copies by subresource.
     impl := ctx.device_impl
     d3d_ctx := impl.d3d_context
     src_impl, src_ok := d3d11_lookup_texture(Device(impl), command.src.texture, loc)
@@ -1619,8 +2083,20 @@ d3d11_replay_copy_texture_to_texture_locked :: proc(
     }
 }
 
+/*
+Compares two u32 slices element-wise.
+
+Inputs:
+
+- ``a`, `b`: Slices to compare.`
+
+Returns:
+
+- `true` when lengths and elements are equal.
+*/
 @(private = "file")
 d3d11_replay_u32_slices_equal :: proc(a, b: []u32) -> bool {
+    // Compare two dynamic-offset slices.
     if len(a) != len(b) {
         return false
     }
@@ -1632,6 +2108,19 @@ d3d11_replay_u32_slices_equal :: proc(a, b: []u32) -> bool {
     return true
 }
 
+/*
+Applies a recorded bind-group command and marks affected stages dirty.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Bind-group command.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Skips redundant binds with identical group and dynamic offsets.
+*/
 @(private = "file")
 d3d11_replay_bind_group_command_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1681,12 +2170,22 @@ d3d11_replay_bind_group_command_locked :: proc(
     ctx.group_offsets[command.index] = command.dynamic_offsets
 }
 
+/*
+Applies a recorded render pipeline and marks dependent state dirty.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Render-pipeline command.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_set_pipeline_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     command: Set_Render_Pipeline_Cmd,
     loc := #caller_location,
 ) {
+    // Bind native render shader/input/topology/rasterizer state.
     pipeline := d3d11_render_pipeline_get_impl(command.pipeline, loc)
     ctx.render_pipeline = pipeline
     ctx.bindings_dirty[0] = true
@@ -1703,12 +2202,22 @@ d3d11_replay_set_pipeline_locked :: proc(
     d3d_ctx->RSSetState(pipeline.rasterizer_state)
 }
 
+/*
+Applies a recorded compute pipeline.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Compute-pipeline command.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_set_compute_pipeline_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     command: Set_Compute_Pipeline_Cmd,
     loc := #caller_location,
 ) {
+    // Bind the compute shader and mark bindings dirty.
     pipeline := d3d11_compute_pipeline_get_impl(command.pipeline, loc)
     ctx.compute_pipeline = pipeline
     ctx.bindings_dirty[2] = true
@@ -1716,6 +2225,20 @@ d3d11_replay_set_compute_pipeline_locked :: proc(
     ctx.compute_shader_dirty = false
 }
 
+/*
+Replays a query-set resolve command.
+
+Inputs:
+
+- ``ctx`: Replay context collecting pending query resolves.`
+- ``command`: Resolve command.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Occlusion resolves use GPU predication; timestamp/pipeline-statistics resolves
+  are deferred until submission completion.
+*/
 @(private = "file")
 d3d11_replay_resolve_query_set_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1813,12 +2336,22 @@ d3d11_replay_resolve_query_set_locked :: proc(
     }
 }
 
+/*
+Records a timestamp query write.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Timestamp write command.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_write_timestamp_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     command: Write_Timestamp_Cmd,
     loc := #caller_location,
 ) {
+    // Resolve the timestamp query object and end it.
     set_impl := d3d11_query_set_get_impl(command.query_set, loc)
     query := d3d11_query_set_get_or_create_query(
         set_impl,
@@ -1831,6 +2364,23 @@ d3d11_replay_write_timestamp_locked :: proc(
     }
 }
 
+/*
+Begins replay of a render pass and binds/clears attachments.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``command`: Begin-render-pass command.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- The replay pass bookkeeping structure.
+
+Note:
+
+- Creates RTVs/DSVs, records clears/resolves/discards and initializes pass viewport/scissor.
+*/
 @(private = "file")
 d3d11_replay_begin_render_pass_locked :: proc(
     ctx: ^D3D11_Replay_Context,
@@ -1994,8 +2544,17 @@ d3d11_replay_begin_render_pass_locked :: proc(
     return pass
 }
 
+/*
+Unbinds tracked shader/render state slots after a pass.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_unbind_state_locked :: proc(ctx: ^D3D11_Replay_Context, loc := #caller_location) {
+    // Unbind tracked shader/render slots and mark state dirty.
     impl := ctx.device_impl
     d3d_ctx := impl.d3d_context
 
@@ -2073,6 +2632,14 @@ d3d11_replay_unbind_state_locked :: proc(ctx: ^D3D11_Replay_Context, loc := #cal
     _ = loc
 }
 
+/*
+Ends replay of a render pass, resolves and discards attachments.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``loc`: Caller location.`
+*/
 @(private = "file")
 d3d11_replay_end_render_pass_locked :: proc(ctx: ^D3D11_Replay_Context, loc := #caller_location) {
     pass := ctx.pass
@@ -2123,6 +2690,15 @@ d3d11_replay_end_render_pass_locked :: proc(ctx: ^D3D11_Replay_Context, loc := #
     ctx.pass = nil
 }
 
+/*
+Replays all recorded commands in an allocator.
+
+Inputs:
+
+- ``ctx`: Replay context.`
+- ``commands`: Command allocator containing recorded commands.`
+- ``loc`: Caller location.`
+*/
 d3d11_replay_command_list_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     commands: ^Command_Allocator,
@@ -2553,12 +3129,27 @@ d3d11_replay_command_list_locked :: proc(
     }
 }
 
+/*
+Releases command-owned references and retained allocations.
+
+Inputs:
+
+- ``device`: Device owning command allocations.`
+- ``commands`: Command allocator to scan.`
+- ``free_retained_allocations`: Whether heap-allocated command payloads must be freed.`
+- ``loc`: Caller location.`
+
+Note:
+
+- Releases pipelines/bind groups/vertex/index buffers/bundles retained by recorded commands.
+*/
 d3d11_command_allocator_release_retained :: proc(
     device: Device,
     commands: ^Command_Allocator,
     free_retained_allocations := false,
     loc := #caller_location,
 ) {
+    // Scan commands and release retained resources/payloads.
     device_impl := d3d11_device_get_impl(device, loc)
     command_allocator_iterator_reset(commands)
     for {
@@ -2612,12 +3203,23 @@ d3d11_command_allocator_release_retained :: proc(
     command_allocator_iterator_reset(commands)
 }
 
+/*
+Replays one command buffer onto the immediate context.
+
+Inputs:
+
+- ``device_impl`: Device implementation owning the context.`
+- ``cmdbuf`: Command buffer to replay.`
+- ``query_resolves`: Destination for deferred query resolves.`
+- ``loc`: Caller location.`
+*/
 d3d11_replay_command_buffer_locked :: proc(
     device_impl: ^D3D11_Device_Impl,
     cmdbuf: ^D3D11_Command_Buffer_Impl,
     query_resolves: ^[dynamic]D3D11_Pending_Query_Resolve,
     loc := #caller_location,
 ) {
+    // Initialize replay context and replay the command list.
     ctx := D3D11_Replay_Context {
         device_impl          = device_impl,
         query_resolves       = query_resolves,
@@ -2632,16 +3234,44 @@ d3d11_replay_command_buffer_locked :: proc(
     d3d11_replay_command_list_locked(&ctx, &cmdbuf.commands, loc)
 }
 
+/*
+Validates a texture handle at submit time.
+
+Inputs:
+
+- ``device_impl`: Device implementation.`
+- ``texture`: Texture handle.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when the texture resolves as live.
+*/
 @(private = "file")
 d3d11_submit_check_texture :: proc(
     device_impl: ^D3D11_Device_Impl,
     texture: Texture,
     loc := #caller_location,
 ) -> bool {
+    // Resolve the texture handle for submit validation.
     _, ok := d3d11_lookup_texture(Device(device_impl), texture, loc)
     return ok
 }
 
+/*
+Validates a buffer handle and mapping state at submit time.
+
+Inputs:
+
+- ``device_impl`: Device implementation.`
+- ``buffer`: Buffer handle.`
+- ``check_mapped`: Whether to reject actively/pending mapped buffers.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when the buffer is live and usable.
+*/
 @(private = "file")
 d3d11_submit_check_buffer :: proc(
     device_impl: ^D3D11_Device_Impl,
@@ -2649,6 +3279,7 @@ d3d11_submit_check_buffer :: proc(
     check_mapped := true,
     loc := #caller_location,
 ) -> bool {
+    // Resolve the buffer and reject mapped states.
     impl, ok := d3d11_lookup_buffer(Device(device_impl), buffer, loc)
     if !ok {
         return false
@@ -2670,12 +3301,26 @@ d3d11_submit_check_buffer :: proc(
     return true
 }
 
+/*
+Validates a texture-view attachment and its backing texture at submit time.
+
+Inputs:
+
+- ``device_impl`: Device implementation.`
+- ``view`: Texture-view handle.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when the view and texture are live, owned by this device and not destroyed.
+*/
 @(private = "file")
 d3d11_submit_check_view :: proc(
     device_impl: ^D3D11_Device_Impl,
     view: Texture_View,
     loc := #caller_location,
 ) -> bool {
+    // Resolve the view and verify its backing texture.
     if view == {} {
         gpu_report_validation_error(Device(device_impl), "attachment view is not a live view", loc)
         return false
@@ -2712,12 +3357,26 @@ d3d11_submit_check_view :: proc(
     return true
 }
 
+/*
+Validates a bind group and referenced resources at submit time.
+
+Inputs:
+
+- ``device_impl`: Device implementation.`
+- ``group`: Bind-group handle; `{}` is valid.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when live/owned resources are all valid.
+*/
 @(private = "file")
 d3d11_submit_check_bind_group :: proc(
     device_impl: ^D3D11_Device_Impl,
     group: Bind_Group,
     loc := #caller_location,
 ) -> bool {
+    // Validate the bind group and its referenced resources.
     if group == {} {
         return true
     }
@@ -2781,18 +3440,37 @@ d3d11_submit_check_bind_group :: proc(
     return true
 }
 
+/*
+Small fixed-size cache of already validated groups/buffers for one submission.
+
+Inputs:
+
+- ``groups`/`group_count`: Validated bind-group handles.`
+- ``buffers`/`buffer_count`: Validated buffer handles.`
+*/
 D3D11_Submit_Validation_Cache :: struct {
+    // Cached validated bind-group handles.
     groups:       [16]Bind_Group,
     group_count:  int,
+    // Cached validated buffer handles.
     buffers:      [32]Buffer,
     buffer_count: int,
 }
 
+/*
+Reports whether a bind group is in the submit validation cache.
+
+Inputs:
+
+- ``cache`: Validation cache.`
+- ``group`: Handle to search.`
+*/
 @(private = "file")
 d3d11_validation_cache_has_group :: proc(
     cache: ^D3D11_Submit_Validation_Cache,
     group: Bind_Group,
 ) -> bool {
+    // Search cached bind-group handles.
     for i in 0 ..< cache.group_count {
         if cache.groups[i] == group {
             return true
@@ -2801,22 +3479,40 @@ d3d11_validation_cache_has_group :: proc(
     return false
 }
 
+/*
+Adds a bind group to the submit validation cache when space remains.
+
+Inputs:
+
+- ``cache`: Validation cache.`
+- ``group`: Handle to add.`
+*/
 @(private = "file")
 d3d11_validation_cache_add_group :: proc(
     cache: ^D3D11_Submit_Validation_Cache,
     group: Bind_Group,
 ) {
+    // Cache a validated bind-group handle.
     if cache.group_count < len(cache.groups) {
         cache.groups[cache.group_count] = group
         cache.group_count += 1
     }
 }
 
+/*
+Reports whether a buffer is in the submit validation cache.
+
+Inputs:
+
+- ``cache`: Validation cache.`
+- ``buffer`: Handle to search.`
+*/
 @(private = "file")
 d3d11_validation_cache_has_buffer :: proc(
     cache: ^D3D11_Submit_Validation_Cache,
     buffer: Buffer,
 ) -> bool {
+    // Search cached buffer handles.
     for i in 0 ..< cache.buffer_count {
         if cache.buffers[i] == buffer {
             return true
@@ -2825,14 +3521,37 @@ d3d11_validation_cache_has_buffer :: proc(
     return false
 }
 
+/*
+Adds a buffer to the submit validation cache when space remains.
+
+Inputs:
+
+- ``cache`: Validation cache.`
+- ``buffer`: Handle to add.`
+*/
 @(private = "file")
 d3d11_validation_cache_add_buffer :: proc(cache: ^D3D11_Submit_Validation_Cache, buffer: Buffer) {
+    // Cache a validated buffer handle.
     if cache.buffer_count < len(cache.buffers) {
         cache.buffers[cache.buffer_count] = buffer
         cache.buffer_count += 1
     }
 }
 
+/*
+Validates a buffer at submit time, using the cache to avoid repeats.
+
+Inputs:
+
+- ``cache`: Validation cache.`
+- ``device_impl`: Device implementation.`
+- ``buffer`: Buffer handle.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when valid.
+*/
 @(private = "file")
 d3d11_validate_submit_buffer :: proc(
     cache: ^D3D11_Submit_Validation_Cache,
@@ -2840,6 +3559,7 @@ d3d11_validate_submit_buffer :: proc(
     buffer: Buffer,
     loc := #caller_location,
 ) -> bool {
+    // Validate a buffer through the submit validation cache.
     if d3d11_validation_cache_has_buffer(cache, buffer) {
         return true
     }
@@ -2850,12 +3570,31 @@ d3d11_validate_submit_buffer :: proc(
     return true
 }
 
+/*
+Validates all resource handles and query sets used by recorded commands.
+
+Inputs:
+
+- ``device_impl`: Device implementation.`
+- ``commands`: Command allocator to validate.`
+- ``cache`: Shared validation cache.`
+- ``loc`: Caller location.`
+
+Returns:
+
+- `true` when every referenced resource/query is valid.
+
+Note:
+
+- Recurses into executed render bundles.
+*/
 d3d11_validate_submit_commands :: proc(
     device_impl: ^D3D11_Device_Impl,
     commands: ^Command_Allocator,
     cache: ^D3D11_Submit_Validation_Cache,
     loc := #caller_location,
 ) -> bool {
+    // Validate resources/queries used by recorded commands.
     valid := true
     dev := Device(device_impl)
     command_allocator_iterator_reset(commands)

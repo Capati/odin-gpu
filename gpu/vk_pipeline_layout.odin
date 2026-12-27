@@ -125,26 +125,10 @@ vk_pipeline_layout_get_internal_impl :: proc "contextless" (
 }
 
 /*
-Checks `descriptor` against the device limits and the live child layouts.
+Validates `descriptor` through the shared core pipeline-layout validator.
 
-The bind group count must fit both the requested device limit and the backend's
-fixed `MAX_BIND_GROUPS` slots. Null slots are allowed and still occupy their
-index. Non-null entries must be live on `device` and not released, and their
-entries are aggregated across layouts to enforce per-stage resource budgets and
-pipeline-layout-wide dynamic-offset budgets. The immediate size must be
-4-byte-aligned, within `max_immediate_size`, and zero unless the `Immediates`
-feature was enabled on the device.
-
-Inputs:
-
-- `device`: Device receiving the pipeline layout.
-- `device_impl`: Implementation of `device`, used for its limits and layout table.
-- `descriptor`: Public pipeline-layout description to validate.
-- `loc`: Caller location attached to validation reports.
-
-Returns:
-
-- `true` when the descriptor can be turned into a Vulkan pipeline layout.
+Kept for existing backend tests and callers that still pass the Vulkan device
+implementation directly.
 */
 @(require_results)
 vk_pipeline_layout_validate :: proc(

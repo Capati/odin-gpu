@@ -62,8 +62,10 @@ Texture_View_Descriptor :: struct {
     swizzle:           Texture_Component_Swizzle,
 }
 
-// Default texture view descriptor: inherit the texture's format, dimension,
-// usage, and full mip/layer ranges.
+/*
+Default texture view descriptor: inherit the texture's format, dimension,
+usage, and full mip/layer ranges.
+*/
 DEFAULT_TEXTURE_VIEW_DESCRIPTOR :: Texture_View_Descriptor {
     label             = "",
     format            = .Undefined,

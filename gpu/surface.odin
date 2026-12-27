@@ -34,15 +34,19 @@ Surface_Color_Space :: enum u32 {
     Extended_Display_P3,
 }
 
-// A set of `Surface_Color_Space`s supported by a surface for a particular
-// texture format.
-//
-// Reported per format in `Surface_Capabilities.formats` via
-// `Surface_Format_Capabilities`.
+/*
+A set of `Surface_Color_Space`s supported by a surface for a particular
+texture format.
+
+Reported per format in `Surface_Capabilities.formats` via
+`Surface_Format_Capabilities`.
+*/
 Surface_Color_Spaces :: distinct bit_set[Surface_Color_Space;u32]
 
-// A texture format supported by a surface, together with the color spaces in
-// which the surface can present it.
+/*
+A texture format supported by a surface, together with the color spaces in
+which the surface can present it.
+*/
 Surface_Format_Capabilities :: struct {
     // The texture format.
     format:       Texture_Format,
@@ -56,7 +60,9 @@ Surface_Format_Capabilities :: struct {
     color_spaces: Surface_Color_Spaces,
 }
 
-// Defines the capabilities of a given surface and adapter.
+/*
+Defines the capabilities of a given surface and adapter.
+*/
 Surface_Capabilities :: struct {
     // List of supported formats to use with the given adapter. The first format
     // in the slice is preferred.
@@ -87,7 +93,9 @@ Surface_Capabilities :: struct {
     usages:              Texture_Usages,
 }
 
-// Color-management options for a surface configuration.
+/*
+Color-management options for a surface configuration.
+*/
 Surface_Color_Management :: struct {
     // The color space used for presentation.
     color_space:       Predefined_Color_Space,
@@ -95,9 +103,11 @@ Surface_Color_Management :: struct {
     tone_mapping_mode: Tone_Mapping_Mode,
 }
 
-// Vulkan-specific swapchain creation flags.
-//
-// Matches `VkSwapchainCreateFlagBitsKHR`.
+/*
+Vulkan-specific swapchain creation flags.
+
+Matches `VkSwapchainCreateFlagBitsKHR`.
+*/
 Vulkan_Swapchain_Create_Flag :: enum u32 {
     Split_Instance_Bind_Regions           = 0,
     Protected                             = 1,
@@ -109,13 +119,18 @@ Vulkan_Swapchain_Create_Flag :: enum u32 {
     Present_Timing                        = 9,
 }
 
+/*
+Bit set of `Vulkan_Swapchain_Create_Flag` values.
+*/
 Vulkan_Swapchain_Create_Flags :: distinct bit_set[Vulkan_Swapchain_Create_Flag;u32]
 
-// Vulkan-specific options for `surface_configure()`.
-//
-// These options are consumed only by the configuration call that receives
-// them; they are not stored or returned by `surface_get_configuration()`.
-// Configure again with the same options after a resize or unconfigure.
+/*
+Vulkan-specific options for `surface_configure()`.
+
+These options are consumed only by the configuration call that receives
+them; they are not stored or returned by `surface_get_configuration()`.
+Configure again with the same options after a resize or unconfigure.
+*/
 Vulkan_Surface_Configuration :: struct {
     // Flags included in `VkSwapchainCreateInfoKHR::flags`. The backend adds
     // `Mutable_Format` automatically when `view_formats` requires it.
@@ -131,16 +146,28 @@ Vulkan_Surface_Configuration :: struct {
     swapchain_create_chain: rawptr,
 }
 
-// Backend-specific options for `surface_configure()`.
-//
-// Backends that do not support the specified options reject the configuration
-// with a validation error.
+/*
+Backend-specific options for `surface_configure()`.
+
+Backends that do not support the specified options reject the configuration
+with a validation error.
+*/
 Surface_Backend_Options :: struct {
     // Options for the Vulkan backend's swapchain creation.
     vulkan: Vulkan_Surface_Configuration,
 }
 
-// Returns true when no backend-specific surface option is set.
+/*
+Returns true when no backend-specific surface option is set.
+
+Inputs:
+
+- `options`: Backend options to inspect.
+
+Returns:
+
+- `true` when no option field is set.
+*/
 surface_backend_options_is_empty :: proc(options: Surface_Backend_Options) -> bool {
     return(
         options.vulkan.swapchain_create_flags == {} &&
@@ -148,12 +175,14 @@ surface_backend_options_is_empty :: proc(options: Surface_Backend_Options) -> bo
     )
 }
 
-// Describes a `Surface`.
-//
-// For use with `surface_configure`.
-//
-// Corresponds to [WebGPU `GPUCanvasConfiguration`](
-// https://gpuweb.github.io/gpuweb/#canvas-configuration).
+/*
+Describes a `Surface`.
+
+For use with `surface_configure`.
+
+Corresponds to [WebGPU `GPUCanvasConfiguration`](
+https://gpuweb.github.io/gpuweb/#canvas-configuration).
+*/
 Surface_Configuration :: struct {
     device:                        Device,
     // The usage of the swap chain. The only usage guaranteed to be supported is
@@ -254,7 +283,9 @@ Surface_Configuration :: struct {
     view_formats:                  []Texture_Format,
 }
 
-// Surface texture that can be rendered to.
+/*
+Surface texture that can be rendered to.
+*/
 Surface_Texture :: struct {
     // The surface where this texture belong to.
     surface: Surface,
@@ -264,25 +295,33 @@ Surface_Texture :: struct {
     status:  Surface_Get_Current_Texture_Status,
 }
 
-// Used in  `Surface_Descriptor` to make an `Surface` wrapping an Android `ANativeWindow.`
+/*
+Used in  `Surface_Descriptor` to make an `Surface` wrapping an Android `ANativeWindow.`
+*/
 Surface_Source_Android_Native_Window :: struct {
     // The pointer to the `ANativeWindow` that will be wrapped by the `Surface`.
     window: rawptr,
 }
 
-// Used in `Surface_Descriptor` to make an `Surface` wrapping a html `selector` id.
+/*
+Used in `Surface_Descriptor` to make an `Surface` wrapping a html `selector` id.
+*/
 Surface_Source_Canvas_HTML_Selector :: struct {
     // The html `selector` id that will be wrapped by the `Surface`.
     selector: string,
 }
 
-// Used in `Surface_Descriptor` to make an `Surface` wrapping a `CAMetalLayer`.
+/*
+Used in `Surface_Descriptor` to make an `Surface` wrapping a `CAMetalLayer`.
+*/
 Surface_Source_Metal_Layer :: struct {
     // The pointer to the `CAMetalLayer` that will be wrapped by the `Surface`.
     layer: rawptr,
 }
 
-// Used in `Surface_Descriptor` to make an `Surface` wrapping a `Wayland` `wl_surface`.
+/*
+Used in `Surface_Descriptor` to make an `Surface` wrapping a `Wayland` `wl_surface`.
+*/
 Surface_Source_Wayland_Surface :: struct {
     // A `wl_display`for this Wayland instance.
     display: rawptr,
@@ -290,7 +329,9 @@ Surface_Source_Wayland_Surface :: struct {
     surface: rawptr,
 }
 
-// Used in `Surface_Descriptor` to make an `Surface` wrapping a Windows `HWND`.
+/*
+Used in `Surface_Descriptor` to make an `Surface` wrapping a Windows `HWND`.
+*/
 Surface_Source_Windows_HWND :: struct {
     // The `HINSTANCE` for this application. Most commonly
     // `win32.GetModuleHandle(nil)`.
@@ -299,7 +340,9 @@ Surface_Source_Windows_HWND :: struct {
     hwnd:      rawptr,
 }
 
-// Used in `Surface_Descriptor` to make an `Surface` wrapping a `XCB` `xcb_window_t`.
+/*
+Used in `Surface_Descriptor` to make an `Surface` wrapping a `XCB` `xcb_window_t`.
+*/
 Surface_Source_XCB_Window :: struct {
     // The `xcb_connection_t` for the connection to the X server.
     connection: rawptr,
@@ -307,7 +350,9 @@ Surface_Source_XCB_Window :: struct {
     window:     u32,
 }
 
-// Used in `Surface_Descriptor` to make an `Surface` wrapping a `Xlib` window.
+/*
+Used in `Surface_Descriptor` to make an `Surface` wrapping a `Xlib` window.
+*/
 Surface_Source_Xlib_Window :: struct {
     // A pointer to the `Display` connected to the X server.
     display: rawptr,
@@ -315,15 +360,23 @@ Surface_Source_Xlib_Window :: struct {
     window:  u64,
 }
 
+/*
+Used in `Surface_Descriptor` to wrap a Swapchain panel native object.
+*/
 Surface_Source_Swap_Chain_Panel :: struct {
     panel_native: rawptr,
 }
 
+/*
+Used in `Surface_Descriptor` to wrap an OHOS native window.
+*/
 Surface_Source_Ohos_Native_Window :: struct {
     window: rawptr,
 }
 
-// Platform-specific surface source.
+/*
+Platform-specific surface source.
+*/
 Surface_Source :: union {
     Surface_Source_Android_Native_Window,
     Surface_Source_Canvas_HTML_Selector,
@@ -336,9 +389,11 @@ Surface_Source :: union {
     Surface_Source_Ohos_Native_Window,
 }
 
-// Describes a `Surface`.
-//
-// For use with `instance_create_surface`.
+/*
+Describes a `Surface`.
+
+For use with `instance_create_surface`.
+*/
 Surface_Descriptor :: struct {
     // Debug label of a surface.
     label:  string,
@@ -346,10 +401,24 @@ Surface_Descriptor :: struct {
     source: Surface_Source,
 }
 
-// Returns a reasonable default configuration for `surface` and `adapter`.
-//
-// Picks the adapter's preferred format, `Fifo` presentation when available,
-// opaque alpha when available, and `Srgb`; `width` and `height` are used as-is.
+/*
+Returns a reasonable default configuration for `surface` and `adapter`.
+
+Picks the adapter's preferred format, `Fifo` presentation when available,
+opaque alpha when available, and `Srgb`; `width` and `height` are used as-is.
+
+Inputs:
+
+- `surface`: Surface being configured.
+- `adapter`: Adapter used to query capabilities for the default.
+- `width`: Requested swapchain width.
+- `height`: Requested swapchain height.
+- `allocator`: Allocator used for temporary capability queries.
+
+Returns:
+
+- Default surface configuration for the surface and adapter.
+*/
 surface_get_default_config :: proc(
     surface: Surface,
     adapter: Adapter,
@@ -361,6 +430,7 @@ surface_get_default_config :: proc(
     caps := surface_get_capabilities(surface, adapter, allocator, loc)
     defer surface_capabilities_free_members(caps, allocator, loc)
 
+    // Start from the guaranteed baseline and prefer adapter defaults.
     config := Surface_Configuration {
         usage                         = {.Render_Attachment},
         width                         = width,
@@ -371,6 +441,7 @@ surface_get_default_config :: proc(
     if len(caps.formats) > 0 {
         config.format = caps.formats[0]
     }
+    // Prefer Fifo when available, otherwise use the adapter's first mode.
     if len(caps.present_modes) > 0 {
         config.present_mode = caps.present_modes[0]
         for mode in caps.present_modes {
@@ -380,6 +451,7 @@ surface_get_default_config :: proc(
             }
         }
     }
+    // Prefer opaque alpha when available, otherwise use the first mode.
     if len(caps.alpha_modes) > 0 {
         config.alpha_mode = caps.alpha_modes[0]
         for mode in caps.alpha_modes {

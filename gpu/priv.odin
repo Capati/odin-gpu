@@ -6,12 +6,46 @@ package gpu
 // Core
 import intr "base:intrinsics"
 
+/*
+Internal helpers shared by the native backends and core validation.
+
+This file holds reference counting, usage translation between public descriptors
+and tracker use sets, texture-format feature queries and copy-range helpers.
+It is private to the package and excluded from JS builds.
+*/
+
+/*
+Packs a major/minor version into a single comparable number.
+
+Inputs:
+
+- `major`: Major version number.
+- `minor`: Minor version number.
+
+Returns:
+
+- `major * 100 + minor`.
+*/
 ver_pack :: #force_inline proc "contextless" (major, minor: u32) -> u32 {
     return major * 100 + minor
 }
 
+/*
+Atomic reference-count storage embedded in tracked objects.
+*/
 Ref_Count_Type :: distinct u32
 
+/*
+Initializes an object's reference count to one.
+
+Inputs:
+
+- `obj`: Object with a `ref` field to initialize.
+
+Note:
+
+- The object must start unreferenced; otherwise the assertion fires.
+*/
 init_ref :: #force_inline proc "contextless" (
     obj: ^$T,
     loc := #caller_location,
@@ -24,6 +58,17 @@ init_ref :: #force_inline proc "contextless" (
     intr.atomic_add(&obj.ref, 1)
 }
 
+/*
+Adds one reference to an initialized object.
+
+Inputs:
+
+- `obj`: Object whose reference count is incremented.
+
+Note:
+
+- The object must already hold at least one reference.
+*/
 add_ref :: #force_inline proc "contextless" (
     obj: ^$T,
     loc := #caller_location,
@@ -36,6 +81,21 @@ add_ref :: #force_inline proc "contextless" (
     intr.atomic_add(&obj.ref, 1)
 }
 
+/*
+Drops one reference and reports whether the object can be released.
+
+Inputs:
+
+- `obj`: Object whose reference count is decremented.
+
+Returns:
+
+- `true` when the dropped reference was the last one.
+
+Note:
+
+- The object must already hold at least one reference.
+*/
 @(require_results)
 release_ref :: #force_inline proc "contextless" (
     obj: ^$T,
@@ -49,6 +109,17 @@ release_ref :: #force_inline proc "contextless" (
     return intr.atomic_sub(&obj.ref, 1) == 1 // Was this the last reference?
 }
 
+/*
+Translates public buffer usage flags into internal tracker use bits.
+
+Inputs:
+
+- `usage`: Public buffer usage flags.
+
+Returns:
+
+- Internal `Buffer_Uses` set for the tracker.
+*/
 map_buffer_usage :: #force_inline proc "contextless" (usage: Buffer_Usages) -> (u: Buffer_Uses) {
     if .Map_Read in usage {
         u |= {.Map_Read}
@@ -109,31 +180,53 @@ Buffer_Pending_Mapping :: struct {
     parent_buffer: Buffer,
 }
 
-// Mapped at creation.
+/*
+Buffer mapping state for a buffer mapped at creation.
+*/
 Buffer_Map_State_Init :: struct {
+    // Staging buffer carrying the initial mapped contents.
     staging_buffer: Staging_Buffer,
 }
 
-// Waiting for GPU to be done before mapping.
+/*
+Buffer mapping state while waiting for the GPU to finish before mapping.
+*/
 Buffer_Map_State_Waiting :: Buffer_Pending_Mapping
 
+/*
+Active mapped pointer and coherence information.
+*/
 Buffer_Mapping :: struct {
+    // Host pointer to the mapped range.
     ptr:         rawptr,
+    // Whether the mapping is host-coherent.
     is_coherent: bool,
 }
 
+/*
+Byte range of a buffer mapping.
+*/
 Memory_Range :: Range(u64)
 
-// Mapped
+/*
+Buffer mapping state while the range is mapped.
+*/
 Buffer_Map_State_Active :: struct {
     using mapping: Buffer_Mapping,
+    // Mapped byte range.
     range:         Memory_Range,
+    // Requested map mode.
     mode:          Map_Mode,
 }
 
-// Not mapped
+/*
+Buffer mapping state while the buffer is not mapped.
+*/
 Buffer_Map_State_Idle :: struct {}
 
+/*
+Union of all buffer mapping states.
+*/
 Buffer_Map_State_Impl :: union #no_nil {
     Buffer_Map_State_Init,
     Buffer_Map_State_Waiting,
@@ -224,6 +317,17 @@ map_texture_usage :: proc(
     return
 }
 
+/*
+Returns the aspects present in a texture format.
+
+Inputs:
+
+- `format`: Texture format to classify.
+
+Returns:
+
+- Aspect mask for the format.
+*/
 texture_format_aspects_from :: proc(format: Texture_Format) -> Format_Aspects {
     #partial switch format {
     case .Stencil8:
@@ -239,6 +343,18 @@ texture_format_aspects_from :: proc(format: Texture_Format) -> Format_Aspects {
     }
 }
 
+/*
+Derives the tracker uses for a texture descriptor.
+
+Inputs:
+
+- `desc`: Texture descriptor to inspect.
+- `format_features`: Features supported by the texture format.
+
+Returns:
+
+- Internal `Texture_Uses` for the image.
+*/
 map_texture_usage_for_texture :: proc(
     desc: Texture_Descriptor,
     format_features: Texture_Format_Features,
@@ -264,6 +380,18 @@ map_texture_usage_for_texture :: proc(
     return
 }
 
+/*
+Builds format features from an adapter's raw format capabilities.
+
+Inputs:
+
+- `adapter`: Adapter that reports the format capabilities.
+- `format`: Texture format to describe.
+
+Returns:
+
+- Allowed usage set and feature flags for the format.
+*/
 adaper_texture_format_features :: proc(
     adapter: Adapter,
     format: Texture_Format,
@@ -315,6 +443,18 @@ adaper_texture_format_features :: proc(
     }
 }
 
+/*
+Returns a device's format features, applying device-level float gates.
+
+Inputs:
+
+- `device`: Device whose capabilities apply.
+- `format`: Texture format to describe.
+
+Returns:
+
+- Allowed usage set and feature flags for the format.
+*/
 device_texture_format_features :: proc(
     device: Device,
     format: Texture_Format,
@@ -335,6 +475,18 @@ device_texture_format_features :: proc(
     return format_features
 }
 
+/*
+Describes format features together with whether the device supports the format.
+
+Inputs:
+
+- `device`: Device to query.
+- `format`: Texture format to describe.
+
+Returns:
+
+- Format features and whether the required feature is enabled.
+*/
 device_describe_format_features :: proc(
     device: Device,
     format: Texture_Format,
@@ -359,8 +511,22 @@ device_describe_format_features :: proc(
     return
 }
 
-// Derives the internal tracker usage of a buffer bound through this layout entry,
-// and whether the binding declared it as storage.
+/*
+Derives the internal tracker usage of a buffer bound through this layout entry,
+and whether the binding declared it as storage.
+
+Inputs:
+
+- `entry`: Bind-group layout entry to inspect.
+
+Returns:
+
+- Buffer uses and whether the entry is a storage buffer.
+
+Note:
+
+- Any non-buffer binding panics.
+*/
 bind_group_buffer_internal_use :: proc(
     entry: Bind_Group_Layout_Entry,
     loc := #caller_location,
@@ -392,8 +558,22 @@ bind_group_buffer_internal_use :: proc(
     return
 }
 
-// Derives the internal tracker usage of a texture view bound through this layout
-// entry, and whether the binding declared it as storage.
+/*
+Derives the internal tracker usage of a texture view bound through this layout
+entry, and whether the binding declared it as storage.
+
+Inputs:
+
+- `entry`: Bind-group layout entry to inspect.
+
+Returns:
+
+- Texture uses and whether the entry is a storage texture.
+
+Note:
+
+- Any non-texture binding panics.
+*/
 bind_group_view_internal_use :: proc(
     entry: Bind_Group_Layout_Entry,
     loc := #caller_location,
@@ -429,39 +609,81 @@ bind_group_view_internal_use :: proc(
     return
 }
 
+/*
+Description of a buffer-to-buffer copy range.
+*/
 Buffer_Copy :: struct {
+    // Source byte offset.
     src_offset: u64,
+    // Destination byte offset.
     dst_offset: u64,
+    // Number of bytes to copy.
     size:       u64,
 }
 
+/*
+Subresource and origin for one side of a texture copy.
+*/
 Texture_Copy_Base :: struct {
+    // Mip level being copied.
     mip_level:   u32,
+    // Array layer being copied.
     array_layer: u32,
     // Origin within a texture.
     // Note:    for 1D and 2D textures, Z must be 0.
     origin:      Origin_3D,
+    // Format aspects being copied.
     aspect:      Format_Aspects,
 }
 
+/*
+Copy extent in texels.
+*/
 Copy_Extent :: struct {
+    // Width in texels.
     width:  u32,
+    // Height in texels.
     height: u32,
+    // Depth in texels.
     depth:  u32,
 }
 
+/*
+Description of a texture-to-texture copy.
+*/
 Texture_Copy :: struct {
+    // Source subresource and origin.
     src_base: Texture_Copy_Base,
+    // Destination subresource and origin.
     dst_base: Texture_Copy_Base,
+    // Copied extent.
     size:     Copy_Extent,
 }
 
+/*
+Description of a buffer-to-texture or texture-to-buffer copy.
+*/
 Buffer_Texture_Copy :: struct {
+    // Texel copy layout for the buffer side.
     buffer_layout: Texel_Copy_Buffer_Layout,
+    // Texture subresource and origin.
     texture_base:  Texture_Copy_Base,
+    // Copied extent.
     size:          Copy_Extent,
 }
 
+/*
+Converts a 3D extent into a copy extent for the texture dimension.
+
+Inputs:
+
+- `extent`: Source extent.
+- `dim`: Texture dimension.
+
+Returns:
+
+- Copy extent with depth forced to 1 for 1D/2D textures.
+*/
 map_extent_to_copy_size :: proc(
     extent: Extent_3D,
     dim: Texture_Dimension,
@@ -484,12 +706,33 @@ map_extent_to_copy_size :: proc(
     }
 }
 
+/*
+Returns the copy extent for a texture descriptor.
+
+Inputs:
+
+- `self`: Texture descriptor to inspect.
+
+Returns:
+
+- Copy extent matching the descriptor size and dimension.
+*/
 texture_descriptor_copy_extent :: proc(self: Texture_Descriptor) -> Copy_Extent {
     return map_extent_to_copy_size(self.size, self.dimension)
 }
 
-// A D2 texture is cube-compatible if it has square faces and a layer count
-// that is a multiple of 6.
+/*
+A D2 texture is cube-compatible if it has square faces and a layer count
+that is a multiple of 6.
+
+Inputs:
+
+- `self`: Resolved texture descriptor to test.
+
+Returns:
+
+- `true` when the texture can be used as a cube or cube-array.
+*/
 texture_descriptor_is_cube_compatible :: #force_inline proc "contextless" (
     self: _Texture_Descriptor_Impl,
 ) -> bool {
@@ -500,6 +743,19 @@ texture_descriptor_is_cube_compatible :: #force_inline proc "contextless" (
     )
 }
 
+/*
+Resolves the mapped byte range size for a map request.
+
+Inputs:
+
+- `allocated_size`: Total allocated buffer size.
+- `requested_size`: Requested range size, or `WHOLE_MAP_SIZE`.
+- `offset`: Offset into the allocation.
+
+Returns:
+
+- Resolved range size clamped/checked against the allocation.
+*/
 @(private, require_results)
 resolve_mapped_range_size :: proc(
     allocated_size: u64,
@@ -527,6 +783,9 @@ resolve_mapped_range_size :: proc(
     return range_size
 }
 
+/*
+Device alignment and ray-tracing scratch requirements.
+*/
 Alignments :: struct {
     // The alignment of the start of the buffer used as a GPU copy source.
     buffer_copy_offset:                         u64,

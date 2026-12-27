@@ -200,8 +200,8 @@ vk_texture_create_image_view :: proc(
 }
 
 /*
-Creates a view over `texture`, resolving the descriptor defaults and validating
-the request through the generic view-descriptor resolver.
+Creates a view over `texture` from a descriptor already resolved and validated
+by the core view-descriptor resolver.
 
 The returned handle starts with one caller reference. Regular views also keep a
 reference on their parent texture until the last view reference is dropped.

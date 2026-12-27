@@ -102,6 +102,7 @@ gles_surface_compile_program :: proc(
         )
         return 0
     }
+    // Compile the fragment shader and surface its info log on failure.
     gl.shader_source(fs, fragment_source)
     gl.compile_shader(fs)
     if !gl.get_shader_compile_status(fs) {
@@ -114,6 +115,7 @@ gles_surface_compile_program :: proc(
         )
         return 0
     }
+    // Link both stages and detach them before checking the link status.
     program := gl.create_program()
     gl.attach_shader(program, vs)
     gl.attach_shader(program, fs)
@@ -201,6 +203,7 @@ gles_surface_get_capabilities :: proc(
     if adapter_impl.instance != impl.base.instance {
         return {}
     }
+    // Advertise the fixed WebGL2 format set and its sRGB color space.
     formats := make([]Texture_Format, 2, allocator)
     formats[0] = .RGBA8_Unorm
     formats[1] = .RGBA8_Unorm_Srgb
@@ -213,6 +216,7 @@ gles_surface_get_capabilities :: proc(
         format       = .RGBA8_Unorm_Srgb,
         color_spaces = {.Srgb},
     }
+    // FIFO presentation and opaque composition are the only supported modes.
     present_modes := make([]Present_Mode, 1, allocator)
     present_modes[0] = .Fifo
     alpha_modes := make([]Composite_Alpha_Mode, 1, allocator)
@@ -249,6 +253,8 @@ gles_surface_configure :: proc(
     device_impl := gles_device_get_impl(device, loc)
     inst_impl := gles_instance_get_impl(impl.base.instance, loc)
 
+    // Validate the device, size, format, color space, alpha, usage and present
+    // mode before touching any existing swapchain state.
     valid := true
     if device_impl.instance != impl.base.instance {
         gpu_report_validation_error(device, "surface device belongs to another instance", loc)
@@ -296,6 +302,7 @@ gles_surface_configure :: proc(
         return
     }
 
+    // Drop the previous swapchain before building the replacement.
     if impl.configured {
         gles_surface_unconfigure_internal(impl, loc)
     }
@@ -305,6 +312,7 @@ gles_surface_configure :: proc(
         return
     }
 
+    // Allocate the offscreen swapchain texture with an explicit storage size.
     gl_texture := gl.create_texture()
     if gl_texture == 0 {
         gpu_report_validation_error(device, "failed to create swapchain texture", loc)
@@ -322,6 +330,7 @@ gles_surface_configure :: proc(
     )
     gl.bind_texture(gl.TEXTURE_2D, {})
 
+    // Attach the texture as color attachment zero of an offscreen framebuffer.
     framebuffer := gl.create_framebuffer()
     if framebuffer == 0 {
         gl.delete_texture(gl_texture)
@@ -398,6 +407,7 @@ void main() {
         }
     }
 
+    // Publish all swapchain state only after every step succeeded.
     impl.gl_texture = gl_texture
     impl.gl_framebuffer = framebuffer
     impl.swapchain_texture = surface_texture
@@ -495,6 +505,18 @@ gles_surface_present :: proc(surface: Surface, loc := #caller_location) -> Statu
     return .Success
 }
 
+/*
+Presents the surface associated with an acquired `Surface_Texture`.
+
+Inputs:
+
+- `texture`: Acquired surface texture to present.
+- `loc`: Caller location.
+
+Returns:
+
+- `.Error` when the texture has no surface; otherwise the present status.
+*/
 gles_surface_texture_present :: proc(texture: Surface_Texture, loc := #caller_location) -> Status {
     if texture.surface == {} {
         return .Error

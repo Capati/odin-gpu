@@ -4,6 +4,14 @@ package gpu
 // Core
 import "core:math"
 
+/*
+Sampler creation and lifetime.
+
+A sampler controls texture filtering, address modes, LOD clamps and comparison
+behavior. Core validates descriptor combinations and feature gates before the
+backend allocates the native sampler.
+*/
+
 // Handle to a sampler.
 //
 // A `Sampler` object defines how a pipeline will sample from a `Texture_View`.
@@ -165,6 +173,8 @@ _resolve_sampler_descriptor :: proc(
             loc,
         )
     }
+
+    // LOD clamps must be finite, non-negative and ordered.
     lod_max := descriptor.lod_max_clamp
     valid &= gpu_validate(
         device,
@@ -178,10 +188,11 @@ _resolve_sampler_descriptor :: proc(
         "sampler lodMinClamp/lodMaxClamp must be finite, non-negative and ordered",
         loc,
     )
+
+    // Zero anisotropy means the WebGPU default of one; any greater value
+    // requires linear filtering on all three axes.
     anisotropy := descriptor.anisotropy_clamp
     if anisotropy == 0 {
-        // Treat zero as the WebGPU default (1), so partial descriptor literals
-        // remain usable.
         anisotropy = 1
     }
     valid &= gpu_validate(

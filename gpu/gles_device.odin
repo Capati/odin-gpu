@@ -92,6 +92,20 @@ gles_device_lost_resolve :: proc(userdata: Future_Data) {
     }
 }
 
+/*
+Marks the device lost and resolves a pending lost-device future.
+
+Inputs:
+
+- `device`: Device entering the lost state.
+- `reason`: Loss reason reported through the future and its callback.
+- `message`: Optional loss message reported to the callback.
+
+Note:
+
+- Repeated notifications are ignored; the future is resolved after every
+  lock is released so the callback may call back into the library.
+*/
 gles_device_note_lost :: proc(
     device: Device,
     reason: Device_Lost_Reason,
@@ -103,6 +117,7 @@ gles_device_note_lost :: proc(
 
     pending: Future_Impl
     have_pending := false
+    // Claim the notification under the state lock so only the first wins.
     {
         sync.guard(&impl.state_mtx)
         if impl.lost {
@@ -110,6 +125,7 @@ gles_device_note_lost :: proc(
         }
         impl.lost = true
     }
+    // Detach the pending lost future, if the device ever published one.
     if impl.lost_future_id != 0 {
         sync.guard(&inst_impl.future_mtx)
         id := impl.lost_future_id
@@ -121,6 +137,7 @@ gles_device_note_lost :: proc(
                 data.message = message
                 p.userdata = data
             }
+            // Publish the loss reason/message for the resolve callback.
             // Copy the data by value since removing the map entry invalidates p.
             pending = p
             delete_key(&inst_impl.pending_futures, id)
@@ -132,6 +149,25 @@ gles_device_note_lost :: proc(
     }
 }
 
+/*
+Creates a WebGL2 device for an adapter and descriptor.
+
+Inputs:
+
+- `adapter`: GLES adapter providing limits, features and capabilities.
+- `descriptor`: Required features/limits, callbacks, labels and default queue.
+
+Returns:
+
+- A new `Device` handle, or `nil` when a requested feature/limit is not
+  available, `required_limits` is unset, or the default queue creation fails.
+
+Note:
+
+- Allocates the payload, clones the label, initializes every resource table,
+  creates the device-owned vertex array and framebuffers and retains the
+  adapter.
+*/
 gles_create_device :: proc(
     adapter: Adapter,
     descriptor: Device_Descriptor = {},
@@ -139,6 +175,7 @@ gles_create_device :: proc(
 ) -> Device {
     adapter_impl := gles_adapter_get_impl(adapter, loc)
 
+    // Validate every requested feature and limit against the adapter first.
     for feature in descriptor.required_features {
         if !gles_adapter_has_feature(adapter, feature, loc) {
             log.errorf("GLES: adapter does not support requested feature [%v]", feature)
@@ -188,6 +225,8 @@ gles_create_device :: proc(
     if impl == nil {
         return nil
     }
+    // Copy the enabled features and insertion-sort them; `Features` is a fixed
+    // inline array without a sort proc, so sort over `[:]`.
     for feature in descriptor.required_features {
         append(&impl.features, feature)
     }
@@ -247,8 +286,21 @@ gles_create_device :: proc(
     return Device(impl)
 }
 
+/*
+Destroys every resource handle table owned by a device.
+
+Inputs:
+
+- `impl`: Device implementation being torn down.
+
+Note:
+
+- Only the table storage is released; live resources must already be retired
+  or deliberately abandoned.
+*/
 @(private = "file")
 gles_device_destroy_maps :: proc(impl: ^Gles_Device_Impl) {
+    // Destroy each table in the order `gles_create_device` initialized them.
     dhm_destroy(&impl.queues)
     dhm_destroy(&impl.buffers)
     dhm_destroy(&impl.samplers)
@@ -269,28 +321,85 @@ gles_device_destroy_maps :: proc(impl: ^Gles_Device_Impl) {
     dhm_destroy(&impl.shader_modules)
 }
 
+/*
+Returns the adapter that created the device.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The retained `Adapter` handle.
+*/
 gles_device_get_adapter :: proc(device: Device, loc := #caller_location) -> Adapter {
     return gles_device_get_impl(device, loc).adapter
 }
 
+/*
+Returns the instance that owns the device.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The retained `Instance` handle.
+*/
 gles_device_get_instance :: proc(device: Device, loc := #caller_location) -> Instance {
     return gles_device_get_impl(device, loc).instance
 }
 
+/*
+Returns the device's enabled features.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The enabled `Features` set.
+*/
 gles_device_get_features :: proc(device: Device, loc := #caller_location) -> Features {
     return gles_device_get_impl(device, loc).features
 }
 
+/*
+Returns the device's configured limits.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The `Limits` the device was created with.
+*/
 gles_device_get_limits :: proc(device: Device, loc := #caller_location) -> Limits {
     return gles_device_get_impl(device, loc).limits
 }
 
+/*
+Reports whether a named feature is enabled on the device.
+
+Inputs:
+
+- `device`: Device to query.
+- `feature`: Feature name to check.
+
+Returns:
+
+- `true` when `feature` is present in the device feature set.
+*/
 @(require_results)
 gles_device_has_feature :: proc(
     device: Device,
     feature: Feature_Name,
     loc := #caller_location,
 ) -> bool {
+    // Linear scan over the enabled feature set.
     impl := gles_device_get_impl(device, loc)
     for f in impl.features {
         if f == feature {
@@ -300,6 +409,18 @@ gles_device_has_feature :: proc(
     return false
 }
 
+/*
+Returns adapter information for the device's adapter.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- `info`: Adapter information allocated with the context allocator.
+- `status`: Always `.Success`.
+*/
 @(require_results)
 gles_device_get_adapter_info :: proc(
     device: Device,
@@ -308,10 +429,22 @@ gles_device_get_adapter_info :: proc(
     info: Adapter_Info,
     status: Status,
 ) {
+    // Adapter queries are delegated to the retained adapter.
     impl := gles_device_get_impl(device, loc)
     return gles_adapter_get_info(impl.adapter, context.allocator, loc), .Success
 }
 
+/*
+Attempts to start a graphics-debugger capture.
+
+Inputs:
+
+- `device`: Device to capture.
+
+Returns:
+
+- `false`; the WebGL2 backend exposes no capture hook.
+*/
 gles_device_start_graphics_debugger_capture :: proc(
     device: Device,
     loc := #caller_location,
@@ -319,23 +452,63 @@ gles_device_start_graphics_debugger_capture :: proc(
     return false
 }
 
+/*
+Stops a graphics-debugger capture.
+
+Note:
+
+- No-op; the WebGL2 backend exposes no capture hook.
+*/
 gles_device_stop_graphics_debugger_capture :: proc(device: Device, loc := #caller_location) {}
 
+/*
+Returns the native Metal device.
+
+Returns:
+
+- `nil`; the WebGL2 backend has no Metal device.
+*/
 gles_device_get_native_metal_device :: proc(device: Device, loc := #caller_location) -> rawptr {
     return nil
 }
 
+/*
+Returns the backend tag for a GLES device.
+
+Returns:
+
+- `.OpenGLES`.
+*/
 gles_device_backend :: proc(device: Device, loc := #caller_location) -> Backend_Type {
     return .OpenGLES
 }
 
+/*
+Reports whether the device is an embedded device.
+
+Returns:
+
+- `false` for WebGL2 devices.
+*/
 @(require_results)
 gles_device_is_embedded :: proc(device: Device, loc := #caller_location) -> bool {
     return false
 }
 
+/*
+Marks a device destroyed and reports device loss with `.Destroyed`.
+
+Inputs:
+
+- `device`: Device to destroy.
+
+Note:
+
+- Repeated destroy calls are ignored.
+*/
 gles_device_destroy :: proc(device: Device, loc := #caller_location) {
     impl := gles_device_get_impl(device, loc)
+    // Repeated destruction is ignored; the first one reports device loss.
     if impl.destroyed {
         return
     }
@@ -343,10 +516,28 @@ gles_device_destroy :: proc(device: Device, loc := #caller_location) {
     gles_device_note_lost(device, .Destroyed, "", loc)
 }
 
+/*
+Returns a future that becomes ready when the device is lost.
+
+Inputs:
+
+- `device`: Device whose loss is tracked.
+
+Returns:
+
+- A future handle, or `{}` when the device is already lost; repeated calls
+  reuse the pending future id.
+
+Note:
+
+- The loss callback info is snapshotted under `state_mtx` and the future id
+  is published only after the future is registered.
+*/
 @(require_results)
 gles_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Future {
     impl := gles_device_get_impl(device, loc)
 
+    // Snapshot the loss callback under the shared state lock.
     lost_info: Device_Lost_Callback_Info
     {
         sync.shared_guard(&impl.state_mtx)
@@ -355,9 +546,11 @@ gles_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> 
         }
         lost_info = impl.lost_callback_info
     }
+    // Reuse the pending lost future instead of registering a second one.
     if impl.lost_future_id != 0 {
         return Future{id = impl.lost_future_id}
     }
+    // Register a pollable future resolved by `gles_device_note_lost`.
     future := gles_instance_register_future(impl.instance, Future_Impl {
         resolve = gles_device_lost_resolve,
         userdata = Future_Data_For_Lost_Device {
@@ -374,14 +567,41 @@ gles_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> 
     return future
 }
 
+/*
+Returns a retained handle to the device's default queue.
+
+Inputs:
+
+- `device`: Device whose queue is requested.
+
+Returns:
+
+- The device-owned default `Queue`, retained for the caller, or `{}` when the
+  device has no default queue.
+*/
 gles_device_get_queue :: proc(device: Device, loc := #caller_location) -> Queue {
     impl := gles_device_get_impl(device, loc)
+    // Callers own the returned reference, so retain the device-owned queue.
     if impl.default_queue != {} {
         gles_queue_add_ref(impl.default_queue, loc)
     }
     return impl.default_queue
 }
 
+/*
+Polls or waits for device queue completion.
+
+Inputs:
+
+- `device`: Device whose queue is polled.
+- `wait`: Whether to block until completion.
+- `submission_index`: Optional submission index to wait for.
+
+Returns:
+
+- Always `true`; command buffers are replayed into the WebGL command stream
+  during submission, so no work is left pending.
+*/
 @(require_results)
 gles_device_poll :: proc(
     device: Device,
@@ -568,6 +788,24 @@ gles_device_release :: proc(device: Device, loc := #caller_location) {
 // Resource lookups shared by validation and command recording
 // -----------------------------------------------------------------------------
 
+/*
+Resolves a public buffer handle for validation and command recording.
+
+Inputs:
+
+- `device`: Device that must own the buffer.
+- `buffer`: Buffer handle to resolve.
+
+Returns:
+
+- `impl`: Live buffer implementation.
+- `ok`: Whether the handle named a live, non-destroyed buffer.
+
+Note:
+
+- Reports a validation error for empty, foreign, stale and destroyed
+  handles instead of panicking.
+*/
 @(require_results)
 gles_lookup_buffer :: proc(
     device: Device,
@@ -585,12 +823,14 @@ gles_lookup_buffer :: proc(
         gpu_report_validation_error(device, "buffer belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(&impl.buffers, unpack_handle(Gles_Buffer_Handle, buffer.handle))
     if result == nil {
         gpu_report_validation_error(device, "buffer is not a live buffer", loc)
         return nil, false
     }
+    // A destroyed buffer keeps its table entry but has no GL storage left.
     if result.destroyed {
         gpu_report_validation_error(device, "buffer has been destroyed", loc)
         return nil, false
@@ -598,6 +838,24 @@ gles_lookup_buffer :: proc(
     return result, true
 }
 
+/*
+Resolves a public texture handle for validation and command recording.
+
+Inputs:
+
+- `device`: Device that must own the texture.
+- `texture`: Texture handle to resolve.
+
+Returns:
+
+- `impl`: Live texture implementation.
+- `ok`: Whether the handle named a live, non-destroyed texture.
+
+Note:
+
+- Reports a validation error for empty, foreign, stale and destroyed
+  handles instead of panicking.
+*/
 @(require_results)
 gles_lookup_texture :: proc(
     device: Device,
@@ -615,12 +873,14 @@ gles_lookup_texture :: proc(
         gpu_report_validation_error(device, "texture belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(&impl.textures, unpack_handle(Gles_Texture_Handle, texture.handle))
     if result == nil {
         gpu_report_validation_error(device, "texture is not a live texture", loc)
         return nil, false
     }
+    // A destroyed texture keeps its table entry but has no GL storage left.
     if result.destroyed {
         gpu_report_validation_error(device, "texture has been destroyed", loc)
         return nil, false
@@ -628,6 +888,24 @@ gles_lookup_texture :: proc(
     return result, true
 }
 
+/*
+Resolves a public texture-view handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the view.
+- `view`: Texture-view handle to resolve.
+
+Returns:
+
+- `impl`: Live texture-view implementation.
+- `ok`: Whether the handle named a live view.
+
+Note:
+
+- Views are retired from the table by their last release, so liveness of the
+  table entry is the only state to check.
+*/
 @(require_results)
 gles_lookup_texture_view :: proc(
     device: Device,
@@ -645,6 +923,7 @@ gles_lookup_texture_view :: proc(
         gpu_report_validation_error(device, "texture view belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.texture_views,
@@ -657,6 +936,24 @@ gles_lookup_texture_view :: proc(
     return result, true
 }
 
+/*
+Resolves a public sampler handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the sampler.
+- `sampler`: Sampler handle to resolve.
+
+Returns:
+
+- `impl`: Live sampler implementation.
+- `ok`: Whether the handle named a live sampler.
+
+Note:
+
+- Samplers are retired from the table by their last release, so liveness of
+  the table entry is the only state to check.
+*/
 @(require_results)
 gles_lookup_sampler :: proc(
     device: Device,
@@ -674,6 +971,7 @@ gles_lookup_sampler :: proc(
         gpu_report_validation_error(device, "sampler belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(&impl.samplers, unpack_handle(Gles_Sampler_Handle, sampler.handle))
     if result == nil {
@@ -683,6 +981,24 @@ gles_lookup_sampler :: proc(
     return result, true
 }
 
+/*
+Resolves a public shader-module handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the module.
+- `module`: Shader-module handle to resolve.
+
+Returns:
+
+- `impl`: Live shader-module implementation.
+- `ok`: Whether the handle named a live, non-destroyed module.
+
+Note:
+
+- Reports a validation error for empty, foreign, stale and destroyed
+  handles instead of panicking.
+*/
 @(require_results)
 gles_lookup_shader_module :: proc(
     device: Device,
@@ -700,6 +1016,7 @@ gles_lookup_shader_module :: proc(
         gpu_report_validation_error(device, "shader module belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.shader_modules,
@@ -709,6 +1026,7 @@ gles_lookup_shader_module :: proc(
         gpu_report_validation_error(device, "shader module is not live", loc)
         return nil, false
     }
+    // A destroyed module keeps its table entry but its GL programs are gone.
     if result.destroyed {
         gpu_report_validation_error(device, "shader module has been destroyed", loc)
         return nil, false
@@ -716,6 +1034,24 @@ gles_lookup_shader_module :: proc(
     return result, true
 }
 
+/*
+Resolves a public bind-group-layout handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the layout.
+- `layout`: Bind-group layout handle to resolve.
+
+Returns:
+
+- `impl`: Live bind-group-layout implementation.
+- `ok`: Whether the handle named a live layout.
+
+Note:
+
+- Layouts are retired from the table by their last release, so liveness of
+  the table entry is the only state to check.
+*/
 @(require_results)
 gles_lookup_bind_group_layout :: proc(
     device: Device,
@@ -733,6 +1069,7 @@ gles_lookup_bind_group_layout :: proc(
         gpu_report_validation_error(device, "bind group layout belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.bind_group_layouts,
@@ -745,6 +1082,24 @@ gles_lookup_bind_group_layout :: proc(
     return result, true
 }
 
+/*
+Resolves a public bind-group handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the bind group.
+- `group`: Bind-group handle to resolve.
+
+Returns:
+
+- `impl`: Live bind-group implementation.
+- `ok`: Whether the handle named a live bind group.
+
+Note:
+
+- Bind groups are retired from the table by their last release, so liveness
+  of the table entry is the only state to check.
+*/
 @(require_results)
 gles_lookup_bind_group :: proc(
     device: Device,
@@ -762,6 +1117,7 @@ gles_lookup_bind_group :: proc(
         gpu_report_validation_error(device, "bind group belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.bind_groups,
@@ -774,6 +1130,24 @@ gles_lookup_bind_group :: proc(
     return result, true
 }
 
+/*
+Resolves a public pipeline-layout handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the layout.
+- `layout`: Pipeline-layout handle to resolve.
+
+Returns:
+
+- `impl`: Live pipeline-layout implementation.
+- `ok`: Whether the handle named a live layout.
+
+Note:
+
+- Layouts are retired from the table by their last release, so liveness of
+  the table entry is the only state to check.
+*/
 @(require_results)
 gles_lookup_pipeline_layout :: proc(
     device: Device,
@@ -791,6 +1165,7 @@ gles_lookup_pipeline_layout :: proc(
         gpu_report_validation_error(device, "pipeline layout belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.pipeline_layouts,
@@ -803,6 +1178,24 @@ gles_lookup_pipeline_layout :: proc(
     return result, true
 }
 
+/*
+Resolves a public render-pipeline handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the pipeline.
+- `pipeline`: Render-pipeline handle to resolve.
+
+Returns:
+
+- `impl`: Live render-pipeline implementation.
+- `ok`: Whether the handle named a live pipeline.
+
+Note:
+
+- Pipelines are retired from the table by their last release, so liveness of
+  the table entry is the only state to check.
+*/
 @(require_results)
 gles_lookup_render_pipeline :: proc(
     device: Device,
@@ -820,6 +1213,7 @@ gles_lookup_render_pipeline :: proc(
         gpu_report_validation_error(device, "render pipeline belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.render_pipelines,
@@ -832,6 +1226,24 @@ gles_lookup_render_pipeline :: proc(
     return result, true
 }
 
+/*
+Resolves a public query-set handle for validation and recording.
+
+Inputs:
+
+- `device`: Device that must own the query set.
+- `query_set`: Query-set handle to resolve.
+
+Returns:
+
+- `impl`: Live query-set implementation.
+- `ok`: Whether the handle named a live, non-destroyed query set.
+
+Note:
+
+- Reports a validation error for empty, foreign, stale and destroyed
+  handles instead of panicking.
+*/
 @(require_results)
 gles_lookup_query_set :: proc(
     device: Device,
@@ -849,6 +1261,7 @@ gles_lookup_query_set :: proc(
         gpu_report_validation_error(device, "query set belongs to another device", loc)
         return nil, false
     }
+    // Probe the table without panicking so stale handles report errors.
     impl := gles_device_get_impl(device, loc)
     result := dhm_get_if_valid(
         &impl.query_sets,
@@ -858,6 +1271,7 @@ gles_lookup_query_set :: proc(
         gpu_report_validation_error(device, "query set is not live", loc)
         return nil, false
     }
+    // A destroyed query set keeps its table entry but its GL queries are gone.
     if result.destroyed {
         gpu_report_validation_error(device, "query set has been destroyed", loc)
         return nil, false

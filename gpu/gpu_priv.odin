@@ -7,6 +7,20 @@ import "core:slice"
 
 // dhm_resource_add :: proc(self: ^$D/DHM_Resource($T, $Handle_Type), )
 
+/*
+Private capability helpers shared by core and the backends.
+
+`Downlevel_Feature` describes optional device capabilities that do not map
+one-to-one to a WebGPU feature name, and the feature-list helpers answer
+coverage questions against sorted available feature arrays.
+*/
+
+/*
+Optional adapter capabilities reported outside the WebGPU feature list.
+
+These describe downlevel or backend-specific behavior that changes validation
+or translation rather than exposing a new public feature.
+*/
 Downlevel_Feature :: enum u32 {
     // The device supports compiling and using compute shaders.
     //
@@ -114,8 +128,8 @@ Downlevel_Feature :: enum u32 {
     // WebGL doesn't support this. WebGPU does.
     Unrestricted_External_Texture_Copies,
 
-    // Supports specifying which view formats are allowed when calling create_view on the texture returned by
-    // `Surface::get_current_texture`.
+    // Supports specifying which view formats are allowed when calling create_view on the
+    // texture returned by `Surface::get_current_texture`.
     //
     // The GLES/WebGL and Vulkan on Android doesn't support this.
     Surface_View_Formats,
@@ -166,14 +180,33 @@ Downlevel_Feature :: enum u32 {
     Linear_Interpolation,
 }
 
-// Binary flags listing features that may or may not be present on downlevel adapters.
+/*
+Binary flags listing features that may or may not be present on downlevel adapters.
+*/
 Downlevel_Features :: distinct bit_set[Downlevel_Feature;u32]
 
+/*
+Reports whether every requested feature is present in `available`.
+
+Inputs:
+
+- `available`: Sorted array of available feature names.
+- `features`: Feature names that must all be present.
+
+Returns:
+
+- `true` when every requested feature was found.
+
+Note:
+
+- `available` must be sorted for the binary search.
+*/
 has_features :: proc(
     available: []Feature_Name,
     features: []Feature_Name,
     loc := #caller_location,
 ) -> bool {
+    // Every requested feature must appear in the sorted available list.
     for feature in features {
         _, found := slice.binary_search(available, feature)
         if !found {
@@ -183,11 +216,28 @@ has_features :: proc(
     return true
 }
 
+/*
+Reports whether at least one requested feature is present in `available`.
+
+Inputs:
+
+- `available`: Sorted array of available feature names.
+- `features`: Feature names to test.
+
+Returns:
+
+- `true` when any requested feature was found.
+
+Note:
+
+- `available` must be sorted for the binary search.
+*/
 has_any_features :: proc(
     available: []Feature_Name,
     features: []Feature_Name,
     loc := #caller_location,
 ) -> bool {
+    // Stop at the first requested feature that is available.
     for feature in features {
         if _, found := slice.binary_search(available, feature); found {
             return true

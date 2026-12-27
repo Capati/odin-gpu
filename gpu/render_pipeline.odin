@@ -4,20 +4,32 @@ package gpu
 // Core
 import "core:slice"
 
-// Handle to a rendering (graphics) pipeline.
-//
-// A `RenderPipeline` object represents a graphics pipeline and its stages,
-// bindings, vertex buffers and targets. It can be created with
-// `device_create_render_pipeline`.
-//
-// Corresponds to [WebGPU
-// `GPURenderPipeline`](https://gpuweb.github.io/gpuweb/#render-pipeline).
+/*
+Render pipeline lifetime and creation.
+
+A `Render_Pipeline` combines shader stages, vertex layouts, fixed-function
+state and render-target formats. Core validates the full descriptor and resolves
+shader-module/layout handles before the backend allocates native pipeline state.
+*/
+
+/*
+Handle to a rendering (graphics) pipeline.
+
+A `RenderPipeline` object represents a graphics pipeline and its stages,
+bindings, vertex buffers and targets. It can be created with
+`device_create_render_pipeline`.
+
+Corresponds to [WebGPU
+`GPURenderPipeline`](https://gpuweb.github.io/gpuweb/#render-pipeline).
+*/
 Render_Pipeline :: distinct Handle
 
-// Describes a blend component of a `Blend_State`.
-//
-// Corresponds to [WebGPU `GPUBlendComponent`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpublendcomponent).
+/*
+Describes a blend component of a `Blend_State`.
+
+Corresponds to [WebGPU `GPUBlendComponent`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpublendcomponent).
+*/
 Blend_Component :: struct {
     // Multiplier for the source, which is produced by the fragment shader.
     operation:  Blend_Operation,
@@ -28,8 +40,10 @@ Blend_Component :: struct {
     dst_factor: Blend_Factor,
 }
 
-// Returns `true` if the state relies on the constant color, which is set
-// independently on a render command encoder.
+/*
+Returns `true` if the state relies on the constant color, which is set
+independently on a render command encoder.
+*/
 blend_component_uses_constant :: proc(self: Blend_Component) -> bool {
     return(
         self.src_factor == .Constant ||
@@ -39,34 +53,45 @@ blend_component_uses_constant :: proc(self: Blend_Component) -> bool {
     )
 }
 
-// Standard blending state that blends source and destination based on source alpha.
+/*
+Standard blending state that blends source and destination based on source alpha.
+*/
 BLEND_COMPONENT_NORMAL :: Blend_Component {
     operation  = .Add,
     src_factor = .Src_Alpha,
     dst_factor = .One_Minus_Src_Alpha,
 }
 
-// Default blending state that replaces destination with the source.
+/*
+Default blending state that replaces destination with the source.
+*/
 BLEND_COMPONENT_REPLACE :: Blend_Component {
     src_factor = .One,
     dst_factor = .Zero,
     operation  = .Add,
 }
 
-// Blend state of `(1 * src) + ((1 - src_alpha) * dst)`.
+/*
+Blend state of `(1 * src) + ((1 - src_alpha) * dst)`.
+*/
 BLEND_COMPONENT_OVER :: Blend_Component {
     src_factor = .One,
     dst_factor = .One_Minus_Src_Alpha,
     operation  = .Add,
 }
 
+/*
+Default blend component, replacing the destination color.
+*/
 BLEND_COMPONENT_DEFAULT :: BLEND_COMPONENT_REPLACE
 
-// Describe the blend state of a render pipeline,
-// within `Color_Target_State`.
-//
-// Corresponds to [WebGPU `GPUBlendState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpublendstate).
+/*
+Describe the blend state of a render pipeline,
+within `Color_Target_State`.
+
+Corresponds to [WebGPU `GPUBlendState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpublendstate).
+*/
 Blend_State :: struct {
     // Color equation.
     color: Blend_Component,
@@ -74,15 +99,19 @@ Blend_State :: struct {
     alpha: Blend_Component,
 }
 
-// Blend mode that does no color blending, just overwrites the output with the
-// contents of the shader.
+/*
+Blend mode that does no color blending, just overwrites the output with the
+contents of the shader.
+*/
 @(rodata)
 BLEND_STATE_REPLACE := Blend_State {
     color = BLEND_COMPONENT_REPLACE,
     alpha = BLEND_COMPONENT_REPLACE,
 }
 
-// Blend mode that does standard alpha blending with non-premultiplied alpha.
+/*
+Blend mode that does standard alpha blending with non-premultiplied alpha.
+*/
 @(rodata)
 BLEND_STATE_ALPHA_BLENDING := Blend_State {
     color = {
@@ -93,7 +122,9 @@ BLEND_STATE_ALPHA_BLENDING := Blend_State {
     alpha = BLEND_COMPONENT_OVER,
 }
 
-// Blend mode that does standard alpha blending with premultiplied alpha.
+/*
+Blend mode that does standard alpha blending with premultiplied alpha.
+*/
 @(rodata)
 BLEND_STATE_PREMULTIPLIED_ALPHA_BLENDING := Blend_State {
     color = BLEND_COMPONENT_OVER,
@@ -107,10 +138,12 @@ BLEND_STATE_NORMAL := Blend_State {
     alpha = BLEND_COMPONENT_NORMAL,
 }
 
-// Describes the state of primitive assembly and rasterization in a render pipeline.
-//
-// Corresponds to [WebGPU `GPUPrimitiveState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuprimitivestate).
+/*
+Describes the state of primitive assembly and rasterization in a render pipeline.
+
+Corresponds to [WebGPU `GPUPrimitiveState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuprimitivestate).
+*/
 Primitive_State :: struct {
     // The primitive topology used to interpret vertices.
     topology:           Primitive_Topology,
@@ -147,10 +180,12 @@ Primitive_State :: struct {
     conservative:       bool,
 }
 
-// Describes the multi-sampling state of a render pipeline.
-//
-// Corresponds to [WebGPU `GPUMultisampleState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpumultisamplestate).
+/*
+Describes the multi-sampling state of a render pipeline.
+
+Corresponds to [WebGPU `GPUMultisampleState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpumultisamplestate).
+*/
 Multisample_State :: struct {
     // The number of samples calculated per pixel (for MSAA). For
     // non-multisampled textures, this should be `1`
@@ -167,18 +202,23 @@ Multisample_State :: struct {
     alpha_to_coverage_enabled: bool,
 }
 
+/*
+Default multisample state: one sample per pixel, all samples enabled.
+*/
 DEFAULT_MULTISAMPLE_STATE :: Multisample_State {
     count                     = 1,
     mask                      = max(u32),
     alpha_to_coverage_enabled = false,
 }
 
-// Describes stencil state in a render pipeline.
-//
-// If you are not using stencil state, set this to `STENCIL_FACE_STATE_IGNORE`.
-//
-// Corresponds to [WebGPU `GPUStencilFaceState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpustencilfacestate).
+/*
+Describes stencil state in a render pipeline.
+
+If you are not using stencil state, set this to `STENCIL_FACE_STATE_IGNORE`.
+
+Corresponds to [WebGPU `GPUStencilFaceState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpustencilfacestate).
+*/
 Stencil_Face_State :: struct {
     // Comparison function that determines if the fail_op or pass_op is used on
     // the stencil buffer.
@@ -191,12 +231,16 @@ Stencil_Face_State :: struct {
     pass_op:       Stencil_Operation,
 }
 
-// Returns `true` if the face state doesn't mutate the target values.
+/*
+Returns `true` if the face state doesn't mutate the target values.
+*/
 stencil_face_is_read_only :: #force_inline proc "contextless" (self: Stencil_Face_State) -> bool {
     return self.pass_op == .Keep && self.depth_fail_op == .Keep && self.fail_op == .Keep
 }
 
-// Returns true if the face state uses the reference value for testing or operation.
+/*
+Returns true if the face state uses the reference value for testing or operation.
+*/
 stencil_face_needs_ref_value :: proc "contextless" (self: Stencil_Face_State) -> bool {
     return(
         compare_function_needs_ref_value(self.compare) ||
@@ -206,7 +250,9 @@ stencil_face_needs_ref_value :: proc "contextless" (self: Stencil_Face_State) ->
     )
 }
 
-// Ignore the stencil state for the face.
+/*
+Ignore the stencil state for the face.
+*/
 STENCIL_FACE_STATE_IGNORE :: Stencil_Face_State {
     compare       = .Always,
     fail_op       = .Keep,
@@ -214,15 +260,19 @@ STENCIL_FACE_STATE_IGNORE :: Stencil_Face_State {
     pass_op       = .Keep,
 }
 
-// Ignore the stencil state for the face.
+/*
+Ignore the stencil state for the face.
+*/
 STENCIL_FACE_STATE_DEFAULT :: STENCIL_FACE_STATE_IGNORE
 
-// State of the stencil operation (fixed-pipeline stage).
-//
-// For use in `Depth_Stencil_State`.
-//
-// Corresponds to a portion of [WebGPU `GPUDepthStencilState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpudepthstencilstate).
+/*
+State of the stencil operation (fixed-pipeline stage).
+
+For use in `Depth_Stencil_State`.
+
+Corresponds to a portion of [WebGPU `GPUDepthStencilState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpudepthstencilstate).
+*/
 Stencil_State :: struct {
     // Front face mode.
     front:      Stencil_Face_State,
@@ -236,12 +286,17 @@ Stencil_State :: struct {
     write_mask: u32,
 }
 
+/*
+Default stencil mask state with all bits applied.
+*/
 DEFAULT_STENCIL_STATE :: Stencil_State {
     read_mask  = 0xFFFFFFFF,
     write_mask = 0xFFFFFFFF,
 }
 
-// Returns true if the stencil test is enabled.
+/*
+Returns true if the stencil test is enabled.
+*/
 stencil_state_is_enabled :: proc "contextless" (self: Stencil_State) -> bool {
     return(
         (self.front != STENCIL_FACE_STATE_IGNORE || self.back != STENCIL_FACE_STATE_IGNORE) &&
@@ -249,7 +304,9 @@ stencil_state_is_enabled :: proc "contextless" (self: Stencil_State) -> bool {
     )
 }
 
-// Returns true if the state doesn't mutate the target values.
+/*
+Returns true if the state doesn't mutate the target values.
+*/
 stencil_state_is_read_only :: proc "contextless" (
     self: Stencil_State,
     cull_mode: Cull_Mode,
@@ -271,17 +328,21 @@ stencil_state_is_read_only :: proc "contextless" (
     return front_ro && back_ro
 }
 
-// Returns true if the stencil state uses the reference value for testing.
+/*
+Returns true if the stencil state uses the reference value for testing.
+*/
 stencil_state_needs_ref_value :: proc(self: Stencil_State) -> bool {
     return stencil_face_needs_ref_value(self.front) || stencil_face_needs_ref_value(self.back)
 }
 
-// Describes the biasing setting for the depth target.
-//
-// For use in `Depth_Stencil_State`.
-//
-// Corresponds to a portion of [WebGPU `GPUDepthStencilState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpudepthstencilstate).
+/*
+Describes the biasing setting for the depth target.
+
+For use in `Depth_Stencil_State`.
+
+Corresponds to a portion of [WebGPU `GPUDepthStencilState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpudepthstencilstate).
+*/
 Depth_Bias_State :: struct {
     // Constant depth biasing factor, in basic units of the depth format.
     constant:    i32,
@@ -291,10 +352,12 @@ Depth_Bias_State :: struct {
     clamp:       f32,
 }
 
-// Describes the depth/stencil state in a render pipeline.
-//
-// Corresponds to [WebGPU `GPUDepthStencilState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpudepthstencilstate).
+/*
+Describes the depth/stencil state in a render pipeline.
+
+Corresponds to [WebGPU `GPUDepthStencilState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpudepthstencilstate).
+*/
 Depth_Stencil_State :: struct {
     // Format of the depth/stencil buffer, must be special depth format. Must
     // match the format of the depth/stencil attachment in
@@ -310,6 +373,9 @@ Depth_Stencil_State :: struct {
     bias:                Depth_Bias_State,
 }
 
+/*
+Default depth/stencil state with depth writes and tests disabled.
+*/
 DEFAULT_DEPTH_STENCIL_STATE :: Depth_Stencil_State {
     format              = .Undefined,
     depth_write_enabled = false,
@@ -317,10 +383,12 @@ DEFAULT_DEPTH_STENCIL_STATE :: Depth_Stencil_State {
     stencil             = DEFAULT_STENCIL_STATE,
 }
 
-// Describes the color state of a render pipeline.
-//
-// Corresponds to [WebGPU `GPUColorTargetState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpucolortargetstate).
+/*
+Describes the color state of a render pipeline.
+
+Corresponds to [WebGPU `GPUColorTargetState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpucolortargetstate).
+*/
 Color_Target_State :: struct {
     // The `Texture_Format` of the image that this pipeline will render to. Must
     // match the format of the corresponding color attachment in
@@ -332,18 +400,23 @@ Color_Target_State :: struct {
     write_mask: Color_Writes,
 }
 
+/*
+Default color target state with blending disabled and all channels writable.
+*/
 DEFAULT_COLOR_TARGET_STATE :: Color_Target_State {
     format     = .Undefined,
     blend      = nil,
     write_mask = COLOR_WRITES_ALL,
 }
 
-// Describes the vertex processing in a render pipeline.
-//
-// For use in `Render_Pipeline_Descriptor`.
-//
-// Corresponds to [WebGPU `GPUVertexState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuvertexstate).
+/*
+Describes the vertex processing in a render pipeline.
+
+For use in `Render_Pipeline_Descriptor`.
+
+Corresponds to [WebGPU `GPUVertexState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuvertexstate).
+*/
 Vertex_State :: struct {
     // The compiled shader module for this stage.
     module:              Shader_Module,
@@ -363,12 +436,14 @@ Vertex_State :: struct {
     buffers:             []Vertex_Buffer_Layout,
 }
 
-// Describes the fragment processing in a render pipeline.
-//
-// For use in `Render_Pipeline_Descriptor`.
-//
-// Corresponds to [WebGPU `GPUFragmentState`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpufragmentstate).
+/*
+Describes the fragment processing in a render pipeline.
+
+For use in `Render_Pipeline_Descriptor`.
+
+Corresponds to [WebGPU `GPUFragmentState`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpufragmentstate).
+*/
 Fragment_State :: struct {
     // The compiled shader module for this stage.
     module:              Shader_Module,
@@ -384,9 +459,11 @@ Fragment_State :: struct {
     targets:             []Color_Target_State,
 }
 
-// Describes the task processing in a mesh render pipeline.
-//
-// For use in `Render_Pipeline_Descriptor`.
+/*
+Describes the task processing in a mesh render pipeline.
+
+For use in `Render_Pipeline_Descriptor`.
+*/
 Task_State :: struct {
     // The compiled shader module for this stage.
     module:              Shader_Module,
@@ -396,9 +473,11 @@ Task_State :: struct {
     compilation_options: Pipeline_Compilation_Options,
 }
 
-// Describes the mesh processing in a mesh render pipeline.
-//
-// For use in `Render_Pipeline_Descriptor`.
+/*
+Describes the mesh processing in a mesh render pipeline.
+
+For use in `Render_Pipeline_Descriptor`.
+*/
 Mesh_State :: struct {
     // The compiled shader module for this stage.
     module:              Shader_Module,
@@ -408,12 +487,14 @@ Mesh_State :: struct {
     compilation_options: Pipeline_Compilation_Options,
 }
 
-// Describes a render (graphics) pipeline.
-//
-// For use with `device_create_render_pipeline`.
-//
-// Corresponds to [WebGPU `GPURenderPipelineDescriptor`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpurenderpipelinedescriptor).
+/*
+Describes a render (graphics) pipeline.
+
+For use with `device_create_render_pipeline`.
+
+Corresponds to [WebGPU `GPURenderPipelineDescriptor`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpurenderpipelinedescriptor).
+*/
 Render_Pipeline_Descriptor :: struct {
     // Debug label of the pipeline.
     label:          string,
@@ -451,6 +532,9 @@ Render_Pipeline_Descriptor :: struct {
     mesh:           Maybe(Mesh_State),
 }
 
+/*
+Default render pipeline descriptor with empty stages and no depth target.
+*/
 DEFAULT_RENDER_PIPELINE_DESCRIPTOR :: Render_Pipeline_Descriptor {
     label          = "",
     layout         = {},
@@ -463,14 +547,16 @@ DEFAULT_RENDER_PIPELINE_DESCRIPTOR :: Render_Pipeline_Descriptor {
     cache          = {},
 }
 
-// Specifies an interpretation of the bytes of a vertex buffer as vertex
-// attributes.
-//
-// Use this in a `Render_Pipeline_Descriptor` to describe the format of the
-// vertex buffers that are passed to `render_pass_set_vertex_buffer()`.
-//
-// Corresponds to [WebGPU `GPUVertexBufferLayout`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuvertexbufferlayout).
+/*
+Specifies an interpretation of the bytes of a vertex buffer as vertex
+attributes.
+
+Use this in a `Render_Pipeline_Descriptor` to describe the format of the
+vertex buffers that are passed to `render_pass_set_vertex_buffer()`.
+
+Corresponds to [WebGPU `GPUVertexBufferLayout`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuvertexbufferlayout).
+*/
 Vertex_Buffer_Layout :: struct {
     // The stride, in bytes, between elements of this buffer (between vertices).
     //
@@ -482,15 +568,17 @@ Vertex_Buffer_Layout :: struct {
     attributes:   []Vertex_Attribute,
 }
 
-// Vertex inputs (attributes) to shaders.
-//
-// These are used to specify the individual attributes within a `Vertex_Buffer_Layout`.
-// See its documentation for an example.
-//
-// The `vertex_attr_array` procedure can help create these with appropriate offsets.
-//
-// Corresponds to [WebGPU `GPUVertexAttribute`](
-// https://gpuweb.github.io/gpuweb/#dictdef-gpuvertexattribute).
+/*
+Vertex inputs (attributes) to shaders.
+
+These are used to specify the individual attributes within a `Vertex_Buffer_Layout`.
+See its documentation for an example.
+
+The `vertex_attr_array` procedure can help create these with appropriate offsets.
+
+Corresponds to [WebGPU `GPUVertexAttribute`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuvertexattribute).
+*/
 Vertex_Attribute :: struct {
     // Format of the input.
     format:          Vertex_Format,
@@ -613,9 +701,11 @@ _validate_render_pipeline_descriptor :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
+    // Resolve the optional mesh/task stages before choosing the vertex path.
     mesh_state, has_mesh := descriptor.mesh.?
     task_state, has_task := descriptor.task.?
 
+    // A task stage only makes sense alongside a mesh stage.
     if has_task && !has_mesh {
         gpu_report_validation_error(
             device,
@@ -743,6 +833,7 @@ _validate_render_pipeline_descriptor :: proc(
         )
     }
 
+    // An explicit layout must be live and owned by the target device.
     if descriptor.layout != {} {
         layout_state := _pipeline_layout_get_internal_impl(descriptor.layout, loc)
         valid &= gpu_validate(
@@ -761,6 +852,7 @@ _validate_render_pipeline_descriptor :: proc(
         }
     }
 
+    // A pipeline must write to at least one color or depth/stencil target.
     has_color := descriptor.fragment != nil && len(descriptor.fragment.targets) > 0
     valid &= gpu_validate(
         device,
@@ -773,6 +865,7 @@ _validate_render_pipeline_descriptor :: proc(
         return {}
     }
 
+    // Validate color target formats and blend state options.
     if descriptor.fragment != nil {
         targets_valid := true
         for target in descriptor.fragment.targets {
@@ -805,6 +898,8 @@ _validate_render_pipeline_descriptor :: proc(
             }
         }
 
+        // Without independent blend support, targets must share write mask and
+        // blend state.
         targets := descriptor.fragment.targets
         if len(targets) > 1 &&
            .Independent_Blend not_in _device_get_internal_impl(device, loc).dl_features {
@@ -822,6 +917,8 @@ _validate_render_pipeline_descriptor :: proc(
             }
         }
 
+        // Dual-source blend factors are only legal on target zero and need the
+        // feature.
         dual_source := false
         for target, index in targets {
             if target.blend == nil {
@@ -861,6 +958,7 @@ _validate_render_pipeline_descriptor :: proc(
 
     valid = true
 
+    // Validate multiview feature, sparse-mask feature and view-count limits.
     limits := _device_get_internal_impl(device, loc).limits
     if descriptor.multiview_mask != 0 {
         valid &= gpu_validate(
@@ -917,6 +1015,7 @@ _validate_render_pipeline_descriptor :: proc(
         loc,
     )
 
+    // Validate vertex buffer strides, attribute locations, formats and bounds.
     seen_locations := make([dynamic]u32, 0, 64, ta)
     attribute_count: u32
     for buffer in descriptor.vertex.buffers {
@@ -987,6 +1086,7 @@ _validate_render_pipeline_descriptor :: proc(
         loc,
     )
 
+    // Primitive-state feature gates and topology constraints.
     if descriptor.primitive.unclipped_depth {
         valid &= gpu_validate(
             device,
@@ -1036,6 +1136,7 @@ _validate_render_pipeline_descriptor :: proc(
         )
     }
 
+    // Sample count and alpha-to-coverage rules.
     sample_count := max(u32(1), descriptor.multisample.count)
     valid &= gpu_validate(
         device,
@@ -1068,6 +1169,8 @@ _validate_render_pipeline_descriptor :: proc(
         }
     }
 
+    // Depth/stencil state must name a renderable format whose aspects support
+    // the requested tests, writes and stencil operations.
     if depth := descriptor.depth_stencil; depth != nil {
         aspects := texture_format_aspects_from(depth.format)
         has_depth := .Depth in aspects

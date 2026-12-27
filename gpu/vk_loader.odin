@@ -58,8 +58,7 @@ every instance shares.
 
 Instances may be created in parallel, but loading the library and writing the
 function-pointer tables may not. Instance creation also holds this lock around
-`vk.load_proc_addresses_instance` and `vk_set_procedures`, through
-`vk_loader_get_mutex`.
+`vk.load_proc_addresses_instance`, through `vk_loader_get_mutex`.
 */
 @(private = "file")
 vk_loader_mutex: sync.Mutex

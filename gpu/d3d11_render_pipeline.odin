@@ -9,30 +9,70 @@ import win32 "core:sys/windows"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
+/*
+D3D11 render pipeline creation, shader/state caching and lifetime management.
+
+Pipelines compile vertex/fragment shader variants against an optional layout,
+build D3D11 input layouts, blend/rasterizer/depth-stencil states and topology
+metadata, cache stage masks and fragment UAV groups, and expose bind-group-layout
+lookup plus label and reference-count APIs.
+*/
+
+/*
+Handle identifying a render pipeline in the D3D11 device table.
+*/
 D3D11_Render_Pipeline_Handle :: distinct hm.Handle64
+/*
+Handle-to-implementation table for D3D11 render pipelines.
+*/
 D3D11_DHM_Render_Pipelines   :: DHM_Resource(
     D3D11_Render_Pipeline_Impl,
     D3D11_Render_Pipeline_Handle,
 )
 
+/*
+State for one D3D11 render pipeline.
+
+Retains shader modules and layout, caches native shader/state objects, topology
+and sample metadata, per-group stage masks and fragment UAV group bits.
+*/
 D3D11_Render_Pipeline_Impl :: struct {
+    // Shared render-pipeline metadata: device, layout, color/depth formats,
+    // sample count, topology and vertex layout.
     using base:            _Render_Pipeline_Impl,
+    // Key of this pipeline in the device render pipeline table.
     handle:                D3D11_Render_Pipeline_Handle,
+    // Owned debug label text.
     label:                 string,
+    // Native vertex shader used for draws.
     vertex_shader:         ^d3d11.IVertexShader,
+    // Native pixel shader, or nil for depth-only pipelines.
     pixel_shader:          ^d3d11.IPixelShader,
+    // Retained vertex shader module.
     vertex_module:         Shader_Module,
+    // Retained fragment shader module, or empty when no fragment stage exists.
     fragment_module:       Shader_Module,
+    // Cached compiled vertex shader metadata.
     vertex_compiled:       ^D3D11_Compiled_Shader,
+    // Cached compiled fragment shader metadata, or nil.
     fragment_compiled:     ^D3D11_Compiled_Shader,
+    // Native input layout, or nil when the vertex shader has no inputs.
     input_layout:          ^d3d11.IInputLayout,
+    // Native blend state.
     blend_state:           ^d3d11.IBlendState,
+    // Native rasterizer state.
     rasterizer_state:      ^d3d11.IRasterizerState,
+    // Native depth-stencil state.
     depth_stencil_state:   ^d3d11.IDepthStencilState,
+    // Native primitive topology derived from the descriptor.
     d3d_topology:          d3d11.PRIMITIVE_TOPOLOGY,
+    // Multisample coverage mask.
     sample_mask:           u32,
+    // Whether depth writes are enabled.
     depth_write_enabled:   bool,
+    // Whether stencil writes are enabled.
     stencil_write_enabled: bool,
+    // Resolved pipeline layout implementation, or nil for the empty layout.
     layout_impl:           ^D3D11_Pipeline_Layout_Impl,
     // Per bind group bitmask of shader stages using it (1=VS, 2=PS) and
     // groups with fragment UAV bindings (part of render-target state).
@@ -40,27 +80,73 @@ D3D11_Render_Pipeline_Impl :: struct {
     fragment_uav_groups:   u32,
 }
 
+/*
+Resolves a render pipeline handle to its D3D11 implementation.
+
+Inputs:
+
+- `render_pipeline`: Pipeline handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Render_Pipeline_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 d3d11_render_pipeline_get_impl :: #force_inline proc "contextless" (
     render_pipeline: Render_Pipeline,
     loc := #caller_location,
 ) -> ^D3D11_Render_Pipeline_Impl {
+    // Resolve through the owning device's render pipeline table.
     device_impl := d3d11_device_get_impl(render_pipeline.device, loc)
     return get_handle_impl(&device_impl.render_pipelines, render_pipeline.handle, loc)
 }
 
+/*
+Returns the shared `_Render_Pipeline_Impl` portion of a pipeline.
+
+Inputs:
+
+- `render_pipeline`: Pipeline handle to resolve.
+
+Returns:
+
+- Pointer to the shared render-pipeline header.
+
+Note:
+
+- Panics through `d3d11_render_pipeline_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_render_pipeline_get_internal_impl :: proc "contextless" (
     render_pipeline: Render_Pipeline,
     loc := #caller_location,
 ) -> ^_Render_Pipeline_Impl {
+    // The shared pipeline header is embedded in the D3D11 implementation.
     return &d3d11_render_pipeline_get_impl(render_pipeline, loc).base
 }
 
-// Undefined compare functions normalize to Always, and only a non-Always
-// compare or a non-Keep operation enables stencil testing.
+/*
+Reports whether a stencil face requires stencil testing.
+
+Inputs:
+
+- `face`: Stencil face state.
+
+Returns:
+
+- `true` when the normalized compare is non-Always or any operation is non-Keep.
+
+Note:
+
+- Undefined compare functions normalize to Always.
+*/
 @(private = "file")
 d3d11_stencil_face_is_active :: proc(face: Stencil_Face_State) -> bool {
+    // Undefined compare normalizes to Always for enablement checks.
     cmp := face.compare
     if cmp == .Undefined {
         cmp = .Always
@@ -73,14 +159,42 @@ d3d11_stencil_face_is_active :: proc(face: Stencil_Face_State) -> bool {
     )
 }
 
+/*
+Reports whether either stencil face enables stencil operations.
+
+Inputs:
+
+- `stencil`: Stencil state containing front and back faces.
+
+Returns:
+
+- `true` when either face requires stencil testing.
+*/
 @(private = "file")
 stencil_state_is_enabled_d3d11 :: proc(stencil: Stencil_State) -> bool {
+    // Either face requiring stencil work enables stencil state.
     return(
         d3d11_stencil_face_is_active(stencil.front) ||
         d3d11_stencil_face_is_active(stencil.back) \
     )
 }
 
+/*
+Releases locally created pipeline COM objects in reverse dependency order.
+
+Inputs:
+
+- `vs`: Vertex shader COM object, or `nil`.
+- `ps`: Pixel shader COM object, or `nil`.
+- `il`: Input layout COM object, or `nil`.
+- `bs`: Blend state COM object, or `nil`.
+- `rs`: Rasterizer state COM object, or `nil`.
+- `dss`: Depth-stencil state COM object, or `nil`.
+
+Note:
+
+- Every non-nil object is released; used for creation-failure cleanup.
+*/
 @(private = "file")
 d3d11_pipeline_release_local_coms :: proc(
     vs: ^d3d11.IVertexShader,
@@ -90,6 +204,7 @@ d3d11_pipeline_release_local_coms :: proc(
     rs: ^d3d11.IRasterizerState,
     dss: ^d3d11.IDepthStencilState,
 ) {
+    // Release in reverse creation order, skipping nil objects.
     if dss != nil {dss->Release()}
     if rs != nil {rs->Release()}
     if bs != nil {bs->Release()}
@@ -150,6 +265,7 @@ d3d11_create_render_pipeline :: proc(
         return {}
     }
 
+    // Compile the optional fragment shader and check UAV/color overlap.
     compiled_ps: ^D3D11_Compiled_Shader
     if descriptor.fragment != nil {
         fragment := descriptor.fragment
@@ -225,6 +341,7 @@ d3d11_create_render_pipeline :: proc(
             append(&input_elements, element)
         }
     }
+    // Synthesize default R32 formats for vertex inputs without descriptor data.
     for i in 0 ..< input_count {
         if covered[i] {
             continue
@@ -291,6 +408,7 @@ d3d11_create_render_pipeline :: proc(
         append(&input_elements, element)
     }
 
+    // Create the input layout when the vertex shader declares inputs.
     input_layout: ^d3d11.IInputLayout
     if len(input_elements) > 0 {
         il_hr := device_impl.d3d_device->CreateInputLayout(
@@ -306,6 +424,7 @@ d3d11_create_render_pipeline :: proc(
         }
     }
 
+    // Translate per-target blend state and write masks.
     blend_desc: d3d11.BLEND_DESC
     blend_desc.AlphaToCoverageEnable = win32.BOOL(descriptor.multisample.alpha_to_coverage_enabled)
     blend_desc.IndependentBlendEnable = true
@@ -464,6 +583,7 @@ d3d11_create_render_pipeline :: proc(
         }
     }
 
+    // Publish the pipeline with its native shader/state objects and metadata.
     pipeline_impl, pipeline_handle := add_impl(
         &device_impl.render_pipelines,
         D3D11_Render_Pipeline_Impl {
@@ -489,6 +609,7 @@ d3d11_create_render_pipeline :: proc(
             fragment_uav_groups = fragment_uav_groups,
         },
     )
+    // Clone the label, retain shader modules/layout and populate offline metadata.
     pipeline_impl.label = strings.clone(descriptor.label, device_impl.allocator)
     if !is_empty_layout {
         d3d11_pipeline_layout_add_ref(descriptor.layout, loc)
@@ -534,6 +655,24 @@ d3d11_create_render_pipeline :: proc(
     return new_handle(Render_Pipeline, device, pipeline_handle)
 }
 
+/*
+Creates a render pipeline and reports completion through an optional callback.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Render pipeline descriptor.
+- `callback_info`: Optional async callback and userdata.
+
+Returns:
+
+- An empty `Future` (creation completes immediately).
+
+Note:
+
+- When a callback is supplied it receives the status and pipeline handle; when
+  no callback is supplied a successful pipeline is released immediately.
+*/
 d3d11_create_render_pipeline_async :: proc(
     device: Device,
     descriptor: Render_Pipeline_Descriptor,
@@ -541,6 +680,7 @@ d3d11_create_render_pipeline_async :: proc(
     loc := #caller_location,
 ) -> Future {
     pipeline := d3d11_create_render_pipeline(device, descriptor, loc)
+    // Deliver immediate completion through the callback or release the handle.
     if callback_info.callback != nil {
         status := pipeline == {} ? Create_Pipeline_Async_Status.Validation_Error : .Success
         callback_info.callback(
@@ -556,12 +696,30 @@ d3d11_create_render_pipeline_async :: proc(
     return {}
 }
 
+/*
+Returns the bind-group layout at `group_index` from a pipeline's layout.
+
+Inputs:
+
+- `render_pipeline`: Pipeline whose layout is queried.
+- `group_index`: Bind-group index to retrieve.
+
+Returns:
+
+- The bind-group layout handle, or `{}` when the index is out of device or
+  layout bounds, or the pipeline has no explicit layout.
+
+Note:
+
+- Out-of-device-limit indices report a validation error.
+*/
 d3d11_render_pipeline_get_bind_group_layout :: proc(
     render_pipeline: Render_Pipeline,
     group_index: u32,
     loc := #caller_location,
 ) -> Bind_Group_Layout {
     impl := d3d11_render_pipeline_get_impl(render_pipeline, loc)
+    // Reject indices beyond the device limit, then handle the empty layout.
     limits := _device_get_internal_impl(impl.device, loc).limits
     if group_index >= limits.max_bind_groups {
         gpu_report_validation_error(impl.device, "bind group index exceeds max_bind_groups", loc)
@@ -570,6 +728,7 @@ d3d11_render_pipeline_get_bind_group_layout :: proc(
     if impl.layout == {} {
         return {}
     }
+    // Resolve the explicit layout and bounds-check the group index.
     layout_impl := d3d11_pipeline_layout_get_impl(impl.layout, loc)
     if group_index >= layout_impl.bind_group_layout_count {
         return {}
@@ -577,13 +736,37 @@ d3d11_render_pipeline_get_bind_group_layout :: proc(
     return layout_impl.bind_group_layouts[group_index]
 }
 
+/*
+Returns the render pipeline's debug label.
+
+Inputs:
+
+- `render_pipeline`: Pipeline whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_render_pipeline_get_label :: proc(
     render_pipeline: Render_Pipeline,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the implementation.
     return d3d11_render_pipeline_get_impl(render_pipeline, loc).label
 }
 
+/*
+Replaces the render pipeline's debug label.
+
+Inputs:
+
+- `render_pipeline`: Pipeline whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed.
+*/
 d3d11_render_pipeline_set_label :: proc(
     render_pipeline: Render_Pipeline,
     label: string,
@@ -591,17 +774,44 @@ d3d11_render_pipeline_set_label :: proc(
 ) {
     impl := d3d11_render_pipeline_get_impl(render_pipeline, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
+    // Clone before freeing so passing the current label back in is safe.
     new_label := strings.clone(label, device_impl.allocator)
     delete(impl.label, device_impl.allocator)
     impl.label = new_label
 }
 
+/*
+Increments the render pipeline's reference count.
+
+Inputs:
+
+- `render_pipeline`: Pipeline to retain.
+
+Note:
+
+- Balance with `d3d11_render_pipeline_release`.
+*/
 d3d11_render_pipeline_add_ref :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {
     impl := d3d11_render_pipeline_get_impl(render_pipeline, loc)
+    // Retain the render-pipeline implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 render pipeline.
+
+Inputs:
+
+- `render_pipeline`: Pipeline handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- The last reference releases retained shader modules and layout, defers COM
+  state releases, frees the label and retires the device table entry.
+*/
 d3d11_render_pipeline_release :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {
+    // Empty handles name no live pipeline.
     if render_pipeline == {} {
         return
     }
@@ -610,11 +820,13 @@ d3d11_render_pipeline_release :: proc(render_pipeline: Render_Pipeline, loc := #
         &_impl_dev.render_pipelines,
         unpack_handle(D3D11_Render_Pipeline_Handle, render_pipeline.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
+        // Release modules/layout, defer COM states, free label and retire entry.
         if impl.vertex_module != {} {d3d11_shader_module_release(impl.vertex_module, loc)}
         if impl.fragment_module != {} {d3d11_shader_module_release(impl.fragment_module, loc)}
         if impl.input_layout != nil {d3d11_defer_com_release(impl.device, impl.input_layout, loc)}

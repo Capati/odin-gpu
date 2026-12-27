@@ -254,10 +254,6 @@ update_transformation_matrix :: proc() {
 
             // No correction matrix needed
             state.model_view_projection[i] = mvp
-
-            // // Fold in the GL -> WebGPU depth convention change, as
-            // // `create_view_projection_matrix` does for single-matrix examples.
-            // state.model_view_projection[i] = app.OPEN_GL_TO_WEBGPU_MATRIX * mvp
         }
     }
 }

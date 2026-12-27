@@ -159,14 +159,6 @@ update_uniform_buffers :: proc(ctx: ^app.Application) {
         offset = 0,
         data = gpu.to_bytes(state.ubo_vs),
     )
-
-    // gpu.queue_write_buffer_raw(
-    //     queue  = ctx.queue,
-    //     buffer = state.uniform_buffer_vs,
-    //     offset = 0,
-    //     data   = &state.ubo_vs,
-    //     size   = uint(size_of(state.ubo_vs)),
-    // )
 }
 
 init_uniform_buffer :: proc(ctx: ^app.Application) {

@@ -3143,5 +3143,3 @@ hlsl_emit_image_gather_expr :: proc(
     }
     strings.write_byte(sb, ')')
 }
-
-// End of expression emission.

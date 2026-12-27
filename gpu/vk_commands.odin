@@ -885,8 +885,4 @@ vk_record_commands_run :: proc(
             )
         }
     }
-
-    // Fold this buffer's query writes into their sets at submit, in submission
-    // order. Committing while just flushing deferred writes would mark results
-    // from an unsubmitted encoder.
 }

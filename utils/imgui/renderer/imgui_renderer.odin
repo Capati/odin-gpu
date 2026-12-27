@@ -1,4 +1,3 @@
-#+build !js
 /*
 ImGui renderer
 

@@ -12,7 +12,7 @@
 //   site/public/assets/        from examples/build/assets (needs the submodule)
 //
 // An example is native-only (web: false, no live demo) when it cannot compile
-// for js_wasm32, detected via #+build !js on its main file (e.g. imgui).
+// for js_wasm32, detected via #+build !js on its main file (e.g. mesh_shader).
 // An example also gets a WebGL2 build (webgl: true) when odin-gpu.sublime-project
 // declares a (WebGL) build variant for it; otherwise it is WebGPU-only.
 // The per-example wasm files are NOT built here, see build_web_all.py.

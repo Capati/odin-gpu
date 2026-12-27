@@ -1,4 +1,3 @@
-#+build !js
 package imgui
 
 when ODIN_OS == .Linux {
@@ -7,7 +6,10 @@ when ODIN_OS == .Linux {
     @(require) foreign import stdcpp "system:c++"
 }
 
-when ODIN_OS == .Windows {
+when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
+    @(export)
+    foreign import imguilib "imgui_wasm.o"
+} else when ODIN_OS == .Windows {
     when ODIN_ARCH == .amd64 {
         @(export)
         foreign import imguilib "imgui_windows_x86_64.lib"

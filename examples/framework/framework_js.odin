@@ -81,11 +81,10 @@ hide_window :: proc() {
 key_callback :: proc(event: js.Event) {
     key := to_key(event.key.key)
 
-    action: Input_Action
+    action := Input_Action.None
     #partial switch event.kind {
-    case .Mouse_Down: action = .Pressed
-    case .Mouse_Up:   action = .Released
-    case:             action = .None
+    case .Key_Down: action = .Pressed
+    case .Key_Up:   action = .Released
     }
 
     ev := Key_Event{
@@ -98,6 +97,19 @@ key_callback :: proc(event: js.Event) {
     }
 
     dispatch_event(ev)
+
+    // DOM reports the produced text in `key` for printable keys; named keys
+    // ("Enter", "ArrowLeft", ...) are multi-byte ASCII and get filtered out.
+    if event.kind == .Key_Down && !event.key.ctrl && !event.key.alt {
+        text := event.key.key
+        if len(text) >= 1 && len(text) <= 4 && (len(text) > 1 || (text[0] >= 0x20 && text[0] < 0x7f)) {
+            bytes: [4]u8
+            for i in 0 ..< len(text) {
+                bytes[i] = text[i]
+            }
+            dispatch_event(Char_Event{bytes, len(text)})
+        }
+    }
 }
 
 @(private="file")

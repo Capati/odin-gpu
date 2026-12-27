@@ -9,7 +9,7 @@ export interface ExampleEntry {
   excerpt: string;
   screenshot: string | null;
   source: string;
-  /** False for native-only examples (e.g. imgui): card shown, no live demo. */
+  /** False for native-only examples: card shown, no live demo. */
   web: boolean;
   /** True when a WebGL2 build is available; false means WebGPU-only on the web. */
   webgl: boolean;

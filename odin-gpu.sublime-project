@@ -521,8 +521,27 @@
                     "cmd": ["python", "build.py", "imgui", "release"]
                 },
                 {
+                    "name": "Build ImGui (WebGPU)",
+                    "cmd": ["python", "build.py", "imgui", "web"]
+                },
+                {
+                    "name": "Build ImGui (WebGL)",
+                    "cmd": ["python", "build.py", "imgui", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
                     "name": "Run ImGui",
                     "cmd": ["python", "build.py", "imgui", "run"]
+                },
+                {
+                    "name": "Run ImGui (GL)",
+                    "cmd": ["python", "build.py", "imgui", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run ImGui (D3D11)",
+                    "cmd": ["python", "build.py", "imgui", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
                 {
                     "name": "Build Probe",

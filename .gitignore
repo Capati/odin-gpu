@@ -52,6 +52,7 @@ utils/imgui/build
 !/utils/imgui/imgui_windows_x86_64.lib
 !/utils/imgui/libimgui_linux_x86_64.a
 !/utils/imgui/libimgui_macosx_x86_64.a
+!/utils/imgui/imgui_wasm.o
 
 examples/temp
 

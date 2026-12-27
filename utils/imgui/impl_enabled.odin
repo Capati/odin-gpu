@@ -1,4 +1,3 @@
-#+build !js
 package imgui
 
 // This is a generated helper file that indicates which implementations

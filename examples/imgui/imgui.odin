@@ -3,7 +3,6 @@ Example - ImGui Example
 
 This example demonstrates how to use Dear ImGui to create graphical user interfaces.
 */
-#+build !js
 package template_example
 
 // Core
@@ -11,8 +10,8 @@ package template_example
 // Vendor
 import "../../gpu"
 import app "../framework"
+import im_app "../framework/imgui"
 import im "../../utils/imgui"
-import imglfw "../../utils/imgui/backends/glfw"
 import imr "../../utils/imgui/renderer" /* imgui renderer */
 
 TITLE :: "ImGui"
@@ -40,6 +39,9 @@ init_imgui :: proc(ctx: ^app.Application) -> bool {
         .DockingEnable,     // Enable Docking
         .ViewportsEnable,   // Enable Multi-Viewport / Platform Windows
     }
+
+    // Setup platform backend (strips ViewportsEnable on the web)
+    im_app.init(ctx)
 
     // io.ConfigViewportsNoAutoMerge = true
     // io.ConfigViewportsNoTaskBarIcon = true
@@ -71,9 +73,7 @@ init_imgui :: proc(ctx: ^app.Application) -> bool {
         style.Colors[im.Col.WindowBg].w = 1.0
     }
 
-    // Setup Platform/Renderer backends
-    imglfw.InitForOther(ctx.os.window, install_callbacks = true)
-
+    // Setup renderer backend
     imr.init({
         device                     = ctx.device,
         num_frames_in_flight       = 2,
@@ -110,7 +110,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 
 quit :: proc(ctx: ^app.Application) {
     imr.shutdown()
-    imglfw.Shutdown()
+    im_app.shutdown()
     im.DestroyContext()
 }
 
@@ -122,7 +122,7 @@ set_clear_value :: proc(ctx: ^app.Application, clear_color: [3]f32) {
 update :: proc(ctx: ^app.Application, dt: f32) {
     // Start the Dear ImGui frame
     imr.new_frame()
-    imglfw.NewFrame()
+    im_app.new_frame(ctx, dt)
     im.NewFrame()
 
     io := im.GetIO()
@@ -220,6 +220,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 }
 
 event :: proc(ctx: ^app.Application, event: app.Event) {
+    im_app.handle_events(event)
 }
 
 main :: proc() {

@@ -587,7 +587,7 @@ d3d11_blit_get_shader_locked :: proc(
         return shader
     }
     // Generate the WGSL variant and compile it to DXBC.
-    source := d3d11_blit_build_wgsl(key)
+    source := d3d11_blit_build_wgsl(key, impl.allocator)
     defer delete(source, impl.allocator)
     bytes, compiled := d3d11_compile_internal_wgsl(impl, source, .Compute, loc)
     if !compiled {

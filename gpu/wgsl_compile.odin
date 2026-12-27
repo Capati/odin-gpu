@@ -333,7 +333,7 @@ format_wgsl_errors :: proc(
     allocator: runtime.Allocator,
 ) -> string {
     // Delegate to the public formatter with the WGSL fallback message.
-    return wgsl_compile_format_errors(src, diagnostics, "WGSL compilation failed", allocator)
+    return wgsl_compile_format_errors(src, diagnostics, allocator)
 }
 
 /*
@@ -343,8 +343,8 @@ Inputs:
 
 - `src`: WGSL source used for line excerpts and caret placement.
 - `diagnostics`: Compiler diagnostics to format; non-error entries are skipped.
-- `fallback`: Text returned when no error diagnostic is present.
 - `allocator`: Allocator owning the returned string.
+- `fallback`: Text returned when no error diagnostic is present.
 
 Returns:
 
@@ -358,8 +358,8 @@ Note:
 wgsl_compile_format_errors :: proc(
     src: string,
     diagnostics: []shader.Diag_Diagnostic,
+    allocator: runtime.Allocator,
     fallback := "WGSL compilation failed",
-    allocator := context.allocator,
 ) -> string {
     sb := strings.builder_make(allocator)
     defer strings.builder_destroy(&sb)
@@ -384,6 +384,7 @@ Inputs:
 
 - `src`: WGSL source text. The result keeps an owned copy for IR/reflection
   names, so the caller may release `src` after this returns.
+- `allocator`: Allocator owning the compiled result and its allocations.
 - `options`: Device feature/limit filtering and SPIR-V generator options.
 
 Returns:
@@ -401,10 +402,20 @@ Note:
 @(require_results)
 compile_wgsl_module :: proc(
     src: string,
+    allocator: runtime.Allocator,
     options: Wgsl_Compile_Options = {},
 ) -> Wgsl_Compile_Result {
+    ta := default_temp_allocator()
+    old_allocator := context.allocator
+    if allocator != ta {
+        context.allocator = allocator
+    }
+    defer context.allocator = old_allocator
+    temp_allocator_push(ta)
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == ta)
+
     result: Wgsl_Compile_Result
-    result.allocator = context.allocator
+    result.allocator = allocator
     // Own a source copy so IR and reflection name slices outlive the caller's
     // string for the lifetime of the result.
     result.source = strings.clone(src, result.allocator)
@@ -479,6 +490,7 @@ Compiles WGSL source to SPIR-V with the default compiler options.
 Inputs:
 
 - `src`: WGSL source text.
+- `allocator`: Allocator owning the returned words and error string.
 
 Returns:
 
@@ -487,24 +499,24 @@ Returns:
 
 Note:
 
-- Both outputs are allocated with the current allocator; free `words` and `err`
-  with `delete`. Internally delegates to `compile_wgsl_module` and destroys the
+- Both outputs are allocated with `allocator`; free `words` and `err` with
+  `delete`. Internally delegates to `compile_wgsl_module` and destroys the
   result before returning, so no reflection or IR is retained.
 */
 @(require_results)
-compile_wgsl_to_spirv :: proc(src: string) -> (words: []u32, err: string) {
+compile_wgsl_to_spirv :: proc(src: string, allocator: runtime.Allocator) -> (words: []u32, err: string) {
     // Compile through the shared result owner and release it after copying.
-    result := compile_wgsl_module(src)
+    result := compile_wgsl_module(src, allocator)
     defer wgsl_compile_result_destroy(&result)
     if !wgsl_compile_result_ok(&result) {
         // Format cloned diagnostics, falling back when none were recorded.
         if len(result.diagnostics) > 0 {
-            return nil, format_wgsl_errors(src, result.diagnostics, context.allocator)
+            return nil, format_wgsl_errors(src, result.diagnostics, allocator)
         }
-        return nil, strings.clone("SPIR-V compilation failed", context.allocator)
+        return nil, strings.clone("SPIR-V compilation failed", allocator)
     }
     // Copy the words out because the result owns the backing array.
-    words = make([]u32, len(result.spirv_words), context.allocator)
+    words = make([]u32, len(result.spirv_words), allocator)
     copy(words, result.spirv_words)
     return words, ""
 }
@@ -539,7 +551,7 @@ Note:
 - Pass the same allocator that was used to compile the entries. The caller's
   slice is not cleared because it is passed by value.
 */
-free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator := context.allocator) {
+free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Allocator) {
     // Release each owned string, then the entry array itself.
     for entry in entries {
         if entry.entry_point != "" {
@@ -563,9 +575,9 @@ Compiles every entry point of a WGSL module to HLSL plus binding sidecars.
 Inputs:
 
 - `src`: WGSL source text, borrowed only for the duration of the call.
+- `allocator`: Allocator owning the returned entries and their strings.
 - `uav_slot_count`: Highest UAV register count available to D3D11; UAVs are
   allocated from the top down. Zero selects the HLSL backend default (8).
-- `allocator`: Allocator owning the returned entries and their strings.
 
 Returns:
 
@@ -581,12 +593,21 @@ Note:
 */
 wgsl_compile_to_hlsl_entries :: proc(
     src: string,
+    allocator: runtime.Allocator,
     uav_slot_count: u32 = 8,
-    allocator := context.allocator,
 ) -> (
     entries: []Wgsl_HLSL_Entry,
     err: string,
 ) {
+    ta := default_temp_allocator()
+    old_allocator := context.allocator
+    if allocator != ta {
+        context.allocator = allocator
+    }
+    defer context.allocator = old_allocator
+    temp_allocator_push(ta)
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == ta)
+
     // Parse, lower and validate the module before generating HLSL.
     parsed := shader.wgsl_parse(src)
     defer shader.wgsl_parse_result_destroy(&parsed)

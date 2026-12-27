@@ -148,12 +148,12 @@ fn main() {
     out[22] = arrayLength(dv);
 }
 `
-    words, err := gpu.compile_wgsl_to_spirv(src)
+    words, err := gpu.compile_wgsl_to_spirv(src, context.allocator)
     if len(err) > 0 {
         testing.expectf(t, false, "WGSL compile failed: %s", err)
         return
     }
-    defer delete(words)
+    defer delete(words, context.allocator)
 
     module := gpu.device_create_shader_module(device, {
         source = gpu.Shader_Source_SPIRV{code = words},

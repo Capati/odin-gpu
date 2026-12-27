@@ -784,7 +784,7 @@ Note:
 spirv_compile :: proc(m: ^Ir_Module, options := SPIRV_OPTIONS_DEFAULT) -> Spirv_Result {
     // Everything below lives in the temporary allocator guard, so only the
     // returned words and diagnostics need explicit cleanup.
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.allocator == context.temp_allocator)
     result: Spirv_Result
     result.allocator = context.allocator
     result.diagnostics.allocator = context.allocator

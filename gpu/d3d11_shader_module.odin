@@ -1455,6 +1455,9 @@ d3d11_compile_hlsl_to_dxbc :: proc(
     err_msg: string,
     ok: bool,
 ) {
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
     // Select the compiler profile for the shader stage.
     profile := "vs_5_0"
     #partial switch stage {
@@ -1466,8 +1469,8 @@ d3d11_compile_hlsl_to_dxbc :: proc(
         profile = "cs_5_0"
     }
     // Build compiler args/flags (debug builds keep debug info and skip opt).
-    ep_cstr := strings.clone_to_cstring("oda_main", context.temp_allocator)
-    prof_cstr := strings.clone_to_cstring(profile, context.temp_allocator)
+    ep_cstr := strings.clone_to_cstring("oda_main", ta)
+    prof_cstr := strings.clone_to_cstring(profile, ta)
     src_bytes := transmute([]u8)source
     flags: u32 = u32(1) << uint(d3dcompiler.D3DCOMPILE_FLAG.ENABLE_STRICTNESS)
     when ODIN_DEBUG {
@@ -1608,17 +1611,21 @@ d3d11_create_shader_module_wgsl :: proc(
         uav_slots = D3D11_MAX_UAV_SLOTS / 2
     }
     // Lower WGSL to HLSL entries and compile each variant.
-    entries, compile_error := wgsl_compile_to_hlsl_entries(src.code, uav_slots, context.allocator)
+    entries, compile_error := wgsl_compile_to_hlsl_entries(
+        src.code,
+        device_impl.allocator,
+        uav_slots,
+    )
     if len(compile_error) > 0 {
         gpu_report_validation_error(
             device,
             fmt.tprintf("D3D11: WGSL to HLSL compilation failed: %s", compile_error),
             loc,
         )
-        delete(compile_error, context.allocator)
+        delete(compile_error, device_impl.allocator)
         return {}
     }
-    defer free_wgsl_hlsl_entries(entries, context.allocator)
+    defer free_wgsl_hlsl_entries(entries, device_impl.allocator)
 
     variants := make([dynamic]D3D11_Shader_Variant, 0, len(entries), device_impl.allocator)
     ok := true

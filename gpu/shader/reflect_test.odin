@@ -94,7 +94,7 @@ fn cs(@builtin(local_invocation_index) lid: u32) {
     if lowered.module == nil {
         return
     }
-    r := reflect_module(lowered.module)
+    r := reflect_module(lowered.module, context.allocator)
     defer reflect_destroy(r)
 
     testing.expect_value(t, len(r.bindings), 9)
@@ -246,7 +246,7 @@ fn fs() -> @builtin(frag_depth, greater) f32 {
     if lowered.module == nil {
         return
     }
-    r := reflect_module(lowered.module)
+    r := reflect_module(lowered.module, context.allocator)
     defer reflect_destroy(r)
 
     unsized := find_binding(r, "unsized_buf")

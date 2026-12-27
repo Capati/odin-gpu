@@ -2,6 +2,7 @@
 #+vet explicit-allocators
 package gpu
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 
@@ -74,8 +75,8 @@ Inputs:
 
 Returns:
 
-- `dxbc`: Compiled bytecode allocated with the current context allocator, or
-  `nil` on failure.
+- `dxbc`: Compiled bytecode allocated with the device allocator, or `nil` on
+  failure.
 - `ok`: `true` when a matching entry point compiled successfully.
 
 Note:
@@ -94,9 +95,9 @@ d3d11_compile_internal_wgsl :: proc(
     dxbc: []u8,
     ok: bool,
 ) {
-    // Compile WGSL to HLSL entries using the caller's allocator.
-    allocator := context.allocator
-    entries, err := wgsl_compile_to_hlsl_entries(source, 1, allocator)
+    // Compile WGSL to HLSL entries using the device allocator.
+    allocator := impl.allocator
+    entries, err := wgsl_compile_to_hlsl_entries(source, allocator, 1)
     if len(err) > 0 {
         fmt.eprintf("D3D11 internal WGSL compilation failed: %s\n", err)
         delete(err, allocator)
@@ -344,10 +345,11 @@ Inputs:
 
 - `key`: Blit direction, dimension, component kind, bit width, channel count,
   BGRA flag and sRGB flag.
+- `allocator`: Allocator owning the generated source string.
 
 Returns:
 
-- Generated WGSL source allocated with the current context allocator.
+- Generated WGSL source allocated with `allocator`.
 
 Note:
 
@@ -357,9 +359,9 @@ Note:
 - 3D textures use a 3D texture object; 2D arrays use a 2D-array texture object
   (dispatch invokes one plane/slice per layer).
 */
-d3d11_blit_build_wgsl :: proc(key: D3D11_Blit_Shader_Key) -> string {
+d3d11_blit_build_wgsl :: proc(key: D3D11_Blit_Shader_Key, allocator: runtime.Allocator) -> string {
     // Derive texel byte count and WGSL component type from the shader key.
-    bldr := strings.builder_make(0, 4096, context.allocator)
+    bldr := strings.builder_make(0, 4096, allocator)
     texel_size := int(key.channels) * (int(key.bits) / 8)
     loop_ty := d3d11_blit_wgsl_component_class(key)
 

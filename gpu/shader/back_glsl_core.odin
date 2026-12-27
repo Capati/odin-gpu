@@ -382,7 +382,7 @@ Note:
   "no compute in WebGL2" limit of the target.
 */
 glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Result {
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.allocator == context.temp_allocator)
 
     result: Glsl_Result
     result.allocator = context.allocator

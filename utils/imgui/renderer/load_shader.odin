@@ -17,7 +17,7 @@ load_shader :: proc(device: gpu.Device, loc := #caller_location) -> gpu.Shader_M
 
     backend := gpu.device_backend(device)
     if backend == .Vulkan {
-        spirv_words, compile_error := gpu.compile_wgsl_to_spirv(source)
+        spirv_words, compile_error := gpu.compile_wgsl_to_spirv(source, context.allocator)
         if len(compile_error) > 0 {
             log.errorf(
                 "ImGui shader %s failed to compile:\n%s",
@@ -25,10 +25,10 @@ load_shader :: proc(device: gpu.Device, loc := #caller_location) -> gpu.Shader_M
                 compile_error,
                 location = loc,
             )
-            delete(compile_error)
+            delete(compile_error, context.allocator)
             return {}
         }
-        defer delete(spirv_words)
+        defer delete(spirv_words, context.allocator)
         descriptor.source = gpu.Shader_Source_SPIRV {
             code = spirv_words,
         }

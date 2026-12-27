@@ -1,6 +1,7 @@
 package application
 
 // Core
+import "base:runtime"
 import "core:log"
 
 // Vendor
@@ -26,6 +27,9 @@ load_shader :: proc(
     $name: string,
     loc := #caller_location,
 ) -> gpu.Shader_Module {
+    ta := context.temp_allocator
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.allocator == ta)
+
     source := #load(dir + name + ".wgsl", string)
     descriptor := gpu.Shader_Module_Descriptor {
         label = name,
@@ -39,20 +43,18 @@ load_shader :: proc(
     } else {
         backend := gpu.device_backend(device)
         if backend == .Vulkan {
-            spirv_words, compile_error := gpu.compile_wgsl_to_spirv(source)
+            spirv_words, compile_error := gpu.compile_wgsl_to_spirv(source, ta)
             if len(compile_error) > 0 {
                 shader_errorf("Shader %s failed to compile:\n%s", name, compile_error)
-                delete(compile_error)
                 return {}
             }
-            defer delete(spirv_words)
 
             descriptor.source = gpu.Shader_Source_SPIRV {
                 code = spirv_words,
             }
-            // Create the module before leaving this block: the deferred delete
-            // above runs at block exit, and the descriptor must stay valid for
-            // the create call.
+            // Create the module before leaving this block: the temp allocator
+            // guard releases the words at procedure exit, and the descriptor
+            // must stay valid for the create call.
             return gpu.device_create_shader_module(device, descriptor, loc)
         } else if backend == .D3D11 {
             descriptor.source = gpu.Shader_Source_WGSL {

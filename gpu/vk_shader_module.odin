@@ -160,7 +160,7 @@ result with `vk_shader_module_entry_points_destroy`. An empty input returns
 @(private = "file")
 vk_shader_module_entry_points_clone :: proc(
     entries: []Passthrough_Shader_Entry_Point,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> []Passthrough_Shader_Entry_Point {
     // No metadata means nothing to own; keep the slice nil.
     if len(entries) == 0 {
@@ -440,6 +440,7 @@ vk_create_shader_module_internal :: proc(
         // Compile WGSL to SPIR-V using the device's allowed generator options.
         compiled = compile_wgsl_module(
             source.code,
+            impl.allocator,
             {
                 device = device,
                 spirv  = {
@@ -455,7 +456,7 @@ vk_create_shader_module_internal :: proc(
             err := wgsl_compile_format_errors(
                 source.code,
                 compiled.diagnostics[:],
-                allocator = impl.allocator,
+                impl.allocator,
             )
             gpu_report_validation_error(device, err, loc)
             delete(err, impl.allocator)

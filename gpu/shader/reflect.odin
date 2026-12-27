@@ -1072,10 +1072,12 @@ Note:
 - Scratch allocations for the traversal and for the spec id map come from the
   temporary allocator and are released when this call returns.
 */
-reflect_module :: proc(m: ^Ir_Module, backing := context.allocator) -> ^Reflect_Reflection {
+reflect_module :: proc(m: ^Ir_Module, backing: runtime.Allocator) -> ^Reflect_Reflection {
     // The traversal below uses the temporary allocator for scratch space; the
-    // guard frees all of it however this procedure returns.
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    // guard frees all of it however this procedure returns. When the result
+    // itself is backed by the temp allocator, the guard would also release the
+    // result, so leave cleanup to the caller's enclosing temp scope.
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = backing == context.temp_allocator)
     // The header comes from the caller's allocator while everything it points
     // at comes from the reflection arena, mirroring how `Ir_Module` is built.
     r := new(Reflect_Reflection, backing)

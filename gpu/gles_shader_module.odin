@@ -371,6 +371,8 @@ gles_parse_glsl_bindings :: proc(
     ok: bool,
 ) {
     // Start from a metadata-less result tied to the requested stage.
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     out = Gles_Shader_Bindings {
         stage = expected_stage,
     }
@@ -379,7 +381,7 @@ gles_parse_glsl_bindings :: proc(
         return out, true
     }
     // Locate the first directive line; the version header must come first.
-    lines := strings.split_lines(text, context.temp_allocator)
+    lines := strings.split_lines(text, ta)
     first_non_empty := -1
     for line, index in lines {
         if strings.trim_space(line) != "" {
@@ -411,7 +413,7 @@ gles_parse_glsl_bindings :: proc(
         if raw == "" || strings.has_prefix(raw, "#") {
             continue
         }
-        fields := strings.fields(raw, context.temp_allocator)
+        fields := strings.fields(raw, ta)
         if len(fields) == 0 {
             continue
         }
@@ -612,7 +614,7 @@ gles_inject_defines :: proc(source: string, defines: []Shader_Define) -> string 
     if len(defines) == 0 {
         return source
     }
-    sb := strings.builder_make(context.temp_allocator)
+    sb := strings.builder_make(default_temp_allocator())
     // Place the defines right after the leading `#version` line.
     first_line_end := strings.index_byte(source, '\n')
     if first_line_end >= 0 {
@@ -661,6 +663,7 @@ gles_compile_shader_source_with_defines :: proc(
     defines: []Shader_Define,
     loc := #caller_location,
 ) -> gl.Shader {
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // Inject defines and create the native shader object.
     source_text := gles_inject_defines(source, defines)
     target: u32 = gl.VERTEX_SHADER if stage == .Vertex else gl.FRAGMENT_SHADER
@@ -712,6 +715,7 @@ gles_compile_multiview_vertex_shader :: proc(
     view_count: u32,
     loc := #caller_location,
 ) -> gl.Shader {
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // Expose the view count to the shader source.
     defines := [1]Shader_Define {
         {
@@ -722,7 +726,7 @@ gles_compile_multiview_vertex_shader :: proc(
     source_text := gles_inject_defines(source, defines[:])
     // Add the multiview extension and layout unless already present.
     if !strings.contains(source_text, "layout(num_views") {
-        sb := strings.builder_make(context.temp_allocator)
+        sb := strings.builder_make(default_temp_allocator())
         // Insert after the `#version` line so the header stays first.
         header_end := 0
         if first_line_end := strings.index_byte(source_text, '\n'); first_line_end >= 0 {
@@ -769,6 +773,7 @@ gles_compile_variant_into :: proc(
     messages: ^[dynamic]Compilation_Message,
     loc := #caller_location,
 ) -> bool {
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // WebGL2 has no compute stage, and the source must not be empty.
     if stage != .Vertex && stage != .Fragment {
         gpu_report_validation_error(
@@ -806,7 +811,7 @@ gles_compile_variant_into :: proc(
     compiled := gl.get_shader_compile_status(shader)
     info_log := gl.get_shader_info_log(shader, info_buf[:])
     if !compiled {
-        msg := strings.clone(info_log, context.temp_allocator)
+        msg := strings.clone(info_log, default_temp_allocator())
         gpu_report_validation_error(
             device,
             fmt.tprintf("GLES: GLSL ES shader compilation failed: %s", msg),

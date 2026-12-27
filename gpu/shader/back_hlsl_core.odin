@@ -802,7 +802,7 @@ Note:
 hlsl_compile :: proc(m: ^Ir_Module, options := HLSL_OPTIONS_DEFAULT) -> Hlsl_Result {
     // All per-variant scratch state lives in the temporary allocator, so a
     // failed variant cannot leak.
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.allocator == context.temp_allocator)
 
     result: Hlsl_Result
     result.allocator = context.allocator

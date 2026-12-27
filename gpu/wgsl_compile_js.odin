@@ -75,7 +75,7 @@ format_wgsl_glsl_errors :: proc(
     src: string,
     diagnostics: []shader.Diag_Diagnostic,
     fallback: string,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> string {
     sb := strings.builder_make(allocator)
     defer strings.builder_destroy(&sb)
@@ -146,11 +146,20 @@ Note:
 */
 wgsl_compile_to_glsl_entries :: proc(
     src: string,
-    allocator := context.allocator,
+    allocator: runtime.Allocator,
 ) -> (
     entries: []Wgsl_GLSL_Entry,
     err: string,
 ) {
+    ta := default_temp_allocator()
+    old_allocator := context.allocator
+    if allocator != ta {
+        context.allocator = allocator
+    }
+    defer context.allocator = old_allocator
+    temp_allocator_push(ta)
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == ta)
+
     // Parse the source and report parse diagnostics immediately.
     parsed := shader.wgsl_parse(src)
     defer shader.wgsl_parse_result_destroy(&parsed)

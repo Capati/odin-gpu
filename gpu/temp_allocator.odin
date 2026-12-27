@@ -123,6 +123,7 @@ Returns:
 */
 @(require_results)
 default_temp_allocator :: #force_inline proc "contextless" () -> runtime.Allocator {
+    ensure_temp_allocator_init()
     return runtime.Allocator{
         procedure = temp_allocator_proc,
         data      = &g_temp_allocator,
@@ -160,6 +161,69 @@ _destroy_temp_allocator :: proc "contextless" () {
     if g_temp_allocator_initialized {
         temp_allocator_destroy(&g_temp_allocator)
         g_temp_allocator_initialized = false
+    }
+}
+
+/*
+Reports whether `allocator` is the current context temp allocator.
+
+Inputs:
+
+- `allocator`: Allocator to compare against `context.temp_allocator`.
+
+Returns:
+
+- `true` when `allocator` is the current context temp allocator.
+*/
+@(require_results)
+temp_allocator_is_current :: #force_inline proc(allocator: runtime.Allocator) -> bool {
+    return allocator == context.temp_allocator
+}
+
+/*
+Temporarily installs `allocator` as the context temp allocator.
+
+The deferred `temp_allocator_pop` restores the previous allocator when the
+calling scope exits. Passing `ignore = true` leaves the context temp allocator
+unchanged and makes the deferred restore a no-op.
+
+Inputs:
+
+- `allocator`: Allocator to install for the current scope.
+- `ignore`: When true, does not install `allocator`.
+
+Returns:
+
+- The previous context temp allocator and whether the push is active.
+*/
+@(deferred_out=temp_allocator_pop)
+temp_allocator_push :: #force_inline proc(
+    allocator: runtime.Allocator,
+    ignore := false,
+) -> (
+    old: runtime.Allocator,
+    active: bool,
+) {
+    if ignore {
+        return
+    }
+    old = context.temp_allocator
+    context.temp_allocator = allocator
+    active = true
+    return
+}
+
+/*
+Restores a previously pushed context temp allocator.
+
+Inputs:
+
+- `old`: Allocator previously returned by `temp_allocator_push()`.
+- `active`: Whether `temp_allocator_push()` installed `old`.
+*/
+temp_allocator_pop :: #force_inline proc(old: runtime.Allocator, active: bool) {
+    if active {
+        context.temp_allocator = old
     }
 }
 

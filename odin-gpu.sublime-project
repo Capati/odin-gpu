@@ -6,7 +6,7 @@
     ],
     "build_systems": [
         {
-            "name": "Odin Run (Debug)",
+            "name": "Odin Run",
             "working_dir": "${project_path}/examples",
             "file_regex": "^(.+)\\(([0-9]+):([0-9]+)\\) (.+)$",
             "variants": [
@@ -19,8 +19,13 @@
                     "cmd": ["python", "build.py", "clear_screen", "release"]
                 },
                 {
-                    "name": "Build Clear Screen (Web)",
+                    "name": "Build Clear Screen (WebGPU)",
                     "cmd": ["python", "build.py", "clear_screen", "web"]
+                },
+                {
+                    "name": "Build Clear Screen (WebGL)",
+                    "cmd": ["python", "build.py", "clear_screen", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Clear Screen",
@@ -36,8 +41,13 @@
                     "cmd": ["python", "build.py", "pristine_grid", "release"]
                 },
                 {
-                    "name": "Build Pristine Grid (Web)",
+                    "name": "Build Pristine Grid (WebGPU)",
                     "cmd": ["python", "build.py", "pristine_grid", "web"]
+                },
+                {
+                    "name": "Build Pristine Grid (WebGL)",
+                    "cmd": ["python", "build.py", "pristine_grid", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Pristine Grid",
@@ -53,8 +63,13 @@
                     "cmd": ["python", "build.py", "minimal", "release"]
                 },
                 {
-                    "name": "Build Minimal (Web)",
+                    "name": "Build Minimal (WebGPU)",
                     "cmd": ["python", "build.py", "minimal", "web"]
+                },
+                {
+                    "name": "Build Minimal (WebGL)",
+                    "cmd": ["python", "build.py", "minimal", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Minimal",
@@ -70,8 +85,13 @@
                     "cmd": ["python", "build.py", "triangle", "release"]
                 },
                 {
-                    "name": "Build Triangle (Web)",
+                    "name": "Build Triangle (WebGPU)",
                     "cmd": ["python", "build.py", "triangle", "web"]
+                },
+                {
+                    "name": "Build Triangle (WebGL)",
+                    "cmd": ["python", "build.py", "triangle", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Triangle",
@@ -87,8 +107,13 @@
                     "cmd": ["python", "build.py", "square", "release"]
                 },
                 {
-                    "name": "Build Square (Web)",
+                    "name": "Build Square (WebGPU)",
                     "cmd": ["python", "build.py", "square", "web"]
+                },
+                {
+                    "name": "Build Square (WebGL)",
+                    "cmd": ["python", "build.py", "square", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Square",
@@ -104,8 +129,13 @@
                     "cmd": ["python", "build.py", "blend", "release"]
                 },
                 {
-                    "name": "Build Blend (Web)",
+                    "name": "Build Blend (WebGPU)",
                     "cmd": ["python", "build.py", "blend", "web"]
+                },
+                {
+                    "name": "Build Blend (WebGL)",
+                    "cmd": ["python", "build.py", "blend", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Blend",
@@ -117,8 +147,13 @@
                     "cmd": ["python", "build.py", "blend", "-define:USE_SRGB=true"]
                 },
                 {
-                    "name": "Build Blend sRGB (Web)",
+                    "name": "Build Blend sRGB (WebGPU)",
                     "cmd": ["python", "build.py", "blend", "web", "-define:USE_SRGB=true"]
+                },
+                {
+                    "name": "Build Blend sRGB (WebGL)",
+                    "cmd": ["python", "build.py", "blend", "web", "-define:USE_SRGB=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Blend sRGB",
@@ -134,8 +169,13 @@
                     "cmd": ["python", "build.py", "vertex_buffer", "release"]
                 },
                 {
-                    "name": "Build Vertex Buffer (Web)",
+                    "name": "Build Vertex Buffer (WebGPU)",
                     "cmd": ["python", "build.py", "vertex_buffer", "web"]
+                },
+                {
+                    "name": "Build Vertex Buffer (WebGL)",
+                    "cmd": ["python", "build.py", "vertex_buffer", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Vertex Buffer",
@@ -151,8 +191,13 @@
                     "cmd": ["python", "build.py", "coordinate_system", "release"]
                 },
                 {
-                    "name": "Build Coordinate System (Web)",
+                    "name": "Build Coordinate System (WebGPU)",
                     "cmd": ["python", "build.py", "coordinate_system", "web"]
+                },
+                {
+                    "name": "Build Coordinate System (WebGL)",
+                    "cmd": ["python", "build.py", "coordinate_system", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Coordinate System",
@@ -168,8 +213,13 @@
                     "cmd": ["python", "build.py", "out_of_bounds_viewport", "release"]
                 },
                 {
-                    "name": "Build Out-of-bounds Viewport (Web)",
+                    "name": "Build Out-of-bounds Viewport (WebGPU)",
                     "cmd": ["python", "build.py", "out_of_bounds_viewport", "web"]
+                },
+                {
+                    "name": "Build Out-of-bounds Viewport (WebGL)",
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Out-of-bounds Viewport",
@@ -185,8 +235,13 @@
                     "cmd": ["python", "build.py", "prng", "release"]
                 },
                 {
-                    "name": "Build Pseudorandom Number Generation (Web)",
+                    "name": "Build Pseudorandom Number Generation (WebGPU)",
                     "cmd": ["python", "build.py", "prng", "web"]
+                },
+                {
+                    "name": "Build Pseudorandom Number Generation (WebGL)",
+                    "cmd": ["python", "build.py", "prng", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Pseudorandom Number Generation",
@@ -202,8 +257,13 @@
                     "cmd": ["python", "build.py", "textured_cube", "release"]
                 },
                 {
-                    "name": "Build Textured Cube (Web)",
+                    "name": "Build Textured Cube (WebGPU)",
                     "cmd": ["python", "build.py", "textured_cube", "web"]
+                },
+                {
+                    "name": "Build Textured Cube (WebGL)",
+                    "cmd": ["python", "build.py", "textured_cube", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Textured Cube",
@@ -219,8 +279,13 @@
                     "cmd": ["python", "build.py", "rotating_cube", "release"]
                 },
                 {
-                    "name": "Build Rotating Cube (Web)",
+                    "name": "Build Rotating Cube (WebGPU)",
                     "cmd": ["python", "build.py", "rotating_cube", "web"]
+                },
+                {
+                    "name": "Build Rotating Cube (WebGL)",
+                    "cmd": ["python", "build.py", "rotating_cube", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Rotating Cube",
@@ -236,8 +301,13 @@
                     "cmd": ["python", "build.py", "two_cubes", "release"]
                 },
                 {
-                    "name": "Build Two Cubes (Web)",
+                    "name": "Build Two Cubes (WebGPU)",
                     "cmd": ["python", "build.py", "two_cubes", "web"]
+                },
+                {
+                    "name": "Build Two Cubes (WebGL)",
+                    "cmd": ["python", "build.py", "two_cubes", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Two Cubes",
@@ -253,8 +323,13 @@
                     "cmd": ["python", "build.py", "instanced_cube", "release"]
                 },
                 {
-                    "name": "Build Instanced Cube (Web)",
+                    "name": "Build Instanced Cube (WebGPU)",
                     "cmd": ["python", "build.py", "instanced_cube", "web"]
+                },
+                {
+                    "name": "Build Instanced Cube (WebGL)",
+                    "cmd": ["python", "build.py", "instanced_cube", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Instanced Cube",
@@ -270,8 +345,13 @@
                     "cmd": ["python", "build.py", "cubemap", "release"]
                 },
                 {
-                    "name": "Build Cubemap (Web)",
+                    "name": "Build Cubemap (WebGPU)",
                     "cmd": ["python", "build.py", "cubemap", "web"]
+                },
+                {
+                    "name": "Build Cubemap (WebGL)",
+                    "cmd": ["python", "build.py", "cubemap", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Cubemap",
@@ -287,8 +367,13 @@
                     "cmd": ["python", "build.py", "texture_3d", "release"]
                 },
                 {
-                    "name": "Build 3D Texture (Web)",
+                    "name": "Build 3D Texture (WebGPU)",
                     "cmd": ["python", "build.py", "texture_3d", "web"]
+                },
+                {
+                    "name": "Build 3D Texture (WebGL)",
+                    "cmd": ["python", "build.py", "texture_3d", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run 3D Texture",
@@ -304,8 +389,13 @@
                     "cmd": ["python", "build.py", "points", "release"]
                 },
                 {
-                    "name": "Build Points (Web)",
+                    "name": "Build Points (WebGPU)",
                     "cmd": ["python", "build.py", "points", "web"]
+                },
+                {
+                    "name": "Build Points (WebGL)",
+                    "cmd": ["python", "build.py", "points", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Points",
@@ -321,8 +411,13 @@
                     "cmd": ["python", "build.py", "gltf_cube", "release"]
                 },
                 {
-                    "name": "Build GLTF Cube (Web)",
+                    "name": "Build GLTF Cube (WebGPU)",
                     "cmd": ["python", "build.py", "gltf_cube", "web"]
+                },
+                {
+                    "name": "Build GLTF Cube (WebGL)",
+                    "cmd": ["python", "build.py", "gltf_cube", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run GLTF Cube",
@@ -338,8 +433,13 @@
                     "cmd": ["python", "build.py", "gltf_viewer", "release"]
                 },
                 {
-                    "name": "Build GLTF Viewer (Web)",
+                    "name": "Build GLTF Viewer (WebGPU)",
                     "cmd": ["python", "build.py", "gltf_viewer", "web"]
+                },
+                {
+                    "name": "Build GLTF Viewer (WebGL)",
+                    "cmd": ["python", "build.py", "gltf_viewer", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run GLTF Viewer",
@@ -355,8 +455,13 @@
                     "cmd": ["python", "build.py", "stencil_triangles", "release"]
                 },
                 {
-                    "name": "Build Stencil Triangles (Web)",
+                    "name": "Build Stencil Triangles (WebGPU)",
                     "cmd": ["python", "build.py", "stencil_triangles", "web"]
+                },
+                {
+                    "name": "Build Stencil Triangles (WebGL)",
+                    "cmd": ["python", "build.py", "stencil_triangles", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Stencil Triangles",
@@ -372,8 +477,13 @@
                     "cmd": ["python", "build.py", "cube", "release"]
                 },
                 {
-                    "name": "Build Cube (Web)",
+                    "name": "Build Cube (WebGPU)",
                     "cmd": ["python", "build.py", "cube", "web"]
+                },
+                {
+                    "name": "Build Cube (WebGL)",
+                    "cmd": ["python", "build.py", "cube", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Cube",
@@ -389,8 +499,13 @@
                     "cmd": ["python", "build.py", "microui", "release"]
                 },
                 {
-                    "name": "Build MicroUI (Web)",
+                    "name": "Build MicroUI (WebGPU)",
                     "cmd": ["python", "build.py", "microui", "web"]
+                },
+                {
+                    "name": "Build MicroUI (WebGL)",
+                    "cmd": ["python", "build.py", "microui", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run MicroUI",
@@ -404,10 +519,6 @@
                 {
                     "name": "Build ImGui [release]",
                     "cmd": ["python", "build.py", "imgui", "release"]
-                },
-                {
-                    "name": "Build ImGui (Web)",
-                    "cmd": ["python", "build.py", "imgui", "web"]
                 },
                 {
                     "name": "Run ImGui",
@@ -434,8 +545,13 @@
                     "cmd": ["python", "build.py", "obj_model", "release"]
                 },
                 {
-                    "name": "Build OBJ Model (Web)",
+                    "name": "Build OBJ Model (WebGPU)",
                     "cmd": ["python", "build.py", "obj_model", "web"]
+                },
+                {
+                    "name": "Build OBJ Model (WebGL)",
+                    "cmd": ["python", "build.py", "obj_model", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run OBJ Model",
@@ -450,8 +566,13 @@
                     "cmd": ["python", "build.py", "info", "release"]
                 },
                 {
-                    "name": "Build Info (Web)",
+                    "name": "Build Info (WebGPU)",
                     "cmd": ["python", "build.py", "info", "web"]
+                },
+                {
+                    "name": "Build Info (WebGL)",
+                    "cmd": ["python", "build.py", "info", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Info",
@@ -466,8 +587,13 @@
                     "cmd": ["python", "build.py", "fractal_cube", "release"]
                 },
                 {
-                    "name": "Build Fractal Cube (Web)",
+                    "name": "Build Fractal Cube (WebGPU)",
                     "cmd": ["python", "build.py", "fractal_cube", "web"]
+                },
+                {
+                    "name": "Build Fractal Cube (WebGL)",
+                    "cmd": ["python", "build.py", "fractal_cube", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Fractal Cube",
@@ -483,7 +609,7 @@
                     "cmd": ["python", "build.py", "compute_shader", "release"]
                 },
                 {
-                    "name": "Build Compute Shader (Web)",
+                    "name": "Build Compute Shader (WebGPU)",
                     "cmd": ["python", "build.py", "compute_shader", "web"]
                 },
                 {
@@ -500,7 +626,7 @@
                     "cmd": ["python", "build.py", "game_of_life", "release"]
                 },
                 {
-                    "name": "Build Game of Life (Web)",
+                    "name": "Build Game of Life (WebGPU)",
                     "cmd": ["python", "build.py", "game_of_life", "web"]
                 },
                 {
@@ -517,8 +643,13 @@
                     "cmd": ["python", "build.py", "timestamp_query", "release"]
                 },
                 {
-                    "name": "Build Timestamp Query (Web)",
+                    "name": "Build Timestamp Query (WebGPU)",
                     "cmd": ["python", "build.py", "timestamp_query", "web"]
+                },
+                {
+                    "name": "Build Timestamp Query (WebGL)",
+                    "cmd": ["python", "build.py", "timestamp_query", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Timestamp Query",
@@ -534,8 +665,13 @@
                     "cmd": ["python", "build.py", "occlusion_query", "release"]
                 },
                 {
-                    "name": "Build Occlusion Query (Web)",
+                    "name": "Build Occlusion Query (WebGPU)",
                     "cmd": ["python", "build.py", "occlusion_query", "web"]
+                },
+                {
+                    "name": "Build Occlusion Query (WebGL)",
+                    "cmd": ["python", "build.py", "occlusion_query", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Occlusion Query",
@@ -551,8 +687,13 @@
                     "cmd": ["python", "build.py", "render_bundles", "release"]
                 },
                 {
-                    "name": "Build Render Bundles (Web)",
+                    "name": "Build Render Bundles (WebGPU)",
                     "cmd": ["python", "build.py", "render_bundles", "web"]
+                },
+                {
+                    "name": "Build Render Bundles (WebGL)",
+                    "cmd": ["python", "build.py", "render_bundles", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Render Bundles",
@@ -607,8 +748,13 @@
                     "cmd": ["python", "build.py", "games/flappy_bird", "release"]
                 },
                 {
-                    "name": "Build Tappy Plane (Web)",
+                    "name": "Build Tappy Plane (WebGPU)",
                     "cmd": ["python", "build.py", "games/flappy_bird", "web"]
+                },
+                {
+                    "name": "Build Tappy Plane (WebGL)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Tappy Plane",

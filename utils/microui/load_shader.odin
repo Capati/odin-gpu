@@ -36,6 +36,7 @@ load_shader :: proc(device: gpu.Device, loc := #caller_location) -> gpu.Shader_M
             descriptor.source = gpu.Shader_Source_SPIRV {
                 code = spirv_words,
             }
+            return gpu.device_create_shader_module(device, descriptor, loc)
         } else if backend == .D3D11 {
             descriptor.source = gpu.Shader_Source_WGSL {
                 code = source,

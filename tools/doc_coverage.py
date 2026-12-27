@@ -111,7 +111,7 @@ def has_doc_comment(lines: list[str], decl_index: int) -> bool:
     """True when a doc comment is attached directly above the declaration."""
     j = decl_index - 1
     # Attributes belong to the declaration; the doc sits above them.
-    while j >= 0 and lines[j].lstrip().startswith("@("):
+    while j >= 0 and lines[j].lstrip().startswith("@"):
         j -= 1
     if j < 0:
         return False

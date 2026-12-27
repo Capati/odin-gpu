@@ -1,0 +1,68 @@
+# Builds every example for WebAssembly and uploads the wasm files as the
+# `examples-web` artifact for the "Examples site" workflow to consume.
+#
+# Manual only: run it from Actions -> Examples web -> Run workflow when
+# examples/, gpu/, wasm/ or the web build tooling changed. Site-only changes do
+# not need this workflow; run only "Examples site".
+#
+# The site workflow downloads the latest successful `examples-web` artifact.
+# Artifacts expire after 90 days, so re-run this workflow if the site deploy
+# reports a missing artifact.
+#
+# Odin version: installed from the prebuilt monthly release tested by this repo
+# (see "Tested in Odin version" in the root README). To follow a newer monthly,
+# update `release:` and `branch:` below. `release` downloads the tag's binaries;
+# `branch` is the fallback if that tag has no release assets, and builds from
+# source with `build-type: release`. To float on the latest release instead,
+# drop `branch:` and set `release: latest`.
+#
+# The runner is pinned to ubuntu-24.04 because it ships LLVM 18 (which provides
+# `wasm-ld`), so setup-odin does not touch apt at all. ubuntu-latest moved to
+# 26.04, where `apt-key` no longer exists and the action spends minutes
+# installing LLVM 18 before compiling Odin from source.
+
+name: Examples web
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-web
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (with assets submodule)
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: dev-2026-12a
+          branch: dev-2026-12a
+          build-type: release
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build all examples for web (WebGPU + WebGL2)
+        run: python3 site/tools/build_web_all.py release --out site
+
+      - name: Upload example wasm
+        uses: actions/upload-artifact@v7
+        with:
+          name: examples-web
+          path: site/public/examples
+          if-no-files-found: error
+          retention-days: 90

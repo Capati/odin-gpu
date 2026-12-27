@@ -1,21 +1,25 @@
-# Builds every example for WebAssembly and deploys the showcase site to
-# GitHub Pages (https://capati.github.io/odin-gpu/).
+# Builds the showcase site (landing page, API docs, gallery and one page per
+# example) and deploys it to GitHub Pages (https://capati.github.io/odin-gpu/).
+#
+# Example wasm artifacts come from the separate manual "Examples web" workflow
+# (examples.yml): this workflow downloads its latest successful `examples-web`
+# artifact. Site-only changes can therefore rebuild and redeploy without
+# rebuilding every example.
 #
 # One-time setup: repository Settings -> Pages -> Build and deployment ->
 # Source: "GitHub Actions".
 #
 # How it works:
 #
-#   1. node tools/prep_examples.mjs stages the Astro site content in site/
+#   1. The latest successful "Examples web" artifact is downloaded into
+#      site/public/examples/<name>/. Run Examples web first if examples, gpu,
+#      wasm or web build tooling changed.
+#   2. node site/tools/prep_examples.mjs stages the Astro site content in site/
 #      (examples.json manifest from each README.md, screenshots, shared JS,
 #      assets submodule).
-#   2. tools/build_web_all.py builds each example with examples/build.py
-#      ("web release", same flags as local `build.py <name> web release`) and
-#      stages webgpu_<name>.wasm into site/public/examples/<name>/; examples
-#      with a WebGL target are rebuilt with GPU_DEFAULT_BACKEND=GL as
-#      webgl_<name>.wasm.
-#   3. Astro's static build renders the library landing page, gallery and one
-#      page per example into site/out/; public/ files pass through untouched.
+#   3. Astro's static build renders the landing page, docs, gallery and example
+#      pages into site/out/; its prebuild also runs `odin doc gpu`, so Odin is
+#      still required here.
 #   4. site/out/ is uploaded and deployed; no binaries are committed to git.
 #
 # Odin version: installed from the prebuilt monthly release tested by this repo
@@ -32,7 +36,7 @@
 
 # Manual only: run it from Actions -> Examples site -> Run workflow when you
 # want to refresh the showcase. Pushes to main intentionally do NOT rebuild
-# (Odin wasm builds are slow and Pages deploys are explicit).
+# (Pages deploys are explicit).
 
 name: Examples site
 
@@ -41,6 +45,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -77,11 +82,29 @@ jobs:
         run: npm ci
         working-directory: site
 
+      - name: Find latest Examples web run
+        id: examples_run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          run_id=$(gh run list --workflow examples.yml --branch "$BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+            echo "No successful Examples web run found for $BRANCH; run Examples web first." >&2
+            exit 1
+          fi
+          echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download latest example wasm
+        uses: actions/download-artifact@v8
+        with:
+          name: examples-web
+          path: site/public/examples
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.examples_run.outputs.run-id }}
+
       - name: Stage site content
         run: node site/tools/prep_examples.mjs
-
-      - name: Build all examples for web (WebGPU + WebGL2)
-        run: python3 site/tools/build_web_all.py release --out site
 
       - name: Render site (Astro static build)
         run: npm run build

@@ -36,7 +36,17 @@ State :: struct {
     // on the next frame.
     cube_texture: gpu.Texture,
     cube_view:    gpu.Texture_View,
-    sampler:      gpu.Sampler,
+    cube_width:   u32,
+    cube_height:  u32,
+
+    // New-size feedback target created when the window resizes. It is kept
+    // separate until it has received a frame, so the active bind group can
+    // keep sampling the previous feedback instead of a blank texture.
+    pending_cube_texture: gpu.Texture,
+    pending_cube_view:    gpu.Texture_View,
+    pending_cube_width:   u32,
+    pending_cube_height:  u32,
+    sampler:              gpu.Sampler,
 
     rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
@@ -156,9 +166,11 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
             size  = size_of(Fractal_Uniforms),
             usage = {.Uniform, .Copy_Dst},
         })
-    update_uv_scale(ctx)
+    update_uv_scale(ctx, ctx.width, ctx.height)
 
-    create_cube_texture(ctx, ctx.width, ctx.height)
+    state.cube_texture, state.cube_view = create_cube_texture(ctx, ctx.width, ctx.height)
+    state.cube_width = ctx.width
+    state.cube_height = ctx.height
 
     sampler_descriptor := gpu.DEFAULT_SAMPLER_DESCRIPTOR
     sampler_descriptor.mag_filter = .Linear
@@ -187,7 +199,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         depth_stencil_attachment = &state.depth_texture.descriptor,
     }
 
-    init_depth_texture(ctx)
+    init_depth_texture(ctx, ctx.width, ctx.height)
     set_projection_matrix(ctx, ctx.width, ctx.height)
     return true
 }
@@ -211,8 +223,8 @@ compute_uv_scale :: proc(width, height: u32) -> [2]f32 {
     return {1, w / h}
 }
 
-update_uv_scale :: proc(ctx: ^app.Application) {
-    state.uv_scale = compute_uv_scale(ctx.width, ctx.height)
+update_uv_scale :: proc(ctx: ^app.Application, width, height: u32) {
+    state.uv_scale = compute_uv_scale(width, height)
     gpu.queue_write_buffer(
         queue = ctx.queue,
         buffer = state.uniform_buffer,
@@ -221,8 +233,14 @@ update_uv_scale :: proc(ctx: ^app.Application) {
     )
 }
 
-create_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
-    state.cube_texture = gpu.device_create_texture(ctx.device, {
+create_cube_texture :: proc(
+    ctx: ^app.Application,
+    width, height: u32,
+) -> (
+    texture: gpu.Texture,
+    view:    gpu.Texture_View,
+) {
+    texture = gpu.device_create_texture(ctx.device, {
             label = "Fractal Cube Texture",
             usage = {.Texture_Binding, .Copy_Dst, .Render_Attachment},
             format = ctx.render_format,
@@ -236,7 +254,7 @@ create_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
             },
         })
 
-    state.cube_view = gpu.texture_create_view(state.cube_texture, {
+    view = gpu.texture_create_view(texture, {
             format            = ctx.render_format,
             dimension         = .D2,
             base_mip_level    = 0,
@@ -245,19 +263,17 @@ create_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
             array_layer_count = 1,
             aspect            = .All,
         })
+    return
 }
 
-recreate_cube_texture :: proc(ctx: ^app.Application, width, height: u32) {
-    destroy_cube_texture()
-    create_cube_texture(ctx, width, height)
-}
-
-destroy_cube_texture :: proc() {
-    if state.cube_texture != {} {
-        gpu.texture_release(state.cube_texture)
+destroy_cube_texture :: proc(texture: ^gpu.Texture, view: ^gpu.Texture_View) {
+    if view^ != {} {
+        gpu.texture_view_release(view^)
+        view^ = {}
     }
-    if state.cube_view != {} {
-        gpu.texture_view_release(state.cube_view)
+    if texture^ != {} {
+        gpu.texture_release(texture^)
+        texture^ = {}
     }
 }
 
@@ -285,11 +301,53 @@ create_fractal_bind_group :: proc(ctx: ^app.Application) {
     })
 }
 
-recreate_fractal_bind_group :: proc(ctx: ^app.Application) {
-    if state.bind_group != {} {
-        gpu.bind_group_release(state.bind_group)
+prepare_feedback_texture :: proc(ctx: ^app.Application, width, height: u32) {
+    // Drop a stale pending target when another resize arrives before its
+    // transition frame is recorded.
+    if state.pending_cube_texture != {} &&
+       (state.pending_cube_width != width || state.pending_cube_height != height) {
+        destroy_cube_texture(&state.pending_cube_texture, &state.pending_cube_view)
     }
+
+    if state.cube_width != width || state.cube_height != height {
+        if state.pending_cube_texture == {} {
+            state.pending_cube_texture, state.pending_cube_view = create_cube_texture(
+                ctx,
+                width,
+                height,
+            )
+            state.pending_cube_width = width
+            state.pending_cube_height = height
+        }
+    } else if state.pending_cube_texture != {} {
+        // Returned to the active feedback size; discard the pending target.
+        destroy_cube_texture(&state.pending_cube_texture, &state.pending_cube_view)
+    }
+}
+
+activate_pending_feedback :: proc(ctx: ^app.Application) {
+    if state.pending_cube_texture == {} {
+        return
+    }
+    old_bind_group := state.bind_group
+    old_texture := state.cube_texture
+    old_view := state.cube_view
+
+    state.bind_group = {}
+    state.cube_texture = state.pending_cube_texture
+    state.cube_view = state.pending_cube_view
+    state.cube_width = state.pending_cube_width
+    state.cube_height = state.pending_cube_height
+    state.pending_cube_texture = {}
+    state.pending_cube_view = {}
+    state.pending_cube_width = 0
+    state.pending_cube_height = 0
+
     create_fractal_bind_group(ctx)
+    if old_bind_group != {} {
+        gpu.bind_group_release(old_bind_group)
+    }
+    destroy_cube_texture(&old_texture, &old_view)
 }
 
 update :: proc(ctx: ^app.Application) {
@@ -309,6 +367,9 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
+    frame_size := gpu.texture_get_size(frame.texture)
+    prepare_feedback_texture(ctx, frame_size.width, frame_size.height)
+
     encoder := gpu.device_create_command_encoder(ctx.device)
     defer gpu.command_encoder_release(encoder)
 
@@ -324,20 +385,22 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
     gpu.render_pass_end(pass)
 
-    copy_size := gpu.texture_get_size(frame.texture)
-
-    // Copy the rendering results from the swapchain into `cube_texture`.
+    // Copy into the new-size feedback target while the active bind group still
+    // samples the previous feedback texture.
+    feedback_texture :=
+        state.pending_cube_texture if state.pending_cube_texture != {} else state.cube_texture
     gpu.command_encoder_copy_texture_to_texture(
         encoder,
         {texture = frame.texture, mip_level = 0, origin = {}, aspect = .All},
-        {texture = state.cube_texture, mip_level = 0, origin = {}, aspect = .All},
-        {copy_size.width, copy_size.height, 1},
+        {texture = feedback_texture, mip_level = 0, origin = {}, aspect = .All},
+        {frame_size.width, frame_size.height, 1},
     )
 
     cmd := gpu.command_encoder_finish(encoder)
     defer gpu.command_buffer_release(cmd)
 
     gpu.queue_submit(ctx.queue, {cmd})
+    activate_pending_feedback(ctx)
     gpu.surface_texture_present(frame)
 
     return true
@@ -354,10 +417,11 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
 quit :: proc(ctx: ^app.Application) {
     app.depth_stencil_texture_uninit(&state.depth_texture)
 
+    destroy_cube_texture(&state.pending_cube_texture, &state.pending_cube_view)
     gpu.bind_group_release(state.bind_group)
     gpu.sampler_release(state.sampler)
 
-    destroy_cube_texture()
+    destroy_cube_texture(&state.cube_texture, &state.cube_view)
 
     gpu.bind_group_layout_release(state.bind_group_layout)
     gpu.buffer_release(state.uniform_buffer)
@@ -367,22 +431,20 @@ quit :: proc(ctx: ^app.Application) {
 }
 
 resize :: proc(ctx: ^app.Application, width, height: u32) {
-    if height == 0 {return}
-    init_depth_texture(ctx)
-    recreate_cube_texture(ctx, width, height)
+    if width == 0 || height == 0 {return}
+    init_depth_texture(ctx, width, height)
     set_projection_matrix(ctx, width, height)
-    update_uv_scale(ctx)
-    recreate_fractal_bind_group(ctx)
+    update_uv_scale(ctx, width, height)
 }
 
-init_depth_texture :: proc(ctx: ^app.Application) {
+init_depth_texture :: proc(ctx: ^app.Application, width, height: u32) {
     if state.depth_texture.texture != {} {
         app.depth_stencil_texture_uninit(&state.depth_texture)
     }
     app.depth_stencil_texture_init(&state.depth_texture, ctx.device, {
         format       = app.DEFAULT_DEPTH_FORMAT,
-        width        = ctx.width,
-        height       = ctx.height,
+        width        = width,
+        height       = height,
         sample_count = 1,
     })
 }

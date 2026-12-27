@@ -386,6 +386,8 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 }
 
 resize :: proc(ctx: ^app.Application, width, height: u32) {
+    init_view_matrices(ctx)
+    init_depth_texture(ctx)
 }
 
 event :: proc(ctx: ^app.Application, event: app.Event) {

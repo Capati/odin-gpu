@@ -109,9 +109,13 @@ hide_window :: proc() {
 @(private = "file")
 size_callback :: proc "c" (window: glfw.WindowHandle, width, height: i32) {
     context = g_ctx.custom_ctx
-    g_ctx.width = u32(width)
-    g_ctx.height = u32(height)
-    dispatch_event(Resize_Event{g_ctx.width, g_ctx.height})
+    w, h := u32(width), u32(height)
+    if g_ctx.width == w && g_ctx.height == h {
+        return
+    }
+    g_ctx.width = w
+    g_ctx.height = h
+    dispatch_event(Resize_Event{w, h})
 }
 
 @(private = "file")

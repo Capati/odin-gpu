@@ -154,6 +154,9 @@ scroll_callback :: proc(event: js.Event) {
 @(private="file")
 size_callback :: proc(event: js.Event) {
     w, h := get_framebuffer_size()
+    if g_ctx.width == w && g_ctx.height == h {
+        return
+    }
     g_ctx.width = w
     g_ctx.height = h
     dispatch_event(Resize_Event{ w, h })

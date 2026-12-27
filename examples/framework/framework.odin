@@ -471,6 +471,11 @@ Frame_Texture :: struct {
 get_current_frame :: proc(loc := #caller_location) -> (frame: Frame_Texture) {
     width, height := get_framebuffer_size()
     if width != g_ctx.config.width || height != g_ctx.config.height {
+        if g_ctx.width != width || g_ctx.height != height {
+            g_ctx.width = width
+            g_ctx.height = height
+            dispatch_event(Resize_Event{width, height})
+        }
         resize_surface(width, height)
     }
 

@@ -351,8 +351,8 @@ create_geometry_buffers :: proc(ctx: ^app.Application, scene: ^Model_Scene) {
 
 // -------------------------------------------------------------- instances --
 
-// One storage buffer per mesh, sized for the shader's fixed instance array,
-// plus the instance list rebuilt from the model during uploads.
+// One instance-stepped vertex buffer per mesh, sized for the fixed instance
+// capacity, plus the instance list rebuilt from the model during uploads.
 create_instance_buffers :: proc(ctx: ^app.Application, scene: ^Model_Scene) {
     model := &scene.model
     scene.meshes = make([dynamic]Mesh_Device, 0, len(model.meshes), scene.allocator)
@@ -375,7 +375,7 @@ create_instance_buffers :: proc(ctx: ^app.Application, scene: ^Model_Scene) {
                 {
                     label = fmt.tprintf(TITLE + " - mesh %d instances", mesh_index),
                     size = u64(INSTANCE_CAPACITY) * u64(size_of(Model_Instance)),
-                    usage = {.Storage, .Copy_Dst},
+                    usage = {.Vertex, .Copy_Dst},
                 },
             ),
             instance_count = u32(count),
@@ -444,30 +444,22 @@ build_draw_items :: proc(ctx: ^app.Application, scene: ^Model_Scene) {
 
             entries := make(
                 []gpu.Bind_Group_Entry,
-                1 + TEXTURE_SLOT_COUNT * 2 + 1,
+                TEXTURE_SLOT_COUNT * 2 + 1,
                 context.temp_allocator,
             )
-            entries[0] = {
-                binding = 0,
-                resource = gpu.Buffer_Binding {
-                    buffer = mesh.buffer,
-                    offset = 0,
-                    size = u64(INSTANCE_CAPACITY) * u64(size_of(Model_Instance)),
-                },
-            }
             for slot in 0 ..< TEXTURE_SLOT_COUNT {
                 texture := material.textures[slot]
-                entries[1 + slot * 2] = {
-                    binding = u32(1 + slot * 2),
+                entries[slot * 2] = {
+                    binding = u32(slot * 2),
                     resource = texture.sampler,
                 }
-                entries[2 + slot * 2] = {
-                    binding = u32(2 + slot * 2),
+                entries[slot * 2 + 1] = {
+                    binding = u32(slot * 2 + 1),
                     resource = texture.view,
                 }
             }
-            entries[1 + TEXTURE_SLOT_COUNT * 2] = {
-                binding = u32(1 + TEXTURE_SLOT_COUNT * 2),
+            entries[TEXTURE_SLOT_COUNT * 2] = {
+                binding = u32(TEXTURE_SLOT_COUNT * 2),
                 resource = gpu.Buffer_Binding {
                     buffer = material.uniform_buffer,
                     offset = 0,

@@ -5,13 +5,15 @@
 //   0 proj_view (uniform, vertex stage)
 //   1 eye       (uniform, fragment stage, world-space eye position)
 // group(1) is the per-(mesh, material) resources:
-//   0  models           (read-only storage; [INSTANCE_CAPACITY] Model)
-//   1/2  base color          sampler/texture (sRGB)
-//   3/4  metallic-roughness  sampler/texture (linear)
-//   5/6  normal              sampler/texture (linear)
-//   7/8  occlusion           sampler/texture (linear)
-//   9/10 emissive            sampler/texture (sRGB)
-//   11 material uniforms (constant buffer)
+//   0/1  base color          sampler/texture (sRGB)
+//   2/3  metallic-roughness  sampler/texture (linear)
+//   4/5  normal              sampler/texture (linear)
+//   6/7  occlusion           sampler/texture (linear)
+//   8/9  emissive            sampler/texture (sRGB)
+//   10 material uniforms (constant buffer)
+//
+// Per-instance transforms are supplied by a second, instance-stepped vertex
+// buffer so the example also runs on WebGL2, which has no storage buffers.
 
 const PI: f32 = 3.141592653589793;
 
@@ -21,11 +23,6 @@ struct CameraVS {
 
 struct CameraFS {
     eye: vec4<f32>,
-};
-
-struct Model {
-    matrix: mat4x4<f32>,
-    inv_tr: mat4x4<f32>,
 };
 
 struct MaterialUniforms {
@@ -39,18 +36,17 @@ struct MaterialUniforms {
 @group(0) @binding(0) var<uniform> camera_vs: CameraVS;
 @group(0) @binding(1) var<uniform> camera_fs: CameraFS;
 
-@group(1) @binding(0) var<storage, read> models: array<Model>;
-@group(1) @binding(1) var base_color_sampler: sampler;
-@group(1) @binding(2) var base_color_texture: texture_2d<f32>;
-@group(1) @binding(3) var metallic_roughness_sampler: sampler;
-@group(1) @binding(4) var metallic_roughness_texture: texture_2d<f32>;
-@group(1) @binding(5) var normal_sampler: sampler;
-@group(1) @binding(6) var normal_texture: texture_2d<f32>;
-@group(1) @binding(7) var occlusion_sampler: sampler;
-@group(1) @binding(8) var occlusion_texture: texture_2d<f32>;
-@group(1) @binding(9) var emissive_sampler: sampler;
-@group(1) @binding(10) var emissive_texture: texture_2d<f32>;
-@group(1) @binding(11) var<uniform> material_uniforms: MaterialUniforms;
+@group(1) @binding(0) var base_color_sampler: sampler;
+@group(1) @binding(1) var base_color_texture: texture_2d<f32>;
+@group(1) @binding(2) var metallic_roughness_sampler: sampler;
+@group(1) @binding(3) var metallic_roughness_texture: texture_2d<f32>;
+@group(1) @binding(4) var normal_sampler: sampler;
+@group(1) @binding(5) var normal_texture: texture_2d<f32>;
+@group(1) @binding(6) var occlusion_sampler: sampler;
+@group(1) @binding(7) var occlusion_texture: texture_2d<f32>;
+@group(1) @binding(8) var emissive_sampler: sampler;
+@group(1) @binding(9) var emissive_texture: texture_2d<f32>;
+@group(1) @binding(10) var<uniform> material_uniforms: MaterialUniforms;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -59,6 +55,14 @@ struct VertexInput {
     @location(3) uv1: vec2<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) color: vec4<f32>,
+    @location(6) model_col0: vec4<f32>,
+    @location(7) model_col1: vec4<f32>,
+    @location(8) model_col2: vec4<f32>,
+    @location(9) model_col3: vec4<f32>,
+    @location(10) inv_tr_col0: vec4<f32>,
+    @location(11) inv_tr_col1: vec4<f32>,
+    @location(12) inv_tr_col2: vec4<f32>,
+    @location(13) inv_tr_col3: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -87,16 +91,24 @@ struct FragmentOutput {
 };
 
 @vertex
-fn vs_main(
-    input: VertexInput,
-    @builtin(instance_index) instance_id: u32,
-) -> VertexOutput {
-    let model = models[instance_id];
-    let world_position = model.matrix * vec4<f32>(input.position, 1.0);
+fn vs_main(input: VertexInput) -> VertexOutput {
+    let model = mat4x4<f32>(
+        input.model_col0,
+        input.model_col1,
+        input.model_col2,
+        input.model_col3,
+    );
+    let model_inv_tr = mat4x4<f32>(
+        input.inv_tr_col0,
+        input.inv_tr_col1,
+        input.inv_tr_col2,
+        input.inv_tr_col3,
+    );
+    let world_position = model * vec4<f32>(input.position, 1.0);
 
     var output: VertexOutput;
     output.position = camera_vs.proj_view * world_position;
-    output.normal = normalize((model.inv_tr * vec4<f32>(input.normal, 0.0)).xyz);
+    output.normal = normalize((model_inv_tr * vec4<f32>(input.normal, 0.0)).xyz);
     output.world_pos = world_position.xyz;
     output.uv0 = input.uv0;
     output.uv1 = input.uv1;
@@ -104,7 +116,7 @@ fn vs_main(
     // Vertex tangents are always present (generated on the CPU when a model
     // has no TANGENT attribute and a normal map needs one; the default is the
     // axis which makes the flat default normal reduce to the vertex normal).
-    output.tangent = normalize((model.matrix * vec4<f32>(input.tangent.xyz, 0.0)).xyz);
+    output.tangent = normalize((model * vec4<f32>(input.tangent.xyz, 0.0)).xyz);
     output.bitangent = cross(output.normal, output.tangent) * vec3<f32>(input.tangent.w);
 
     output.color = input.color;

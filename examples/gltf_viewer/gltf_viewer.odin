@@ -42,8 +42,8 @@ TEXTURE_SLOT_OCCLUSION          :: 3
 TEXTURE_SLOT_EMISSIVE           :: 4
 TEXTURE_SLOT_COUNT              :: 5
 
-// 128 bytes, mirrors `struct Model { matrix: mat4x4<f32>; inv_tr:
-// mat4x4<f32>; }` in gltf_viewer.wgsl.
+// 128 bytes, uploaded as the instance-stepped matrix attributes in
+// gltf_viewer.wgsl.
 Model_Instance :: struct #align (16) {
     matrix4: la.Matrix4f32,
     inv_tr:  la.Matrix4f32,
@@ -80,7 +80,7 @@ Draw_Item :: struct {
     instance_count: u32,
 }
 
-// The device half of a model mesh: the per-mesh instance storage buffer and
+// The device half of a model mesh: the per-mesh instance vertex buffer and
 // the live instance list uploaded from the framework's Gltf_Model. The CPU
 // geometry (primitives, vertices, indices) lives in scene.model.
 Mesh_Device :: struct {
@@ -173,7 +173,7 @@ create_render_pass :: proc(ctx: ^app.Application) {
     state.rpass.colors[0].ops = {
         load        = .Clear,
         store       = .Store,
-        clear_value = {0, 0, 0, 0},
+        clear_value = {0, 0, 0, 1},
     }
     state.rpass.descriptor = {
         label                    = TITLE + " - render pass",
@@ -310,7 +310,9 @@ draw_items :: proc(
         } else if material.double_sided {
             pipeline = state.pipeline_opaque_none
         }
+        mesh := &scene.meshes[d.mesh]
         gpu.render_pass_set_pipeline(pass, pipeline)
+        gpu.render_pass_set_vertex_buffer(pass, 1, mesh.buffer, 0, gpu.WHOLE_SIZE)
         gpu.render_pass_set_bind_group(pass, 1, d.bind_group)
         gpu.render_pass_draw_indexed(pass, p.index_count, d.instance_count, p.first_index, 0, 0)
     }
@@ -352,31 +354,22 @@ create_layouts :: proc(ctx: ^app.Application) {
         },
     })
 
-    // Group 1: per-primitive. b0 = instance matrices (storage), b1/b2..b9/b10 =
-    // five sampler/texture pairs, b11 = material uniforms.
+    // Group 1: per-primitive. b0/b1 .. b8/b9 = five sampler/texture pairs,
+    // b10 = material uniforms. Instances come from vertex buffer slot 1.
     material_entries := make(
         [dynamic]gpu.Bind_Group_Layout_Entry,
         0,
-        1 + TEXTURE_SLOT_COUNT * 2 + 1,
+        TEXTURE_SLOT_COUNT * 2 + 1,
         context.temp_allocator,
     )
-    append(&material_entries, gpu.Bind_Group_Layout_Entry {
-        binding = 0,
-        visibility = {.Vertex},
-        type = gpu.Buffer_Binding_Layout {
-            type               = .Read_Only_Storage,
-            has_dynamic_offset = false,
-            min_binding_size   = u64(INSTANCE_CAPACITY) * u64(size_of(Model_Instance)),
-        },
-    })
     for slot in 0 ..< TEXTURE_SLOT_COUNT {
         append(&material_entries, gpu.Bind_Group_Layout_Entry {
-            binding = u32(1 + slot * 2),
+            binding = u32(slot * 2),
             visibility = {.Fragment},
             type = gpu.Sampler_Binding_Layout{type = .Filtering},
         })
         append(&material_entries, gpu.Bind_Group_Layout_Entry {
-            binding = u32(2 + slot * 2),
+            binding = u32(slot * 2 + 1),
             visibility = {.Fragment},
             type = gpu.Texture_Binding_Layout {
                 sample_type    = .Float,
@@ -386,7 +379,7 @@ create_layouts :: proc(ctx: ^app.Application) {
         })
     }
     append(&material_entries, gpu.Bind_Group_Layout_Entry {
-        binding = u32(1 + TEXTURE_SLOT_COUNT * 2),
+        binding = u32(TEXTURE_SLOT_COUNT * 2),
         visibility = {.Fragment},
         type = gpu.Buffer_Binding_Layout {
             type               = .Uniform,
@@ -481,6 +474,20 @@ create_pipelines :: proc(ctx: ^app.Application) {
                     offset          = u64(offset_of(app.Gltf_Vertex, color)),
                     shader_location = 5,
                 },
+            },
+        },
+        {
+            array_stride = size_of(Model_Instance),
+            step_mode    = .Instance,
+            attributes   = {
+                {format = .Float32x4, offset = 0, shader_location = 6},
+                {format = .Float32x4, offset = 16, shader_location = 7},
+                {format = .Float32x4, offset = 32, shader_location = 8},
+                {format = .Float32x4, offset = 48, shader_location = 9},
+                {format = .Float32x4, offset = 64, shader_location = 10},
+                {format = .Float32x4, offset = 80, shader_location = 11},
+                {format = .Float32x4, offset = 96, shader_location = 12},
+                {format = .Float32x4, offset = 112, shader_location = 13},
             },
         },
     }

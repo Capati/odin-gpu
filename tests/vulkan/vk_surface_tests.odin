@@ -13,11 +13,17 @@ import gpu "../../gpu"
 @(test)
 test_vk_surface_unconfigured_calls_return_error :: proc(t: ^testing.T) {
     allocator := context.allocator
+    core := new(gpu._Surface_Impl, allocator)
+    core.allocator = allocator
     impl := new(gpu.VK_Surface_Impl, allocator)
-    impl.allocator = allocator
-    defer free(impl, allocator)
+    impl.base = core
+    core.backends[gpu.Backend_Type.Vulkan].native = rawptr(impl)
+    defer {
+        free(impl, allocator)
+        free(core, allocator)
+    }
 
-    surface := cast(gpu.Surface)impl
+    surface := cast(gpu.Surface)core
     testing.expect_value(t, gpu.vk_surface_present(surface), gpu.Status.Error)
     testing.expect_value(
         t,
@@ -57,12 +63,18 @@ test_vk_surface_capabilities_reject_foreign_adapter :: proc(t: ^testing.T) {
     }
     defer gpu.adapter_release(adapter)
 
+    core := new(gpu._Surface_Impl, context.allocator)
+    core.allocator = context.allocator
+    core.instance = surface_instance
     impl := new(gpu.VK_Surface_Impl, context.allocator)
-    impl.allocator = context.allocator
-    impl.instance = surface_instance
-    defer free(impl, context.allocator)
+    impl.base = core
+    core.backends[gpu.Backend_Type.Vulkan].native = rawptr(impl)
+    defer {
+        free(impl, context.allocator)
+        free(core, context.allocator)
+    }
 
-    surface := cast(gpu.Surface)impl
+    surface := cast(gpu.Surface)core
     caps := gpu.vk_surface_get_capabilities(surface, adapter, context.allocator)
     testing.expect_value(t, len(caps.formats), 0)
     testing.expect_value(t, len(caps.format_capabilities), 0)

@@ -385,7 +385,7 @@ test_vk_work_done_future_survives_device_release :: proc(t: ^testing.T) {
     gpu.device_release(fixture.device)
     device_released = true
 
-    instance_impl := gpu.vk_instance_get_impl(fixture.instance)
+    instance_impl := gpu._instance_get_internal_impl(fixture.instance)
     {
         sync.guard(&instance_impl.future_mtx)
         pending, found := instance_impl.pending_futures[future.id]

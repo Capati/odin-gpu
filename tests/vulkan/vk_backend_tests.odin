@@ -2580,11 +2580,17 @@ test_vk_format_capabilities_sample_counts :: proc(t: ^testing.T) {
 @(test)
 test_vk_surface_label_before_configure :: proc(t: ^testing.T) {
     allocator := context.allocator
+    core := new(gpu._Surface_Impl, allocator)
+    core.allocator = allocator
     impl := new(gpu.VK_Surface_Impl, allocator)
-    impl.allocator = allocator
-    defer free(impl, allocator)
+    impl.base = core
+    core.backends[gpu.Backend_Type.Vulkan].native = rawptr(impl)
+    defer {
+        free(impl, allocator)
+        free(core, allocator)
+    }
 
-    surface := cast(gpu.Surface)impl
+    surface := cast(gpu.Surface)core
     testing.expect_value(t, gpu.vk_surface_get_label(surface), "")
 
     gpu.vk_surface_set_label(surface, "offscreen")

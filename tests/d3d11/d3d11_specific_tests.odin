@@ -384,3 +384,34 @@ test_d3d11_occlusion_query_gpu_resolve :: proc(t: ^testing.T) {
 
     testing.expect_value(t, g_d3d11_test_errors, 0)
 }
+
+@(test)
+test_d3d11_queue_write_texture_rows_per_image_validation :: proc(t: ^testing.T) {
+    fixture, ok := d3d11_test_fixture()
+    if !ok {
+        return
+    }
+    defer d3d11_test_fixture_destroy(fixture)
+
+    texture := gpu.device_create_texture(fixture.device, {
+        size   = {4, 16, 2},
+        format = .RGBA8_Unorm,
+        usage  = {.Copy_Dst},
+    })
+    testing.expect(t, texture != {})
+    defer gpu.texture_destroy(texture)
+    defer gpu.texture_release(texture)
+
+    queue := gpu.device_get_queue(fixture.device)
+    defer gpu.queue_release(queue)
+
+    data: [512]u8
+    gpu.queue_write_texture(
+        queue,
+        {texture = texture},
+        data[:],
+        {bytes_per_row = 16, rows_per_image = 2},
+        {width = 4, height = 16, depth_or_array_layers = 2},
+    )
+    testing.expect_value(t, g_d3d11_test_errors, 1)
+}

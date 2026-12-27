@@ -117,22 +117,18 @@ d3d11_validate_bind_group_set :: proc(
     group_impl: ^D3D11_Bind_Group_Impl,
     ok: bool,
 ) {
+    // Validate the slot index, then handle clearing the slot.
     limits := device_impl.limits
-    if group_index >= MAX_BIND_GROUPS || group_index >= limits.max_bind_groups {
-        gpu_report_validation_error(device, "bind group index exceeds max_bind_groups", loc)
+    if !_bind_group_index_validate(device, group_index, loc) {
         return nil, false
     }
     if group == {} {
-        if len(offsets) != 0 {
-            gpu_report_validation_error(
-                device,
-                "a null bind group cannot have dynamic offsets",
-                loc,
-            )
+        if !_bind_group_dynamic_offset_count_validate(device, 0, len(offsets), true, loc) {
             return nil, false
         }
         return nil, true
     }
+    // Resolve the bind group and verify device ownership.
     group_device := d3d11_device_get_impl(group.device, loc)
     group_impl = dhm_get_if_valid(
         &group_device.bind_groups,
@@ -146,14 +142,16 @@ d3d11_validate_bind_group_set :: proc(
         gpu_report_validation_error(device, "bind group belongs to another device", loc)
         return nil, false
     }
-    if len(offsets) != len(group_impl.dynamic_bindings) {
-        gpu_report_validation_error(
-            device,
-            "dynamic offset count does not match the bind group",
-            loc,
-        )
+    if !_bind_group_dynamic_offset_count_validate(
+        device,
+        len(group_impl.dynamic_bindings),
+        len(offsets),
+        false,
+        loc,
+    ) {
         return nil, false
     }
+    // Reject resources referenced by the group that have been destroyed.
     for _, entry in group_impl.entries {
         if entry.kind == .Buffer && entry.buffer_impl.destroyed {
             gpu_report_validation_error(device, "bind group references a destroyed buffer", loc)
@@ -178,34 +176,51 @@ d3d11_validate_bind_group_set :: proc(
             }
         }
     }
+    // Validate each dynamic binding's alignment, range and supplied offset.
     for binding, i in group_impl.dynamic_bindings {
         buffer_impl := d3d11_buffer_get_impl(binding.buffer, loc)
         alignment := u64(limits.min_uniform_buffer_offset_alignment)
         if !binding.is_uniform {
             alignment = u64(limits.min_storage_buffer_offset_alignment)
         }
-        if alignment > 0 && u64(offsets[i]) % alignment != 0 {
-            gpu_report_validation_error(device, "dynamic offset is not aligned", loc)
-            return nil, false
-        }
         visible := buffer_impl.visible_size
         bound_size := visible - min(binding.buffer_offset, visible)
         if binding.buffer_size != WHOLE_SIZE {
             bound_size = binding.buffer_size
         }
-        end := u128(binding.buffer_offset) + u128(offsets[i]) + u128(bound_size)
-        if end > u128(visible) {
-            gpu_report_validation_error(
-                device,
-                "dynamic offset pushes the binding past the buffer",
-                loc,
-            )
+        if !_bind_group_dynamic_offset_validate(
+            device,
+            alignment,
+            binding.buffer_offset,
+            bound_size,
+            visible,
+            offsets[i],
+            loc,
+        ) {
             return nil, false
         }
     }
     return group_impl, true
 }
 
+/*
+Opens a D3D11 compute pass over an encoder's command buffer.
+
+Inputs:
+
+- `encoder_impl`: Encoder implementation that owns the pass.
+- `command_encoder`: Public encoder handle stored on the pass base.
+- `descriptor`: Compute-pass descriptor with label and timestamp writes.
+
+Returns:
+
+- A new `Compute_Pass` handle.
+
+Note:
+
+- Clones the label, records the beginning timestamp write when requested, marks
+  the encoder as computing and opens the pass handle.
+*/
 d3d11_compute_pass_begin_impl :: proc(
     encoder_impl: ^D3D11_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
@@ -395,9 +410,6 @@ d3d11_compute_pass_dispatch_workgroups :: proc(
     ) {
         return
     }
-    if !d3d11_compute_pass_merge_usage(impl, {}, {}, loc) {
-        return
-    }
     limits := _device_get_internal_impl(impl.device, loc).limits
     if workgroup_count_x > limits.max_compute_workgroups_per_dimension ||
        workgroup_count_y > limits.max_compute_workgroups_per_dimension ||
@@ -409,12 +421,30 @@ d3d11_compute_pass_dispatch_workgroups :: proc(
         )
         return
     }
+    if !d3d11_compute_pass_merge_usage(impl, {}, {}, loc) {
+        return
+    }
+    // Record the validated workgroup counts.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Dispatch_Workgroups_Cmd, loc)
     cmd.workgroup_count_x = workgroup_count_x
     cmd.workgroup_count_y = workgroup_count_y
     cmd.workgroup_count_z = workgroup_count_z
 }
 
+/*
+Validates and records an indirect compute dispatch.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `indirect_buffer`: Buffer holding the 12-byte dispatch arguments.
+- `indirect_offset`: Byte offset of the dispatch arguments.
+
+Note:
+
+- Requires an active pipeline, satisfied bind groups, a live indirect buffer
+  with `Indirect` usage and a valid 12-byte range, then records the dispatch.
+*/
 d3d11_compute_pass_dispatch_workgroups_indirect :: proc(
     compute_pass: Compute_Pass,
     indirect_buffer: Buffer,
@@ -438,39 +468,45 @@ d3d11_compute_pass_dispatch_workgroups_indirect :: proc(
     ) {
         return
     }
+    // Resolve the indirect buffer and validate its usage and 12-byte range.
     buffer_impl, ok := d3d11_lookup_buffer(impl.device, indirect_buffer, loc)
     if !ok {
         return
     }
-    if .Indirect not_in buffer_impl.public_usage {
-        gpu_report_validation_error(
-            impl.device,
-            "indirect buffer is missing the [Indirect] usage",
-            loc,
-        )
-        return
-    }
-    if indirect_offset % 4 != 0 {
-        gpu_report_validation_error(impl.device, "indirect offset must be a multiple of 4", loc)
-        return
-    }
-    if indirect_offset > buffer_impl.visible_size ||
-       12 > buffer_impl.visible_size - indirect_offset {
-        gpu_report_validation_error(
-            impl.device,
-            "indirect buffer range exceeds the buffer size",
-            loc,
-        )
+    if !_render_pass_indirect_binding_validate(
+        impl.device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        indirect_offset,
+        12,
+        loc,
+    ) {
         return
     }
     if !d3d11_compute_pass_merge_usage(impl, indirect_buffer, Buffer_Uses{.Indirect}, loc) {
         return
     }
+    // Record the validated indirect dispatch and copy dynamic offsets to arena.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Dispatch_Workgroups_Indirect_Cmd, loc)
     cmd.indirect_buffer = indirect_buffer
     cmd.indirect_offset = indirect_offset
 }
 
+/*
+Validates and records a bind-group binding for the compute pass.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `group_index`: Bind-group slot index.
+- `group`: Bind group handle, or `{}` to clear the slot.
+- `dynamic_offsets`: Dynamic offsets for the group.
+
+Note:
+
+- Validates group liveness, resource liveness and dynamic offsets before
+  retaining the group and recording a `Set_Bind_Group_Cmd`.
+*/
 d3d11_compute_pass_set_bind_group :: proc(
     compute_pass: Compute_Pass,
     group_index: u32,
@@ -634,19 +670,33 @@ d3d11_compute_pass_write_timestamp :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Validate the timestamp set and index before recording.
     set_impl, ok := d3d11_lookup_query_set(impl.device, query_set, .Timestamp, loc)
     if !ok {
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "timestamp query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
+    // Record the timestamp write for replay.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
     cmd.query_set = query_set
     cmd.query_index = query_index
 }
 
+/*
+Validates and records the start of a pipeline-statistics query.
+
+Inputs:
+
+- `compute_pass`: Active compute pass.
+- `query_set`: Pipeline-statistics query set.
+- `query_index`: Query index to begin.
+
+Note:
+
+- Requires a live pipeline-statistics query set and a valid query index.
+*/
 d3d11_compute_pass_begin_pipeline_statistics_query :: proc(
     compute_pass: Compute_Pass,
     query_set: Query_Set,
@@ -658,14 +708,15 @@ d3d11_compute_pass_begin_pipeline_statistics_query :: proc(
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // Validate the statistics set and index before recording the begin.
     set_impl, ok := d3d11_lookup_query_set(impl.device, query_set, .Pipeline_Statistics, loc)
     if !ok {
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
+    // Record the pipeline-statistics query start.
     cmd := command_allocator_allocate(
         &impl.cmdbuf.commands,
         Begin_Pipeline_Statistics_Query_Cmd,

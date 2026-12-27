@@ -60,76 +60,156 @@ VK_TEXTURE_ORDERED_USES_MASK :: TEXTURE_USES_INCLUSIVE
 // Resource tables mapping public handles to their backend implementations.
 // -----------------------------------------------------------------------------
 
+/*
+Handle table for Vulkan bind group layouts.
+Maps each public bind group layout handle to its
+`VK_Bind_Group_Layout_Impl`.
+*/
 VK_DHM_Bind_Group_Layouts :: DHM_Resource(
     VK_Bind_Group_Layout_Impl,
     VK_Bind_Group_Layout_Handle,
 )
 
+/*
+Handle table for Vulkan bind groups.
+Maps each public bind group handle to its `VK_Bind_Group_Impl`.
+*/
 VK_DHM_Bind_Groups :: DHM_Resource(VK_Bind_Group_Impl, VK_Bind_Group_Handle)
 
+/*
+Handle table for Vulkan bottom-level acceleration structures.
+Maps each public `Blas` handle to its `VK_Blas_Impl`.
+*/
 VK_DHM_Blas :: DHM_Resource(VK_Blas_Impl, VK_Blas_Handle)
 
+/*
+Handle table for Vulkan buffers.
+Maps each public `Buffer` handle to its `VK_Buffer_Impl`.
+*/
 VK_DHM_Buffers :: DHM_Resource(VK_Buffer_Impl, VK_Buffer_Handle)
 
+/*
+Handle table for Vulkan command buffers.
+Maps each public `Command_Buffer` handle to its
+`VK_Command_Buffer_Wrapper`.
+*/
 VK_DHM_Command_Buffers :: DHM_Resource(VK_Command_Buffer_Wrapper, VK_Command_Buffer_Handle)
 
+/*
+Handle table for Vulkan command encoders.
+Maps each public `Command_Encoder` handle to its
+`VK_Command_Encoder_Impl`.
+*/
 VK_DHM_Command_Encoders :: DHM_Resource(VK_Command_Encoder_Impl, VK_Command_Encoder_Handle)
 
+/*
+Handle table for Vulkan compute passes.
+Maps each public `Compute_Pass` handle to its `VK_Compute_Pass_Impl`.
+*/
 VK_DHM_Compute_Passes :: DHM_Resource(VK_Compute_Pass_Impl, VK_Compute_Pass_Handle)
 
+/*
+Handle table for Vulkan compute pipelines.
+Maps each public `Compute_Pipeline` handle to its
+`VK_Compute_Pipeline_Impl`.
+*/
 VK_DHM_Compute_Pipelines :: DHM_Resource(VK_Compute_Pipeline_Impl, VK_Compute_Pipeline_Handle)
 
+/*
+Handle table for Vulkan pipeline layouts.
+Maps each public `Pipeline_Layout` handle to its
+`VK_Pipeline_Layout_Impl`.
+*/
 VK_DHM_Pipeline_Layouts :: DHM_Resource(VK_Pipeline_Layout_Impl, VK_Pipeline_Layout_Handle)
 
+/*
+Handle table for Vulkan query sets.
+Maps each public `Query_Set` handle to its `VK_Query_Set_Impl`.
+*/
 VK_DHM_Query_Sets :: DHM_Resource(VK_Query_Set_Impl, VK_Query_Set_Handle)
 
+/*
+Handle table for Vulkan queue wrappers.
+Maps each public `Queue` handle to its `VK_Queue_Impl`.
+*/
 VK_DHM_Queues :: DHM_Resource(VK_Queue_Impl, VK_Queue_Handle)
 
+/*
+Handle table for Vulkan ray tracing passes.
+Maps each public `Ray_Tracing_Pass` handle to its
+`VK_Ray_Tracing_Pass_Impl`.
+*/
 VK_DHM_Ray_Tracing_Passes :: DHM_Resource(VK_Ray_Tracing_Pass_Impl, VK_Ray_Tracing_Pass_Handle)
 
+/*
+Handle table for Vulkan ray tracing pipelines.
+Maps each public `Ray_Tracing_Pipeline` handle to its
+`VK_Ray_Tracing_Pipeline_Impl`.
+*/
 VK_DHM_Ray_Tracing_Pipelines :: DHM_Resource(
     VK_Ray_Tracing_Pipeline_Impl,
     VK_Ray_Tracing_Pipeline_Handle,
 )
 
+/*
+Handle table for Vulkan render bundle encoders.
+Maps each public `Render_Bundle_Encoder` handle to its
+`VK_Render_Bundle_Encoder_Impl`.
+*/
 VK_DHM_Render_Bundle_Encoders :: DHM_Resource(
     VK_Render_Bundle_Encoder_Impl,
     VK_Render_Bundle_Encoder_Handle,
 )
 
+/*
+Handle table for Vulkan render bundles.
+Maps each public `Render_Bundle` handle to its `VK_Render_Bundle_Impl`.
+*/
 VK_DHM_Render_Bundles :: DHM_Resource(VK_Render_Bundle_Impl, VK_Render_Bundle_Handle)
 
+/*
+Handle table for Vulkan render passes.
+Maps each public `Render_Pass` handle to its `VK_Render_Pass_Impl`.
+*/
 VK_DHM_Render_Passes :: DHM_Resource(VK_Render_Pass_Impl, VK_Render_Pass_Handle)
 
+/*
+Handle table for Vulkan render pipelines.
+Maps each public `Render_Pipeline` handle to its `VK_Render_Pipeline_Impl`.
+*/
 VK_DHM_Render_Pipelines :: DHM_Resource(VK_Render_Pipeline_Impl, VK_Render_Pipeline_Handle)
 
+/*
+Handle table for Vulkan samplers.
+Maps each public `Sampler` handle to its `VK_Sampler_Impl`.
+*/
 VK_DHM_Samplers :: DHM_Resource(VK_Sampler_Impl, VK_Sampler_Handle)
 
+/*
+Handle table for Vulkan shader modules.
+Maps each public `Shader_Module` handle to its `VK_Shader_Module_Impl`.
+*/
 VK_DHM_Shader_Modules :: DHM_Resource(VK_Shader_Module_Impl, VK_Shader_Module_Handle)
 
+/*
+Handle table for Vulkan texture views.
+Maps each public `Texture_View` handle to its `VK_Texture_View_Impl`.
+*/
 VK_DHM_Texture_Views :: DHM_Resource(VK_Texture_View_Impl, VK_Texture_View_Handle)
 
+/*
+Handle table for Vulkan textures.
+Maps each public `Texture` handle to its `VK_Texture_Impl`.
+*/
 VK_DHM_Textures :: DHM_Resource(VK_Texture_Impl, VK_Texture_Handle)
 
+/*
+Handle table for Vulkan top-level acceleration structures.
+Maps each public `Tlas` handle to its `VK_Tlas_Impl`.
+*/
 VK_DHM_Tlas :: DHM_Resource(VK_Tlas_Impl, VK_Tlas_Handle)
 
 // -----------------------------------------------------------------------------
-
-/*
-Captured error record for one active error scope.
-
-A scope stores the filter it accepts and the first matching error reported
-while it is active. Popping the scope removes the entry and passes the stored
-error to the caller's callback.
-*/
-VK_Error_Scope :: struct {
-    // Error class this scope accepts.
-    filter:  Error_Filter,
-    // First captured error of that class, or `.No_Error` while it is empty.
-    error:   Error_Type,
-    // Owned diagnostic message for the captured error; empty when none.
-    message: string,
-}
 
 /*
 All state owned by one Vulkan logical device.
@@ -264,10 +344,6 @@ VK_Device_Impl :: struct {
     // Callback registered for the next device-lost notification; guarded by
     // `state_mtx`.
     lost_callback_info:  Device_Lost_Callback_Info,
-    // Scopes are device-global; a thread must pop the scopes it pushed. The
-    // lock only keeps the stack and its message strings consistent.
-    error_scopes_mtx:    sync.Mutex,
-    error_scopes:        [dynamic]VK_Error_Scope,
     // Set once the device is lost or explicitly destroyed; guarded by the
     // instance future mutex.
     lost:                bool,
@@ -283,23 +359,24 @@ VK_Device_Impl :: struct {
     // an application that destroys its resources at teardown. It only increases,
     // so a non-zero reading is always conservative.
     destroyed_resources: u64,
-    // Buffers whose `map_state` is not `Idle`, i.e. created-with-mapping, mapped
-    // or waiting on a map. Submission validation refuses any of those, so the
-    // per-submit resource scan can be skipped while this is zero.
-    mapped_buffers:      u64,
     // Pending work-done futures that own one reference on this device.
     work_done_refs:      Ref_Count_Type,
 
     // Staging rings and their reservation reclaim FIFO. `staging_mtx` guards
     // the arrays and every ring cursor. Order: submitter -> staging; ring
     // creation drops the lock before touching the device.
+    // Guards `staging_rings`, `staging_reclaims` and every ring cursor.
     staging_mtx:      sync.Mutex,
+    // Persistent mapped rings used for staged host uploads.
     staging_rings:    [dynamic]^VK_Staging_Ring,
+    // Reclaim entries waiting for their submission to finish.
     staging_reclaims: [dynamic]VK_Staging_Reclaim,
 
     // Shared zero-filled transfer source for clears that image clear commands
     // cannot address (compressed formats, multi-planar planes). Created lazily.
+    // Guards creation and publication of the shared zero buffer.
     zero_buffer_mtx: sync.Mutex,
+    // Cached host-visible transfer source, empty until first requested.
     zero_buffer:     VK_Accel_Buffer,
 }
 
@@ -447,6 +524,7 @@ vk_create_device :: proc(
     impl.allocator = adapter_impl.allocator
     impl.adapter = adapter
     impl.instance = adapter_impl.instance
+    impl.api = adapter_impl.api
     impl.alignments = adapter_impl.alignments
     impl.dl_features = adapter_impl.dl_features
     impl.limits = descriptor.required_limits
@@ -457,6 +535,8 @@ vk_create_device :: proc(
     impl.caps = adapter_impl.caps
     impl.backend = .Vulkan
     impl.is_embedded = false
+    impl.tracks_resources = true
+    impl.shader_sources = {.SPIRV, .WGSL}
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, impl.allocator)
     }
@@ -465,7 +545,7 @@ vk_create_device :: proc(
     }
     impl.lost_callback_info = descriptor.lost_callback_info
     impl.uncaptured_error_callback = descriptor.uncaptured_error_callback_info
-    impl.error_scopes = make([dynamic]VK_Error_Scope, 0, 8, impl.allocator)
+    impl.error_scopes = make([dynamic]_Error_Scope, 0, 8, impl.allocator)
     impl.staging_rings = make([dynamic]^VK_Staging_Ring, 0, 4, impl.allocator)
     impl.staging_reclaims = make([dynamic]VK_Staging_Reclaim, 0, 64, impl.allocator)
 
@@ -478,7 +558,7 @@ vk_create_device :: proc(
         if impl.default_queue_label != "" {
             delete(impl.default_queue_label, impl.allocator)
         }
-        delete(impl.error_scopes)
+        _device_error_scopes_destroy(&impl.base)
         delete(impl.staging_rings)
         delete(impl.staging_reclaims)
         free(impl, adapter_impl.allocator)
@@ -1297,24 +1377,23 @@ vk_create_device :: proc(
 }
 
 /*
-Returns the generic `_Device_Impl` portion of `device`.
-
-Code that only needs shared fields such as limits, features or trackers can use
-this instead of depending on the full Vulkan implementation struct.
-*/
-@(require_results)
-vk_device_get_internal_impl :: #force_inline proc "contextless" (
-    device: Device,
-    loc := #caller_location,
-) -> ^_Device_Impl {
-    return vk_device_get_impl(device, loc)
-}
-
-/*
 Casts a `Device` handle back to its Vulkan implementation.
 
 Panics when `device` is `nil`, which catches handle mix-ups before they reach a
 Vulkan call with an invalid dispatchable handle.
+
+Inputs:
+
+- `device`: Device handle to cast.
+
+Returns:
+
+- The `VK_Device_Impl` behind `device`.
+
+Note:
+
+- Panics when `device` is `nil`, catching handle mix-ups before they
+  reach a Vulkan call with an invalid dispatchable handle.
 */
 @(require_results)
 vk_device_get_impl :: #force_inline proc "contextless" (
@@ -1543,14 +1622,26 @@ Creates a query set through `vk_create_query_set`.
 
 The wrapper exists so the public device procedure can carry the
 `require_results` attribute while forwarding the arguments and caller location.
+
+Inputs:
+
+- `device`: Device that will own the query set.
+- `descriptor`: Query set descriptor.
+- `resolved`: Resolved query count and query type.
+
+Returns:
+
+- A new `Query_Set` handle, or `{}` when validation or pool creation
+  fails.
 */
 @(require_results)
 vk_device_create_query_set :: proc(
     device: Device,
     descriptor: Query_Set_Descriptor,
+    resolved: _Query_Set_Descriptor_Impl,
     loc := #caller_location,
 ) -> Query_Set {
-    return vk_create_query_set(device, descriptor, loc)
+    return vk_create_query_set(device, descriptor, resolved, loc)
 }
 
 /*
@@ -1558,49 +1649,133 @@ Creates a render bundle encoder through `vk_create_render_bundle_encoder`.
 
 The wrapper forwards the arguments and caller location while keeping the
 `require_results` attribute on the public device procedure.
+
+Inputs:
+
+- `device`: Device that will own the encoder.
+- `descriptor`: Bundle encoder descriptor.
+- `resolved`: Resolved color targets and sample count.
+
+Returns:
+
+- A new `Render_Bundle_Encoder` handle.
 */
 @(require_results)
 vk_device_create_render_bundle_encoder :: proc(
     device: Device,
     descriptor: Render_Bundle_Encoder_Descriptor,
+    resolved: _Render_Bundle_Encoder_Descriptor_Impl,
     loc := #caller_location,
 ) -> Render_Bundle_Encoder {
-    return vk_create_render_bundle_encoder(device, descriptor, loc)
+    return vk_create_render_bundle_encoder(device, descriptor, resolved, loc)
 }
 
 /*
 Creates a render pipeline through `vk_create_render_pipeline`.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Render pipeline description to validate and create.
+
+Returns:
+
+- The new `Render_Pipeline`, or `{}` when validation or creation
+  fails.
 */
 vk_device_create_render_pipeline :: vk_create_render_pipeline
 
 /*
 Starts asynchronous render pipeline creation through
 `vk_create_render_pipeline_async`.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Render pipeline description to create.
+- `callback_info`: Optional callback and user data for the result.
+
+Returns:
+
+- An empty, already-complete `Future`.
 */
 vk_device_create_render_pipeline_async :: vk_create_render_pipeline_async
 
 /*
 Creates a sampler through `vk_create_sampler`.
+
+Inputs:
+
+- `device`: Device that will own the sampler.
+- `descriptor`: Sampler descriptor.
+- `resolved`: Resolved sampler state and anisotropy limits.
+
+Returns:
+
+- A new `Sampler` handle, or `{}` when validation or cache creation
+  fails.
 */
 vk_device_create_sampler :: vk_create_sampler
 
 /*
 Creates a shader module from SPIR-V through `vk_create_shader_module_spirv`.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: SPIR-V words, label and entry-point metadata.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` when creation fails.
 */
 vk_device_create_shader_module_spirv :: vk_create_shader_module_spirv
 
 /*
 Creates a shader module from WGSL through `vk_create_shader_module`.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: Shader source and label.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` when creation fails.
 */
 vk_device_create_shader_module :: vk_create_shader_module
 
 /*
 Creates a trusted WGSL shader module through `vk_create_shader_module_trusted`.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: Shader source and label.
+- `runtime_checks`: Requested runtime-check flags; ignored here.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` when creation fails.
+
+Note:
+
+- This backend has no translator-side runtime-check instrumentation,
+  so `runtime_checks` is accepted for API compatibility only.
 */
 vk_device_create_shader_module_trusted :: vk_create_shader_module_trusted
 
 /*
 Creates a texture through `vk_create_texture`.
+
+Inputs:
+
+- `device`: Device that will own the texture.
+- `descriptor`: Resolved texture descriptor.
+
+Returns:
+
+- A new `Texture` handle, or `{}` when creation fails.
 */
 vk_device_create_texture :: vk_create_texture
 
@@ -1717,7 +1892,7 @@ vk_device_lost_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     case Future_Data_For_Lost_Device:
         impl := vk_device_get_impl(data.device)
         adapter_impl := vk_adapter_get_impl(impl.adapter)
-        instance_impl := vk_instance_get_impl(adapter_impl.instance)
+        instance_impl := _instance_get_internal_impl(adapter_impl.instance)
 
         sync.guard(&instance_impl.future_mtx)
         // Fast path when the device already went lost.
@@ -1781,7 +1956,7 @@ vk_device_note_lost :: proc(
     impl := vk_device_get_impl(device, loc)
 
     adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
-    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
+    instance_impl := _instance_get_internal_impl(adapter_impl.instance, loc)
 
     pending: Future_Impl
     have_pending := false
@@ -1839,7 +2014,8 @@ vk_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Fu
     impl := vk_device_get_impl(device, loc)
 
     adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
-    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
+    instance := adapter_impl.instance
+    instance_impl := _instance_get_internal_impl(instance, loc)
 
     // Snapshot the callback under the device state lock before entering the
     // instance future lock.
@@ -1860,7 +2036,7 @@ vk_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Fu
     }
 
     // Allocate an instance-wide future id and register the lost handler.
-    id := intrinsics.atomic_add(&instance_impl.current_future_id, 1)
+    id := _instance_alloc_future_id(instance, loc)
     instance_impl.pending_futures[id] = {
         resolve = vk_device_lost_resolve,
         wait = vk_device_lost_wait,
@@ -1909,158 +2085,25 @@ vk_device_get_queue :: proc(device: Device, loc := #caller_location) -> Queue {
 }
 
 /*
-Maps an `Error_Type` to the error filter that captures it.
-
-Returns the filter plus `true` for reportable errors, and a zero filter plus
-`false` for `.No_Error` and `.Unknown`, which cannot be pushed as scopes.
-*/
-@(require_results)
-vk_error_filter_for_type :: proc(error_type: Error_Type) -> (Error_Filter, bool) {
-    switch error_type {
-    case .Validation:
-        return .Validation, true
-    case .Out_Of_Memory:
-        return .Out_Of_Memory, true
-    case .Internal:
-        return .Internal, true
-    case .No_Error, .Unknown:
-    }
-    return {}, false
-}
-
-/*
-Offers an error to the innermost matching error scope.
-
-The scope stack is searched from newest to oldest. A scope accepts the error
-only if its filter matches; the first error stored in that scope is kept and
-later errors of the same scope do not overwrite it. Returns `true` when a scope
-captured the error, or `false` when no matching scope is active.
-
-Inputs:
-
-- `device`: Device whose scope stack is checked.
-- `error_type`: Reported error class to match against scope filters.
-- `message`: Diagnostic text copied into an accepting empty scope.
-- `loc`: Caller location used for handle lookup assertions.
-
-Returns:
-
-- `true` when an active scope captured the error.
-*/
-@(require_results)
-vk_device_capture_error_scope :: proc(
-    device: Device,
-    error_type: Error_Type,
-    message: string,
-    loc := #caller_location,
-) -> bool {
-    filter, has_filter := vk_error_filter_for_type(error_type)
-    // Unmapped error classes cannot be captured by a scope.
-    if !has_filter {
-        return false
-    }
-    impl := vk_device_get_impl(device, loc)
-    sync.guard(&impl.error_scopes_mtx)
-    // Search from the innermost scope outward.
-    for index := len(impl.error_scopes) - 1; index >= 0; index -= 1 {
-        scope := &impl.error_scopes[index]
-        if scope.filter != filter {
-            continue
-        }
-        // Keep the first error reported while this scope is active.
-        if scope.error == .No_Error {
-            scope.error = error_type
-            scope.message = strings.clone(message, impl.allocator)
-        }
-        return true
-    }
-    return false
-}
-
-/*
-Pops the innermost error scope and reports its result through `callback_info`.
-
-An empty stack resolves with `.Error`. Otherwise the popped scope's captured
-error type and owned message are copied out, the callback runs after releasing
-the scope lock, and the message is freed. Vulkan errors are reported
-synchronously, so the returned future is already resolved (`{}`).
-
-Inputs:
-
-- `device`: Device whose scope stack is popped.
-- `callback_info`: Callback and userdata notified with the scope result.
-- `loc`: Caller location used for handle lookup assertions.
-
-Returns:
-
-- An already-resolved future.
-*/
-@(require_results)
-vk_device_pop_error_scope :: proc(
-    device: Device,
-    callback_info: Pop_Error_Scope_Callback_Info,
-    loc := #caller_location,
-) -> Future {
-    impl := vk_device_get_impl(device, loc)
-
-    status := Pop_Error_Scope_Status.Success
-    error_type: Error_Type
-    message: string
-    {
-        sync.guard(&impl.error_scopes_mtx)
-        // Popping without a pushed scope is reported as an error callback.
-        if len(impl.error_scopes) == 0 {
-            status = .Error
-        } else {
-            scope := impl.error_scopes[len(impl.error_scopes) - 1]
-            pop(&impl.error_scopes)
-            error_type = scope.error
-            message = scope.message
-        }
-    }
-
-    // Run the callback outside the scope lock so it can push or pop scopes.
-    if callback_info.callback != nil {
-        callback_info.callback(
-            status,
-            error_type,
-            message,
-            callback_info.userdata1,
-            callback_info.userdata2,
-        )
-    }
-    // The callback receives the message by value; release it afterwards.
-    if message != "" {
-        delete(message, impl.allocator)
-    }
-
-    // The Vulkan backend reports errors synchronously through `vk_check`, so
-    // every scope resolves as soon as it is popped.
-    return {}
-}
-
-/*
-Pushes a new error scope with `filter` onto the device stack.
-
-Scopes are device-global and must be popped by the thread that pushed them; the
-stack itself is guarded by `error_scopes_mtx`.
-*/
-vk_device_push_error_scope :: proc(device: Device, filter: Error_Filter, loc := #caller_location) {
-    impl := vk_device_get_impl(device, loc)
-    sync.guard(&impl.error_scopes_mtx)
-    append(&impl.error_scopes, VK_Error_Scope{filter = filter})
-}
-
-/*
 Starts a graphics debugger capture when the backend supports one.
 
 Vulkan has no portable capture entry point here, so this reports failure
 without changing device state.
+
+Inputs:
+
+- `device`: Device to start capturing on.
+
+Returns:
+
+- `true` when capture started; always `false` on Vulkan because no
+  portable capture entry point is implemented.
 */
 vk_device_start_graphics_debugger_capture :: proc(
     device: Device,
     loc := #caller_location,
 ) -> bool {
+    // Vulkan has no portable capture entry point implemented here.
     return false
 }
 
@@ -2069,11 +2112,30 @@ Stops a graphics debugger capture.
 
 Nothing is started by `vk_device_start_graphics_debugger_capture`, so there is
 nothing to stop.
+
+Inputs:
+
+- `device`: Device to stop capturing on.
+
+Note:
+
+- No-op because `vk_device_start_graphics_debugger_capture` never
+  starts a capture.
 */
-vk_device_stop_graphics_debugger_capture :: proc(device: Device, loc := #caller_location) {}
+vk_device_stop_graphics_debugger_capture :: proc(device: Device, loc := #caller_location) {
+    // No capture is ever started, so there is nothing to stop.
+}
 
 /*
 Returns `.Vulkan` for devices created by this backend.
+
+Inputs:
+
+- `device`: Device whose backend is queried.
+
+Returns:
+
+- `.Vulkan`.
 */
 vk_device_backend :: proc(device: Device, loc := #caller_location) -> Backend_Type {
     return .Vulkan
@@ -2381,7 +2443,7 @@ vk_device_cancel_work_done_futures :: proc(
     loc := #caller_location,
 ) -> Ref_Count_Type {
     adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
-    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
+    instance_impl := _instance_get_internal_impl(adapter_impl.instance, loc)
     device := Device(impl)
     canceled: Ref_Count_Type
 
@@ -2468,12 +2530,7 @@ vk_device_teardown :: proc(impl: ^VK_Device_Impl, loc := #caller_location) {
     if impl.default_queue_label != "" {
         delete(impl.default_queue_label, impl.allocator)
     }
-    for scope in impl.error_scopes {
-        if scope.message != "" {
-            delete(scope.message, impl.allocator)
-        }
-    }
-    delete(impl.error_scopes)
+    _device_error_scopes_destroy(&impl.base)
 
     // Tear down the subsystems in reverse creation order.
     vk_deferred_uninit(&impl.deferred)

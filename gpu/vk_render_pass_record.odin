@@ -489,16 +489,11 @@ vk_vertex_binding_validate :: proc(
         gpu_report_validation_error(device, "vertex buffer is not a live buffer", loc)
         return 0, false
     }
-    // Check the handle's own device field first. A handle from another device
-    // can name a live slot in this device's map (the DHM key is not
-    // device-qualified), which would otherwise be accepted.
     if buffer.device != device {
         gpu_report_validation_error(device, "vertex buffer belongs to another device", loc)
         return 0, false
     }
-    limits := _device_get_internal_impl(device, loc).limits
-    if slot >= limits.max_vertex_buffers || slot >= MAX_VERTEX_BUFFERS {
-        gpu_report_validation_error(device, "vertex buffer slot exceeds the limit", loc)
+    if !_render_pass_vertex_slot_validate(device, slot, loc) {
         return 0, false
     }
     buffer_impl := dhm_get_if_valid(
@@ -517,91 +512,14 @@ vk_vertex_binding_validate :: proc(
         gpu_report_validation_error(device, "vertex buffer belongs to another device", loc)
         return 0, false
     }
-    if .Vertex not_in buffer_impl.public_usage {
-        gpu_report_validation_error(device, "vertex buffer requires the [Vertex] usage", loc)
-        return 0, false
-    }
-    if offset % 4 != 0 {
-        gpu_report_validation_error(device, "vertex buffer offset must be 4-byte aligned", loc)
-        return 0, false
-    }
-    visible := buffer_impl.visible_size
-    if offset > visible {
-        gpu_report_validation_error(device, "vertex buffer offset is outside the buffer", loc)
-        return 0, false
-    }
-    remaining := visible - offset
-    if size == WHOLE_SIZE {
-        return remaining, true
-    }
-    if size > remaining {
-        gpu_report_validation_error(device, "vertex buffer range is outside the buffer", loc)
-        return 0, false
-    }
-    return size, true
-}
-
-/*
-Returns whether one vertex slot's byte span fits in `bound_size`. The last
-vertex starts at `stride * (count - 1)` and its attributes extend `last` bytes;
-`count` includes the first index, and zero vertices read nothing. Arithmetic
-uses 128-bit math so large counts cannot wrap.
-*/
-@(require_results)
-vk_vertex_range_fits :: proc "contextless" (
-    stride, last: u64,
-    count: u64,
-    bound_size: u64,
-) -> bool {
-    if count == 0 {
-        return true
-    }
-    span := u128(stride) * u128(count - 1) + u128(last)
-    return span <= u128(bound_size)
-}
-
-/*
-Checks the vertex-rate range (host `draw` only) and the instance-rate range
-(host `draw` and `drawIndexed`) of every slot the pipeline reads.
-*/
-@(require_results)
-vk_render_pass_vertex_ranges_ok :: proc(
-    impl: ^VK_Render_Pass_Impl,
-    pipeline_impl: ^VK_Render_Pipeline_Impl,
-    first_vertex, vertex_count, first_instance, instance_count: u32,
-    check_vertex: bool,
-    loc := #caller_location,
-) -> bool {
-    // Check only slots the pipeline consumes, using the count for each step rate.
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(slot))) == 0 {
-            continue
-        }
-        count := u64(0)
-        // Vertex-step slots use the vertex range; instance-step slots use the instance range.
-        if pipeline_impl.vertex_step[slot] == .Vertex {
-            if !check_vertex {
-                continue
-            }
-            count = u64(first_vertex) + u64(vertex_count)
-        } else {
-            count = u64(first_instance) + u64(instance_count)
-        }
-        if !vk_vertex_range_fits(
-            pipeline_impl.vertex_stride[slot],
-            pipeline_impl.vertex_last[slot],
-            count,
-            impl.vertex_sizes[slot],
-        ) {
-            gpu_report_validation_error(
-                impl.device,
-                "draw reads past the bound vertex buffer",
-                loc,
-            )
-            return false
-        }
-    }
-    return true
+    return _render_pass_vertex_binding_validate(
+        device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        size,
+        loc,
+    )
 }
 
 /*
@@ -635,44 +553,16 @@ vk_render_pass_draw_state_ready :: proc(
         }
         impl.bind_groups_dirty = false
     }
-    // Every vertex slot the pipeline reads must be bound before the draw.
-    for i in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(i))) != 0 && !impl.vertex_slots[i] {
-            gpu_report_validation_error(
-                impl.device,
-                "draw requires every vertex slot the pipeline declares",
-                loc,
-            )
-            return false
-        }
-    }
-    if indexed {
-        // Direct indexed draws need a bound index buffer. Indirect indexed
-        // draws only compare the format when a buffer is bound, matching the
-        // other backends.
-        if require_index && !impl.has_index_buffer {
-            gpu_report_validation_error(impl.device, "drawIndexed requires an index buffer", loc)
-            return false
-        }
-        // When an index buffer is bound, strip pipelines need their primitive
-        // restart format to match the buffer's format.
-        if impl.has_index_buffer {
-            is_strip :=
-                pipeline_impl.topology == .Triangle_Strip ||
-                pipeline_impl.topology == .Line_Strip
-            if is_strip &&
-               (pipeline_impl.strip_index_format == .Undefined ||
-                   pipeline_impl.strip_index_format != impl.index_format) {
-                gpu_report_validation_error(
-                    impl.device,
-                    "index format does not match the pipeline's strip index format",
-                    loc,
-                )
-                return false
-            }
-        }
-    }
-    return true
+    return _render_pass_draw_slots_validate(
+        impl.device,
+        &pipeline_impl.base,
+        impl.vertex_slots[:],
+        impl.has_index_buffer,
+        impl.index_format,
+        indexed,
+        require_index,
+        loc,
+    )
 }
 
 /*
@@ -736,9 +626,10 @@ vk_render_pass_draw_impl :: proc(
     if !vk_render_pass_draw_state_ready(impl, pipeline_impl, false, false, loc) {
         return
     }
-    if !vk_render_pass_vertex_ranges_ok(
-        impl,
-        pipeline_impl,
+    if !_render_pass_vertex_ranges_validate(
+        impl.device,
+        &pipeline_impl.base,
+        impl.vertex_sizes[:],
         first_vertex,
         vertex_count,
         first_instance,
@@ -829,9 +720,10 @@ vk_render_pass_draw_indexed_impl :: proc(
     if !vk_render_pass_draw_state_ready(impl, pipeline_impl, true, true, loc) {
         return
     }
-    if !vk_render_pass_vertex_ranges_ok(
-        impl,
-        pipeline_impl,
+    if !_render_pass_vertex_ranges_validate(
+        impl.device,
+        &pipeline_impl.base,
+        impl.vertex_sizes[:],
         0,
         0,
         first_instance,
@@ -841,10 +733,14 @@ vk_render_pass_draw_indexed_impl :: proc(
     ) {
         return
     }
-    index_size := u64(impl.index_format == .Uint16 ? 2 : 4)
-    available := impl.index_buffer_size / index_size
-    if u64(index_count) + u64(first_index) > available {
-        gpu_report_validation_error(impl.device, "drawIndexed index range is out of bounds", loc)
+    if !_render_pass_index_range_validate(
+        impl.device,
+        impl.index_format,
+        impl.index_buffer_size,
+        index_count,
+        first_index,
+        loc,
+    ) {
         return
     }
 
@@ -1949,20 +1845,14 @@ vk_indirect_binding_validate :: proc(
         gpu_report_validation_error(device, "indirect buffer belongs to another device", loc)
         return false
     }
-    if .Indirect not_in buffer_impl.public_usage {
-        gpu_report_validation_error(device, "indirect buffer requires the [Indirect] usage", loc)
-        return false
-    }
-    if offset % 4 != 0 {
-        gpu_report_validation_error(device, "indirect buffer offset must be 4-byte aligned", loc)
-        return false
-    }
-    visible := buffer_impl.visible_size
-    if offset > visible || arguments_size > visible - offset {
-        gpu_report_validation_error(device, "indirect arguments do not fit in the buffer", loc)
-        return false
-    }
-    return true
+    return _render_pass_indirect_binding_validate(
+        device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        arguments_size,
+        loc,
+    )
 }
 
 /*
@@ -2024,18 +1914,10 @@ vk_index_binding_validate :: proc(
     effective_size: u64,
     ok: bool,
 ) {
-    // Only the two WebGPU index formats map to Vulkan index types.
-    if format != .Uint16 && format != .Uint32 {
-        gpu_report_validation_error(device, "index format must be Uint16 or Uint32", loc)
-        return 0, false
-    }
     if buffer == {} {
         gpu_report_validation_error(device, "index buffer is not a live buffer", loc)
         return 0, false
     }
-    // The handle map is keyed only by index/generation, so a handle from
-    // another device can alias a live slot here; check the handle's device
-    // field before probing.
     if buffer.device != device {
         gpu_report_validation_error(device, "index buffer belongs to another device", loc)
         return 0, false
@@ -2056,33 +1938,15 @@ vk_index_binding_validate :: proc(
         gpu_report_validation_error(device, "index buffer belongs to another device", loc)
         return 0, false
     }
-    if .Index not_in buffer_impl.public_usage {
-        gpu_report_validation_error(device, "index buffer requires the [Index] usage", loc)
-        return 0, false
-    }
-    index_size := u64(format == .Uint16 ? 2 : 4)
-    if offset % index_size != 0 {
-        gpu_report_validation_error(
-            device,
-            "index buffer offset must be aligned to the index size",
-            loc,
-        )
-        return 0, false
-    }
-    visible := buffer_impl.visible_size
-    if offset > visible {
-        gpu_report_validation_error(device, "index buffer offset is outside the buffer", loc)
-        return 0, false
-    }
-    remaining := visible - offset
-    if size == WHOLE_SIZE {
-        return remaining, true
-    }
-    if size > remaining {
-        gpu_report_validation_error(device, "index buffer range is outside the buffer", loc)
-        return 0, false
-    }
-    return size, true
+    return _render_pass_index_binding_validate(
+        device,
+        format,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        size,
+        loc,
+    )
 }
 
 /*
@@ -2327,45 +2191,12 @@ vk_render_pass_set_pipeline_impl :: proc(
             )
             return
         }
-        pass_color_count := u32(len(impl.color_formats))
-        compatible :=
-            pipeline_impl.sample_count == impl.sample_count &&
-            pipeline_impl.color_count == pass_color_count
-        if compatible {
-            for i in 0 ..< pass_color_count {
-                if pipeline_impl.color_formats[i] != impl.color_formats[i] {
-                    compatible = false
-                    break
-                }
-            }
-        }
-        if compatible {
-            if pipeline_impl.has_depth_stencil != impl.has_depth_stencil {
-                compatible = false
-            } else if impl.has_depth_stencil {
-                if pipeline_impl.depth_format != impl.depth_stencil.depth_stencil_format {
-                    compatible = false
-                } else {
-                    aspects := texture_format_aspects_from(impl.depth_stencil.depth_stencil_format)
-                    if .Depth in aspects &&
-                       impl.depth_stencil.depth_read_only &&
-                       !pipeline_impl.depth_read_only {
-                        compatible = false
-                    }
-                    if .Stencil in aspects &&
-                       impl.depth_stencil.stencil_read_only &&
-                       !pipeline_impl.stencil_read_only {
-                        compatible = false
-                    }
-                }
-            }
-        }
-        if !compatible {
-            gpu_report_validation_error(
-                impl.device,
-                "render pipeline targets are not compatible with the pass",
-                loc,
-            )
+        if !_render_pass_pipeline_targets_validate(
+            impl.device,
+            &impl.base,
+            &pipeline_impl.base,
+            loc,
+        ) {
             return
         }
     }
@@ -2761,47 +2592,14 @@ vk_render_pass_execute_bundles :: proc(
         // of running here; now that it does not, it has to be explicit.
         bundle_command_allocator_iterator_reset(&bundle_impl.commands)
 
-        pass_color_count := u32(len(impl.color_formats))
-        compatible :=
-            bundle_impl.multiview_mask == impl.multiview_mask &&
-            bundle_impl.sample_count == impl.sample_count &&
-            bundle_impl.color_count == pass_color_count
-        if compatible {
-            for i in 0 ..< pass_color_count {
-                if bundle_impl.color_formats[i] != impl.color_formats[i] {
-                    compatible = false
-                    break
-                }
-            }
-        }
-        if compatible {
-            if bundle_impl.has_depth_stencil != impl.has_depth_stencil {
-                compatible = false
-            } else if impl.has_depth_stencil {
-                if bundle_impl.depth_stencil.depth_stencil_format !=
-                   impl.depth_stencil.depth_stencil_format {
-                    compatible = false
-                } else {
-                    aspects := texture_format_aspects_from(impl.depth_stencil.depth_stencil_format)
-                    if .Depth in aspects &&
-                       impl.depth_stencil.depth_read_only &&
-                       !bundle_impl.depth_stencil.depth_read_only {
-                        compatible = false
-                    }
-                    if .Stencil in aspects &&
-                       impl.depth_stencil.stencil_read_only &&
-                       !bundle_impl.depth_stencil.stencil_read_only {
-                        compatible = false
-                    }
-                }
-            }
-        }
-        if !compatible {
-            gpu_report_validation_error(
-                impl.device,
-                "render bundle attachments are not compatible with the pass",
-                loc,
-            )
+        if !_render_bundle_compatible_with_pass(
+            impl.device,
+            &impl.base,
+            &bundle_impl.base,
+            impl.multiview_mask,
+            bundle_impl.multiview_mask,
+            loc,
+        ) {
             continue
         }
 

@@ -2,49 +2,164 @@
 #+vet explicit-allocators
 package gpu
 
-import hm "core:container/handle_map"
+// Core
 import "core:strings"
+import hm "core:container/handle_map"
+import intr "base:intrinsics"
 import win32 "core:sys/windows"
 
+// Vendor
 import "vendor:directx/d3d11"
 
-D3D11_Query_Set_Handle :: distinct hm.Handle64
-D3D11_DHM_Query_Sets   :: DHM_Resource(D3D11_Query_Set_Impl, D3D11_Query_Set_Handle)
+/*
+D3D11 query-set creation, native query allocation and lifetime management.
 
+Query sets store shared type/count metadata, copy pipeline-statistics types and
+lazily create native D3D11 query objects per index. Destruction defers COM query
+release through the device queue and retires the set on final release.
+*/
+
+/*
+Handle identifying a query set in the D3D11 device table.
+*/
+D3D11_Query_Set_Handle :: distinct hm.Handle64
+
+/*
+Handle-to-implementation table for D3D11 query sets.
+*/
+D3D11_DHM_Query_Sets :: DHM_Resource(D3D11_Query_Set_Impl, D3D11_Query_Set_Handle)
+
+/*
+State for one D3D11 query set.
+
+Stores the shared query metadata, retained label, copied pipeline-statistics
+types and lazily created native query objects.
+*/
 D3D11_Query_Set_Impl :: struct {
+    // Shared query-set metadata: device, type, count, results_per_query and refs.
     using base:        _Query_Set_Impl,
+    // Key of this query set in the device query-set table.
     handle:            D3D11_Query_Set_Handle,
+    // Owned debug label text.
     label:             string,
-    count:             u32,
-    results_per_query: u32,
+    // Copied pipeline-statistics types requested by the descriptor.
     statistics_types:  []Pipeline_Statistics_Types,
+    // Lazily allocated native query objects, one per query index.
     queries:           []^d3d11.IQuery,
-    destroyed:         bool,
 }
 
+/*
+Resolves a query-set handle to its D3D11 implementation.
+
+Inputs:
+
+- `query_set`: Query-set handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Query_Set_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 d3d11_query_set_get_impl :: #force_inline proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^D3D11_Query_Set_Impl {
+    // Resolve through the owning device's query-set table.
     device_impl := d3d11_device_get_impl(query_set.device, loc)
     return get_handle_impl(&device_impl.query_sets, query_set.handle, loc)
 }
 
+/*
+Returns the shared `_Query_Set_Impl` portion of a query set.
+
+Inputs:
+
+- `query_set`: Query-set handle to resolve.
+
+Returns:
+
+- Pointer to the shared query-set header.
+
+Note:
+
+- Panics through `d3d11_query_set_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_query_set_get_internal_impl :: proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^_Query_Set_Impl {
+    // The shared query-set header is embedded in the D3D11 implementation.
     return &d3d11_query_set_get_impl(query_set, loc).base
 }
 
+/*
+Returns shared query-set metadata when `query_set` is live, or `nil` for a
+stale, destroyed or released handle.
+
+Inputs:
+
+- `query_set`: Public query-set handle to resolve.
+
+Returns:
+
+- The shared query-set header, or `nil` when the handle is not live.
+*/
+@(require_results)
+d3d11_query_set_get_internal_impl_if_valid :: proc "contextless" (
+    query_set: Query_Set,
+    loc := #caller_location,
+) -> ^_Query_Set_Impl {
+    // Empty or device-less handles cannot name a live query set.
+    if query_set == {} || query_set.device == nil {
+        return nil
+    }
+    device_impl := d3d11_device_get_impl(query_set.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(D3D11_Query_Set_Handle, query_set.handle),
+    )
+    // Reject stale, destroyed and reference-less query sets.
+    if impl == nil ||
+       impl.destroyed ||
+       intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Returns the native query for `index`, creating it on first use.
+
+Inputs:
+
+- `set_impl`: Query-set implementation owning the query array.
+- `index`: Query index within the set.
+- `device_impl`: Device used for allocator access and query creation.
+
+Returns:
+
+- The native query pointer, or `nil` when out of range, unsupported or creation
+  fails.
+
+Note:
+
+- Occlusion sets create `OCCLUSION_PREDICATE` predicates so GPU query resolve can
+  use predication without a CPU round-trip.
+- Timestamp and pipeline-statistics sets create the corresponding D3D11 query
+  type.
+*/
 d3d11_query_set_get_or_create_query :: proc(
     set_impl: ^D3D11_Query_Set_Impl,
     index: u32,
     device_impl: ^D3D11_Device_Impl,
     loc := #caller_location,
 ) -> ^d3d11.IQuery {
+    // Allocate the lazy query array once, then bounds-check the requested index.
     if set_impl.queries == nil {
         set_impl.queries = make([]^d3d11.IQuery, set_impl.count, device_impl.allocator)
     }
@@ -93,28 +208,42 @@ d3d11_query_set_get_or_create_query :: proc(
     return query
 }
 
+/*
+Creates a D3D11 query set from resolved descriptor metadata.
+
+Inputs:
+
+- `device`: Device that will own the query set.
+- `descriptor`: Public query-set descriptor.
+- `resolved`: Resolved type, count and results-per-query metadata.
+
+Returns:
+
+- A new `Query_Set` handle.
+
+Note:
+
+- Clones the label and copies any pipeline-statistics types; native query objects
+  are created lazily per index.
+*/
 d3d11_create_query_set :: proc(
     device: Device,
     descriptor: Query_Set_Descriptor,
+    resolved: _Query_Set_Descriptor_Impl,
     loc := #caller_location,
 ) -> Query_Set {
     device_impl := d3d11_device_get_impl(device, loc)
-    if descriptor.type != .Occlusion &&
-       descriptor.type != .Timestamp &&
-       descriptor.type != .Pipeline_Statistics {
-        gpu_report_validation_error(device, "query set type is invalid", loc)
-        return {}
-    }
-    resolved, ok := _resolve_query_set_descriptor(device, descriptor, loc)
-    if !ok {
-        return {}
-    }
 
+    // Publish the set with shared metadata and empty native-query storage.
     set_impl, set_handle := add_impl(&device_impl.query_sets, D3D11_Query_Set_Impl {
-        base = _Query_Set_Impl{device = device, type = resolved.type},
-        count = resolved.count,
-        results_per_query = resolved.results_per_query,
+        base = _Query_Set_Impl {
+            device            = device,
+            type              = resolved.type,
+            count             = resolved.count,
+            results_per_query = resolved.results_per_query,
+        },
     })
+    // Clone the label and copy pipeline-statistics types when present.
     set_impl.label = strings.clone(descriptor.label, device_impl.allocator)
     if len(descriptor.pipeline_statistics) > 0 {
         set_impl.statistics_types = make(

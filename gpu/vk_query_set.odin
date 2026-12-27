@@ -56,10 +56,6 @@ VK_Query_Set_Impl :: struct {
     // Backend
     // Handle identifying this entry in the device query-set table.
     handle:            VK_Query_Set_Handle,
-    // Number of query slots the public set exposes.
-    count:             u32,
-    // Result slots one query occupies; a resolve's destination stride.
-    results_per_query: u32,
     // Vulkan query pool backing the set.
     vk_query_pool:     vk.QueryPool,
     // Which slots hold a result. A slot no command buffer wrote is unavailable in
@@ -93,25 +89,10 @@ Returns:
 vk_create_query_set :: proc(
     device: Device,
     descriptor: Query_Set_Descriptor,
+    resolved: _Query_Set_Descriptor_Impl,
     loc := #caller_location,
 ) -> Query_Set {
     impl := vk_device_get_impl(device, loc)
-
-    // Only the four known query types map to a Vulkan query type; reject any
-    // unknown enum value instead of silently treating it as an occlusion set.
-    #partial switch descriptor.type {
-    case .Occlusion, .Timestamp, .Pipeline_Statistics, .Acceleration_Structure_Compacted_Size:
-        // Supported query type.
-    case:
-        gpu_report_validation_error(device, "query set type is invalid", loc)
-        return {}
-    }
-
-    // Resolve the result layout and feature requirements shared by all backends.
-    resolved, ok := _resolve_query_set_descriptor(device, descriptor, loc)
-    if !ok {
-        return {}
-    }
 
     // WebGPU's count may be zero (a set no query can name); Vulkan's pool size
     // must be greater than zero, so it gets one unused slot.
@@ -145,10 +126,12 @@ vk_create_query_set :: proc(
     tracker_index := shared_tracker_index_allocator_alloc(&impl.tracker_indices.query_sets)
 
     query_set_impl, query_set_handle := add_impl(&impl.query_sets, VK_Query_Set_Impl {
-        device            = device,
-        type              = resolved.type,
-        count             = resolved.count,
-        results_per_query = resolved.results_per_query,
+        base = _Query_Set_Impl {
+            device            = device,
+            type              = resolved.type,
+            count             = resolved.count,
+            results_per_query = resolved.results_per_query,
+        },
         vk_query_pool     = vk_query_pool,
         tracker_index     = tracker_index,
     })
@@ -191,6 +174,39 @@ vk_query_set_get_internal_impl :: #force_inline proc "contextless" (
 ) -> ^_Query_Set_Impl {
     // The embedded base is the shared portion returned to generic code.
     return vk_query_set_get_impl(query_set, loc)
+}
+
+/*
+Returns shared query-set metadata when `query_set` is live, or `nil` for a
+stale, destroyed or released handle.
+
+Inputs:
+
+- `query_set`: Public query-set handle to resolve.
+
+Returns:
+
+- The shared query-set header, or `nil` when the handle is not live.
+*/
+@(require_results)
+vk_query_set_get_internal_impl_if_valid :: proc "contextless" (
+    query_set: Query_Set,
+    loc := #caller_location,
+) -> ^_Query_Set_Impl {
+    if query_set == {} || query_set.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(query_set.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(VK_Query_Set_Handle, query_set.handle),
+    )
+    if impl == nil ||
+       impl.destroyed ||
+       intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
 }
 
 /*
@@ -354,36 +370,44 @@ vk_query_set_validate_for_pass :: proc(
     query_index: u32,
     loc := #caller_location,
 ) -> bool {
-    // A missing handle cannot be looked up.
-    if query_set == {} {
-        gpu_report_validation_error(device, "pass query requires a query set", loc)
-        return false
+    if query_set == {} || query_set.device != device {
+        return _query_set_slot_validate(
+            device,
+            query_set,
+            nil,
+            false,
+            expected_type,
+            query_index,
+            0,
+            loc,
+        )
     }
-    // Check the handle's device field before probing this device's table.
-    if query_set.device != device {
-        gpu_report_validation_error(device, "query set belongs to another device", loc)
-        return false
-    }
-    // Probe once without panicking on stale or recycled handles.
     set_impl := dhm_get_if_valid(
         &device_impl.query_sets,
         unpack_handle(VK_Query_Set_Handle, query_set.handle),
     )
     if set_impl == nil || set_impl.device != device {
-        gpu_report_validation_error(device, "query set is not a live set", loc)
-        return false
+        return _query_set_slot_validate(
+            device,
+            query_set,
+            nil,
+            false,
+            expected_type,
+            query_index,
+            0,
+            loc,
+        )
     }
-    // The pass operation only accepts its own query kind.
-    if set_impl.type != expected_type {
-        gpu_report_validation_error(device, "query set has the wrong type for the pass", loc)
-        return false
-    }
-    // Zero-count sets reject every slot here.
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(device, "query index is out of bounds", loc)
-        return false
-    }
-    return true
+    return _query_set_slot_validate(
+        device,
+        query_set,
+        &set_impl.base,
+        true,
+        expected_type,
+        query_index,
+        set_impl.count,
+        loc,
+    )
 }
 
 /*
@@ -412,35 +436,44 @@ vk_timestamp_write_validate :: proc(
     query_index: u32,
     loc := #caller_location,
 ) -> bool {
-    // A missing handle cannot be looked up.
-    if query_set == {} {
-        gpu_report_validation_error(device, "timestamp write requires a query set", loc)
-        return false
+    if query_set == {} || query_set.device != device {
+        return _query_set_slot_validate(
+            device,
+            query_set,
+            nil,
+            false,
+            .Timestamp,
+            query_index,
+            0,
+            loc,
+        )
     }
-    // Check the handle's device field before probing this device's table.
-    if query_set.device != device {
-        gpu_report_validation_error(device, "timestamp query set belongs to another device", loc)
-        return false
-    }
-    // Probe once without panicking on stale or recycled handles.
     set_impl := dhm_get_if_valid(
         &device_impl.query_sets,
         unpack_handle(VK_Query_Set_Handle, query_set.handle),
     )
     if set_impl == nil || set_impl.device != device {
-        gpu_report_validation_error(device, "timestamp query set is not a live set", loc)
-        return false
+        return _query_set_slot_validate(
+            device,
+            query_set,
+            nil,
+            false,
+            .Timestamp,
+            query_index,
+            0,
+            loc,
+        )
     }
-    // Timestamps require a timestamp-typed set, not just any live pool.
-    if set_impl.type != .Timestamp {
-        gpu_report_validation_error(device, "timestamp writes require a timestamp query set", loc)
-        return false
-    }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp write index is out of bounds", loc)
-        return false
-    }
-    return true
+    return _query_set_slot_validate(
+        device,
+        query_set,
+        &set_impl.base,
+        true,
+        .Timestamp,
+        query_index,
+        set_impl.count,
+        loc,
+    )
 }
 
 /*

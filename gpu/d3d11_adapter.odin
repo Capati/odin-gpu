@@ -13,68 +13,155 @@ import win32 "core:sys/windows"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
+/*
+D3D11 adapter discovery and capability probing.
+
+Creates D3D11 adapter wrappers from DXGI adapters, probes feature levels,
+optional feature structures and format support, and fills the shared limits,
+feature list and per-format capabilities consumed by the D3D11 backend.
+*/
+
+/*
+Number of unordered-access slots exposed at feature level 11.1.
+
+The adapter splits this budget between storage textures and storage buffers for
+its per-stage limits.
+*/
 D3D11_MAX_UAV_SLOTS :: 64
 
+/*
+Optional D3D11 capabilities probed once when the adapter is created.
+
+Each field records a feature-struct or format-support probe used while filling
+the shared feature list and limits. Fields default to false or zero when the
+corresponding probe is unavailable.
+*/
 D3D11_Adapter_Capabilities :: struct {
+    // Dedicated video memory reported by DXGI.
     dedicated_video_memory:               u64,
+    // Shared system memory reported by DXGI.
     shared_system_memory:                 u64,
+    // Highest Direct3D feature level created for the probe device.
     max_feature_level:                    d3d11.FEATURE_LEVEL,
+    // Conservative rasterization tier reported by feature options2.
     conservative_raster_tier:             d3d11.CONSERVATIVE_RASTERIZATION_TIER,
+    // Whether viewport/RT array index works without GS emulation.
     supports_vp_rt_index_no_gs_emulation: bool,
+    // Whether shared resources support tier 2.
     supports_shared_resource_tier2:       bool,
+    // Whether the adapter uses unified memory architecture.
     is_uma:                               bool,
+    // Whether rasterizer-ordered views are supported.
     supports_rov:                         bool,
+    // Whether typed UAV loads accept additional formats.
     supports_typed_uav_load_more_formats: bool,
+    // Whether dynamic buffers allow map-no-overwrite writes.
     supports_map_no_overwrite_dynamic:    bool,
+    // Whether constant buffers support partial updates.
     supports_partial_cbuffer_update:      bool,
+    // Whether default buffers can be mapped directly.
     supports_map_on_default_buffer:       bool,
+    // Whether default textures can be mapped directly.
     supports_map_on_default_texture:      bool,
+    // Whether conservative rasterization is usable.
     supports_conservative_raster:         bool,
+    // Whether BGRA8 formats support typed UAV stores.
     supports_bgra8_storage:               bool,
+    // Whether P010 sampling is supported.
     supports_p010:                        bool,
+    // Whether FP64 shader operations are supported.
     supports_f64:                         bool,
+    // Whether RG11B10 formats are renderable.
     supports_rg11b10_renderable:          bool,
+    // Whether 16-bit normalized formats can be sampled.
     supports_16bit_norm:                  bool,
+    // Whether NV12 formats can be sampled.
     supports_nv12:                        bool,
+    // Whether BC compressed texture formats can be sampled.
     supports_bc:                          bool,
+    // Whether overlapping box copies are supported.
     supports_box_copies:                  bool,
+    // Whether clear views are supported.
     supports_clear_view:                  bool,
+    // Whether clear views also support depth-only formats.
     supports_clear_view_depth_only:       bool,
+    // Whether the device exposes the D3D11.1 device interface.
     supports_device3:                     bool,
+    // Whether constant-buffer offsetting is supported (required).
     supports_constant_buffer_offsetting:  bool,
+    // Whether monitored fences are supported.
     supports_monitored_fence:             bool,
+    // Whether non-monitored fences are supported.
     supports_non_monitored_fence:         bool,
 }
 
+/*
+D3D11 adapter implementation embedded in the public adapter handle.
+
+Holds the retained DXGI adapter, the probe D3D11 device and the capability
+state needed to create devices and answer adapter queries.
+*/
 D3D11_Adapter_Impl :: struct {
+    // Shared adapter fields: instance, allocator, features, limits and label.
     using base: _Adapter_Impl,
 
+    // Retained DXGI adapter used to create devices.
     dxgi_adapter:   ^dxgi.IAdapter2,
+    // Probe D3D11 device used for capability and format queries.
     probe_device:   ^d3d11.IDevice,
+    // Probed optional capabilities.
     caps:           D3D11_Adapter_Capabilities,
+    // DXGI adapter description captured at creation.
     desc:           dxgi.ADAPTER_DESC2,
+    // Driver version components queried from the UMD.
     driver_version: [4]u16,
+    // Whether the adapter is the Microsoft Basic Render Driver.
     is_warp:        bool,
+    // Public device type derived from DXGI flags and UMA state.
     adapter_type:   Device_Type,
 }
 
-@(require_results)
-d3d11_adapter_get_internal_impl :: #force_inline proc "contextless" (
-    adapter: Adapter,
-    loc := #caller_location,
-) -> ^_Adapter_Impl {
-    return d3d11_adapter_get_impl(adapter, loc)
-}
+/*
+Casts a public adapter handle to its D3D11 implementation.
 
+Inputs:
+
+- `adapter`: Adapter handle to cast.
+
+Returns:
+
+- Pointer to the D3D11 adapter implementation.
+
+Note:
+
+- Panics when `adapter` is `nil`.
+*/
 @(require_results)
 d3d11_adapter_get_impl :: #force_inline proc "contextless" (
     adapter: Adapter,
     loc := #caller_location,
 ) -> ^D3D11_Adapter_Impl {
+    // Validate the handle before casting.
     assert_contextless(adapter != nil, "invalid adapter", loc)
     return cast(^D3D11_Adapter_Impl)adapter
 }
 
+/*
+Reports whether a `FORMAT_SUPPORT` bit is set in `mask`.
+
+Inputs:
+
+- `mask`: Format-support bitmask returned by D3D11.
+- `flag`: Support flag to test.
+
+Returns:
+
+- `true` when the flag bit is present; `false` otherwise.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_format_support_has :: #force_inline proc "contextless" (
     mask: u32,
@@ -278,14 +365,32 @@ d3d11_adapter_probe_caps :: proc(out: ^D3D11_Adapter_Impl, loc := #caller_locati
     }
 }
 
+/*
+Fills the shared limits and alignments for a D3D11 adapter.
+
+Inputs:
+
+- `out`: Adapter implementation whose `limits` and `alignments` are replaced.
+
+Note:
+
+- Reserves one constant-buffer slot for immediates and splits feature-level
+  11.1 UAV slots between storage textures and storage buffers.
+- Uses fixed D3D11 dimension and slot constants for texture, vertex, color and
+  compute limits aligned with the WebGPU limits table.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
     caps := out.caps
 
-    max_uniform_buffers_per_stage: u32 = d3d11.COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT - 1 // reserve CBV slot 13 for immediates
+    // Reserve CBV slot 13 for immediates.
+    max_uniform_buffers_per_stage: u32 =
+        d3d11.COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT - 1
     max_sampled_textures: u32 = d3d11.COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT
     max_samplers: u32 = d3d11.COMMONSHADER_SAMPLER_SLOT_COUNT
 
+    // Feature level 11.1 raises the UAV budget; split it between storage kinds.
     max_uav_per_stage: u32
     if caps.max_feature_level >= ._11_1 {
         max_uav_per_stage = D3D11_MAX_UAV_SLOTS / 2
@@ -296,11 +401,14 @@ d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
     max_storage_buffers: u32 = max_uav_per_stage / 2
     max_vertex_buffers: u32 = MAX_VERTEX_BUFFERS
 
+    // Fill the shared limit table from D3D11 constants.
     out.limits = Limits {
         max_texture_dimension_1d                            = d3d11.REQ_TEXTURE1D_U_DIMENSION,
         max_texture_dimension_2d                            = d3d11.REQ_TEXTURE2D_U_OR_V_DIMENSION,
-        max_texture_dimension_3d                            = d3d11.REQ_TEXTURE3D_U_V_OR_W_DIMENSION,
-        max_texture_array_layers                            = d3d11.REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION,
+        max_texture_dimension_3d                            =
+            d3d11.REQ_TEXTURE3D_U_V_OR_W_DIMENSION,
+        max_texture_array_layers                            =
+            d3d11.REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION,
         max_bind_groups                                     = MAX_BIND_GROUPS,
         max_bind_groups_plus_vertex_buffers                 = MAX_BIND_GROUPS + max_vertex_buffers,
         max_bindings_per_bind_group                         = MAX_BINDINGS_PER_BIND_GROUP,
@@ -319,17 +427,22 @@ d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
         min_storage_buffer_offset_alignment                 = 32,
         max_vertex_buffers                                  = max_vertex_buffers,
         max_buffer_size                                     = 2 << 30,
-        max_vertex_attributes                               = d3d11.IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT - 2,
+        max_vertex_attributes                               =
+            d3d11.IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT - 2,
         max_vertex_buffer_array_stride                      = d3d11.SO_BUFFER_MAX_STRIDE_IN_BYTES,
         max_inter_stage_shader_variables                    = d3d11.PS_INPUT_REGISTER_COUNT - 2,
-        max_color_attachments                               = d3d11.SIMULTANEOUS_RENDER_TARGET_COUNT,
-        max_color_attachment_bytes_per_sample               = d3d11.SIMULTANEOUS_RENDER_TARGET_COUNT * 16,
+        max_color_attachments                               =
+            d3d11.SIMULTANEOUS_RENDER_TARGET_COUNT,
+        max_color_attachment_bytes_per_sample               =
+            d3d11.SIMULTANEOUS_RENDER_TARGET_COUNT * 16,
         max_compute_workgroup_storage_size                  = 32768,
-        max_compute_invocations_per_workgroup               = d3d11.CS_THREAD_GROUP_MAX_THREADS_PER_GROUP,
+        max_compute_invocations_per_workgroup               =
+            d3d11.CS_THREAD_GROUP_MAX_THREADS_PER_GROUP,
         max_compute_workgroup_size_x                        = d3d11.CS_THREAD_GROUP_MAX_X,
         max_compute_workgroup_size_y                        = d3d11.CS_THREAD_GROUP_MAX_Y,
         max_compute_workgroup_size_z                        = d3d11.CS_THREAD_GROUP_MAX_Z,
-        max_compute_workgroups_per_dimension                = d3d11.CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION,
+        max_compute_workgroups_per_dimension                =
+            d3d11.CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION,
         max_immediate_size                                  = MAX_IMMEDIATE_DATA_BYTES,
         max_non_sampler_bindings                            = 1_000_000,
         max_binding_array_elements_per_shader_stage         = 0,
@@ -469,15 +582,42 @@ d3d11_adapter_fill_dl_features :: proc(out: ^D3D11_Adapter_Impl) {
     }
 }
 
+/*
+Builds a D3D11 adapter candidate from `dxgi_adapter1`.
+
+Inputs:
+
+- `dxgi_adapter1`: DXGI adapter to wrap; ownership is kept through `out` on
+  success.
+- `instance`: Instance that owns the adapter and its allocator.
+
+Returns:
+
+- `out`: Populated D3D11 adapter implementation on success.
+- `ok`: `true` when the adapter, probe device and required capabilities were
+  initialized; `false` when creation should be skipped.
+
+Note:
+
+- Probes device capabilities and fills the shared adapter header with the D3D11
+  backend table and generic device type.
+- Retries debug-device creation without the debug flag when the debug layer is
+  unavailable.
+- Requires feature level 11.0 or later and `ConstantBufferOffsetting`.
+- On failure, retains no DXGI or probe-device references; on success, release
+  through `d3d11_adapter_uninit`.
+*/
 @(require_results)
 d3d11_create_adapter :: proc(
     dxgi_adapter1: ^dxgi.IAdapter1,
-    instance: ^D3D11_Instance_Impl,
+    instance: Instance,
     loc := #caller_location,
 ) -> (
     out: D3D11_Adapter_Impl,
     ok: bool,
 ) {
+    inst_impl := d3d11_instance_get_impl(instance, loc)
+    // Upgrade to the newer DXGI adapter interfaces and read the description.
     dxgi_adapter2: ^dxgi.IAdapter2
     if !d3d_check_ok(
         dxgi_adapter1->QueryInterface(dxgi.IAdapter2_UUID, cast(^rawptr)&dxgi_adapter2),
@@ -531,9 +671,10 @@ d3d11_create_adapter :: proc(
         }
     }
 
+    // Request the newest feature level first; D3D11 always accepts 11.0.
     feature_levels := [2]d3d11.FEATURE_LEVEL{d3d11.FEATURE_LEVEL._11_1, ._11_0}
     flags: d3d11.CREATE_DEVICE_FLAGS = {.BGRA_SUPPORT}
-    if .Debug in instance.flags || .Validation in instance.flags {
+    if .Debug in inst_impl.flags || .Validation in inst_impl.flags {
         flags |= {.DEBUG}
     }
 
@@ -585,8 +726,11 @@ d3d11_create_adapter :: proc(
         return out, false
     }
 
-    out.allocator = instance.allocator
-    out.instance = Instance(instance)
+    // Publish the adapter base fields after the probe device succeeds.
+    out.allocator = inst_impl.allocator
+    out.instance = instance
+    // Store the D3D11 table so converted adapter procedures reach this backend.
+    out.api = &_d3d11_entry.api
     out.label = ""
     out.dxgi_adapter = dxgi_adapter2
     out.probe_device = device
@@ -612,7 +756,10 @@ d3d11_create_adapter :: proc(
     } else {
         out.adapter_type = .Integrated_Gpu if out.caps.is_uma else .Discrete_Gpu
     }
+    // The generic device type lets core adapter ranking compare backends.
+    out.device_type = out.adapter_type
 
+    // Fill the shared limit, feature and downlevel tables.
     d3d11_adapter_fill_limits(&out)
     d3d11_adapter_fill_features(&out)
     d3d11_adapter_fill_dl_features(&out)
@@ -694,8 +841,9 @@ d3d11_adapter_get_info :: proc(
     info.name = strings.clone(name, allocator)
     info.vendor = impl.desc.VendorId
     info.device = impl.desc.DeviceId
-    info.device_type = impl.adapter_type
+    info.device_type = impl.device_type
     info.device_pci_bus_id = ""
+    // Format the four driver version components into the driver string.
     info.driver = fmt.aprintf(
         "%d.%d.%d.%d",
         impl.driver_version.x,
@@ -852,26 +1000,71 @@ d3d11_adapter_set_label :: proc(adapter: Adapter, label: string, loc := #caller_
     }
 }
 
+/*
+Increments the adapter's reference count.
+
+Inputs:
+
+- `adapter`: Adapter to retain.
+
+Note:
+
+- Balance with `d3d11_adapter_release`.
+*/
 d3d11_adapter_add_ref :: proc(adapter: Adapter, loc := #caller_location) {
     impl := d3d11_adapter_get_impl(adapter, loc)
+    // Retain the adapter implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to the adapter.
+
+Inputs:
+
+- `adapter`: Adapter handle whose reference is dropped.
+
+Note:
+
+- The last reference frees the label, releases the DXGI and probe-device
+  references, releases the owning instance and frees the implementation.
+*/
 d3d11_adapter_release :: proc(adapter: Adapter, loc := #caller_location) {
     impl := d3d11_adapter_get_impl(adapter, loc)
     if release_ref(impl, loc) {
         context.allocator = impl.allocator
 
+        // Free owned strings and COM references, then release the instance.
         if impl.label != "" {
             delete(impl.label, impl.allocator)
         }
         d3d11_adapter_uninit(impl, loc)
-        d3d11_instance_release(impl.instance, loc)
+        instance_release(impl.instance, loc)
 
         free(impl, impl.allocator)
     }
 }
 
+/*
+Probes the public texture-format capabilities exposed by the adapter.
+
+Inputs:
+
+- `adapter`: Adapter whose probe device is queried.
+- `format`: Public texture format to inspect; `.Undefined` is an assertion.
+
+Returns:
+
+- `caps`: Capability flags for copy, sampling, attachment, storage, multisample
+  and multisample-resolve support.
+
+Note:
+
+- Returns `{}` when the format maps to no DXGI format or the base format-support
+  query fails.
+- Uses the depth aspect when probing combined depth/stencil SRV/UAV support and
+  checks each multisample count against the device's quality levels.
+*/
 @(require_results)
 d3d11_adapter_texture_format_capabilities :: proc(
     adapter: Adapter,

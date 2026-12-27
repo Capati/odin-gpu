@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import intr "base:intrinsics"
 import hm "core:container/handle_map"
 import "core:strings"
 
@@ -34,10 +35,8 @@ device addresses builds reference. Copy destinations leave the scratch and
 instance buffers empty because they are populated only by copy commands.
 */
 VK_Tlas_Impl :: struct {
-    // Device that owns the acceleration structure and its buffers.
-    device:              Device,
-    // Shared reference count managed by add_ref/release.
-    ref:                 Ref_Count_Type,
+    // Shared device, reference count and torn-down state.
+    using base:          _Tlas_Impl,
     // Handle-table key for this entry.
     handle:              VK_Tlas_Handle,
     // Raw Vulkan acceleration structure handle.
@@ -71,8 +70,6 @@ VK_Tlas_Impl :: struct {
     // True for destinations allocated by `device_create_tlas_copy`; such
     // structures are populated only by copy commands and cannot be built.
     copy_target:         bool,
-    // Whether the structure was destroyed through public release.
-    destroyed:           bool,
 }
 
 /*
@@ -102,6 +99,37 @@ vk_tlas_get_internal_impl :: #force_inline proc "contextless" (
     loc := #caller_location,
 ) -> ^VK_Tlas_Impl {
     return vk_tlas_get_impl(tlas, loc)
+}
+
+/*
+Returns shared TLAS metadata when `tlas` is live, or `nil` for a stale, foreign
+or released handle.
+
+Inputs:
+
+- `tlas`: Public top-level acceleration structure handle to resolve.
+
+Returns:
+
+- The shared TLAS header, or `nil` when the handle is not live.
+*/
+@(require_results)
+vk_tlas_get_internal_impl_if_valid :: proc "contextless" (
+    tlas: Tlas,
+    loc := #caller_location,
+) -> ^_Tlas_Impl {
+    if tlas == {} || tlas.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(tlas.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.tlas_s,
+        unpack_handle(VK_Tlas_Handle, tlas.handle),
+    )
+    if impl == nil || impl.destroyed || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
 }
 
 /*
@@ -341,7 +369,7 @@ vk_create_tlas :: proc(
 
     // Publish the TLAS with its resolved device addresses.
     _, handle := add_impl(&impl.tlas_s, VK_Tlas_Impl {
-        device            = device,
+        base              = _Tlas_Impl{device = device},
         vk_acceleration   = vk_acceleration,
         storage           = storage,
         scratch           = scratch,
@@ -441,7 +469,7 @@ vk_create_tlas_copy :: proc(
     }
 
     _, handle := add_impl(&impl.tlas_s, VK_Tlas_Impl {
-        device          = device,
+        base            = _Tlas_Impl{device = device},
         vk_acceleration = vk_acceleration,
         storage         = storage,
         device_address  = vk_accel_structure_device_address(impl, vk_acceleration),
@@ -518,6 +546,7 @@ vk_tlas_release :: proc(tlas: Tlas, loc := #caller_location) {
 
     // Only the last reference tears the TLAS down.
     if release_ref(impl, loc) {
+        impl.destroyed = true
         device_impl := vk_device_get_impl(impl.device, loc)
 
         // Free the label owned by the TLAS.

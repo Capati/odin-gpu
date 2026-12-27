@@ -109,32 +109,73 @@ vk_deferred_writes_init :: proc(
     assert(self != nil, loc = loc)
     self.device = device
     self.allocator = allocator
+    // Start with one recording batch so the first deferred write is ready.
     self.active = vk_deferred_writes_batch_create(self, loc)
 }
 
+/*
+Releases every batch owned by the deferred-write state.
+
+Inputs:
+
+- `self`: Deferred-write state being torn down.
+
+Note:
+
+- A batch referenced from more than one of `active`, `spare` and `flushing`
+  is destroyed only once; the caller must make sure no flush is still using
+  the state before calling this.
+*/
 vk_deferred_writes_uinit :: proc(self: ^VK_Deferred_Writes, loc := #caller_location) {
     assert(self != nil, loc = loc)
-    if self.active != nil {
-        vk_deferred_writes_batch_destroy(self, self.active)
-        self.active = nil
+    // Save the pointers before clearing the fields so alias checks still see
+    // the original references when deciding which batches to free.
+    active := self.active
+    spare := self.spare
+    flushing := self.flushing
+    self.active = nil
+    self.spare = nil
+    self.flushing = nil
+
+    // Free the active recording batch.
+    if active != nil {
+        vk_deferred_writes_batch_destroy(self, active)
     }
-    if self.spare != nil {
-        vk_deferred_writes_batch_destroy(self, self.spare)
-        self.spare = nil
+    // Free the spare batch, which may be nil when a flush just promoted it.
+    if spare != nil && spare != active {
+        vk_deferred_writes_batch_destroy(self, spare)
     }
-    if self.flushing != nil {
-        if self.flushing != self.active && self.flushing != self.spare {
-            vk_deferred_writes_batch_destroy(self, self.flushing)
-        }
-        self.flushing = nil
+    // An in-flight batch might alias `active` or `spare`; only free it when it
+    // is a distinct allocation that those branches have not already handled.
+    if flushing != nil && flushing != active && flushing != spare {
+        vk_deferred_writes_batch_destroy(self, flushing)
     }
 }
 
+/*
+Allocates an empty flush batch wired to the state's allocator.
+
+Inputs:
+
+- `self`: Deferred-write state whose allocator and device are used.
+
+Returns:
+
+- The new batch with all dynamic arrays using `self.allocator` and an empty
+  encoder handle.
+
+Note:
+
+- The scratch encoder is not created until `vk_deferred_writes_activate_locked`
+  is called for the batch.
+*/
 vk_deferred_writes_batch_create :: proc(
     self: ^VK_Deferred_Writes,
     loc := #caller_location,
 ) -> ^VK_Flush_Batch {
     batch := new(VK_Flush_Batch, self.allocator)
+    // Give every dynamic array the queue allocator so the batch owns the
+    // memory it grows.
     batch.temp.allocator = self.allocator
     batch.buffers.allocator = self.allocator
     batch.buffer_bits.allocator = self.allocator

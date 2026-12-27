@@ -5,48 +5,201 @@ package gpu
 // Core
 import gl "lib/gl"
 
+/*
+WebGL2 command-buffer replay and submit validation.
+
+Replays recorded `Command_Allocator` streams onto the single WebGL2 context:
+render-pass attachment setup and load-op clears, pipeline/bind-group/vertex
+state translation, draws, buffer and texture copies and clears, query
+begin/end/resolve, and pre-resolved render-bundle replay. `gles_validate_submit_commands`
+probes every top-level resource a recorded command references before any GL
+call runs; immutable bundle resources are validated at record time and retained
+by the bundle.
+*/
+
+/*
+One vertex buffer slot captured by `Set_Vertex_Buffer_Cmd` during replay.
+
+Holds the native GL buffer plus the byte window and bind flag used to derive
+attribute pointers when a draw is issued.
+*/
 Gles_Replay_Vertex_Buffer :: struct {
+    // Native WebGL2 buffer name, or 0 when nothing is bound.
     gl_buffer: gl.Buffer,
+    // Byte offset of the bound range inside the buffer.
     offset:    u64,
+    // Size in bytes of the bound range.
     size:      u64,
+    // Whether this slot has been bound in the current pass.
     bound:     bool,
 }
 
+/*
+One index buffer captured by `Set_Index_Buffer_Cmd` during replay.
+
+Carries the native GL buffer, the bound byte window, the index width and the
+bind flag used by indexed draws.
+*/
 Gles_Replay_Index_Buffer :: struct {
+    // Native WebGL2 buffer name, or 0 when nothing is bound.
+    gl_buffer: gl.Buffer,
+    // Byte offset of the bound range inside the buffer.
+    offset:    u64,
+    // Size in bytes of the bound range.
+    size:      u64,
+    // Index width: `.Uint16` selects 16-bit indices, anything else 32-bit.
+    format:    Index_Format,
+    // Whether an index buffer has been bound in the current pass.
+    bound:     bool,
+}
+
+/*
+Resolved render-bundle operations replayed without handle-table lookups.
+*/
+Gles_Bundle_Set_Pipeline_Op :: struct {
+    pipeline: ^Gles_Render_Pipeline_Impl,
+}
+
+/*
+Resolved bind-group bind recorded in a render bundle.
+*/
+Gles_Bundle_Set_Bind_Group_Op :: struct {
+    index:   u32,
+    group:   ^Gles_Bind_Group_Impl,
+    offsets: []u32,
+}
+
+/*
+Resolved vertex-buffer bind recorded in a render bundle.
+*/
+Gles_Bundle_Set_Vertex_Buffer_Op :: struct {
+    slot:      u32,
+    gl_buffer: gl.Buffer,
+    offset:    u64,
+    size:      u64,
+}
+
+/*
+Resolved index-buffer bind recorded in a render bundle.
+*/
+Gles_Bundle_Set_Index_Buffer_Op :: struct {
     gl_buffer: gl.Buffer,
     offset:    u64,
     size:      u64,
     format:    Index_Format,
-    bound:     bool,
 }
 
+/*
+Resolved non-indexed draw recorded in a render bundle.
+*/
+Gles_Bundle_Draw_Op :: struct {
+    vertex_count:   u32,
+    instance_count: u32,
+    first_vertex:   u32,
+    first_instance: u32,
+}
+
+/*
+Resolved indexed draw recorded in a render bundle.
+*/
+Gles_Bundle_Draw_Indexed_Op :: struct {
+    index_count:    u32,
+    instance_count: u32,
+    first_index:    u32,
+    first_instance: u32,
+}
+
+/*
+One pre-resolved render-bundle replay operation.
+*/
+Gles_Bundle_Op :: union {
+    Gles_Bundle_Set_Pipeline_Op,
+    Gles_Bundle_Set_Bind_Group_Op,
+    Gles_Bundle_Set_Vertex_Buffer_Op,
+    Gles_Bundle_Set_Index_Buffer_Op,
+    Gles_Bundle_Draw_Op,
+    Gles_Bundle_Draw_Indexed_Op,
+}
+
+/*
+One deferred color-attachment resolve requested by a render pass.
+
+The resolve is deferred to the end of the pass, once every draw has finished
+writing into the multisampled source attachment.
+*/
 Gles_Replay_Resolve_Attachment :: struct {
+    // Color attachment point the resolved pixels are read from.
     attachment: u32,
+    // Single-sampled view that receives the resolved pixels.
     dst:        Texture_View,
 }
 
+/*
+Mutable replay state for one command-buffer submission.
+
+Caches the state WebGL2 keeps between commands: the active pipeline, pass
+extents, bound groups with their dynamic offsets, vertex and index buffers,
+deferred resolves, stencil reference, blend constant, enabled vertex attribute
+arrays and the active occlusion query.
+*/
 Gles_Replay_State :: struct {
+    // Device whose GL objects and tables are replayed.
     device_impl:                ^Gles_Device_Impl,
+    // Public device handle paired with `device_impl`.
     device:                     Device,
+    // Pipeline bound by the most recent `Set_Render_Pipeline_Cmd`.
     pipeline:                   ^Gles_Render_Pipeline_Impl,
+    // Width of the open render pass in pixels.
     pass_width:                 u32,
+    // Height of the open render pass in pixels.
     pass_height:                u32,
+    // Bind group bound at each bind group index, nil when unbound.
     bound_groups:               [MAX_BIND_GROUPS]^Gles_Bind_Group_Impl,
+    // Dynamic offsets recorded with each bound group.
     group_offsets:              [MAX_BIND_GROUPS][]u32,
+    // Vertex buffer slot state captured from `Set_Vertex_Buffer_Cmd`.
     vertex_buffers:             [MAX_VERTEX_BUFFERS]Gles_Replay_Vertex_Buffer,
+    // Index buffer state captured from `Set_Index_Buffer_Cmd`.
     index_buffer:               Gles_Replay_Index_Buffer,
+    // Color-attachment resolves deferred until the pass ends.
     resolve_attachments:        [MAX_COLOR_ATTACHMENTS]Gles_Replay_Resolve_Attachment,
+    // Number of valid entries in `resolve_attachments`.
     resolve_count:              int,
+    // Current stencil reference value.
     stencil_reference:          u32,
+    // Current blend constant color.
     blend_constant:             [4]f32,
+    // Bitmask of the vertex attribute arrays enabled by the last draw.
     enabled_attribs:            u32,
+    // Vertex-buffer slots changed since the last attribute setup.
+    dirty_vertex_slots:         u32,
+    // Pipeline that produced the current vertex-attribute setup.
+    attribute_pipeline:         ^Gles_Render_Pipeline_Impl,
+    // First-instance value used by the current vertex-attribute setup.
+    attribute_first_instance:   u32,
+    // Occlusion query set of the open render pass.
     occlusion_query_set:        Query_Set,
+    // Native GL query currently recording an occlusion query, or 0.
     active_occlusion_query:     gl.Query,
+    // Whether `active_occlusion_query` is recording.
     has_active_occlusion_query: bool,
 }
 
+/*
+Clears the per-pass portion of the replay state cache.
+
+Inputs:
+
+- `state`: Replay state reset for a newly started render pass.
+
+Note:
+
+- Keeps the device fields; every pass-scoped binding, resolve and query field
+  returns to its zero value.
+*/
 @(private = "file")
 gles_replay_reset_pass_state :: proc(state: ^Gles_Replay_State) {
+    // Drop every binding, resolve and query recorded by the previous pass.
     state.pipeline = nil
     state.pass_width = 0
     state.pass_height = 0
@@ -59,17 +212,45 @@ gles_replay_reset_pass_state :: proc(state: ^Gles_Replay_State) {
     state.stencil_reference = 0
     state.blend_constant = {}
     state.enabled_attribs = 0
+    state.dirty_vertex_slots = 0
+    state.attribute_pipeline = nil
+    state.attribute_first_instance = 0
     state.occlusion_query_set = {}
     state.active_occlusion_query = {}
     state.has_active_occlusion_query = false
 }
 
+/*
+Detaches any texture or renderbuffer from a framebuffer attachment point.
+
+Inputs:
+
+- `fbo_target`: Framebuffer target, `gl.READ_FRAMEBUFFER` or `gl.DRAW_FRAMEBUFFER`.
+- `attachment`: Attachment point to clear, such as `gl.COLOR_ATTACHMENT0`.
+
+Note:
+
+- Both object kinds are detached because WebGL2 has a single per-point
+  attachment and does not report which kind occupies it.
+*/
 @(private = "file")
 gles_replay_detach_attachment :: proc(fbo_target: u32, attachment: u32) {
+    // A null texture or renderbuffer name detaches whatever is attached.
     gl.framebuffer_texture_2d(fbo_target, attachment, gl.TEXTURE_2D, {}, 0)
     gl.framebuffer_renderbuffer(fbo_target, attachment, gl.RENDERBUFFER, {})
 }
 
+/*
+Attaches one texture view to a framebuffer attachment point.
+
+Inputs:
+
+- `fbo_target`: Framebuffer target, `gl.READ_FRAMEBUFFER` or `gl.DRAW_FRAMEBUFFER`.
+- `attachment`: Attachment point such as `gl.COLOR_ATTACHMENT0`.
+- `view`: Texture view whose subresource is attached.
+- `depth_slice`: Depth slice inside a 3D view, or `DEPTH_SLICE_UNDEFINED`.
+- `loc`: Caller location reported by handle lookups.
+*/
 @(private = "file")
 gles_replay_attach_view :: proc(
     fbo_target: u32,
@@ -395,87 +576,130 @@ gles_replay_apply_stencil_func :: proc(state: ^Gles_Replay_State) {
     if !has_s {
         return
     }
+    // Both faces share the pass-wide reference value.
     reference := i32(state.stencil_reference)
     gl.stencil_func_separate(gl.FRONT, s.front.func, reference, s.front.mask_read)
     gl.stencil_func_separate(gl.BACK, s.back.func, reference, s.back.mask_read)
 }
 
+/*
+Binds one group slot's entries and collects its sampler bindings.
+
+Returns a bitmask of the sampler slots written into `samplers`, so callers can
+update only the texture units paired with the changed group.
+*/
+@(private = "file")
+gles_replay_bind_group_entries :: proc(
+    state: ^Gles_Replay_State,
+    group_index: u32,
+    samplers: ^[GLES_MAX_SAMPLER_SLOTS]gl.Sampler,
+) -> u32 {
+    pipeline := state.pipeline
+    if pipeline == nil || pipeline.layout_impl == nil {
+        return 0
+    }
+    group_impl := state.bound_groups[group_index]
+    if group_impl == nil {
+        return 0
+    }
+    layout := pipeline.layout_impl
+    offsets := state.group_offsets[group_index]
+    dynamic_index := 0
+    sampler_mask: u32
+
+    // Bind only the entries belonging to this group.
+    for entry in group_impl.entries {
+        layout_entry, found := gles_layout_find_entry(layout, group_index, entry.binding)
+        if !found {
+            continue
+        }
+        switch entry.kind {
+        case .Uniform_Buffer:
+            raw := entry.raw.(Gles_Raw_Buffer_Binding)
+            offset := raw.offset
+            if raw.is_dynamic {
+                if dynamic_index < len(offsets) {
+                    offset += u64(offsets[dynamic_index])
+                }
+                dynamic_index += 1
+            }
+            if raw.gl_buffer != 0 && raw.size > 0 {
+                gl.bind_buffer_range(
+                    gl.UNIFORM_BUFFER,
+                    layout_entry.slot,
+                    raw.gl_buffer,
+                    i32(offset),
+                    i32(raw.size),
+                )
+            }
+        case .Texture:
+            raw := entry.raw.(Gles_Raw_Texture_Binding)
+            unit := layout_entry.slot
+            if unit < GLES_MAX_TEXTURE_SLOTS && raw.texture_impl != nil {
+                gl.active_texture(gl.TEXTURE0 + unit)
+                gl.bind_texture(raw.texture_impl.target, raw.texture_impl.gl_texture)
+                if state.device_impl.caps.has_stencil_texturing &&
+                   raw.view_impl != nil &&
+                   texture_format_is_depth_stencil_format(raw.texture_impl.desc.format) {
+                    aspects := texture_format_aspects_from(raw.texture_impl.desc.format)
+                    if .Depth in aspects && .Stencil in aspects {
+                        mode: u32 = gl.DEPTH_COMPONENT
+                        if raw.view_impl.aspect == .Stencil_Only {
+                            mode = gl.STENCIL_INDEX
+                        }
+                        gl.tex_parameter_i32(
+                            raw.texture_impl.target,
+                            gl.DEPTH_STENCIL_TEXTURE_MODE,
+                            i32(mode),
+                        )
+                    }
+                }
+            }
+        case .Sampler:
+            raw := entry.raw.(Gles_Raw_Sampler_Binding)
+            slot := layout_entry.slot
+            if slot < GLES_MAX_SAMPLER_SLOTS {
+                samplers[slot] = raw.gl_sampler
+                sampler_mask |= u32(1) << u32(slot)
+            }
+        }
+    }
+    return sampler_mask
+}
+
+/*
+Binds the uniform buffers, textures and samplers of every bound bind group.
+
+Inputs:
+
+- `state`: Replay state holding the bound groups and their dynamic offsets.
+- `loc`: Caller location reported by handle lookups.
+
+Note:
+
+- Slots come from the pipeline layout, so only bindings the pipeline declares
+  are bound; sampler objects are applied after all texture bindings through the
+  pipeline's texture-unit to sampler-slot map.
+*/
 @(private = "file")
 gles_replay_apply_bind_groups :: proc(state: ^Gles_Replay_State, loc := #caller_location) {
     pipeline := state.pipeline
+    // Bind groups can only be applied once a pipeline with a layout is bound.
     if pipeline == nil || pipeline.layout_impl == nil {
         return
     }
-    layout := pipeline.layout_impl
     samplers: [GLES_MAX_SAMPLER_SLOTS]gl.Sampler
     for i in 0 ..< len(samplers) {
         samplers[i] = {}
     }
 
+    // Walk every group slot, skipping the indices the pass left unbound.
     for group_index in 0 ..< MAX_BIND_GROUPS {
-        group_impl := state.bound_groups[group_index]
-        if group_impl == nil {
-            continue
-        }
-        offsets := state.group_offsets[group_index]
-        dynamic_index := 0
-        for entry in group_impl.entries {
-            layout_entry, found := gles_layout_find_entry(layout, u32(group_index), entry.binding)
-            if !found {
-                continue
-            }
-            switch entry.kind {
-            case .Uniform_Buffer:
-                raw := entry.raw.(Gles_Raw_Buffer_Binding)
-                offset := raw.offset
-                if raw.is_dynamic {
-                    if dynamic_index < len(offsets) {
-                        offset += u64(offsets[dynamic_index])
-                    }
-                    dynamic_index += 1
-                }
-                if raw.gl_buffer != 0 && raw.size > 0 {
-                    gl.bind_buffer_range(
-                        gl.UNIFORM_BUFFER,
-                        layout_entry.slot,
-                        raw.gl_buffer,
-                        i32(offset),
-                        i32(raw.size),
-                    )
-                }
-            case .Texture:
-                raw := entry.raw.(Gles_Raw_Texture_Binding)
-                unit := layout_entry.slot
-                if unit < GLES_MAX_TEXTURE_SLOTS && raw.texture_impl != nil {
-                    gl.active_texture(gl.TEXTURE0 + unit)
-                    gl.bind_texture(raw.texture_impl.target, raw.texture_impl.gl_texture)
-                    if state.device_impl.caps.has_stencil_texturing &&
-                       raw.view_impl != nil &&
-                       texture_format_is_depth_stencil_format(raw.texture_impl.desc.format) {
-                        aspects := texture_format_aspects_from(raw.texture_impl.desc.format)
-                        if .Depth in aspects && .Stencil in aspects {
-                            mode: u32 = gl.DEPTH_COMPONENT
-                            if raw.view_impl.aspect == .Stencil_Only {
-                                mode = gl.STENCIL_INDEX
-                            }
-                            gl.tex_parameter_i32(
-                                raw.texture_impl.target,
-                                gl.DEPTH_STENCIL_TEXTURE_MODE,
-                                i32(mode),
-                            )
-                        }
-                    }
-                }
-            case .Sampler:
-                raw := entry.raw.(Gles_Raw_Sampler_Binding)
-                slot := layout_entry.slot
-                if slot < GLES_MAX_SAMPLER_SLOTS {
-                    samplers[slot] = raw.gl_sampler
-                }
-            }
-        }
+        _ = gles_replay_bind_group_entries(state, u32(group_index), &samplers)
     }
 
+    // Attach one sampler object to every texture unit the pipeline uses; a
+    // zero sampler restores the texture's own sampling state.
     for unit in 0 ..< GLES_MAX_TEXTURE_SLOTS {
         sampler: gl.Sampler
         mapped := pipeline.sampler_map[unit]
@@ -487,8 +711,50 @@ gles_replay_apply_bind_groups :: proc(state: ^Gles_Replay_State, loc := #caller_
     _ = loc
 }
 
+/*
+Rebinds one group slot after a bind-group change.
+
+Only the changed group's entries and the texture units paired with its sampler
+slots are touched; other bound groups keep their existing GL state.
+*/
+@(private = "file")
+gles_replay_apply_bind_group :: proc(
+    state: ^Gles_Replay_State,
+    group_index: u32,
+    loc := #caller_location,
+) {
+    pipeline := state.pipeline
+    if pipeline == nil || pipeline.layout_impl == nil || group_index >= MAX_BIND_GROUPS {
+        return
+    }
+    samplers: [GLES_MAX_SAMPLER_SLOTS]gl.Sampler
+    sampler_mask := gles_replay_bind_group_entries(state, group_index, &samplers)
+    if sampler_mask == 0 {
+        return
+    }
+    for unit in 0 ..< GLES_MAX_TEXTURE_SLOTS {
+        mapped := pipeline.sampler_map[unit]
+        if mapped >= 0 &&
+           mapped < GLES_MAX_SAMPLER_SLOTS &&
+           (sampler_mask & (u32(1) << u32(mapped))) != 0 {
+            gl.bind_sampler(u32(unit), samplers[mapped])
+        }
+    }
+    _ = loc
+}
+
+/*
+Applies blend state either globally or to a single draw buffer.
+
+Inputs:
+
+- `index`: Draw buffer index used when `per_buffer` is set.
+- `per_buffer`: Use the `EXT_draw_buffers_indexed` per-buffer entry points.
+- `blend`: Blend descriptor, or an empty `Maybe` to disable blending.
+*/
 @(private = "file")
 gles_replay_apply_blend :: proc(index: u32, per_buffer: bool, blend: Maybe(Gles_Blend_Desc)) {
+    // A present descriptor enables blending with separate color/alpha state.
     if b, has_blend := blend.?; has_blend {
         if per_buffer {
             gl.enable_draw_buffer(gl.BLEND, index)
@@ -694,10 +960,21 @@ gles_replay_bind_vertex_attributes :: proc(
     loc := #caller_location,
 ) {
     pipeline := state.pipeline
+    // No attribute state can be derived without a pipeline.
     if pipeline == nil {
         return
     }
+    pipeline_changed := state.attribute_pipeline != pipeline
+    first_instance_changed := state.attribute_first_instance != first_instance
+    dirty_slots := state.dirty_vertex_slots
+    if pipeline_changed || first_instance_changed {
+        dirty_slots = 0xFFFF_FFFF
+    }
+
+    // Track the attribute arrays this draw enables.
     used_mask: u32
+    bound_buffer: gl.Buffer
+    bound_any := false
     for attr in pipeline.vertex_attributes {
         slot := attr.buffer_index
         if slot >= MAX_VERTEX_BUFFERS {
@@ -710,15 +987,33 @@ gles_replay_bind_vertex_attributes :: proc(
         if attr.location >= 32 {
             continue
         }
+        bit := u32(1) << attr.location
+        used_mask |= bit
+        slot_bit := u32(1) << slot
+        if (dirty_slots & slot_bit) == 0 {
+            continue
+        }
+        // Instance-stepped attributes advance by whole strides per instance.
         instanced := pipeline.vertex_step[slot] == .Instance
         stride := pipeline.vertex_stride[slot]
         offset := vb.offset + u64(attr.offset)
         if instanced && first_instance != 0 {
             offset += u64(first_instance) * stride
         }
-        gl.bind_buffer(gl.ARRAY_BUFFER, vb.gl_buffer)
-        gl.enable_vertex_attrib_array(attr.location)
-        gl.vertex_attrib_divisor(attr.location, 1 if instanced else 0)
+        // Point the attribute at the bound range plus the attribute offset.
+        if !bound_any || bound_buffer != vb.gl_buffer {
+            gl.bind_buffer(gl.ARRAY_BUFFER, vb.gl_buffer)
+            bound_buffer = vb.gl_buffer
+            bound_any = true
+        }
+        was_enabled := (state.enabled_attribs & bit) != 0
+        if !was_enabled {
+            gl.enable_vertex_attrib_array(attr.location)
+        }
+        if pipeline_changed || !was_enabled {
+            gl.vertex_attrib_divisor(attr.location, 1 if instanced else 0)
+        }
+        // Integer attributes need the integer entry point to avoid conversion.
         format := attr.format_desc
         if format.attrib_kind == .Integer {
             gl.vertex_attrib_pointer_i32(
@@ -739,8 +1034,8 @@ gles_replay_bind_vertex_attributes :: proc(
                 i32(offset),
             )
         }
-        used_mask |= u32(1) << attr.location
     }
+    // Disable the arrays a previous draw enabled that this pipeline ignores.
     stale := state.enabled_attribs &~ used_mask
     if stale != 0 {
         for bit in 0 ..< 32 {
@@ -749,11 +1044,27 @@ gles_replay_bind_vertex_attributes :: proc(
             }
         }
     }
+    // Remember what stays enabled until the next draw or the end of the pass.
     state.enabled_attribs = used_mask
-    gl.bind_buffer(gl.ARRAY_BUFFER, {})
+    state.dirty_vertex_slots = 0
+    state.attribute_pipeline = pipeline
+    state.attribute_first_instance = first_instance
+    // Leave the generic array binding empty again.
+    if bound_any {
+        gl.bind_buffer(gl.ARRAY_BUFFER, {})
+    }
     _ = loc
 }
 
+/*
+Issues a non-indexed instanced draw with the bound pipeline.
+
+Inputs:
+
+- `state`: Replay state holding the pipeline and the vertex buffer slots.
+- `cmd`: Recorded draw command with counts, first vertex and first instance.
+- `loc`: Caller location reported by handle lookups.
+*/
 @(private = "file")
 gles_replay_draw_arrays :: proc(
     state: ^Gles_Replay_State,
@@ -1198,8 +1509,10 @@ gles_compressed_upload_shadow_region :: proc(
     if !ok {
         return false
     }
+    // Stage the rows contiguously so a single GL upload covers the region.
     row_bytes := u64(width_blocks) * block_bytes
     tmp := make([]u8, int(row_bytes) * int(height_blocks), context.temp_allocator)
+    defer delete(tmp, context.temp_allocator)
     x_block := origin_x / block_w
     y_block := origin_y / block_h
     for row in 0 ..< height_blocks {
@@ -2128,18 +2441,99 @@ gles_replay_resolve_query_set :: proc(
             bytes[b] = u8((result >> (u64(b) * 8)) & 0xFF)
         }
     }
+    // Upload the resolved bytes and leave no buffer bound.
     if total_bytes > 0 {
         gles_buffer_upload_range(dst, cmd.destination_offset, total_bytes)
         gl.bind_buffer(dst.target, {})
     }
 }
 
+/*
+Replays a pre-resolved render-bundle operation stream against the context.
+
+The operations are resolved once when the bundle is finished, so replay avoids
+public-handle lookups and uses the same bind-group and vertex-attribute caches
+as the render-pass replay path.
+*/
+@(private = "file")
+gles_replay_bundle :: proc(
+    state: ^Gles_Replay_State,
+    bundle: ^Gles_Render_Bundle_Impl,
+    loc := #caller_location,
+) {
+    for op in bundle.ops {
+        #partial switch o in op {
+        case Gles_Bundle_Set_Pipeline_Op:
+            if state.pipeline != o.pipeline {
+                state.pipeline = o.pipeline
+                gles_replay_apply_pipeline(state, loc)
+            }
+        case Gles_Bundle_Set_Bind_Group_Op:
+            if o.index < MAX_BIND_GROUPS {
+                state.bound_groups[o.index] = o.group
+                state.group_offsets[o.index] = o.offsets
+                gles_replay_apply_bind_group(state, o.index, loc)
+            }
+        case Gles_Bundle_Set_Vertex_Buffer_Op:
+            if o.slot < MAX_VERTEX_BUFFERS {
+                state.vertex_buffers[o.slot] = Gles_Replay_Vertex_Buffer {
+                    gl_buffer = o.gl_buffer,
+                    offset    = o.offset,
+                    size      = o.size,
+                    bound     = true,
+                }
+                state.dirty_vertex_slots |= u32(1) << u32(o.slot)
+            }
+        case Gles_Bundle_Set_Index_Buffer_Op:
+            state.index_buffer = Gles_Replay_Index_Buffer {
+                gl_buffer = o.gl_buffer,
+                offset    = o.offset,
+                size      = o.size,
+                format    = o.format,
+                bound     = true,
+            }
+        case Gles_Bundle_Draw_Op:
+            cmd := Draw_Cmd {
+                vertex_count   = o.vertex_count,
+                instance_count = o.instance_count,
+                first_vertex   = o.first_vertex,
+                first_instance = o.first_instance,
+            }
+            gles_replay_draw_arrays(state, cmd, loc)
+        case Gles_Bundle_Draw_Indexed_Op:
+            cmd := Draw_Indexed_Cmd {
+                index_count    = o.index_count,
+                instance_count = o.instance_count,
+                first_index    = o.first_index,
+                first_instance = o.first_instance,
+            }
+            gles_replay_draw_indexed(state, cmd, loc)
+        }
+    }
+}
+
+/*
+Replays every command of a `Command_Allocator` stream against the context.
+
+Inputs:
+
+- `state`: Replay state for the submission.
+- `commands`: Allocator holding the recorded commands.
+- `loc`: Caller location reported by handle lookups.
+
+Note:
+
+- Commands WebGL2 cannot perform (immediates, indirect and mesh draws, pipeline
+  statistics, compute and debug markers) were rejected while recording and are
+  skipped here; render bundles recurse into this procedure.
+*/
 @(private = "file")
 gles_replay_commands :: proc(
     state: ^Gles_Replay_State,
     commands: ^Command_Allocator,
     loc := #caller_location,
 ) {
+    // Replay the stream from the first recorded command.
     command_allocator_iterator_reset(commands)
     for {
         raw_cmd, _, ok := array_iterate_by_ptr(&commands.iterator)
@@ -2153,8 +2547,10 @@ gles_replay_commands :: proc(
             gles_replay_end_pass(state, loc)
         case Set_Render_Pipeline_Cmd:
             if impl := gles_render_pipeline_get_impl(cmd.pipeline, loc); impl != nil {
-                state.pipeline = impl
-                gles_replay_apply_pipeline(state, loc)
+                if state.pipeline != impl {
+                    state.pipeline = impl
+                    gles_replay_apply_pipeline(state, loc)
+                }
             }
         case Set_Bind_Group_Cmd:
             if cmd.index < MAX_BIND_GROUPS {
@@ -2166,7 +2562,7 @@ gles_replay_commands :: proc(
                     state.bound_groups[cmd.index] = group_impl
                     state.group_offsets[cmd.index] = cmd.dynamic_offsets
                 }
-                gles_replay_apply_bind_groups(state, loc)
+                gles_replay_apply_bind_group(state, cmd.index, loc)
             }
         case Set_Vertex_Buffer_Cmd:
             if cmd.slot < MAX_VERTEX_BUFFERS {
@@ -2177,6 +2573,7 @@ gles_replay_commands :: proc(
                     size      = cmd.size,
                     bound     = true,
                 }
+                state.dirty_vertex_slots |= u32(1) << u32(cmd.slot)
             }
         case Set_Index_Buffer_Cmd:
             impl := gles_buffer_get_impl(cmd.buffer, loc)
@@ -2233,9 +2630,10 @@ gles_replay_commands :: proc(
         case Push_Debug_Group_Cmd, Pop_Debug_Group_Cmd, Insert_Debug_Marker_Cmd:
         // No debug marker support in the WebGL2 bridge.
         case Execute_Bundle_Cmd:
+            // A bundle replays its pre-resolved operation stream directly.
             if bundle, bundle_ok := gles_render_bundle_lookup(state.device, cmd.bundle, loc);
                bundle_ok && bundle != nil {
-                gles_replay_commands(state, &bundle.commands, loc)
+                gles_replay_bundle(state, bundle, loc)
             }
         case Clear_Buffer_Cmd:
             gles_replay_clear_buffer(cmd, loc)
@@ -2729,21 +3127,20 @@ gles_validate_submit_commands :: proc(
         case Clear_Texture_Cmd:
             valid &= gles_submit_check_texture(device_impl, c.dst, loc)
         case Resolve_Query_Set_Cmd:
+            // Resolves read the query set and write the destination buffer.
             _, query_ok := gles_lookup_query_set(device, c.query_set, loc)
             valid &= query_ok
             valid &= gles_validate_submit_buffer(cache, device_impl, c.destination, loc)
+        case Write_Timestamp_Cmd:
+            // Timestamp writes must target a query set that is still live.
+            _, query_ok := gles_lookup_query_set(device, c.query_set, loc)
+            valid &= query_ok
         case Execute_Bundle_Cmd:
-            bundle_impl, bundle_ok := gles_render_bundle_lookup(device, c.bundle, loc)
-            if !bundle_ok {
-                valid = false
-            } else if bundle_impl != nil {
-                valid &= gles_validate_submit_commands(
-                    device_impl,
-                    &bundle_impl.commands,
-                    cache,
-                    loc,
-                )
-            }
+            // A finished bundle retains every command resource, so only the
+            // bundle handle needs probing here; its immutable command stream was
+            // validated when the bundle was recorded.
+            _, bundle_ok := gles_render_bundle_lookup(device, c.bundle, loc)
+            valid &= bundle_ok
         }
     }
     return valid

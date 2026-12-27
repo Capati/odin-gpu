@@ -177,9 +177,10 @@ wgsl_compile_to_glsl_entries :: proc(
         }
     }
 
+    // Validate the lowered module with its declared language features.
     checked := shader.valid_module(lowered.module, shader.Valid_Options {
-            features = features_from_wgsl_unit_js(parsed.unit),
-        })
+        features = features_from_wgsl_unit_js(parsed.unit),
+    })
     defer shader.valid_result_destroy(&checked)
     if !shader.valid_result_ok(&checked) {
         return nil, format_wgsl_glsl_errors(
@@ -207,14 +208,11 @@ wgsl_compile_to_glsl_entries :: proc(
                 allocator,
             )
             shader.glsl_result_destroy(&compiled)
-            for entry in out {
-                delete(entry.entry_point, allocator)
-                delete(entry.source, allocator)
-                delete(entry.bindings, allocator)
-            }
-            delete(out)
+            free_wgsl_glsl_entries(out[:], allocator)
             return nil, err_text
         }
+        // Clone each output into caller-owned storage; skip stages WebGL2
+        // cannot represent instead of mislabelling them as vertex.
         for output in compiled.outputs {
             stage: Shader_Stage
             #partial switch output.stage {
@@ -223,6 +221,8 @@ wgsl_compile_to_glsl_entries :: proc(
             case .Fragment:
                 stage = .Fragment
             case .Compute:
+                continue
+            case:
                 continue
             }
             append(&out, Wgsl_GLSL_Entry {

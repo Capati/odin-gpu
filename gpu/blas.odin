@@ -179,44 +179,155 @@ Blas_Aabb_Geometry :: struct {
     primitive_offset: u32,
 }
 
+/*
+Build description of one BLAS geometry, triangle or AABB.
+*/
 Blas_Geometry :: union {
     Blas_Triangle_Geometry,
     Blas_Aabb_Geometry,
 }
 
-// A BLAS and the geometry data to build into it.
+/*
+A BLAS and the geometry data to build into it.
+*/
 Blas_Build_Entry :: struct {
     blas:     Blas,
     geometry: []Blas_Geometry,
 }
 
-// Creates a bottom-level acceleration structure sized for `descriptor.geometry`.
-device_create_blas: proc(
+/*
+Creates a bottom-level acceleration structure sized for `descriptor.geometry`.
+
+Inputs:
+
+- `device`: Device that will own the BLAS.
+- `descriptor`: Label, flags, update mode and geometry sizes.
+
+Returns:
+
+- The new `Blas`, or `{}` when validation or allocation fails.
+*/
+device_create_blas :: proc(
     device: Device,
     descriptor: Blas_Descriptor,
     loc := #caller_location,
-) -> Blas
+) -> Blas {
+    api := _device_get_device_api_impl(device, loc)
+    // Backend allocation sizes native acceleration-structure storage.
+    return api.create_blas(device, descriptor, loc)
+}
 
-// Creates a destination BLAS for copying `source`. The destination is populated
-// by `command_encoder_copy_acceleration_structure` and cannot be built directly.
-device_create_blas_copy: proc(
+/*
+Creates a destination BLAS for copying `source`.
+
+Inputs:
+
+- `device`: Device that will own the copy destination.
+- `source`: BLAS whose storage is copied.
+- `descriptor`: Optional label and destination storage size.
+
+Returns:
+
+- The new destination `Blas`, or `{}` when validation or allocation fails.
+
+Note:
+
+- The destination is populated by `command_encoder_copy_acceleration_structure`
+  and cannot be built directly.
+*/
+device_create_blas_copy :: proc(
     device: Device,
     source: Blas,
     descriptor: Blas_Copy_Descriptor = {},
     loc := #caller_location,
-) -> Blas
+) -> Blas {
+    api := _device_get_device_api_impl(device, loc)
+    // Backend allocation sizes the copy destination from the source.
+    return api.create_blas_copy(device, source, descriptor, loc)
+}
 
-// Returns the BLAS storage size in bytes.
-blas_get_storage_size: proc(blas: Blas, loc := #caller_location) -> u64
+/*
+Returns the BLAS storage size in bytes.
 
-// Returns the BLAS's debug label.
-blas_get_label: proc(blas: Blas, loc := #caller_location) -> string
+Inputs:
 
-// Sets the BLAS's debug label.
-blas_set_label: proc(blas: Blas, label: string, loc := #caller_location)
+- `blas`: BLAS whose storage size is queried.
 
-// Increments the BLAS's reference count.
-blas_add_ref: proc(blas: Blas, loc := #caller_location)
+Returns:
 
-// Decrements the BLAS's reference count, destroying it when it reaches zero.
-blas_release: proc(blas: Blas, loc := #caller_location)
+- Storage size of the acceleration structure in bytes.
+*/
+blas_get_storage_size :: proc(blas: Blas, loc := #caller_location) -> u64 {
+    api := _device_get_device_api_impl(blas.device, loc)
+    // Query the backend's native storage size.
+    return api.blas_get_storage_size(blas, loc)
+}
+
+/*
+Returns the BLAS's debug label.
+
+Inputs:
+
+- `blas`: BLAS whose label is queried.
+
+Returns:
+
+- The BLAS's current debug label.
+*/
+blas_get_label :: proc(blas: Blas, loc := #caller_location) -> string {
+    api := _device_get_device_api_impl(blas.device, loc)
+    // The backend owns the label storage for the BLAS.
+    return api.blas_get_label(blas, loc)
+}
+
+/*
+Sets the BLAS's debug label.
+
+Inputs:
+
+- `blas`: BLAS whose label is updated.
+- `label`: New debug label.
+*/
+blas_set_label :: proc(blas: Blas, label: string, loc := #caller_location) {
+    api := _device_get_device_api_impl(blas.device, loc)
+    // Let the backend copy the label into BLAS-owned storage.
+    api.blas_set_label(blas, label, loc)
+}
+
+/*
+Increments the BLAS's reference count.
+
+Inputs:
+
+- `blas`: BLAS receiving another reference.
+
+Note:
+
+- Every `blas_add_ref()` call must be balanced by `blas_release()`.
+*/
+blas_add_ref :: proc(blas: Blas, loc := #caller_location) {
+    api := _device_get_device_api_impl(blas.device, loc)
+    // Reference accounting lives in the backend implementation header.
+    api.blas_add_ref(blas, loc)
+}
+
+/*
+Decrements the BLAS's reference count, destroying it at zero.
+
+Inputs:
+
+- `blas`: BLAS whose reference is released.
+
+Note:
+
+- Releasing `{}` is a no-op.
+*/
+blas_release :: proc(blas: Blas, loc := #caller_location) {
+    // Empty handles carry no backend state to release.
+    if blas == {} {
+        return
+    }
+    api := _device_get_device_api_impl(blas.device, loc)
+    // Let the backend drop its reference and free at zero.
+    api.blas_release(blas, loc)
+}

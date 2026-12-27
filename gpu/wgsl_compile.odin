@@ -8,45 +8,101 @@ import "core:strings"
 
 import shader "shader"
 
-// Options for runtime WGSL compilation through `compile_wgsl_module`.
-//
-// When `device` is non-nil the compiler uses the device's limits and filters
-// hardware-dependent language features against the device's enabled features.
+/*
+Native WGSL compiler integration wrappers.
+
+Wraps the in-tree parser, lowering, validator, SPIR-V/HLSL backends and
+reflection extraction for the Vulkan, D3D11 and tooling call sites.
+`compile_wgsl_module` produces SPIR-V plus reflection using device-filtered
+features and limits, while `wgsl_compile_to_hlsl_entries` emits per-entry HLSL
+sources and binding sidecars for the D3D11 backend. Every owned result is
+released with `wgsl_compile_result_destroy` or `free_wgsl_hlsl_entries`.
+*/
+
+/*
+Options for runtime WGSL compilation through `compile_wgsl_module`.
+
+When `device` is non-null the compiler uses the device's enabled features to
+filter hardware-dependent language features and validates against the device's
+limits; `limits` is used only when `device` is empty.
+*/
 Wgsl_Compile_Options :: struct {
+    // Device supplying limits and enabled features, or empty to use `limits`.
     device: Device,
+    // Validation limits used when `device` is empty; zero fields use defaults.
     limits: shader.Valid_Limits,
+    // SPIR-V generator options (version and device capability switches).
     spirv:  shader.Spirv_Options,
 }
 
-// Result of `compile_wgsl_module`.
-//
-// `spirv_words` and `reflection` are non-nil on success. `diagnostics` holds
-// cloned compiler diagnostics on failure (or warnings, if any). The reflection
-// references strings owned by the module, which is kept alive until
-// `wgsl_compile_result_destroy`.
+/*
+Result of `compile_wgsl_module`.
+
+`spirv_words` and `reflection` are non-nil on success. `diagnostics` holds
+cloned compiler diagnostics on failure, and any validation warnings on
+success. The result owns the source copy, IR module and reflection, so the
+caller may release its WGSL source immediately after compiling; destroy the
+result with `wgsl_compile_result_destroy`.
+*/
 Wgsl_Compile_Result :: struct {
+    // Allocator owning every allocation stored in this result.
     allocator:   mem.Allocator,
+    // Owned compiled SPIR-V words; empty on failure.
     spirv_words: []u32,
+    // Owned reflection data borrowing module and source strings.
     reflection:  ^shader.Reflect_Reflection,
+    // Owned cloned diagnostics: errors on failure, warnings on success.
     diagnostics: []shader.Diag_Diagnostic,
+    // Owned IR module backing reflection; nil on failure.
     module:      ^shader.Ir_Module,
+    // Owned WGSL source copy whose bytes back IR and reflection names.
+    source:      string,
 }
 
+/*
+Reports whether a `compile_wgsl_module` result contains usable output.
+
+Inputs:
+
+- `result`: Compile result to inspect.
+
+Returns:
+
+- `true` when SPIR-V words and reflection data were produced.
+*/
 wgsl_compile_result_ok :: proc(result: ^Wgsl_Compile_Result) -> bool {
     return len(result.spirv_words) > 0 && result.reflection != nil
 }
 
+/*
+Frees every allocation owned by a `compile_wgsl_module` result.
+
+Inputs:
+
+- `result`: Result to destroy; nil is ignored.
+
+Note:
+
+- Frees reflection, the IR module, the source copy, SPIR-V words and cloned
+  diagnostics, then resets the header to zero so a second destroy is safe.
+*/
 wgsl_compile_result_destroy :: proc(result: ^Wgsl_Compile_Result) {
+    // Ignore nil so callers can destroy conditionally.
     if result == nil {
         return
     }
     allocator := result.allocator
+    // Reflection borrows module and source strings, so release it first.
     if result.reflection != nil {
         shader.reflect_destroy(result.reflection)
     }
     if result.module != nil {
         shader.ir_module_destroy(result.module)
     }
+    if result.source != "" {
+        delete(result.source, allocator)
+    }
+    // Free the owned SPIR-V words and each cloned diagnostic message.
     if result.spirv_words != nil {
         delete(result.spirv_words, allocator)
     }
@@ -158,6 +214,9 @@ filter_features_for_device :: proc(device: Device, f: ^shader.Features_Features)
     }
     if !device_has_feature(device, .Shader_Per_Vertex) {
         f.per_vertex = false
+    }
+    if !device_has_feature(device, .Shader_Draw_Index) {
+        f.draw_index = false
     }
     if !device_has_feature(device, .Subgroup) &&
        !device_has_feature(device, .Subgroup_Size_Control) {
@@ -346,21 +405,28 @@ compile_wgsl_module :: proc(
 ) -> Wgsl_Compile_Result {
     result: Wgsl_Compile_Result
     result.allocator = context.allocator
+    // Own a source copy so IR and reflection name slices outlive the caller's
+    // string for the lifetime of the result.
+    result.source = strings.clone(src, result.allocator)
 
-    parsed := shader.wgsl_parse(src)
+    // Parse the source and return cloned diagnostics on syntax errors.
+    parsed := shader.wgsl_parse(result.source)
     defer shader.wgsl_parse_result_destroy(&parsed)
     if !shader.wgsl_parse_ok(&parsed) {
         result.diagnostics = clone_diagnostics(parsed.diagnostics, result.allocator)
         return result
     }
 
-    lowered := shader.lower_module(parsed.unit, src)
+    // Lower to IR, cloning diagnostics before the lowering arena is destroyed.
+    lowered := shader.lower_module(parsed.unit, result.source)
     defer shader.lower_result_destroy(&lowered)
     if has_error_diagnostic(lowered.diagnostics) {
         result.diagnostics = clone_diagnostics(lowered.diagnostics, result.allocator)
         return result
     }
 
+    // Filter device-dependent language features and apply device limits when a
+    // device is supplied.
     compile_features := shader.features_from_unit(parsed.unit)
     if options.device != {} {
         filter_features_for_device(options.device, &compile_features)
@@ -393,42 +459,88 @@ compile_wgsl_module :: proc(
         return result
     }
 
+    // Copy the words and move module ownership into the result before
+    // extracting reflection from it.
     result.spirv_words = make([]u32, len(compiled.words), result.allocator)
     copy(result.spirv_words, compiled.words)
     result.module = lowered.module
     lowered.module = nil
     result.reflection = shader.reflect_module(result.module, result.allocator)
+    // Keep validation warnings on success; failure diagnostics are handled above.
+    if len(checked.diagnostics) > 0 {
+        result.diagnostics = clone_diagnostics(checked.diagnostics[:], result.allocator)
+    }
     return result
 }
 
-// Compiles WGSL source to SPIR-V with the in-tree shader compiler.
-//
-// The returned words and error string are allocated with the current
-// allocator; the caller owns both and frees them with `delete`. On failure
-// `words` is nil and `err` contains the formatted compiler diagnostics.
+/*
+Compiles WGSL source to SPIR-V with the default compiler options.
+
+Inputs:
+
+- `src`: WGSL source text.
+
+Returns:
+
+- `words`: Owned SPIR-V words on success, or nil on failure.
+- `err`: Empty string on success, or owned formatted diagnostics on failure.
+
+Note:
+
+- Both outputs are allocated with the current allocator; free `words` and `err`
+  with `delete`. Internally delegates to `compile_wgsl_module` and destroys the
+  result before returning, so no reflection or IR is retained.
+*/
 @(require_results)
 compile_wgsl_to_spirv :: proc(src: string) -> (words: []u32, err: string) {
+    // Compile through the shared result owner and release it after copying.
     result := compile_wgsl_module(src)
     defer wgsl_compile_result_destroy(&result)
     if !wgsl_compile_result_ok(&result) {
+        // Format cloned diagnostics, falling back when none were recorded.
         if len(result.diagnostics) > 0 {
             return nil, format_wgsl_errors(src, result.diagnostics, context.allocator)
         }
         return nil, strings.clone("SPIR-V compilation failed", context.allocator)
     }
+    // Copy the words out because the result owns the backing array.
     words = make([]u32, len(result.spirv_words), context.allocator)
     copy(words, result.spirv_words)
     return words, ""
 }
 
+/*
+One HLSL shader variant produced from a WGSL entry point.
+
+Owns its entry-point name, HLSL source text and binding sidecar. Free a whole
+entry list with `free_wgsl_hlsl_entries`.
+*/
 Wgsl_HLSL_Entry :: struct {
+    // Owned WGSL entry-point name.
     entry_point: string,
+    // Shader stage of the variant.
     stage:       Shader_Stage,
+    // Owned generated HLSL source text.
     source:      string,
+    // Owned binding sidecar consumed by the D3D11 backend.
     bindings:    string,
 }
 
+/*
+Frees an HLSL entry list produced by `wgsl_compile_to_hlsl_entries`.
+
+Inputs:
+
+- `entries`: Entry slice to free; nil is ignored.
+- `allocator`: Allocator that owns the entries and their strings.
+
+Note:
+
+- Pass the same allocator that was used to compile the entries. The caller's
+  slice is not cleared because it is passed by value.
+*/
 free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator := context.allocator) {
+    // Release each owned string, then the entry array itself.
     for entry in entries {
         if entry.entry_point != "" {
             delete(entry.entry_point, allocator)
@@ -533,6 +645,8 @@ wgsl_compile_to_hlsl_entries :: proc(
                 stage = .Fragment
             case .Compute:
                 stage = .Compute
+            case:
+                continue
             }
             append(&out, Wgsl_HLSL_Entry {
                 entry_point = strings.clone(output.entry_point, allocator),
@@ -542,6 +656,11 @@ wgsl_compile_to_hlsl_entries :: proc(
             })
         }
         shader.hlsl_result_destroy(&compiled)
+    }
+    // Reject an empty result instead of returning a silently useless list.
+    if len(out) == 0 {
+        delete(out)
+        return nil, strings.clone("HLSL compilation produced no shader entries", allocator)
     }
     return out[:], ""
 }

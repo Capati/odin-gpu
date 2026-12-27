@@ -588,68 +588,199 @@ Vertex_Attribute :: struct {
     shader_location: u32,
 }
 
-// Creates a render pipeline.
-//
-// An empty `layout` requests a default layout inferred from the shaders. Invalid
-// descriptors are reported through the device's validation path and return `{}`.
-device_create_render_pipeline: proc(
+/*
+Creates a render pipeline.
+
+An empty `layout` requests a default layout inferred from the shaders.
+
+Inputs:
+
+- `device`: Device that will own the render pipeline.
+- `descriptor`: Shader stages, vertex layout, fixed-function state and targets.
+
+Returns:
+
+- The new `Render_Pipeline`, or `{}` when validation or creation fails.
+
+Note:
+
+- Shader module and non-empty layout handles must be live and owned by `device`.
+- Color targets, depth/stencil state and vertex layouts are checked against the
+  device limits and format features in core.
+*/
+device_create_render_pipeline :: proc(
     device: Device,
     descriptor: Render_Pipeline_Descriptor,
     loc := #caller_location,
-) -> Render_Pipeline
+) -> Render_Pipeline {
+    api := _device_get_device_api_impl(device, loc)
 
-// Creates a render pipeline asynchronously.
-//
-// The returned `Future` resolves when compilation finishes; `callback_info`
-// receives the resulting pipeline and status.
-device_create_render_pipeline_async: proc(
+    // Validate shader stages, target formats, vertex layouts and feature gates
+    // once in core before any backend allocates pipeline state.
+    if !_validate_render_pipeline_descriptor(device, descriptor, loc) {
+        return {}
+    }
+    return api.create_render_pipeline(device, descriptor, loc)
+}
+
+/*
+Creates a render pipeline asynchronously.
+
+Core validates the descriptor before dispatching; validation failures report
+`.Validation_Error` through `callback_info` and return an empty future.
+
+Inputs:
+
+- `device`: Device that will own the render pipeline.
+- `descriptor`: Shader stages, vertex layout, fixed-function state and targets.
+- `callback_info`: Callback and userdata notified with the result.
+
+Returns:
+
+- A `Future` that resolves when compilation finishes, or `{}` when validation
+  fails or the backend resolves synchronously.
+*/
+device_create_render_pipeline_async :: proc(
     device: Device,
     descriptor: Render_Pipeline_Descriptor,
     callback_info: Create_Render_Pipeline_Async_Callback_Info,
     loc := #caller_location,
-) -> Future
+) -> Future {
+    api := _device_get_device_api_impl(device, loc)
 
-// Returns the pipeline's bind group layout at `group_index`.
-//
-// Groups created from this layout are only usable with this pipeline when it
-// uses a default layout. An out-of-range index is reported as a validation
-// error and returns `{}`.
-render_pipeline_get_bind_group_layout: proc(
+    // Core validation failures resolve through the supplied callback so async
+    // callers observe the same status as synchronous backend failures.
+    if !_validate_render_pipeline_descriptor(device, descriptor, loc) {
+        if callback_info.callback != nil {
+            callback_info.callback(
+                .Validation_Error,
+                {},
+                "",
+                callback_info.userdata1,
+                callback_info.userdata2,
+            )
+        }
+        return {}
+    }
+    return api.create_render_pipeline_async(device, descriptor, callback_info, loc)
+}
+
+/*
+Returns the pipeline's bind group layout at `group_index`.
+
+Inputs:
+
+- `render_pipeline`: Render pipeline whose layout is queried.
+- `group_index`: Bind group slot index.
+
+Returns:
+
+- The bind group layout for `group_index`, or `{}` on an out-of-range index.
+
+Note:
+
+- Groups created from this layout are only usable with this pipeline when it
+  uses a default layout.
+*/
+render_pipeline_get_bind_group_layout :: proc(
     render_pipeline: Render_Pipeline,
     group_index: u32,
     loc := #caller_location,
-) -> Bind_Group_Layout
+) -> Bind_Group_Layout {
+    api := _device_get_device_api_impl(render_pipeline.device, loc)
+    // The backend resolves the layout handle for the requested group slot.
+    return api.render_pipeline_get_bind_group_layout(render_pipeline, group_index, loc)
+}
 
-// Returns the render pipeline's debug label.
-//
-// The string is owned by the render pipeline and stays valid until the next
-// `render_pipeline_set_label()` or until the render pipeline is released.
-render_pipeline_get_label: proc(
+/*
+Returns the render pipeline's debug label.
+
+The string is owned by the pipeline and stays valid until the next
+`render_pipeline_set_label()` or until the pipeline is released.
+
+Inputs:
+
+- `render_pipeline`: Render pipeline whose label is queried.
+
+Returns:
+
+- The pipeline's current debug label.
+*/
+render_pipeline_get_label :: proc(
     render_pipeline: Render_Pipeline,
     loc := #caller_location,
-) -> string
+) -> string {
+    api := _device_get_device_api_impl(render_pipeline.device, loc)
+    // The backend owns the label storage for the pipeline.
+    return api.render_pipeline_get_label(render_pipeline, loc)
+}
 
-// Sets the render pipeline's debug label.
-//
-// The render pipeline keeps its own copy of `label`, so the caller may release its
-// copy immediately after this call.
-render_pipeline_set_label: proc(
+/*
+Sets the render pipeline's debug label.
+
+The pipeline keeps its own copy of `label`, so the caller may release its copy
+immediately after this call.
+
+Inputs:
+
+- `render_pipeline`: Render pipeline whose label is updated.
+- `label`: New debug label.
+*/
+render_pipeline_set_label :: proc(
     render_pipeline: Render_Pipeline,
     label: string,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(render_pipeline.device, loc)
+    // Let the backend copy the label into pipeline-owned storage.
+    api.render_pipeline_set_label(render_pipeline, label, loc)
+}
 
-// Increments the render pipeline's reference count.
-render_pipeline_add_ref: proc(render_pipeline: Render_Pipeline, loc := #caller_location)
+/*
+Increments the render pipeline's reference count.
 
-// Decrements the render pipeline's reference count, destroying it when it
-// reaches zero.
-render_pipeline_release: proc(render_pipeline: Render_Pipeline, loc := #caller_location)
+Inputs:
+
+- `render_pipeline`: Render pipeline receiving another reference.
+
+Note:
+
+- Every `render_pipeline_add_ref()` call must be balanced by a release.
+*/
+render_pipeline_add_ref :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {
+    api := _device_get_device_api_impl(render_pipeline.device, loc)
+    // Reference accounting lives in the backend implementation header.
+    api.render_pipeline_add_ref(render_pipeline, loc)
+}
+
+/*
+Decrements the render pipeline's reference count, destroying it at zero.
+
+Inputs:
+
+- `render_pipeline`: Render pipeline whose reference is released.
+
+Note:
+
+- Releasing `{}` is a no-op.
+*/
+render_pipeline_release :: proc(render_pipeline: Render_Pipeline, loc := #caller_location) {
+    // Empty handles carry no backend state to release.
+    if render_pipeline == {} {
+        return
+    }
+    api := _device_get_device_api_impl(render_pipeline.device, loc)
+    // Let the backend drop its reference and free at zero.
+    api.render_pipeline_release(render_pipeline, loc)
+}
 
 // -----------------------------------------------------------------------------
 // @private - Not part of the public API
 // -----------------------------------------------------------------------------
 
+/*
+Shared render-pipeline state embedded at the start of every native implementation.
+*/
 _Render_Pipeline_Impl :: struct {
     device:          Device,
     layout:          Pipeline_Layout,
@@ -683,14 +814,48 @@ _Render_Pipeline_Impl :: struct {
     vertex_mask:   u32,
 }
 
-// Returns the concrete implementation behind a render pipeline handle.
-_render_pipeline_get_internal_impl: proc "contextless" (
+/*
+Returns the concrete implementation behind a render pipeline handle.
+
+Inputs:
+
+- `render_pipeline`: Non-empty render-pipeline handle.
+
+Returns:
+
+- The backend-specific implementation header.
+*/
+_render_pipeline_get_internal_impl :: #force_inline proc "contextless" (
     render_pipeline: Render_Pipeline,
     loc := #caller_location,
-) -> ^_Render_Pipeline_Impl
+) -> ^_Render_Pipeline_Impl {
+    // The public entry guard ensures callers pass a non-empty handle.
+    assert_contextless(render_pipeline != {}, "invalid render pipeline", loc)
+    api := _device_get_device_api_impl(render_pipeline.device, loc)
+    return api.render_pipeline_get_internal_impl(render_pipeline, loc)
+}
 
-// Backend-independent render-pipeline descriptor validation. Backends resolve
-// the shader-module and pipeline-layout handle state through their hooks.
+/*
+Core render-pipeline descriptor validation invoked by the public creation procs.
+
+Shader-module and pipeline-layout handles are resolved through the safe backend
+metadata hooks before target formats, vertex layouts and feature gates are
+checked.
+
+Inputs:
+
+- `device`: Device whose limits, features and format capabilities are checked.
+- `descriptor`: Public render-pipeline descriptor to validate.
+
+Returns:
+
+- `true` when every stage, target, vertex layout and feature gate is valid.
+
+Note:
+
+- An empty layout requests a default layout inferred from shaders; a non-empty
+  layout must be live and owned by `device`.
+*/
 _validate_render_pipeline_descriptor :: proc(
     device: Device,
     descriptor: Render_Pipeline_Descriptor,

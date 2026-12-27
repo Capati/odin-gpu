@@ -4,11 +4,29 @@ package gpu
 // Core
 import "core:fmt"
 import "core:log"
+import "core:strings"
 import "core:sync"
 
-// Reports an error the way the rest of this port does: through the device's
-// error-scope stack first, then its uncaptured-error callback, else the log.
-// The caller returns an invalid handle after reporting.
+/*
+Core validation error reporting and shared error-scope state.
+
+Errors go to the innermost matching error scope first, then the device's
+uncaptured-error callback and finally the logger. The shared scope stack lives
+on `_Device_Impl` so native backends report through one implementation.
+*/
+
+/*
+Reports an error the way the rest of this port does: through the device's
+error-scope stack first, then its uncaptured-error callback, else the log.
+
+The caller returns an invalid handle after reporting.
+
+Inputs:
+
+- `device`: Device receiving the error, or `nil` to log directly.
+- `error_type`: Error class being reported.
+- `message`: Diagnostic text.
+*/
 gpu_report_error :: proc(
     device: Device,
     error_type: Error_Type,
@@ -17,8 +35,10 @@ gpu_report_error :: proc(
 ) {
     if device != nil {
         impl := _device_get_internal_impl(device, loc)
-        if _device_capture_error_scope != nil &&
-           _device_capture_error_scope(device, error_type, message, loc) {
+        device_api := _device_get_device_api_impl(device, loc)
+        // A captured error stops here without invoking the uncaptured callback.
+        if device_api != nil && device_api.capture_error_scope != nil &&
+           device_api.capture_error_scope(device, error_type, message, loc) {
             return
         }
         callback_info: Uncaptured_Error_Callback_Info
@@ -104,4 +124,143 @@ gpu_validate :: proc(
         gpu_report_validation_error(device, message, loc)
     }
     return condition
+}
+
+/*
+Captures `error_type` and `message` in the innermost matching error scope.
+
+The scope stack is searched newest to oldest. The first error captured by an
+otherwise empty scope wins and later errors do not overwrite it.
+
+Inputs:
+
+- `device`: Device whose scope stack is checked.
+- `error_type`: Error class to match against scope filters.
+- `message`: Diagnostic text copied into the accepting scope.
+
+Returns:
+
+- `true` when an active scope captured the error.
+*/
+_device_capture_error_scope :: proc(
+    device: Device,
+    error_type: Error_Type,
+    message: string,
+    loc := #caller_location,
+) -> bool {
+    filter: Error_Filter
+    #partial switch error_type {
+    case .Validation:
+        filter = .Validation
+    case .Out_Of_Memory:
+        filter = .Out_Of_Memory
+    case .Internal:
+        filter = .Internal
+    case .No_Error, .Unknown:
+        return false
+    }
+
+    impl := _device_get_internal_impl(device, loc)
+    sync.guard(&impl.error_scopes_mtx)
+    // Search from the innermost scope outward; the first matching scope captures
+    // the error and keeps only its first error message.
+    for index := len(impl.error_scopes) - 1; index >= 0; index -= 1 {
+        scope := &impl.error_scopes[index]
+        if scope.filter != filter {
+            continue
+        }
+        if scope.error == .No_Error {
+            scope.error = error_type
+            scope.message = strings.clone(message, impl.allocator)
+        }
+        return true
+    }
+    return false
+}
+
+/*
+Pushes a new error scope with `filter` onto the device's shared scope stack.
+
+Inputs:
+
+- `device`: Device receiving the scope.
+- `filter`: Error class the scope captures.
+*/
+_device_push_error_scope :: proc(device: Device, filter: Error_Filter, loc := #caller_location) {
+    impl := _device_get_internal_impl(device, loc)
+    sync.guard(&impl.error_scopes_mtx)
+    // Empty scopes carry no error until a matching report arrives.
+    append(&impl.error_scopes, _Error_Scope{filter = filter})
+}
+
+/*
+Pops the innermost error scope and reports its result through `callback_info`.
+
+Inputs:
+
+- `device`: Device whose scope stack is popped.
+- `callback_info`: Callback and userdata notified with the scope result.
+
+Returns:
+
+- An empty, already-resolved future.
+*/
+_device_pop_error_scope :: proc(
+    device: Device,
+    callback_info: Pop_Error_Scope_Callback_Info,
+    loc := #caller_location,
+) -> Future {
+    impl := _device_get_internal_impl(device, loc)
+
+    status := Pop_Error_Scope_Status.Success
+    error_type: Error_Type
+    message: string
+    {
+        sync.guard(&impl.error_scopes_mtx)
+        // Popping an empty stack reports an error callback instead of crashing.
+        if len(impl.error_scopes) == 0 {
+            status = .Error
+        } else {
+            scope := pop(&impl.error_scopes)
+            error_type = scope.error
+            message = scope.message
+        }
+    }
+
+    // Run the callback outside the lock so it can push or pop scopes.
+    if callback_info.callback != nil {
+        callback_info.callback(
+            status,
+            error_type,
+            message,
+            callback_info.userdata1,
+            callback_info.userdata2,
+        )
+    }
+    if message != "" {
+        delete(message, impl.allocator)
+    }
+    return {}
+}
+
+/*
+Frees any messages left in active error scopes before device teardown.
+
+Inputs:
+
+- `impl`: Device header whose scope stack is destroyed.
+
+Note:
+
+- Clears the scope stack after freeing all captured messages.
+*/
+_device_error_scopes_destroy :: proc(impl: ^_Device_Impl) {
+    // Free each captured message with the device allocator.
+    for scope in impl.error_scopes {
+        if scope.message != "" {
+            delete(scope.message, impl.allocator)
+        }
+    }
+    delete(impl.error_scopes)
+    impl.error_scopes = nil
 }

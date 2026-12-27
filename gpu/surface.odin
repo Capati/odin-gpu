@@ -3,20 +3,25 @@ package gpu
 
 // Core
 import "base:runtime"
+import "core:strings"
 
-// Handle to a presentable surface.
-//
-// A `Surface` represents a platform-specific surface (e.g. a window) onto which
-// rendered images may be presented. A `Surface` may be created with the
-// function `instance_create_surface`.
-//
-// This type is unique to our API. In the WebGPU specification,
-// [`GPUCanvasContext`](https://gpuweb.github.io/gpuweb/#canvas-context) serves
-// a similar role.
+/*
+Handle to a presentable surface.
+
+A `Surface` represents a platform-specific surface (e.g. a window) onto which
+rendered images may be presented. A `Surface` may be created with the
+function `instance_create_surface`.
+
+This type is unique to our API. In the WebGPU specification,
+[`GPUCanvasContext`](https://gpuweb.github.io/gpuweb/#canvas-context) serves
+a similar role.
+*/
 Surface :: distinct rawptr
 
-// The color space in which the presentation engine interprets the values
-// written to a surface texture.
+/*
+The color space in which the presentation engine interprets the values
+written to a surface texture.
+*/
 Surface_Color_Space :: enum u32 {
     // `Srgb` is supported.
     Srgb,
@@ -464,90 +469,382 @@ surface_get_default_config :: proc(
     return config
 }
 
-// Returns the surface's current configuration.
-//
-// The second result is false when the surface has not been configured. The
-// returned `view_formats` slice is borrowed.
-surface_get_configuration: proc(
+/*
+Returns the surface's current configuration.
+
+The second result is false when the surface has not been configured. The
+returned `view_formats` slice is borrowed.
+
+Inputs:
+
+- `surface`: Surface whose configuration is queried.
+
+Returns:
+
+- The active configuration and whether the surface is configured.
+*/
+surface_get_configuration :: proc(
     surface: Surface,
     loc := #caller_location,
 ) -> (
     Surface_Configuration,
     bool,
-)
+) {
+    impl := _surface_get_internal_impl(surface, loc)
+    backend := _surface_active_backend(impl)
+    api := backend.api
+    // Unconfigured or unsupported surfaces have no active payload.
+    if backend.native == nil || api == nil {
+        return {}, false
+    }
+    surface_api := &api.surface
+    return surface_api.get_configuration(surface, loc)
+}
 
-// Configures the surface's swapchain for rendering with `config.device`.
-//
-// The device must be compatible with the surface, the format must be supported,
-// and width/height must be nonzero. Invalid configurations are reported through
-// the device's validation path. Backend-specific options are passed in
-// `backend_options`; backends that do not support them report a validation
-// error. These options are consumed for this call only and are not returned by
-// `surface_get_configuration()`.
-surface_configure: proc(
+/*
+Configures the surface's swapchain for rendering with `config.device`.
+
+The device must be compatible with the surface, the format must be supported,
+and width/height must be nonzero. Invalid configurations are reported through
+the device's validation path. Backend-specific options are passed in
+`backend_options`; backends that do not support them report a validation error.
+These options are consumed for this call only and are not returned by
+`surface_get_configuration()`.
+
+Inputs:
+
+- `surface`: Surface being configured.
+- `config`: Swapchain format, usage, size and color settings.
+- `backend_options`: Optional backend-specific swapchain options.
+*/
+surface_configure :: proc(
     surface: Surface,
     config: Surface_Configuration,
     backend_options := Surface_Backend_Options{},
     loc := #caller_location,
-)
+) {
+    impl := _surface_get_internal_impl(surface, loc)
+    // A surface cannot be configured without a device.
+    if config.device == nil {
+        return
+    }
+    device_impl := _device_get_internal_impl(config.device, loc)
+    device_api := device_impl.api
+    if device_api == nil {
+        gpu_report_validation_error(config.device, "device has no backend table", loc)
+        return
+    }
 
-// Returns the surface capabilities for `adapter`.
-//
-// The returned slices are allocated with `allocator`; free them with
-// `surface_capabilities_free_members()`. An incompatible adapter returns empty
-// slices.
-surface_get_capabilities: proc(
+    // Select the surface payload matching the device's backend.
+    tag := device_api.backend
+    backend := impl.backends[tag]
+    api := backend.api
+    if backend.native == nil || api == nil {
+        gpu_report_validation_error(
+            config.device,
+            "surface has no payload for the device backend",
+            loc,
+        )
+        return
+    }
+    if impl.active_backend != .Undefined && impl.active_backend != tag {
+        gpu_report_validation_error(
+            config.device,
+            "surface is already configured with another backend",
+            loc,
+        )
+        return
+    }
+
+    surface_api := &api.surface
+    surface_api.configure(surface, config, backend_options, loc)
+    _, configured := surface_api.get_configuration(surface, loc)
+    // Only publish active state after the backend accepts the configuration.
+    if configured {
+        impl.active_backend = tag
+        impl.device = config.device
+        // Mirror the active backend table on the common dispatch header.
+        impl.object.api = api
+    }
+}
+
+/*
+Returns the surface capabilities for `adapter`.
+
+The returned slices are allocated with `allocator`; free them with
+`surface_capabilities_free_members()`. An incompatible adapter returns empty
+slices.
+
+Inputs:
+
+- `surface`: Surface whose capabilities are queried.
+- `adapter`: Adapter to query against.
+- `allocator`: Allocator for the returned capability slices.
+
+Returns:
+
+- Supported formats, present modes, alpha modes and usages.
+*/
+surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
     allocator := context.allocator,
     loc := #caller_location,
-) -> Surface_Capabilities
+) -> Surface_Capabilities {
+    if surface == nil || adapter == nil {
+        return {}
+    }
+    impl := _surface_get_internal_impl(surface, loc)
+    adapter_impl := _adapter_get_internal_impl(adapter, loc)
+    adapter_api := adapter_impl.api
+    if adapter_api == nil {
+        return {}
+    }
 
-// Acquires the next image from the configured swapchain.
-//
-// The returned texture must be presented with `surface_texture_present()` or
-// retired with `surface_texture_discard()` before the next acquire.
-surface_get_current_texture: proc(surface: Surface, loc := #caller_location) -> Surface_Texture
+    // Match the adapter's backend payload before querying capabilities.
+    backend := impl.backends[adapter_api.backend]
+    api := backend.api
+    if backend.native == nil || api == nil {
+        return {}
+    }
+    surface_api := &api.surface
+    return surface_api.get_capabilities(surface, adapter, allocator, loc)
+}
 
-// Blocks until the swapchain can accept another frame, when the backend has a
-// frame-latency gate (e.g. a DXGI waitable swapchain). Call this at the top of
-// the frame loop, before sampling input, to keep input-to-present latency low.
-// Backends without a gate return immediately.
+/*
+Acquires the next image from the configured swapchain.
+
+The returned texture must be presented with `surface_texture_present()` or
+retired with `surface_texture_discard()` before the next acquire.
+
+Inputs:
+
+- `surface`: Configured surface to acquire from.
+
+Returns:
+
+- The acquired surface texture, with a `.Lost` status when unavailable.
+*/
+surface_get_current_texture :: proc(
+    surface: Surface,
+    loc := #caller_location,
+) -> Surface_Texture {
+    // A null handle cannot be configured or acquired from.
+    if surface == nil {
+        return Surface_Texture{status = .Lost}
+    }
+    impl := _surface_get_internal_impl(surface, loc)
+    backend := _surface_active_backend(impl)
+    api := backend.api
+    // Unconfigured surfaces report a lost acquire result.
+    if backend.native == nil || api == nil {
+        return Surface_Texture{surface = surface, status = .Lost}
+    }
+    surface_api := &api.surface
+    return surface_api.get_current_texture(surface, loc)
+}
+
+/*
+Blocks until the swapchain can accept another frame, when the backend has a
+frame-latency gate (e.g. a DXGI waitable swapchain).
+
+Call this at the top of the frame loop, before sampling input, to keep
+input-to-present latency low. Backends without a gate return immediately.
+
+Inputs:
+
+- `surface`: Surface whose frame gate is waited on.
+*/
 surface_wait_frame :: proc(surface: Surface, loc := #caller_location) {
     if surface == nil {
         return
     }
-    base := _surface_get_internal_impl(surface, loc)
-    if base != nil && base.wait_frame != nil {
-        base.wait_frame(surface, loc)
+    impl := _surface_get_internal_impl(surface, loc)
+    backend := _surface_active_backend(impl)
+    api := backend.api
+    if backend.native == nil || api == nil {
+        return
+    }
+    surface_api := &api.surface
+    // Backends without a latency gate leave the hook nil.
+    if surface_api.wait_frame != nil {
+        surface_api.wait_frame(surface, loc)
     }
 }
 
-// Presents the most recently acquired surface texture.
-surface_present: proc(surface: Surface, loc := #caller_location) -> Status
+/*
+Presents the most recently acquired surface texture.
 
-// Sets the debug label for the surface. It keeps its own copy.
-surface_set_label: proc(surface: Surface, label: string, loc := #caller_location)
+Inputs:
 
-// Releases the current swapchain configuration.
-//
-// Existing `Surface_Texture` values from this surface become invalid.
-surface_unconfigure: proc(surface: Surface, loc := #caller_location)
+- `surface`: Configured surface to present.
 
-// Increments the surface's reference count.
-surface_add_ref: proc(surface: Surface, loc := #caller_location)
+Returns:
 
-// Decrements the surface's reference count, destroying it when it reaches zero.
-surface_release: proc(surface: Surface, loc := #caller_location)
+- Presentation status from the active backend.
+*/
+surface_present :: proc(surface: Surface, loc := #caller_location) -> Status {
+    if surface == nil {
+        return .Error
+    }
+    impl := _surface_get_internal_impl(surface, loc)
+    backend := _surface_active_backend(impl)
+    api := backend.api
+    if backend.native == nil || api == nil {
+        return .Error
+    }
+    surface_api := &api.surface
+    return surface_api.present(surface, loc)
+}
 
-// Presents the acquired texture and returns the presentation status.
-surface_texture_present: proc(texture: Surface_Texture, loc := #caller_location) -> Status
+/*
+Sets the debug label for the surface.
 
-// Retires a successfully acquired surface texture when the caller has no work
-// to present. Release views and cancel any unfinished encoders that reference
-// the image first; it must not be used by later submissions. The backend may
-// submit a transition-only operation and present unchanged or undefined contents
-// to return the acquired image to the presentation engine.
+The surface keeps its own copy and forwards it to every active backend payload.
+
+Inputs:
+
+- `surface`: Surface whose label is updated.
+- `label`: New debug label.
+*/
+surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {
+    impl := _surface_get_internal_impl(surface, loc)
+    // Replace the core-owned label copy.
+    new_label := label != "" ? strings.clone(label, impl.allocator) : ""
+    if impl.label != "" {
+        delete(impl.label, impl.allocator)
+    }
+    impl.label = new_label
+
+    // Sync the label to every live backend surface payload.
+    for tag in Backend_Type {
+        if tag == .Undefined || tag == .Null {
+            continue
+        }
+        backend := impl.backends[tag]
+        api := backend.api
+        if backend.native == nil || api == nil {
+            continue
+        }
+        surface_api := &api.surface
+        if surface_api.set_label != nil {
+            surface_api.set_label(surface, impl.label, loc)
+        }
+    }
+}
+
+/*
+Releases the current swapchain configuration.
+
+Existing `Surface_Texture` values from this surface become invalid.
+
+Inputs:
+
+- `surface`: Surface to unconfigure.
+*/
+surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
+    impl := _surface_get_internal_impl(surface, loc)
+    backend := _surface_active_backend(impl)
+    api := backend.api
+    if backend.native != nil && api != nil {
+        surface_api := &api.surface
+        if surface_api.unconfigure != nil {
+            surface_api.unconfigure(surface, loc)
+        }
+    }
+    // Clear active configuration state.
+    impl.active_backend = .Undefined
+    impl.device = {}
+    impl.config = {}
+    // Fall back to the primary backend table while unconfigured.
+    instance_impl := _instance_get_internal_impl(impl.instance, loc)
+    impl.object.api = instance_impl.api
+}
+
+/*
+Increments the surface's reference count.
+
+Inputs:
+
+- `surface`: Surface receiving another reference.
+*/
+surface_add_ref :: proc(surface: Surface, loc := #caller_location) {
+    impl := _surface_get_internal_impl(surface, loc)
+    add_ref(impl, loc)
+}
+
+/*
+Decrements the surface's reference count, destroying it at zero.
+
+Inputs:
+
+- `surface`: Surface whose reference is released.
+*/
+surface_release :: proc(surface: Surface, loc := #caller_location) {
+    impl := _surface_get_internal_impl(surface, loc)
+    if release_ref(impl, loc) {
+        // Release every backend payload attached to the surface.
+        for tag in Backend_Type {
+            if tag == .Undefined || tag == .Null {
+                continue
+            }
+            backend := impl.backends[tag]
+            api := backend.api
+            if backend.native == nil || api == nil {
+                continue
+            }
+            surface_api := &api.surface
+            if surface_api.release != nil {
+                surface_api.release(surface, loc)
+            }
+        }
+        // Free owned configuration/label state and drop the instance reference.
+        if impl.config.view_formats != nil {
+            delete(impl.config.view_formats, impl.allocator)
+        }
+        if impl.label != "" {
+            delete(impl.label, impl.allocator)
+        }
+        instance_release(impl.instance, loc)
+        free(impl, impl.allocator)
+    }
+}
+
+/*
+Presents the acquired texture and returns the presentation status.
+
+Inputs:
+
+- `texture`: Acquired surface texture to present.
+
+Returns:
+
+- Presentation status from the surface.
+*/
+surface_texture_present :: proc(texture: Surface_Texture, loc := #caller_location) -> Status {
+    if texture.surface == {} {
+        return .Error
+    }
+    return surface_present(texture.surface, loc)
+}
+
+/*
+Retires a successfully acquired surface texture when the caller has no work to
+present.
+
+Release views and cancel any unfinished encoders that reference the image first;
+it must not be used by later submissions. The backend may submit a transition-only
+operation and present unchanged or undefined contents to return the acquired
+image to the presentation engine.
+
+Inputs:
+
+- `texture`: Acquired surface texture to discard.
+
+Returns:
+
+- Presentation status from the surface.
+*/
 surface_texture_discard :: proc(texture: Surface_Texture, loc := #caller_location) -> Status {
     if texture.surface == {} || (texture.status != .Success && texture.status != .Suboptimal) {
         return .Error
@@ -555,28 +852,117 @@ surface_texture_discard :: proc(texture: Surface_Texture, loc := #caller_locatio
     return surface_present(texture.surface, loc)
 }
 
-// Frees the slices returned by `surface_get_capabilities()`.
-surface_capabilities_free_members: proc(
+/*
+Frees the slices returned by `surface_get_capabilities()`.
+
+Inputs:
+
+- `surface_capabilities`: Capability struct whose owned slices are freed.
+- `allocator`: Allocator that was passed to `surface_get_capabilities()`.
+*/
+surface_capabilities_free_members :: proc(
     surface_capabilities: Surface_Capabilities,
     allocator := context.allocator,
     loc := #caller_location,
-)
+) {
+    // Free each owned capability slice with the matching allocator.
+    if surface_capabilities.formats != nil {
+        delete(surface_capabilities.formats, allocator)
+    }
+    if surface_capabilities.format_capabilities != nil {
+        delete(surface_capabilities.format_capabilities, allocator)
+    }
+    if surface_capabilities.present_modes != nil {
+        delete(surface_capabilities.present_modes, allocator)
+    }
+    if surface_capabilities.alpha_modes != nil {
+        delete(surface_capabilities.alpha_modes, allocator)
+    }
+}
 
 // -----------------------------------------------------------------------------
 // @private - Not part of the public API
 // -----------------------------------------------------------------------------
 
-_Surface_Impl :: struct {
-    instance:   Instance,
-    device:     Device,
-    ref:        Ref_Count_Type,
-    config:     Surface_Configuration,
-    allocator:  runtime.Allocator,
-    wait_frame: proc(surface: Surface, loc := #caller_location),
+/*
+One backend payload inside a core `Surface`.
+*/
+_Surface_Backend :: struct {
+    // Backend dispatch table for this payload.
+    api:    ^Backend_Api,
+    // Native surface object.
+    native: rawptr,
 }
 
-// Returns the concrete implementation behind a surface handle.
-_surface_get_internal_impl: proc "contextless" (
+/*
+Core-owned surface state.
+
+Mirrors wgpu's core surface split: the instance owns the active backend set and
+tables, while the surface owns one native surface payload per active backend in
+`backends`. The core also owns the label, reference count and per-backend
+dispatch header; the active backend and pinned device are selected by the last
+successful `surface_configure`.
+*/
+_Surface_Impl :: struct {
+    // Common dispatch header; `api` is the active backend table after
+    // configure and falls back to the instance's primary table while
+    // unconfigured.
+    using object:   _Object_Impl,
+    // Instance that created this surface; the surface holds a reference to it.
+    instance:       Instance,
+    // Device pinned by the last successful configure, or nil while unconfigured.
+    device:         Device,
+    // Core-owned reference count; payloads are released when this hits zero.
+    ref:            Ref_Count_Type,
+    // Configuration from the last configure for backends that mirror it into
+    // the core header; `view_formats` is borrowed from the caller.
+    config:         Surface_Configuration,
+    // Allocator for the core header and per-backend payload allocations.
+    allocator:      runtime.Allocator,
+    // Core-owned debug label; forwarded to backend payloads by `set_label`.
+    label:          string,
+    // Backend selected by the last successful configure, or `.Undefined` while
+    // unconfigured.
+    active_backend: Backend_Type,
+    // Native surface payload and backend table per active instance backend.
+    // Entries for backends that rejected the source stay zero.
+    backends:       [Backend_Type]_Surface_Backend,
+}
+
+/*
+Returns the core surface header behind a `Surface` handle.
+
+Inputs:
+
+- `surface`: Non-nil surface handle.
+
+Returns:
+
+- The shared surface header.
+*/
+_surface_get_internal_impl :: #force_inline proc "contextless" (
     surface: Surface,
     loc := #caller_location,
-) -> ^_Surface_Impl
+) -> ^_Surface_Impl {
+    // Backends guarantee `_Surface_Impl` sits at offset zero.
+    assert_contextless(surface != nil, "invalid surface", loc)
+    return cast(^_Surface_Impl)surface
+}
+
+/*
+Returns the active backend payload of `surface`, or zero when unconfigured.
+
+Inputs:
+
+- `impl`: Shared surface header.
+
+Returns:
+
+- Active backend payload, or a zero payload while unconfigured.
+*/
+_surface_active_backend :: proc(impl: ^_Surface_Impl) -> _Surface_Backend {
+    if impl.active_backend == .Undefined {
+        return {}
+    }
+    return impl.backends[impl.active_backend]
+}

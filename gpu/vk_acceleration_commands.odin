@@ -743,13 +743,15 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         device_impl.fp.CmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, &range_ptrs[0])
 
         // Record the build for future refits and remember it for invalidation
-        // if the command buffer is cancelled before submission.
+        // if the command buffer is cancelled before submission. Every build is
+        // tracked: even a non-updatable BLAS must lose its optimistic `built`
+        // state when the recording never reaches the queue.
         blas_impl.built = true
         if update_allowed {
             vk_blas_record_build_signature(blas_impl, entry.geometry)
-            structure: Acceleration_Structure = entry.blas
-            append(&impl.cmdbuf.accel_builds, structure)
         }
+        structure: Acceleration_Structure = entry.blas
+        append(&impl.cmdbuf.accel_builds, structure)
     }
 
     // TLAS instance buffers are written by the host through coherent mapped
@@ -958,13 +960,14 @@ vk_command_encoder_build_acceleration_structures_impl :: proc(
         range_ptrs := [1][^]vk.AccelerationStructureBuildRangeInfoKHR{&range}
         device_impl.fp.CmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, &range_ptrs[0])
 
-        // Record the build for future refits and invalidation.
+        // Record the build for future refits and invalidation. Track every
+        // build so cancellation rolls back the optimistic `built` state.
         tlas_impl.built = true
         if update_allowed {
             vk_tlas_record_build_signature(tlas_impl, len(entry.instances))
-            structure: Acceleration_Structure = entry.tlas
-            append(&impl.cmdbuf.accel_builds, structure)
         }
+        structure: Acceleration_Structure = entry.tlas
+        append(&impl.cmdbuf.accel_builds, structure)
     }
 
     // Make the finished builds visible to all following commands.
@@ -1012,6 +1015,7 @@ vk_command_buffer_invalidate_acceleration_builds :: proc(
                 unpack_handle(VK_Blas_Handle, s.handle),
             )
             if blas_impl != nil && !blas_impl.destroyed {
+                blas_impl.built = false
                 blas_impl.has_last_build = false
             }
         case Tlas:
@@ -1020,6 +1024,7 @@ vk_command_buffer_invalidate_acceleration_builds :: proc(
                 unpack_handle(VK_Tlas_Handle, s.handle),
             )
             if tlas_impl != nil && !tlas_impl.destroyed {
+                tlas_impl.built = false
                 tlas_impl.has_last_build = false
             }
         }
@@ -1233,12 +1238,14 @@ vk_command_encoder_copy_acceleration_structure :: proc(
         {.ACCELERATION_STRUCTURE_READ_KHR, .SHADER_READ, .MEMORY_READ},
     )
 
-    // Mark the destination populated so it can be used by later builds.
+    // Mark the destination populated so it can be used by later builds, and
+    // track it so a refused submission rolls the optimistic state back.
     if dst.is_blas {
         dst.blas.built = true
     } else {
         dst.tlas.built = true
     }
+    append(&impl.cmdbuf.accel_builds, destination)
 }
 
 /*

@@ -8,47 +8,147 @@ import "core:strings"
 
 // Vendor
 import "vendor:directx/d3d11"
+/*
+D3D11 texture-view creation, cached native views and lifetime management.
+
+Views retain their backing texture and lazily create/cache SRV, RTV, DSV and
+UAV native views from the resolved view descriptor. 3D texture RTVs are cached
+per depth slice; DSV read-only flags rebuild the native view when they change.
+Release defers COM releases for every cached native view and releases the
+retained texture.
+*/
+
+/*
+Handle identifying a texture view in the D3D11 device table.
+*/
 D3D11_Texture_View_Handle :: distinct hm.Handle64
 
+/*
+Handle-to-implementation table for D3D11 texture views.
+*/
 D3D11_DHM_Texture_Views :: DHM_Resource(D3D11_Texture_View_Impl, D3D11_Texture_View_Handle)
 
+/*
+State for one D3D11 texture view.
+
+Stores the shared texture-view header, owned label, lazily created native
+views, DSV read-only flags and per-depth-slice RTV cache for 3D textures.
+*/
 D3D11_Texture_View_Impl :: struct {
+    // Shared texture-view metadata: texture, device, format, dimension, aspect,
+    // visibility, swizzle and selector.
     using base: _Texture_View_Impl,
 
+    // Key of this view in the device texture-view table.
     handle:                D3D11_Texture_View_Handle,
+    // Owned debug label text.
     label:                 string,
+    // Lazily created shader-resource view.
     srv:                   ^d3d11.IShaderResourceView,
+    // Lazily created render-target view for non-3D textures.
     rtv:                   ^d3d11.IRenderTargetView,
+    // Lazily created depth-stencil view.
     dsv:                   ^d3d11.IDepthStencilView,
+    // Lazily created unordered-access view.
     uav:                   ^d3d11.IUnorderedAccessView,
+    // Read-only depth flag of the cached DSV.
     dsv_depth_read_only:   bool,
+    // Read-only stencil flag of the cached DSV.
     dsv_stencil_read_only: bool,
+    // Per-depth-slice RTV cache for 3D textures.
     rtv_slices:            map[u32]^d3d11.IRenderTargetView,
 }
 
+/*
+Returns the shared `_Texture_View_Impl` portion of a texture view.
+
+Inputs:
+
+- `texture_view`: Texture-view handle to resolve.
+
+Returns:
+
+- Pointer to the shared texture-view header.
+
+Note:
+
+- Panics through `d3d11_texture_view_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_texture_view_get_internal_impl :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> ^_Texture_View_Impl {
+    // The D3D11 implementation embeds the shared header as its base.
     return d3d11_texture_view_get_impl(texture_view, loc)
 }
 
+/*
+Returns shared texture-view metadata when `texture_view` is live, or nil.
+*/
+@(require_results)
+d3d11_texture_view_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    texture_view: Texture_View,
+    loc := #caller_location,
+) -> ^_Texture_View_Impl {
+    // Empty or device-less handles cannot name a live texture view.
+    if texture_view == {} || texture_view.device == nil {
+        return nil
+    }
+    device_impl := d3d11_device_get_impl(texture_view.device, loc)
+    impl := d3d11_texture_view_get_if_valid(device_impl, texture_view)
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Resolves a texture-view handle to its D3D11 implementation.
+
+Inputs:
+
+- `texture_view`: Texture-view handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Texture_View_Impl`.
+
+Note:
+
+- Asserts the handle is non-empty and panics when the device or handle is
+  invalid or stale.
+*/
 @(require_results)
 d3d11_texture_view_get_impl :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> ^D3D11_Texture_View_Impl {
+    // Reject empty handles, then resolve through the owning device table.
     assert_contextless(texture_view != {}, "invalid texture view", loc)
     device_impl := d3d11_device_get_impl(texture_view.device, loc)
     return get_handle_impl(&device_impl.texture_views, texture_view.handle, loc)
 }
 
+/*
+Safely resolves a texture-view handle in a device table.
+
+Inputs:
+
+- `device_impl`: Device implementation whose table is searched.
+- `texture_view`: Texture-view handle to resolve.
+
+Returns:
+
+- The live `D3D11_Texture_View_Impl`, or `nil` when the handle is empty or
+  stale.
+*/
 @(require_results)
 d3d11_texture_view_get_if_valid :: #force_inline proc "contextless" (
     device_impl: ^D3D11_Device_Impl,
     texture_view: Texture_View,
 ) -> ^D3D11_Texture_View_Impl {
+    // Empty handles resolve to nil without touching the table.
     if texture_view == {} {
         return nil
     }
@@ -485,12 +585,31 @@ d3d11_texture_view_get_or_create_uav_locked :: proc(
     return view.uav
 }
 
+/*
+Creates a D3D11 texture view from a resolved view descriptor.
+
+Inputs:
+
+- `texture`: Backing texture; must be a live handle.
+- `descriptor`: Resolved texture-view descriptor with format, dimension, aspect,
+  swizzle and subresource range.
+
+Returns:
+
+- A new `Texture_View` handle, or `{}` when the texture handle is not live.
+
+Note:
+
+- Publishes the view implementation, clones a non-empty label and retains the
+  backing texture.
+*/
 @(require_results)
 d3d11_texture_create_view :: proc(
     texture: Texture,
-    descriptor: Texture_View_Descriptor = {},
+    descriptor: _Texture_View_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture_View {
+    // Reject stale texture handles before allocating view state.
     device_impl := d3d11_device_get_impl(texture.device, loc)
     if !dhm_is_valid(&device_impl.textures, unpack_handle(D3D11_Texture_Handle, texture.handle)) {
         gpu_report_validation_error(texture.device, "texture is not a live handle", loc)
@@ -498,19 +617,16 @@ d3d11_texture_create_view :: proc(
     }
 
     texture_impl := d3d11_texture_get_impl(texture, loc)
+    desc := descriptor
 
-    desc, ok := _resolve_texture_view_descriptor(texture, texture_impl.device, descriptor, loc)
-    if !ok {
-        return {}
-    }
-
+    // Publish the view with the resolved descriptor fields and selectors.
     view_impl, view_handle := add_impl(&device_impl.texture_views, D3D11_Texture_View_Impl {
         texture = texture,
         device = texture_impl.device,
         format = desc.format,
         dimension = desc.dimension,
         usage = desc.usage,
-        public_usage = descriptor.usage == {} ? texture_impl.desc.usage : descriptor.usage,
+        public_usage = desc.public_usage,
         aspect = desc.range.aspect,
         swizzle = desc.swizzle,
         selector = {
@@ -660,10 +776,11 @@ d3d11_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_lo
         defer if impl.uav != nil {
             d3d11_queue_defer_com(device_impl, cast(rawptr)impl.uav, loc)
         }
-        defer for _, rtv in impl.rtv_slices {
+
+        // Queue per-slice RTVs before freeing their map storage.
+        for _, rtv in impl.rtv_slices {
             d3d11_queue_defer_com(device_impl, cast(rawptr)rtv, loc)
         }
-
         context.allocator = device_impl.allocator
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)

@@ -199,82 +199,6 @@ vk_command_encoder_track_buffer :: proc(
 }
 
 /*
-Validates the timestamp writes of a render or compute pass descriptor.
-
-The set must exist and belong to `device`, resolve to a live timestamp set with
-enough slots for every write, and the beginning and end slots must differ when
-both are provided. The caller checks any feature requirements that differ
-between encoder and pass timestamp writes.
-
-Inputs:
-
-- `device`: Device the pass is being recorded on.
-- `device_impl`: Vulkan implementation for `device`, used for the handle lookup.
-- `writes`: Timestamp write description to validate.
-- `loc`: Caller location reported when validation fails.
-
-Returns:
-
-- `true` when the writes are valid, or `false` after reporting an error.
-*/
-vk_timestamp_writes_validate :: proc(
-    device: Device,
-    device_impl: ^VK_Device_Impl,
-    writes: Render_Pass_Timestamp_Writes,
-    loc := #caller_location,
-) -> bool {
-    if writes.query_set == {} {
-        gpu_report_validation_error(device, "timestamp writes must name a query set", loc)
-        return false
-    }
-    // Check the owning device before probing this device's table so a stale
-    // handle from another device cannot be resolved through the wrong table.
-    if writes.query_set.device != device {
-        gpu_report_validation_error(device, "query set belongs to another device", loc)
-        return false
-    }
-    if !has_features(device_impl.features[:], {.Timestamp_Query}) {
-        gpu_report_validation_error(
-            device,
-            "timestamp writes require the [Timestamp_Query] feature",
-            loc,
-        )
-        return false
-    }
-    // Probe without panicking so stale handles are reported as validation
-    // errors instead of aborting the recording.
-    set_impl := dhm_get_if_valid(
-        &device_impl.query_sets,
-        unpack_handle(VK_Query_Set_Handle, writes.query_set.handle),
-    )
-    if set_impl == nil || set_impl.device != device {
-        gpu_report_validation_error(device, "query set is not a live query set", loc)
-        return false
-    }
-    if set_impl.type != .Timestamp {
-        gpu_report_validation_error(device, "query set has the wrong type for timestamps", loc)
-        return false
-    }
-    // Undefined indices skip that write; the remaining slots must be in range
-    // and distinct.
-    begin := writes.beginning_of_pass_write_index
-    end := writes.end_of_pass_write_index
-    if begin != QUERY_SET_INDEX_UNDEFINED && begin >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp beginning index is past the query set", loc)
-        return false
-    }
-    if end != QUERY_SET_INDEX_UNDEFINED && end >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp end index is past the query set", loc)
-        return false
-    }
-    if begin != QUERY_SET_INDEX_UNDEFINED && end != QUERY_SET_INDEX_UNDEFINED && begin == end {
-        gpu_report_validation_error(device, "timestamp writes must use different slots", loc)
-        return false
-    }
-    return true
-}
-
-/*
 Returns the invalid compute-pass tombstone for a refused pass begin.
 
 WebGPU still hands back a pass encoder when `beginComputePass` is rejected. The
@@ -411,6 +335,7 @@ Returns:
 vk_command_encoder_begin_compute_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Compute_Pass_Descriptor = {},
+    resolved: _Compute_Pass_Descriptor_Impl,
     loc := #caller_location,
 ) -> Compute_Pass {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
@@ -435,9 +360,9 @@ vk_command_encoder_begin_compute_pass :: proc(
         return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
 
-    // Descriptor timestamp writes need a timestamp set on this device.
-    if descriptor.timestamp_writes != nil &&
-       !vk_timestamp_writes_validate(impl.device, device_impl, descriptor.timestamp_writes^, loc) {
+    // Timestamp writes were already validated in core; keep the failed-pass
+    // tombstone when the shared validator rejected them.
+    if !resolved.valid {
         return vk_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
 
@@ -568,49 +493,18 @@ vk_command_encoder_begin_ray_tracing_pass :: proc(
 }
 
 /*
-Reports a render-pass error tied to one color attachment index.
+Validates a render-pass descriptor with core rules plus Vulkan-only checks.
 
-A negative `color_index` denotes the depth/stencil attachment (or a pass-wide
-error), which is reported as a plain validation error instead of a color
-attachment diagnostic.
-
-Inputs:
-
-- `device`: Device whose error path receives the report.
-- `color_index`: Color attachment index, or a negative value for non-color.
-- `message`: Diagnostic text.
-- `loc`: Caller location attached to the report.
-*/
-@(private = "file")
-vk_report_attachment_error :: proc(
-    device: Device,
-    color_index: int,
-    message: string,
-    loc := #caller_location,
-) {
-    if color_index >= 0 {
-        gpu_report_color_attachment_error(device, color_index, message, loc)
-    } else {
-        gpu_report_validation_error(device, message, loc)
-    }
-}
-
-/*
-Validates a render-pass descriptor before the backend resolves or records it.
-
-Every attachment and resolve view, query set and timestamp set must belong to
-`device` and be live. The check also enforces attachment compatibility rules:
-size, sample count, layer count and multiview limits, format support, transient
-operations, resolve constraints, attachment overlap, depth/stencil operations
-and multiview masks. A refused descriptor poisons the encoder through the
-invalid pass returned by `begin_render_pass`.
+Core validates queries and shared attachment rules, then the Vulkan backend
+validator adds view-dimension, duplicate-subresource, multiview and stencil
+clear constraints. A refused descriptor poisons the encoder through the invalid
+pass returned by `begin_render_pass`.
 
 Inputs:
 
 - `device`: Device the pass is being recorded on.
 - `device_impl`: Vulkan implementation for `device`, used for safe lookups.
 - `descriptor`: Public render-pass description to validate.
-- `loc`: Caller location reported through validation errors.
 
 Returns:
 
@@ -624,86 +518,38 @@ vk_render_pass_descriptor_validate :: proc(
     descriptor: Render_Pass_Descriptor,
     loc := #caller_location,
 ) -> bool {
+    valid := _validate_render_pass_queries(device, descriptor, loc)
+    valid &= _validate_render_pass_descriptor(device, descriptor, loc)
+    valid &= vk_render_pass_descriptor_validate_backend(device, device_impl, descriptor, loc)
+    return valid
+}
+
+/*
+Validates Vulkan-only render-pass restrictions after core attachment checks.
+
+Inputs:
+
+- `device`: Device recording the pass.
+- `device_impl`: Vulkan device implementation.
+- `descriptor`: Public descriptor under validation.
+
+Returns:
+
+- `true` when backend-specific view, duplicate, multiview and stencil rules pass.
+*/
+@(require_results)
+vk_render_pass_descriptor_validate_backend :: proc(
+    device: Device,
+    device_impl: ^VK_Device_Impl,
+    descriptor: Render_Pass_Descriptor,
+    loc := #caller_location,
+) -> bool {
     valid := true
+    limits := device_impl.limits
 
-    // Probes a view on this device without panicking on null, stale or
-    // cross-device handles.
-    view_valid :: proc(
-        device: Device,
-        device_impl: ^VK_Device_Impl,
-        view: Texture_View,
-        color_index: int,
-        loc := #caller_location,
-    ) -> bool {
-        if view == {} {
-            vk_report_attachment_error(
-                device,
-                color_index,
-                "attachment view is not a live view",
-                loc,
-            )
-            return false
-        }
-        // Reject another device's handle before probing this device's table so
-        // a matching slot index cannot resolve an unrelated local view.
-        if view.device != device {
-            vk_report_attachment_error(
-                device,
-                color_index,
-                "attachment view belongs to another device",
-                loc,
-            )
-            return false
-        }
-        view_impl := vk_texture_view_get_if_valid(device_impl, view)
-        if view_impl == nil || view_impl.device != device {
-            vk_report_attachment_error(
-                device,
-                color_index,
-                "attachment view is not a live view",
-                loc,
-            )
-            return false
-        }
-        if vk_texture_get_impl(view_impl.texture, loc).destroyed {
-            vk_report_attachment_error(
-                device,
-                color_index,
-                "attachment texture has been destroyed",
-                loc,
-            )
-            return false
-        }
-        if .Render_Attachment not_in view_impl.public_usage {
-            vk_report_attachment_error(
-                device,
-                color_index,
-                "attachment view is missing the [Render_Attachment] usage",
-                loc,
-            )
-            return false
-        }
-        features, ok := device_describe_format_features(device, view_impl.format, loc)
-        if !ok || .Render_Attachment not_in features.allowed_usages {
-            vk_report_attachment_error(
-                device,
-                color_index,
-                "attachment format cannot be used as a render attachment",
-                loc,
-            )
-            return false
-        }
-        return true
-    }
-
-    // First pass: every view must resolve to a live, renderable view before
-    // later checks dereference it.
-    views_ok := true
     for color, color_index in descriptor.color_attachments {
-        color_view_ok := view_valid(device, device_impl, color.view, color_index, loc)
-        views_ok &= color_view_ok
-        if color_view_ok {
-            view_impl := vk_texture_view_get_if_valid(device_impl, color.view)
+        view_impl := _texture_view_lookup_internal_impl(color.view, loc)
+        if view_impl != nil {
             #partial switch view_impl.dimension {
             case .D3:
                 gpu_report_color_attachment_error(
@@ -735,16 +581,8 @@ vk_render_pass_descriptor_validate :: proc(
             }
         }
         if color.resolve_target != {} {
-            resolve_view_ok := view_valid(
-                device,
-                device_impl,
-                color.resolve_target,
-                color_index,
-                loc,
-            )
-            views_ok &= resolve_view_ok
-            if resolve_view_ok {
-                resolve_impl := vk_texture_view_get_if_valid(device_impl, color.resolve_target)
+            resolve_impl := _texture_view_lookup_internal_impl(color.resolve_target, loc)
+            if resolve_impl != nil {
                 #partial switch resolve_impl.dimension {
                 case .D3:
                     gpu_report_color_attachment_error(
@@ -767,11 +605,11 @@ vk_render_pass_descriptor_validate :: proc(
         }
     }
     if descriptor.depth_stencil_attachment != nil {
-        depth_view := descriptor.depth_stencil_attachment.view
-        depth_view_ok := view_valid(device, device_impl, depth_view, -1, loc)
-        views_ok &= depth_view_ok
-        if depth_view_ok {
-            ds_impl := vk_texture_view_get_if_valid(device_impl, depth_view)
+        ds_impl := _texture_view_lookup_internal_impl(
+            descriptor.depth_stencil_attachment.view,
+            loc,
+        )
+        if ds_impl != nil {
             #partial switch ds_impl.dimension {
             case .D3:
                 gpu_report_validation_error(
@@ -790,87 +628,7 @@ vk_render_pass_descriptor_validate :: proc(
             }
         }
     }
-    if !views_ok {
-        return false
-    }
 
-    // Occlusion and timestamp query sets must be live sets of the right type
-    // on this device.
-    query_valid :: proc(
-        device: Device,
-        device_impl: ^VK_Device_Impl,
-        set: Query_Set,
-        kind: Query_Type,
-        check_type: bool,
-        loc := #caller_location,
-    ) -> bool {
-        if set == {} {
-            return true
-        }
-        // Check the device field before probing this device's query-set table.
-        if set.device != device {
-            gpu_report_validation_error(device, "query set belongs to another device", loc)
-            return false
-        }
-        set_impl := dhm_get_if_valid(
-            &device_impl.query_sets,
-            unpack_handle(VK_Query_Set_Handle, set.handle),
-        )
-        if set_impl == nil || set_impl.device != device {
-            gpu_report_validation_error(device, "query set is not a live query set", loc)
-            return false
-        }
-        if check_type && set_impl.type != kind {
-            gpu_report_validation_error(device, "query set has the wrong type for the pass", loc)
-            return false
-        }
-        return true
-    }
-
-    valid &= query_valid(
-        device,
-        device_impl,
-        descriptor.occlusion_query_set,
-        .Occlusion,
-        true,
-        loc,
-    )
-    // A non-null timestamp descriptor always names a set, even if its indices
-    // are undefined.
-    if descriptor.timestamp_writes != nil {
-        valid &= vk_timestamp_writes_validate(
-            device,
-            device_impl,
-            descriptor.timestamp_writes^,
-            loc,
-        )
-    }
-
-    // WebGPU requires at least one attachment; an empty non-nil slice still
-    // counts as no attachments.
-    if len(descriptor.color_attachments) == 0 && descriptor.depth_stencil_attachment == nil {
-        gpu_report_validation_error(device, "render pass has no attachments", loc)
-        valid = false
-    }
-
-    // Cap the attachment count by both the backend's fixed arrays and the
-    // device limit before any fixed-size bookkeeping indexes the slice.
-    limits := _device_get_internal_impl(device, loc).limits
-    max_color_attachments := min(u32(MAX_COLOR_ATTACHMENTS), limits.max_color_attachments)
-    if u32(len(descriptor.color_attachments)) > max_color_attachments {
-        gpu_report_validation_error(device, "render pass declares too many color attachments", loc)
-        return false
-    }
-
-    width, height: u32
-    have_size := false
-    color_samples: u32
-    color_attachment_bytes: u32
-    have_layers := false
-    first_layers: u32
-
-    // Track attached views so overlapping color and resolve subresources are
-    // reported with the attachment index that introduced the duplicate.
     attached: [MAX_COLOR_ATTACHMENTS * 2]Texture_View
     attached_count: int
     check_duplicate :: proc(
@@ -880,9 +638,15 @@ vk_render_pass_descriptor_validate :: proc(
         color_index: int,
         loc := #caller_location,
     ) -> bool {
-        view_impl := vk_texture_view_get_impl(view, loc)
+        view_impl := _texture_view_lookup_internal_impl(view, loc)
+        if view_impl == nil {
+            return true
+        }
         for prior in attached {
-            prior_impl := vk_texture_view_get_impl(prior, loc)
+            prior_impl := _texture_view_lookup_internal_impl(prior, loc)
+            if prior_impl == nil {
+                continue
+            }
             if prior_impl.texture == view_impl.texture &&
                texture_selector_overlaps(prior_impl.selector, view_impl.selector) {
                 gpu_report_color_attachment_error(
@@ -897,8 +661,8 @@ vk_render_pass_descriptor_validate :: proc(
         return true
     }
 
-    // Every view resolved in the first pass, so the panicking lookups below
-    // are safe here.
+    have_layers := false
+    first_layers: u32
     for color, color_index in descriptor.color_attachments {
         if !check_duplicate(device, attached[:attached_count], color.view, color_index, loc) {
             valid = false
@@ -907,49 +671,15 @@ vk_render_pass_descriptor_validate :: proc(
             attached[attached_count] = color.view
             attached_count += 1
         }
-        view_impl := vk_texture_view_get_impl(color.view, loc)
-        texture_impl := vk_texture_get_impl(view_impl.texture, loc)
+        view_impl := _texture_view_lookup_internal_impl(color.view, loc)
+        if view_impl == nil {
+            continue
+        }
         if color.ops.load == .Undefined || color.ops.store == .Undefined {
             gpu_report_color_attachment_error(
                 device,
                 color_index,
                 "color attachment requires load and store ops",
-                loc,
-            )
-            valid = false
-        }
-        if .Transient_Attachment in texture_impl.public_usage &&
-           (color.ops.load != .Clear || color.ops.store != .Discard) {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "a transient color attachment must clear on load and discard on store",
-                loc,
-            )
-            valid = false
-        }
-        // Accumulate the attachment cost with each format's component
-        // alignment against the per-sample byte budget.
-        alignment := texture_format_target_component_alignment(view_impl.format, loc)
-        cost := texture_format_target_pixel_byte_cost(view_impl.format, loc)
-        if alignment > 0 {
-            color_attachment_bytes =
-                (color_attachment_bytes + alignment - 1) / alignment * alignment + cost
-        }
-        if texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "depth/stencil format cannot be a color attachment",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.mip_count != 1 {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "color attachment view must cover one mip level",
                 loc,
             )
             valid = false
@@ -998,38 +728,6 @@ vk_render_pass_descriptor_validate :: proc(
                 valid = false
             }
         }
-        attachment_width := max(
-            u32(1),
-            u32(texture_impl.vk_extent.width) >> view_impl.selector.mip_start,
-        )
-        attachment_height := max(
-            u32(1),
-            u32(texture_impl.vk_extent.height) >> view_impl.selector.mip_start,
-        )
-        if !have_size {
-            width, height, have_size = attachment_width, attachment_height, true
-        } else if attachment_width != width || attachment_height != height {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "render pass attachments must have the same size",
-                loc,
-            )
-            valid = false
-        }
-
-        if color_samples == 0 {
-            color_samples = texture_impl.sample_count
-        } else if texture_impl.sample_count != color_samples {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "render pass color attachments must have the same sample count",
-                loc,
-            )
-            valid = false
-        }
-
         if color.resolve_target != {} {
             if !check_duplicate(
                 device,
@@ -1044,294 +742,86 @@ vk_render_pass_descriptor_validate :: proc(
                 attached[attached_count] = color.resolve_target
                 attached_count += 1
             }
-            resolve_impl := vk_texture_view_get_impl(color.resolve_target, loc)
-            resolve_texture := vk_texture_get_impl(resolve_impl.texture, loc)
-            if texture_impl.sample_count == 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "a single-sampled attachment cannot have a resolve target",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_texture.sample_count != 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must be single-sampled",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.selector.mip_count != 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must cover one mip level",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.selector.layer_count != view_layers {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must cover the same layers as the attachment",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.selector.layer_count > 1 && resolve_impl.dimension != .D2_Array {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "multiview resolve targets must use a 2D array view",
-                    loc,
-                )
-                valid = false
-            }
-            // Resolve dimensions use the target's selected mip extent,
-            // clamped to at least 1x1.
-            resolve_width := max(
-                u32(1),
-                u32(resolve_texture.vk_extent.width) >> resolve_impl.selector.mip_start,
-            )
-            resolve_height := max(
-                u32(1),
-                u32(resolve_texture.vk_extent.height) >> resolve_impl.selector.mip_start,
-            )
-            if resolve_width != attachment_width || resolve_height != attachment_height {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must match the attachment size",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.format != view_impl.format {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target format must match the attachment format",
-                    loc,
-                )
-                valid = false
-            }
-            if .Render_Attachment not_in resolve_texture.public_usage {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target requires the [Render_Attachment] usage",
-                    loc,
-                )
-                valid = false
-            }
-            if .Transient_Attachment in resolve_texture.public_usage {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target cannot have the [Transient_Attachment] usage",
-                    loc,
-                )
-                valid = false
+            resolve_impl := _texture_view_lookup_internal_impl(color.resolve_target, loc)
+            if resolve_impl != nil {
+                if resolve_impl.selector.layer_count != view_layers {
+                    gpu_report_color_attachment_error(
+                        device,
+                        color_index,
+                        "resolve target must cover the same layers as the attachment",
+                        loc,
+                    )
+                    valid = false
+                }
+                if resolve_impl.selector.layer_count > 1 &&
+                   resolve_impl.dimension != .D2_Array {
+                    gpu_report_color_attachment_error(
+                        device,
+                        color_index,
+                        "multiview resolve targets must use a 2D array view",
+                        loc,
+                    )
+                    valid = false
+                }
             }
         }
     }
 
-    valid &= gpu_validate(
-        device,
-        color_attachment_bytes <= limits.max_color_attachment_bytes_per_sample,
-        "render pass color attachments exceed the bytes-per-sample budget",
-        loc,
-    )
-
-    // Depth/stencil attachment checks mirror the color rules for format, mip
-    // and layer count, size, sample count and transient usage, then validate
-    // the per-aspect load/store operations.
     if descriptor.depth_stencil_attachment != nil {
-        depth_view := descriptor.depth_stencil_attachment.view
-        view_impl := vk_texture_view_get_impl(depth_view, loc)
-        texture_impl := vk_texture_get_impl(view_impl.texture, loc)
-        ds_aspects := vk_texture_view_depth_stencil_aspects(view_impl)
-        depth_present := .Depth in ds_aspects
-        stencil_present := .Stencil in ds_aspects
-        if .Transient_Attachment in texture_impl.public_usage {
-            if depth_present &&
-               (descriptor.depth_stencil_attachment.depth_ops.load != .Clear ||
-                       descriptor.depth_stencil_attachment.depth_ops.store != .Discard) {
-                gpu_report_validation_error(
-                    device,
-                    "a transient depth attachment must clear and discard",
-                    loc,
-                )
-                valid = false
-            }
-            if stencil_present &&
-               (descriptor.depth_stencil_attachment.stencil_ops.load != .Clear ||
-                       descriptor.depth_stencil_attachment.stencil_ops.store != .Discard) {
-                gpu_report_validation_error(
-                    device,
-                    "a transient stencil attachment must clear and discard",
-                    loc,
-                )
-                valid = false
-            }
-        }
-        if !texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment must use a depth/stencil format",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.mip_count != 1 {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment view must cover one mip level",
-                loc,
-            )
-            valid = false
-        }
-        ds_layers := view_impl.selector.layer_count
-        if have_layers {
-            if ds_layers != first_layers {
-                gpu_report_validation_error(
-                    device,
-                    "render pass attachments must have the same layer count",
-                    loc,
-                )
-                valid = false
-            }
-        } else {
-            have_layers = true
-            first_layers = ds_layers
-        }
-        if ds_layers > 1 {
-            if !device_has_feature(device, .Multiview) {
-                gpu_report_validation_error(
-                    device,
-                    "multiview attachments require the [Multiview] feature",
-                    loc,
-                )
-                valid = false
-            }
-            if view_impl.dimension != .D2_Array {
-                gpu_report_validation_error(
-                    device,
-                    "multiview attachments must use a 2D array view",
-                    loc,
-                )
-                valid = false
-            }
-            if ds_layers > limits.max_multiview_view_count || ds_layers > 32 {
-                gpu_report_validation_error(
-                    device,
-                    "multiview attachment layer count exceeds the multiview view limit",
-                    loc,
-                )
-                valid = false
-            }
-        }
-        depth_width := max(
-            u32(1),
-            u32(texture_impl.vk_extent.width) >> view_impl.selector.mip_start,
-        )
-        depth_height := max(
-            u32(1),
-            u32(texture_impl.vk_extent.height) >> view_impl.selector.mip_start,
-        )
-        if have_size {
-            if depth_width != width || depth_height != height {
-                gpu_report_validation_error(
-                    device,
-                    "depth/stencil attachment must match the color attachment size",
-                    loc,
-                )
-                valid = false
-            }
-            if color_samples != 0 && texture_impl.sample_count != color_samples {
-                gpu_report_validation_error(
-                    device,
-                    "depth/stencil attachment must match the color sample count",
-                    loc,
-                )
-                valid = false
-            }
-        }
-
-        depth_ops := descriptor.depth_stencil_attachment.depth_ops
-        stencil_ops := descriptor.depth_stencil_attachment.stencil_ops
-
-        // Only the aspects the view selects take part in the load/store rules;
-        // ops on an unselected aspect are ignored, matching the local CTS
-        // contract that lets a combined-format helper fill both op sets for a
-        // depth-only or stencil-only view.
-        // A writable aspect needs explicit ops; a read-only aspect must not
-        // provide any.
-        if depth_present {
-            if descriptor.depth_stencil_attachment.depth_read_only {
-                if depth_ops.load != .Undefined || depth_ops.store != .Undefined {
+        ds := descriptor.depth_stencil_attachment^
+        view_impl := _texture_view_lookup_internal_impl(ds.view, loc)
+        if view_impl != nil {
+            ds_layers := view_impl.selector.layer_count
+            if have_layers {
+                if ds_layers != first_layers {
                     gpu_report_validation_error(
                         device,
-                        "read-only depth aspect must not provide load/store ops",
+                        "render pass attachments must have the same layer count",
                         loc,
                     )
                     valid = false
                 }
-            } else if depth_ops.load == .Undefined || depth_ops.store == .Undefined {
-                gpu_report_validation_error(
-                    device,
-                    "writable depth aspect requires load and store ops",
-                    loc,
-                )
-                valid = false
+            } else {
+                have_layers = true
+                first_layers = ds_layers
             }
-            // Invert the range test so NaN also fails validation.
-            if depth_ops.load == .Clear &&
-               !(depth_ops.clear_value >= 0 && depth_ops.clear_value <= 1) {
-                gpu_report_validation_error(
-                    device,
-                    "depth clear value must be between 0 and 1",
-                    loc,
-                )
-                valid = false
-            }
-        }
-
-        if stencil_present {
-            if descriptor.depth_stencil_attachment.stencil_read_only {
-                if stencil_ops.load != .Undefined || stencil_ops.store != .Undefined {
+            if ds_layers > 1 {
+                if !device_has_feature(device, .Multiview) {
                     gpu_report_validation_error(
                         device,
-                        "read-only stencil aspect must not provide load/store ops",
+                        "multiview attachments require the [Multiview] feature",
                         loc,
                     )
                     valid = false
                 }
-            } else if stencil_ops.load == .Undefined || stencil_ops.store == .Undefined {
-                gpu_report_validation_error(
-                    device,
-                    "writable stencil aspect requires load and store ops",
-                    loc,
-                )
-                valid = false
+                if view_impl.dimension != .D2_Array {
+                    gpu_report_validation_error(
+                        device,
+                        "multiview attachments must use a 2D array view",
+                        loc,
+                    )
+                    valid = false
+                }
+                if ds_layers > limits.max_multiview_view_count || ds_layers > 32 {
+                    gpu_report_validation_error(
+                        device,
+                        "multiview attachment layer count exceeds the multiview view limit",
+                        loc,
+                    )
+                    valid = false
+                }
             }
-            if stencil_ops.load == .Clear && stencil_ops.clear_value > 255 {
-                gpu_report_validation_error(
-                    device,
-                    "stencil clear value must be between 0 and 255",
-                    loc,
-                )
-                valid = false
-            }
+        }
+        if ds.stencil_ops.load == .Clear && ds.stencil_ops.clear_value > 255 {
+            gpu_report_validation_error(
+                device,
+                "stencil clear value must be between 0 and 255",
+                loc,
+            )
+            valid = false
         }
     }
 
-    // A multiview mask must only reference attached layers; any mask other
-    // than the full contiguous one requires the selective-multiview feature.
     multiview_views := have_layers ? first_layers : 1
     if descriptor.multiview_mask != 0 {
         if !device_has_feature(device, .Multiview) {
@@ -1397,6 +887,7 @@ Returns:
 vk_command_encoder_begin_render_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Render_Pass_Descriptor,
+    resolved: _Render_Pass_Query_Validation,
     loc := #caller_location,
 ) -> Render_Pass {
     impl := vk_command_encoder_get_impl(command_encoder, loc)
@@ -1421,9 +912,15 @@ vk_command_encoder_begin_render_pass :: proc(
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
-    // Reject malformed descriptors before resolving them: resolution asserts
-    // on several of the conditions validated above.
-    if !vk_render_pass_descriptor_validate(impl.device, device_impl, descriptor, loc) {
+    // Query validation already ran in core; keep the failed-pass tombstone on
+    // rejection before resolving attachments.
+    if !resolved.valid {
+        return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
+    }
+
+    // Reject Vulkan-specific malformed descriptors before resolving them:
+    // resolution asserts on several of the conditions validated above.
+    if !vk_render_pass_descriptor_validate_backend(impl.device, device_impl, descriptor, loc) {
         return vk_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
@@ -1595,13 +1092,13 @@ vk_command_encoder_begin_render_pass :: proc(
                 depth_stencil     = desc.depth_stencil,
                 has_depth_stencil = desc.has_depth_stencil,
                 sample_count      = desc.sample_count,
+                multiview_mask    = multiview_mask,
                 is_rendering      = true,
             },
             cached_encoder      = impl,
             cached_cmdbuf       = cmdbuf_impl,
             bind_groups_dirty   = true,
             occlusion_query_set = cmd.occlusion_query_set,
-            multiview_mask      = multiview_mask,
         })
     if timestamp_writes, has_timestamps := cmd.timestamp_writes.?; has_timestamps {
         rpass_impl.timestamp_writes = timestamp_writes
@@ -1703,54 +1200,6 @@ vk_command_encoder_require_idle :: proc(
         return false
     }
     return true
-}
-
-/*
-Expands a public texture aspect against a format into the format aspects it
-selects.
-
-`.All` selects every aspect a format owns, while a specific selector only
-selects that aspect when the format actually exposes it. An empty result means
-the aspect is not valid for the format.
-
-Inputs:
-
-- `format`: Texture format to resolve the aspect against.
-- `aspect`: Public aspect selector.
-
-Returns:
-
-- The `Format_Aspects` selected by `aspect`, or an empty set when invalid.
-*/
-@(private = "file")
-vk_texture_copy_aspects :: proc(format: Texture_Format, aspect: Texture_Aspect) -> Format_Aspects {
-    aspects := texture_format_aspects_from(format)
-    selected: Format_Aspects
-    switch aspect {
-    case .All:
-        selected = aspects
-    case .Depth_Only:
-        if .Depth in aspects {
-            selected = {.Depth}
-        }
-    case .Stencil_Only:
-        if .Stencil in aspects {
-            selected = {.Stencil}
-        }
-    case .Plane0:
-        if .Plane0 in aspects {
-            selected = {.Plane0}
-        }
-    case .Plane1:
-        if .Plane1 in aspects {
-            selected = {.Plane1}
-        }
-    case .Plane2:
-        if .Plane2 in aspects {
-            selected = {.Plane2}
-        }
-    }
-    return selected
 }
 
 /*
@@ -2017,75 +1466,13 @@ vk_command_encoder_clear_texture :: proc(
         return
     }
 
-    valid := gpu_validate(
+    mip_count, layer_count, ok := _texture_clear_range_validate(
         impl.device,
-        range.base_mip_level < texture_impl.num_levels,
-        "clear texture base mip level is out of bounds",
+        &texture_impl.base,
+        range,
         loc,
     )
-    valid &= gpu_validate(
-        impl.device,
-        range.base_array_layer < texture_impl.num_layers,
-        "clear texture base array layer is out of bounds",
-        loc,
-    )
-
-    // Resolve omitted counts only when the base index is in range, so an
-    // out-of-bounds base cannot wrap the subtraction.
-    mip_count := range.mip_level_count
-    if range.base_mip_level >= texture_impl.num_levels {
-        return
-    }
-    if mip_count == 0 {
-        mip_count = texture_impl.num_levels - range.base_mip_level
-    } else {
-        valid &= gpu_validate(
-            impl.device,
-            mip_count <= texture_impl.num_levels - range.base_mip_level,
-            "clear texture mip range is out of bounds",
-            loc,
-        )
-    }
-
-    layer_count := range.array_layer_count
-    if range.base_array_layer >= texture_impl.num_layers {
-        return
-    }
-    if layer_count == 0 {
-        layer_count = texture_impl.num_layers - range.base_array_layer
-    } else {
-        valid &= gpu_validate(
-            impl.device,
-            layer_count <= texture_impl.num_layers - range.base_array_layer,
-            "clear texture layer range is out of bounds",
-            loc,
-        )
-    }
-
-    // `.All` covers every aspect the format owns; a single-aspect selector
-    // must name an aspect actually present in the format.
-    aspect_ok := true
-    format_aspects := texture_format_aspects_from(texture_impl.format)
-    switch range.aspect {
-    case .All:
-    case .Depth_Only:
-        aspect_ok = .Depth in format_aspects
-    case .Stencil_Only:
-        aspect_ok = .Stencil in format_aspects
-    case .Plane0:
-        aspect_ok = .Plane0 in format_aspects
-    case .Plane1:
-        aspect_ok = .Plane1 in format_aspects
-    case .Plane2:
-        aspect_ok = .Plane2 in format_aspects
-    }
-    valid &= gpu_validate(
-        impl.device,
-        aspect_ok,
-        "clear texture aspect is not valid for the texture format",
-        loc,
-    )
-    if !valid {
+    if !ok {
         return
     }
 
@@ -2508,217 +1895,18 @@ vk_texture_buffer_copy_check :: proc(
     buffer_to_texture: bool,
     loc := #caller_location,
 ) -> bool {
-    device := Device(device_impl)
-    valid := true
-    valid &= gpu_validate(device, !texture_impl.destroyed, "copy texture has been destroyed", loc)
-    valid &= gpu_validate(device, !buffer_impl.destroyed, "copy buffer has been destroyed", loc)
-    valid &= gpu_validate(
-        device,
-        texture.device == device,
-        "copy texture belongs to another device",
+    return _texture_buffer_copy_validate(
+        Device(device_impl),
+        texture,
+        &texture_impl.base,
+        buffer,
+        &buffer_impl.base,
+        texture_info,
+        buffer_info,
+        size,
+        buffer_to_texture,
         loc,
     )
-    valid &= gpu_validate(
-        device,
-        buffer.device == device,
-        "copy buffer belongs to another device",
-        loc,
-    )
-
-    if buffer_to_texture {
-        valid &= gpu_validate(
-            device,
-            .Copy_Dst in texture_impl.public_usage,
-            "copy destination texture requires the [Copy_Dst] usage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            .Copy_Src in buffer_impl.public_usage,
-            "copy source buffer requires the [Copy_Src] usage",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            device,
-            .Copy_Src in texture_impl.public_usage,
-            "copy source texture requires the [Copy_Src] usage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            .Copy_Dst in buffer_impl.public_usage,
-            "copy destination buffer requires the [Copy_Dst] usage",
-            loc,
-        )
-    }
-
-    valid &= gpu_validate(
-        device,
-        texture_impl.sample_count == 1,
-        "multisampled textures cannot be copied to or from a buffer",
-        loc,
-    )
-    valid &= gpu_validate(
-        device,
-        texture_info.mip_level < texture_impl.num_levels,
-        "copy mip level is out of bounds",
-        loc,
-    )
-
-    // The copy must select exactly one aspect the format owns; depth/stencil
-    // formats also enforce their direction-specific copy support rules.
-    aspects := texture_format_aspects_from(texture_impl.format)
-    selected_aspects := vk_texture_copy_aspects(texture_impl.format, texture_info.aspect)
-    aspect_ok := card(selected_aspects) == 1 &&
-        texture_format_depth_stencil_copy_supported(
-            texture_impl.format,
-            texture_info.aspect,
-            buffer_to_texture,
-        )
-    valid &= gpu_validate(
-        device,
-        aspect_ok,
-        "copy aspect is not valid for the texture format",
-        loc,
-    )
-    if !valid {
-        return false
-    }
-
-    // Compute the selected mip extents and check the copy rectangle in 64 bits
-    // so huge origins and sizes cannot wrap past the bounds test.
-    mip_width := max(u32(1), u32(texture_impl.vk_extent.width) >> texture_info.mip_level)
-    mip_height := max(u32(1), u32(texture_impl.vk_extent.height) >> texture_info.mip_level)
-    mip_depth := max(u32(1), u32(texture_impl.vk_extent.depth) >> texture_info.mip_level)
-
-    valid &= gpu_validate(
-        device,
-        u64(texture_info.origin.x) + u64(size.width) <= u64(mip_width) &&
-        u64(texture_info.origin.y) + u64(size.height) <= u64(mip_height),
-        "copy rectangle is out of bounds",
-        loc,
-    )
-    if texture_impl.dimension == .D3 {
-        valid &= gpu_validate(
-            device,
-            u64(texture_info.origin.z) + u64(size.depth_or_array_layers) <= u64(mip_depth),
-            "copy depth is out of bounds",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            device,
-            u64(texture_info.origin.z) + u64(size.depth_or_array_layers) <=
-            u64(texture_impl.num_layers),
-            "copy layers are out of bounds",
-            loc,
-        )
-    }
-
-    layout := buffer_info.layout
-
-    // The aspect check above guarantees a non-zero block size.
-    block_width, block_height := texture_format_block_dimensions(texture_impl.format)
-    block_size := texture_format_block_copy_size(texture_impl.format, texture_info.aspect)
-    width_blocks := u64((size.width + block_width - 1) / block_width)
-    height_blocks := u64((size.height + block_height - 1) / block_height)
-    layers := u64(size.depth_or_array_layers)
-    bytes_in_last_row := width_blocks * u64(block_size)
-
-    // Depth/stencil copies require four-byte alignment even for one-byte
-    // stencil blocks; other formats align to their texel block size.
-    offset_alignment := u64(block_size)
-    if .Depth in aspects || .Stencil in aspects {
-        offset_alignment = max(offset_alignment, 4)
-    }
-    valid &= gpu_validate(
-        device,
-        layout.offset % offset_alignment == 0,
-        "copy buffer offset is not block aligned",
-        loc,
-    )
-
-    // Compressed copies must start and end on whole texel blocks.
-    if texture_format_is_compressed(texture_impl.format) {
-        valid &= gpu_validate(
-            device,
-            texture_info.origin.x % block_width == 0 &&
-            texture_info.origin.y % block_height == 0 &&
-            size.width % block_width == 0 &&
-            size.height % block_height == 0,
-            "compressed copy rectangle must be block aligned",
-            loc,
-        )
-    }
-
-    // Both zero and `COPY_STRIDE_UNDEFINED` mean the stride was omitted.
-    bytes_per_row := u64(layout.bytes_per_row)
-    rows_per_image := u64(layout.rows_per_image)
-    defined_pitch :=
-        layout.bytes_per_row != COPY_STRIDE_UNDEFINED && layout.bytes_per_row != 0
-    defined_rows :=
-        layout.rows_per_image != COPY_STRIDE_UNDEFINED && layout.rows_per_image != 0
-
-    if defined_pitch {
-        valid &= gpu_validate(
-            device,
-            bytes_per_row % 256 == 0,
-            "copy bytesPerRow must be a multiple of 256",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            bytes_per_row >= bytes_in_last_row,
-            "copy bytesPerRow is smaller than a row",
-            loc,
-        )
-    } else {
-        // A row pitch is required as soon as there is more than one row or
-        // more than one array-layer image to place.
-        valid &= gpu_validate(
-            device,
-            height_blocks <= 1 && layers <= 1,
-            "copy bytesPerRow is required for a multi-row copy",
-            loc,
-        )
-        bytes_per_row = align_size(bytes_in_last_row, 256)
-    }
-    if !defined_rows {
-        valid &= gpu_validate(
-            device,
-            layers <= 1,
-            "copy rowsPerImage is required for a multi-image copy",
-            loc,
-        )
-        rows_per_image = height_blocks
-    } else {
-        valid &= gpu_validate(
-            device,
-            rows_per_image >= height_blocks,
-            "copy rowsPerImage is smaller than the copy height",
-            loc,
-        )
-    }
-
-    if valid {
-        required := u128(layout.offset)
-        if layers > 1 {
-            required += u128(bytes_per_row) * u128(rows_per_image) * u128(layers - 1)
-        }
-        if height_blocks > 1 {
-            required += u128(bytes_per_row) * u128(height_blocks - 1)
-        }
-        required += u128(bytes_in_last_row)
-        valid &= gpu_validate(
-            device,
-            required <= u128(buffer_impl.visible_size),
-            "copy buffer is too small for the layout",
-            loc,
-        )
-    }
-
-    return valid
 }
 
 /*
@@ -3123,246 +2311,17 @@ vk_command_encoder_copy_texture_to_texture :: proc(
         return
     }
 
-    valid = true
-    valid &= gpu_validate(impl.device, !src_impl.destroyed, "copy source has been destroyed", loc)
-    valid &= gpu_validate(
+    if !_texture_copy_texture_validate(
         impl.device,
-        !dst_impl.destroyed,
-        "copy destination has been destroyed",
+        source.texture,
+        &src_impl.base,
+        destination.texture,
+        &dst_impl.base,
+        source,
+        destination,
+        copy_size,
         loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        source.texture.device == impl.device,
-        "copy source belongs to another device",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        destination.texture.device == impl.device,
-        "copy destination belongs to another device",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        .Copy_Src in src_impl.public_usage,
-        "copy source requires the [Copy_Src] usage",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        .Copy_Dst in dst_impl.public_usage,
-        "copy destination requires the [Copy_Dst] usage",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        src_impl.sample_count == dst_impl.sample_count,
-        "copy textures must have the same sample count",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        texture_format_remove_srgb_suffix(src_impl.format) ==
-        texture_format_remove_srgb_suffix(dst_impl.format),
-        "copy textures must have compatible formats",
-        loc,
-    )
-
-    // Both sides must select the same valid aspect; depth/stencil formats
-    // require every aspect the format owns, and multi-planar copies this
-    // backend records are single-plane.
-    src_aspects := vk_texture_copy_aspects(src_impl.format, source.aspect)
-    dst_aspects := vk_texture_copy_aspects(dst_impl.format, destination.aspect)
-    src_aspect_ok := card(src_aspects) > 0
-    dst_aspect_ok := card(dst_aspects) > 0
-    if texture_format_is_depth_stencil_format(src_impl.format) {
-        src_aspect_ok = src_aspects == texture_format_aspects_from(src_impl.format)
-    }
-    if texture_format_is_depth_stencil_format(dst_impl.format) {
-        dst_aspect_ok = dst_aspects == texture_format_aspects_from(dst_impl.format)
-    }
-    if texture_format_is_multi_planar(src_impl.format) {
-        src_aspect_ok = card(src_aspects) == 1
-    }
-    if texture_format_is_multi_planar(dst_impl.format) {
-        dst_aspect_ok = card(dst_aspects) == 1
-    }
-    valid &= gpu_validate(
-        impl.device,
-        src_aspect_ok,
-        "copy source aspect is not valid for the texture format",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        dst_aspect_ok,
-        "copy destination aspect is not valid for the texture format",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        src_aspects == dst_aspects,
-        "copy source and destination aspects must match",
-        loc,
-    )
-
-    valid &= gpu_validate(
-        impl.device,
-        source.mip_level < src_impl.num_levels,
-        "copy source mip level is out of bounds",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        destination.mip_level < dst_impl.num_levels,
-        "copy destination mip level is out of bounds",
-        loc,
-    )
-
-    if valid {
-        // Selected mip extents are rounded up to whole blocks for compressed
-        // formats, matching the physical copyable size.
-        src_mip_width := max(u32(1), u32(src_impl.vk_extent.width) >> source.mip_level)
-        src_mip_height := max(u32(1), u32(src_impl.vk_extent.height) >> source.mip_level)
-        src_mip_depth := max(u32(1), u32(src_impl.vk_extent.depth) >> source.mip_level)
-        dst_mip_width := max(u32(1), u32(dst_impl.vk_extent.width) >> destination.mip_level)
-        dst_mip_height := max(u32(1), u32(dst_impl.vk_extent.height) >> destination.mip_level)
-        dst_mip_depth := max(u32(1), u32(dst_impl.vk_extent.depth) >> destination.mip_level)
-
-        if texture_format_is_compressed(src_impl.format) {
-            block_width, block_height := texture_format_block_dimensions(src_impl.format)
-            src_mip_width = (src_mip_width + block_width - 1) / block_width * block_width
-            src_mip_height = (src_mip_height + block_height - 1) / block_height * block_height
-            dst_mip_width = (dst_mip_width + block_width - 1) / block_width * block_width
-            dst_mip_height = (dst_mip_height + block_height - 1) / block_height * block_height
-        }
-
-        // Multisampled copies must cover the entire source and destination
-        // subresource, while individual layers may still be selected.
-        if src_impl.sample_count > 1 {
-            valid &= gpu_validate(
-                impl.device,
-                source.origin.x == 0 &&
-                source.origin.y == 0 &&
-                destination.origin.x == 0 &&
-                destination.origin.y == 0 &&
-                copy_size.width == src_mip_width &&
-                copy_size.height == src_mip_height &&
-                copy_size.width == dst_mip_width &&
-                copy_size.height == dst_mip_height,
-                "a multisampled copy must cover the whole subresource",
-                loc,
-            )
-        }
-
-        // Two ranges of the same texture must not share a subresource.
-        if !_validate_copy_texture_to_texture_overlap(
-            impl.device,
-            source,
-            destination,
-            copy_size,
-            src_impl.dimension,
-            loc,
-        ) {
-            valid = false
-        }
-
-        // Depth/stencil copies must cover the whole subresource on both sides.
-        if texture_format_is_depth_stencil_format(src_impl.format) {
-            valid &= gpu_validate(
-                impl.device,
-                source.origin.x == 0 &&
-                source.origin.y == 0 &&
-                destination.origin.x == 0 &&
-                destination.origin.y == 0 &&
-                copy_size.width == src_mip_width &&
-                copy_size.height == src_mip_height &&
-                copy_size.width == dst_mip_width &&
-                copy_size.height == dst_mip_height,
-                "a depth/stencil copy must cover the whole subresource",
-                loc,
-            )
-        }
-
-        // Check rectangles and depth/layer ranges in 64 bits so additions
-        // cannot wrap past the bounds test.
-        valid &= gpu_validate(
-            impl.device,
-            u64(source.origin.x) + u64(copy_size.width) <= u64(src_mip_width) &&
-            u64(source.origin.y) + u64(copy_size.height) <= u64(src_mip_height),
-            "copy source rectangle is out of bounds",
-            loc,
-        )
-        valid &= gpu_validate(
-            impl.device,
-            u64(destination.origin.x) + u64(copy_size.width) <= u64(dst_mip_width) &&
-            u64(destination.origin.y) + u64(copy_size.height) <= u64(dst_mip_height),
-            "copy destination rectangle is out of bounds",
-            loc,
-        )
-
-        src_is_3d := src_impl.dimension == .D3
-        dst_is_3d := dst_impl.dimension == .D3
-        if src_is_3d {
-            valid &= gpu_validate(
-                impl.device,
-                u64(source.origin.z) + u64(copy_size.depth_or_array_layers) <=
-                u64(src_mip_depth),
-                "copy source depth is out of bounds",
-                loc,
-            )
-        } else {
-            valid &= gpu_validate(
-                impl.device,
-                u64(source.origin.z) + u64(copy_size.depth_or_array_layers) <=
-                u64(src_impl.num_layers),
-                "copy source layers are out of bounds",
-                loc,
-            )
-        }
-        if dst_is_3d {
-            valid &= gpu_validate(
-                impl.device,
-                u64(destination.origin.z) + u64(copy_size.depth_or_array_layers) <=
-                u64(dst_mip_depth),
-                "copy destination depth is out of bounds",
-                loc,
-            )
-        } else {
-            valid &= gpu_validate(
-                impl.device,
-                u64(destination.origin.z) + u64(copy_size.depth_or_array_layers) <=
-                u64(dst_impl.num_layers),
-                "copy destination layers are out of bounds",
-                loc,
-            )
-        }
-
-        if texture_format_is_compressed(src_impl.format) {
-            block_width, block_height := texture_format_block_dimensions(src_impl.format)
-            valid &= gpu_validate(
-                impl.device,
-                source.origin.x % block_width == 0 &&
-                source.origin.y % block_height == 0 &&
-                destination.origin.x % block_width == 0 &&
-                destination.origin.y % block_height == 0,
-                "compressed copy origins must be block aligned",
-                loc,
-            )
-            valid &= gpu_validate(
-                impl.device,
-                copy_size.width % block_width == 0 && copy_size.height % block_height == 0,
-                "compressed copy extents must be block aligned",
-                loc,
-            )
-        }
-    }
-
-    if !valid {
-        return
-    }
-    if copy_size.width == 0 || copy_size.height == 0 || copy_size.depth_or_array_layers == 0 {
+    ) {
         return
     }
 

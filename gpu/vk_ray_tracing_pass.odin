@@ -269,11 +269,17 @@ vk_ray_tracing_pass_prepare_trace :: proc(
         return
     }
     pipeline_impl = vk_ray_tracing_pipeline_get_impl(impl.active_pipeline, loc)
+    // Resolve the active layout once for bind-group validation and flushing.
+    layout_impl: ^VK_Pipeline_Layout_Impl
+    if pipeline_impl.layout != {} {
+        layout_impl = vk_pipeline_layout_get_impl(pipeline_impl.layout, loc)
+    }
+    // Validate dirty bind group slots against the active pipeline before use.
     if impl.bind_groups_dirty {
         if !vk_pipeline_bind_groups_validate(
             impl.device,
             pipeline_impl.layout,
-            pipeline_impl.layout != {} ? vk_pipeline_layout_get_impl(pipeline_impl.layout, loc) : nil,
+            layout_impl,
             impl.bind_group_slots[:],
             loc,
         ) {
@@ -296,12 +302,13 @@ vk_ray_tracing_pass_prepare_trace :: proc(
     // Ray tracing usage scopes are per trace call, like compute dispatches.
     // Flush this call's transitions before recording it.
     vk_flush_pending_transitions(device_impl, encoder_impl.cmdbuf, loc)
+    // Bind every slot not yet bound against the active pipeline layout.
     vk_flush_bind_groups(
         device_impl,
         encoder_impl.cmdbuf,
         &impl.bind_group_slots,
         pipeline_impl.layout,
-        pipeline_impl.layout != {} ? vk_pipeline_layout_get_impl(pipeline_impl.layout, loc) : nil,
+        layout_impl,
         .RAY_TRACING_KHR,
         loc,
     )
@@ -398,9 +405,13 @@ vk_ray_tracing_pass_sbt_regions :: proc(
         stride        = stride,
         size          = stride,
     }
+    // Hit groups span every intersection group; callable stays zeroed.
     if pipeline_impl.intersection_group_count > 0 {
+        hit_address :=
+            pipeline_impl.sbt_address +
+            vk.DeviceAddress(pipeline_impl.intersection_offset)
         hit = vk.StridedDeviceAddressRegionKHR {
-            deviceAddress = pipeline_impl.sbt_address + vk.DeviceAddress(pipeline_impl.intersection_offset),
+            deviceAddress = hit_address,
             stride        = stride,
             size          = stride * vk.DeviceSize(pipeline_impl.intersection_group_count),
         }
@@ -467,8 +478,14 @@ vk_ray_tracing_pass_trace_rays :: proc(
         )
         return
     }
-    total := u64(count_x) * u64(count_y) * u64(count_z)
-    if total > u64(limits.max_ray_dispatch_count) {
+    max_dispatch := u64(limits.max_ray_dispatch_count)
+    total_xy := u64(count_x) * u64(count_y)
+    // Check the product with division first so the u64 multiply cannot wrap
+    // past the dispatch limit.
+    over_dispatch_limit :=
+        count_z != 0 && total_xy > max_dispatch / u64(count_z)
+    total := over_dispatch_limit ? max_dispatch + 1 : total_xy * u64(count_z)
+    if over_dispatch_limit || total > max_dispatch {
         gpu_report_validation_error(
             impl.device,
             "trace rays count exceeds max_ray_dispatch_count",

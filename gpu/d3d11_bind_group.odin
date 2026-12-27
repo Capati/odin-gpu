@@ -2,73 +2,201 @@
 #+vet explicit-allocators
 package gpu
 
-import intr "base:intrinsics"
-import hm "core:container/handle_map"
+// Core
 import "core:slice"
 import "core:strings"
+import hm "core:container/handle_map"
+import intr "base:intrinsics"
 
+/*
+D3D11 bind groups.
+
+Validates public bind group descriptors against a live bind group layout,
+records per-binding resources and dynamic-buffer state, tracks resource usage
+for binding-time transitions, and owns the references retained by the group.
+*/
+
+/*
+Handle identifying a bind group in the D3D11 device table.
+
+The handle is distinct from other handle-map keys so it cannot be confused with
+another resource.
+*/
 D3D11_Bind_Group_Handle :: distinct hm.Handle64
+
+/*
+Handle-to-implementation table for D3D11 bind groups.
+
+Maps each public `Bind_Group` handle to its `D3D11_Bind_Group_Impl` for the
+lifetime of the owning device.
+*/
 D3D11_DHM_Bind_Groups   :: DHM_Resource(D3D11_Bind_Group_Impl, D3D11_Bind_Group_Handle)
 
+/*
+Resource category stored by a D3D11 bind group entry.
+
+The kind selects which handle/implementation pair is populated and which
+retain/release path runs.
+*/
 D3D11_Bind_Group_Resource_Kind :: enum u8 {
+    // Uniform or storage buffer binding.
     Buffer,
+    // Sampled or storage texture view binding.
     Texture_View,
+    // Filtering or comparison sampler binding.
     Sampler,
+    // External texture binding.
     External_Texture,
 }
 
+/*
+Validated binding record stored in a D3D11 bind group.
+
+Carries the public resource handle, cached implementation pointer, buffer range
+or storage access mode and dynamic-binding flags needed when binding the group.
+*/
 D3D11_Bind_Group_Entry :: struct {
+    // Binding number inside the bind group.
     binding:           u32,
+    // Resource category stored by this entry.
     kind:              D3D11_Bind_Group_Resource_Kind,
+    // Whether a buffer is storage or a texture view is a storage texture.
     is_storage:        bool,
+    // Whether a buffer uses dynamic offsets.
     is_dynamic:        bool,
+    // Buffer handle for `.Buffer` entries.
     buffer:            Buffer,
+    // Byte offset of the buffer binding range.
     buffer_offset:     u64,
+    // Resolved byte size of the buffer binding range.
     buffer_size:       u64,
+    // Texture view handle for `.Texture_View` entries.
     texture_view:      Texture_View,
+    // Sampler handle for `.Sampler` entries.
     sampler:           Sampler,
+    // External texture handle for `.External_Texture` entries.
     external_texture:  External_Texture,
+    // Cached buffer implementation for `.Buffer` entries.
     buffer_impl:       ^D3D11_Buffer_Impl,
+    // Cached texture view implementation for `.Texture_View` entries.
     texture_view_impl: ^D3D11_Texture_View_Impl,
+    // Cached sampler implementation for `.Sampler` entries.
     sampler_impl:      ^D3D11_Sampler_Impl,
+    // Cached external texture implementation for `.External_Texture` entries.
     external_impl:     ^D3D11_External_Texture_Impl,
+    // Storage texture access mode for storage texture bindings.
     storage_access:    Storage_Texture_Access,
 }
 
+/*
+Dynamic-offset buffer range recorded for a D3D11 bind group.
+
+Dynamic bindings are sorted by binding number so draw-time offset updates can
+walk them in the order the shader expects.
+*/
 D3D11_Dynamic_Binding :: struct {
+    // Binding number whose dynamic offset updates this range.
     binding:       u32,
+    // Whether the buffer is a uniform buffer rather than storage.
     is_uniform:    bool,
+    // Buffer handle owning the dynamic range.
     buffer:        Buffer,
+    // Byte offset of the bound buffer range.
     buffer_offset: u64,
+    // Resolved byte size of the bound range.
     buffer_size:   u64,
 }
 
+/*
+Recorded state for one D3D11 bind group.
+
+Owns retained resource references, the validated entries map, sorted dynamic
+bindings and a reference to the layout that validated the group.
+*/
 D3D11_Bind_Group_Impl :: struct {
+    // Shared bind group fields: device, layout, usage state and refcount.
     using base:       _Bind_Group_Impl,
+    // Key of this bind group in the device bind group table.
     handle:           D3D11_Bind_Group_Handle,
+    // Owned debug label text.
     label:            string,
+    // Cached implementation of the layout that validated this group.
     layout_impl:      ^D3D11_Bind_Group_Layout_Impl,
+    // Validated entries keyed by binding number.
     entries:          map[u32]D3D11_Bind_Group_Entry,
+    // Dynamic-offset buffer ranges sorted by binding number.
     dynamic_bindings: [dynamic]D3D11_Dynamic_Binding,
 }
 
+/*
+Resolves a bind group handle to its D3D11 implementation.
+
+Inputs:
+
+- `bind_group`: Bind group handle to look up in its device table.
+
+Returns:
+
+- Pointer to the live `D3D11_Bind_Group_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 d3d11_bind_group_get_impl :: #force_inline proc "contextless" (
     bind_group: Bind_Group,
     loc := #caller_location,
 ) -> ^D3D11_Bind_Group_Impl {
+    // Resolve through the owning device's bind group table.
     device_impl := d3d11_device_get_impl(bind_group.device, loc)
     return get_handle_impl(&device_impl.bind_groups, bind_group.handle, loc)
 }
 
+/*
+Returns the generic `_Bind_Group_Impl` portion of a D3D11 bind group.
+
+Inputs:
+
+- `bind_group`: Bind group handle to resolve.
+
+Returns:
+
+- Pointer to the shared bind group header.
+
+Note:
+
+- Panics through `d3d11_bind_group_get_impl` when the handle is invalid.
+*/
 @(require_results)
 d3d11_bind_group_get_internal_impl :: proc "contextless" (
     bind_group: Bind_Group,
     loc := #caller_location,
 ) -> ^_Bind_Group_Impl {
+    // The shared bind group header is embedded in the D3D11 implementation.
     return &d3d11_bind_group_get_impl(bind_group, loc).base
 }
 
+/*
+Checks a bind group entry's array count against its layout entry.
+
+Inputs:
+
+- `device`: Device used for validation errors and feature checks.
+- `layout_count`: Array count declared by the layout entry.
+- `provided`: Number of resources supplied by the bind group entry.
+- `is_array_resource`: Whether the entry uses an array resource variant.
+
+Returns:
+
+- `true` when the supplied resource count matches the layout rules; `false`
+  after reporting a validation error.
+
+Note:
+
+- Forwards to the shared `_bind_group_entry_array_count_validate` rules.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_bind_group_array_count_ok :: proc(
     device: Device,
@@ -77,41 +205,38 @@ d3d11_bind_group_array_count_ok :: proc(
     is_array_resource: bool,
     loc := #caller_location,
 ) -> bool {
-    if layout_count == 0 {
-        if is_array_resource {
-            gpu_report_validation_error(
-                device,
-                "bind group entry kind does not match the layout",
-                loc,
-            )
-            return false
-        }
-        return true
-    }
-    if provided == 0 {
-        gpu_report_validation_error(
-            device,
-            "a binding array must provide at least one resource",
-            loc,
-        )
-        return false
-    }
-    if provided > int(layout_count) {
-        gpu_report_validation_error(
-            device,
-            "binding array has more resources than the layout declares",
-            loc,
-        )
-        return false
-    }
-    if provided != int(layout_count) &&
-       !device_has_feature(device, .Partially_Bound_Binding_Array) {
-        gpu_report_validation_error(device, "binding array size does not match the layout", loc)
-        return false
-    }
-    return true
+    // Share the cross-backend binding-array count rules.
+    return _bind_group_entry_array_count_validate(
+        device,
+        layout_count,
+        provided,
+        is_array_resource,
+        loc,
+    )
 }
 
+/*
+Creates a D3D11 bind group from a validated descriptor.
+
+Inputs:
+
+- `device`: Device that will own the bind group.
+- `descriptor`: Bind group descriptor with its layout, entries and label.
+
+Returns:
+
+- A new `Bind_Group` handle, or `{}` when validation or allocation fails.
+
+Note:
+
+- The layout must be live, owned by this device and not publicly released.
+- Validates entry count, duplicate bindings, resource liveness and per-kind
+  constraints for buffers, samplers, texture views and external textures.
+- Rejects acceleration structures; D3D11 advertises zero binding-array capacity,
+  so one validated resource is stored per binding.
+- Retains each referenced resource, sorts dynamic bindings, retains the layout
+  and marks the group's usage state for binding transitions.
+*/
 @(require_results)
 d3d11_create_bind_group :: proc(
     device: Device,
@@ -121,8 +246,8 @@ d3d11_create_bind_group :: proc(
     device_impl := d3d11_device_get_impl(device, loc)
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    limits := device_impl.limits
 
+    // Resolve the layout and reject stale, released or cross-device handles.
     layout_impl := d3d11_bind_group_layout_impl_lookup(device, descriptor.layout, loc)
     if layout_impl == nil {
         gpu_report_validation_error(device, "bind group layout is not a live layout", loc)
@@ -137,20 +262,21 @@ d3d11_create_bind_group :: proc(
         return {}
     }
 
+    // Validate the descriptor entry count before building any state.
     valid := true
-    if len(descriptor.entries) != len(layout_impl.entries) {
-        gpu_report_validation_error(
-            device,
-            "bind group entry count does not match the layout",
-            loc,
-        )
+    if !_bind_group_entry_count_validate(
+        device,
+        len(descriptor.entries),
+        len(layout_impl.entries),
+        loc,
+    ) {
         valid = false
     }
 
     bgl_ref := descriptor.layout
     device_impl = d3d11_device_get_impl(device, loc)
-    features := device_get_features(device, loc)
 
+    // Usage state is transferred to the published bind group on success.
     used: Bind_Group_States
     bind_group_states_init(&used, device_impl.allocator)
     used_transferred := false
@@ -164,28 +290,26 @@ d3d11_create_bind_group :: proc(
     entries := make([dynamic]D3D11_Bind_Group_Entry, 0, len(descriptor.entries), ta)
     dynamic_bindings := make([dynamic]D3D11_Dynamic_Binding, 0, len(descriptor.entries), ta)
 
+    // Validate and normalize each entry against its layout entry.
     for entry in descriptor.entries {
-        for previous in seen {
-            if previous == entry.binding {
-                gpu_report_validation_error(device, "bind group entry names a binding twice", loc)
-                valid = false
-            }
-        }
-        append(&seen, entry.binding)
-
-        layout_entry, found := layout_impl.entries[entry.binding]
-        if !found {
-            gpu_report_validation_error(
-                device,
-                "bind group entry names a binding the layout does not declare",
-                loc,
-            )
+        layout_entry, found, binding_ok := _bind_group_entry_binding_validate(
+            device,
+            layout_impl.entries,
+            entry.binding,
+            &seen,
+            loc,
+        )
+        if !binding_ok {
             valid = false
+        }
+        if !found {
             continue
         }
 
         #partial switch resource in entry.resource {
         case Buffer_Binding, []Buffer_Binding:
+            // Buffer entries must match a buffer layout and resolve to a live
+            // buffer on this device.
             layout, is_buffer := layout_entry.type.(Buffer_Binding_Layout)
             if !is_buffer {
                 gpu_report_validation_error(
@@ -237,103 +361,18 @@ d3d11_create_bind_group :: proc(
                 valid = false
                 break
             }
-            required_usage: Buffer_Usages
-            switch layout.type {
-            case .Uniform:
-                required_usage = {.Uniform}
-            case .Storage, .Read_Only_Storage:
-                required_usage = {.Storage}
-            case .Binding_Not_Used, .Undefined:
-            }
-            if required_usage != {} &&
-               (buffer_impl.public_usage & required_usage) != required_usage {
-                gpu_report_validation_error(device, "buffer is missing the required usage", loc)
+            effective_size, buffer_ok := _bind_group_buffer_binding_validate(
+                device,
+                layout,
+                binding,
+                buffer_impl.visible_size,
+                buffer_impl.public_usage,
+                loc,
+            )
+            if !buffer_ok {
                 valid = false
             }
-            if layout.type == .Uniform &&
-               binding.offset % u64(limits.min_uniform_buffer_offset_alignment) != 0 {
-                gpu_report_validation_error(device, "uniform buffer offset is not aligned", loc)
-                valid = false
-            }
-            if layout.type != .Uniform &&
-               limits.min_storage_buffer_offset_alignment > 0 &&
-               binding.offset % u64(limits.min_storage_buffer_offset_alignment) != 0 {
-                gpu_report_validation_error(device, "storage buffer offset is not aligned", loc)
-                valid = false
-            }
-            if binding.size == 0 {
-                gpu_report_validation_error(device, "buffer binding size is zero", loc)
-                valid = false
-                break
-            }
-            visible := buffer_impl.visible_size
-            if binding.offset > visible {
-                gpu_report_validation_error(
-                    device,
-                    "buffer binding offset is past the end of the buffer",
-                    loc,
-                )
-                valid = false
-                break
-            }
-            effective_size := visible - binding.offset
-            if binding.size != WHOLE_SIZE {
-                if binding.size > effective_size {
-                    gpu_report_validation_error(
-                        device,
-                        "buffer binding range exceeds the buffer size",
-                        loc,
-                    )
-                    valid = false
-                    break
-                }
-                effective_size = binding.size
-            }
-            if layout.type == .Storage || layout.type == .Read_Only_Storage {
-                if effective_size % u64(STORAGE_BINDING_SIZE_ALIGNMENT) != 0 {
-                    gpu_report_validation_error(
-                        device,
-                        "storage buffer binding size must be a multiple of 4",
-                        loc,
-                    )
-                    valid = false
-                }
-            }
-            if layout.min_binding_size > 0 && effective_size < layout.min_binding_size {
-                gpu_report_validation_error(
-                    device,
-                    "buffer binding is smaller than the minimum binding size",
-                    loc,
-                )
-                valid = false
-            }
-            if layout.type == .Uniform {
-                if effective_size > limits.max_uniform_buffer_binding_size {
-                    gpu_report_validation_error(
-                        device,
-                        "uniform buffer binding exceeds max_uniform_buffer_binding_size",
-                        loc,
-                    )
-                    valid = false
-                }
-                if binding.size != WHOLE_SIZE &&
-                   binding.size % 16 != 0 &&
-                   .Buffer_Bindings_Not_16_Byte_Aligned not_in device_impl.dl_features {
-                    gpu_report_validation_error(
-                        device,
-                        "uniform buffer binding size must be a multiple of 16 bytes",
-                        loc,
-                    )
-                    valid = false
-                }
-            } else if effective_size > limits.max_storage_buffer_binding_size {
-                gpu_report_validation_error(
-                    device,
-                    "storage buffer binding exceeds max_storage_buffer_binding_size",
-                    loc,
-                )
-                valid = false
-            }
+            // Dynamic buffers keep their range for draw-time offset updates.
             if layout.has_dynamic_offset {
                 append(&dynamic_bindings, D3D11_Dynamic_Binding {
                     binding       = entry.binding,
@@ -410,19 +449,13 @@ d3d11_create_bind_group :: proc(
                 valid = false
                 break
             }
-            comparison_ok := true
-            #partial switch layout.type {
-            case .Comparison:
-                comparison_ok = sampler_impl.comparison
-            case .Undefined, .Filtering:
-                comparison_ok = !sampler_impl.comparison
-            case .Non_Filtering:
-                comparison_ok = !sampler_impl.comparison && !sampler_impl.filtering
-            case .Binding_Not_Used:
-                comparison_ok = false
-            }
-            if !comparison_ok {
-                gpu_report_validation_error(device, "sampler type does not match the layout", loc)
+            if !_bind_group_sampler_entry_validate(
+                device,
+                layout,
+                sampler_impl.comparison,
+                sampler_impl.filtering,
+                loc,
+            ) {
                 valid = false
             }
             append(&keys, entry.binding)
@@ -512,144 +545,23 @@ d3d11_create_bind_group :: proc(
             }
             storage_access: Storage_Texture_Access
             is_storage_view: bool
-            #partial switch layout in layout_entry.type {
-            case Texture_Binding_Layout:
-                if .Texture_Binding not_in view_impl.public_usage {
-                    gpu_report_validation_error(
-                        device,
-                        "texture view is missing the [Texture_Binding] usage",
-                        loc,
-                    )
-                    valid = false
-                }
-                if .Texture_Binding not_in tex_impl.desc.usage {
-                    gpu_report_validation_error(
-                        device,
-                        "texture is missing the [Texture_Binding] usage",
-                        loc,
-                    )
-                    valid = false
-                }
-                if layout.view_dimension != .Undefined &&
-                   view_impl.dimension != layout.view_dimension {
-                    gpu_report_validation_error(
-                        device,
-                        "texture view dimension does not match the layout",
-                        loc,
-                    )
-                    valid = false
-                }
-                multisampled := tex_impl.desc.sample_count > 1
-                if multisampled != layout.multisampled {
-                    gpu_report_validation_error(
-                        device,
-                        "texture view sample count does not match the layout",
-                        loc,
-                    )
-                    valid = false
-                }
-                actual := texture_format_sample_type(
-                    view_impl.format,
-                    view_impl.aspect,
-                    features[:],
-                    loc,
-                )
-                sample_ok := false
-                #partial switch layout.sample_type {
-                case .Float:
-                    sample_ok = actual == .Float
-                case .Unfilterable_Float:
-                    sample_ok =
-                        actual == .Float || actual == .Unfilterable_Float || actual == .Depth
-                case .Sint, .Uint, .Depth:
-                    sample_ok = actual == layout.sample_type
-                case:
-                    sample_ok = true
-                }
-                if !sample_ok {
-                    gpu_report_validation_error(
-                        device,
-                        "texture sample type does not match the layout",
-                        loc,
-                    )
-                    valid = false
-                }
-            case Storage_Texture_Binding_Layout:
-                storage_access = layout.access
+            // Storage textures default an unspecified access mode to write-only.
+            if layout, ok := layout_entry.type.(Storage_Texture_Binding_Layout); ok {
                 is_storage_view = true
+                storage_access = layout.access
                 if storage_access == .Undefined {
                     storage_access = .Write_Only
                 }
-                if .Storage_Binding not_in view_impl.public_usage {
-                    gpu_report_validation_error(
-                        device,
-                        "texture view is missing the [Storage_Binding] usage",
-                        loc,
-                    )
-                    valid = false
-                }
-                if .Storage_Binding not_in tex_impl.desc.usage {
-                    gpu_report_validation_error(
-                        device,
-                        "texture is missing the [Storage_Binding] usage",
-                        loc,
-                    )
-                    valid = false
-                }
-                format := layout.format
-                if format == .Undefined {
-                    format = .RGBA8_Unorm
-                }
-                if view_impl.format != format {
-                    gpu_report_validation_error(
-                        device,
-                        "storage texture view format does not match the layout",
-                        loc,
-                    )
-                    valid = false
-                }
-                if view_impl.selector.mip_count != 1 {
-                    gpu_report_validation_error(
-                        device,
-                        "storage texture binding must cover one mip level",
-                        loc,
-                    )
-                    valid = false
-                }
-                if view_impl.swizzle != {} {
-                    gpu_report_validation_error(
-                        device,
-                        "storage texture binding cannot use a component swizzle",
-                        loc,
-                    )
-                    valid = false
-                }
-                if layout.view_dimension != .Undefined &&
-                   view_impl.dimension != layout.view_dimension {
-                    gpu_report_validation_error(
-                        device,
-                        "storage texture dimension does not match the layout",
-                        loc,
-                    )
-                    valid = false
-                }
-                if tex_impl.desc.sample_count > 1 {
-                    gpu_report_validation_error(
-                        device,
-                        "storage textures cannot be multisampled",
-                        loc,
-                    )
-                    valid = false
-                }
-                if view_impl.dimension == .Cube || view_impl.dimension == .Cube_Array {
-                    gpu_report_validation_error(
-                        device,
-                        "a cube view cannot be a storage texture",
-                        loc,
-                    )
-                    valid = false
-                }
-            case:
+            }
+            if !_bind_group_texture_binding_validate(
+                device,
+                layout_entry.type,
+                &view_impl.base,
+                tex_impl.desc.usage,
+                tex_impl.desc.sample_count,
+                loc,
+            ) {
+                valid = false
             }
             append(&keys, entry.binding)
             append(&entries, D3D11_Bind_Group_Entry {

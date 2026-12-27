@@ -502,9 +502,11 @@ d3d11_scan_external_metadata :: proc(
         // params.space params.reg
         if vals[2] != 0 || vals[4] != 0 || vals[6] != 0 || vals[8] != 0 {
             return nil,
-                "DXBC binding map external texture metadata uses register spaces; flat D3D11 shaders must use space 0",
+                "DXBC binding map external texture metadata uses register spaces; " +
+                "flat D3D11 shaders must use space 0",
                 false
         }
+        // Store parsed external texture metadata.
         append(&out, D3D11_External_Texture_Meta {
             group   = vals[0],
             binding = vals[1],
@@ -1598,16 +1600,14 @@ d3d11_create_shader_module_wgsl :: proc(
     src: Shader_Source_WGSL,
     loc := #caller_location,
 ) -> Shader_Module {
+    // Choose the WGSL UAV slot budget for the adapter feature level.
     device_impl := d3d11_device_get_impl(device, loc)
     adapter_impl := d3d11_adapter_get_impl(device_impl.adapter, loc)
-    if len(src.code) == 0 {
-        gpu_report_validation_error(device, "WGSL shader source is empty", loc)
-        return {}
-    }
     uav_slots: u32 = u32(d3d11.PS_CS_UAV_REGISTER_COUNT)
     if adapter_impl.caps.max_feature_level >= ._11_1 {
         uav_slots = D3D11_MAX_UAV_SLOTS / 2
     }
+    // Lower WGSL to HLSL entries and compile each variant.
     entries, compile_error := wgsl_compile_to_hlsl_entries(src.code, uav_slots, context.allocator)
     if len(compile_error) > 0 {
         gpu_report_validation_error(
@@ -1640,13 +1640,15 @@ d3d11_create_shader_module_wgsl :: proc(
                 d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
                 gpu_report_validation_error(
                     device,
-                    "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the D3D11 builtin-offset contract",
+                    "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
+                    "D3D11 builtin-offset contract",
                     loc,
                 )
                 ok = false
                 break
             }
         }
+        // Compile HLSL to DXBC and append the variant on success.
         dxbc, compile_err, compile_ok := d3d11_compile_hlsl_to_dxbc(
             device_impl,
             entry.source,
@@ -1745,18 +1747,7 @@ d3d11_create_shader_module_impl :: proc(
         )
         return {}
     }
-    if src.stage != .Vertex && src.stage != .Fragment && src.stage != .Compute {
-        gpu_report_validation_error(device, "shader module has an invalid stage", loc)
-        return {}
-    }
-    if len(src.bytecode) == 0 {
-        gpu_report_validation_error(device, "DXBC bytecode is empty", loc)
-        return {}
-    }
-    if len(src.bytecode) < 4 || string(src.bytecode[:4]) != "DXBC" {
-        gpu_report_validation_error(device, "DXBC bytecode is invalid", loc)
-        return {}
-    }
+    // DXBC sources require a binding map and builtin contract metadata.
     metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
         src.bindings,
         device_impl.allocator,
@@ -1772,13 +1763,16 @@ d3d11_create_shader_module_impl :: proc(
             d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
             gpu_report_validation_error(
                 device,
-                "DXBC vertex shader uses SV_VertexID/SV_InstanceID without the D3D11 builtin-offset contract; rebuild it with the D3D11 DXBC shader target",
+                "DXBC vertex shader uses SV_VertexID/SV_InstanceID without the " +
+                "D3D11 builtin-offset contract; rebuild it with the D3D11 DXBC " +
+                "shader target",
                 loc,
             )
             return {}
         }
     }
 
+    // Publish the single-stage DXBC module and copy its bytecode/metadata.
     impl_ptr, module_handle := add_impl(&device_impl.shader_modules, D3D11_Shader_Module_Impl {
             base = _Shader_Module_Impl{device = device},
             allocator = device_impl.allocator,

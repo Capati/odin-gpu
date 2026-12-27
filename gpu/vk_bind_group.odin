@@ -234,72 +234,6 @@ vk_collect_bind_group_init_actions :: proc(
 }
 
 /*
-Compares two resolved bind group layouts without probing the handle map.
-
-Identity short-circuits the walk, and otherwise each entry must exist at the
-same binding with the same visibility and resource type. Layouts are
-immutable, so the verdict stays stable for the lifetime of both impls.
-*/
-@(require_results)
-@(private = "file")
-vk_bind_group_layout_equivalent_impls :: proc(a_impl, b_impl: ^VK_Bind_Group_Layout_Impl) -> bool {
-    // Layouts are immutable, and the common case is the exact object the
-    // pipeline layout was built from; identity avoids the per-binding walk.
-    // Distinct but structurally equal layouts still take it.
-    if a_impl == b_impl {
-        return true
-    }
-    // Different entry counts already guarantee a missing or extra binding.
-    if len(a_impl.entries) != len(b_impl.entries) {
-        return false
-    }
-    // Every entry must exist at the same binding and compare equal by
-    // visibility and concrete layout type.
-    for binding, a_entry in a_impl.entries {
-        b_entry, found := b_impl.entries[binding]
-        if !found || a_entry.visibility != b_entry.visibility {
-            return false
-        }
-        #partial switch a_type in a_entry.type {
-        case Buffer_Binding_Layout:
-            b_type, ok := b_entry.type.(Buffer_Binding_Layout)
-            if !ok || a_type != b_type {
-                return false
-            }
-        case Sampler_Binding_Layout:
-            b_type, ok := b_entry.type.(Sampler_Binding_Layout)
-            if !ok || a_type != b_type {
-                return false
-            }
-        case Texture_Binding_Layout:
-            b_type, ok := b_entry.type.(Texture_Binding_Layout)
-            if !ok || a_type != b_type {
-                return false
-            }
-        case Storage_Texture_Binding_Layout:
-            b_type, ok := b_entry.type.(Storage_Texture_Binding_Layout)
-            if !ok || a_type != b_type {
-                return false
-            }
-        case Acceleration_Structure_Binding_Layout:
-            b_type, ok := b_entry.type.(Acceleration_Structure_Binding_Layout)
-            if !ok || a_type != b_type {
-                return false
-            }
-        case External_Texture_Binding_Layout:
-            b_type, ok := b_entry.type.(External_Texture_Binding_Layout)
-            if !ok || a_type != b_type {
-                return false
-            }
-        case:
-            // An unknown layout variant cannot be equivalent to anything.
-            return false
-        }
-    }
-    return true
-}
-
-/*
 Validates the bound groups in `slots` against the pipeline layout's children.
 
 Empty child layouts impose nothing, and a bound group outside the layout is
@@ -371,12 +305,13 @@ vk_pipeline_bind_groups_validate :: proc(
             group_impl = vk_bind_group_get_impl(slot.group, loc)
         }
         // Distinct handles still pass when their entries are structurally equal.
-        if !vk_bind_group_layout_equivalent_impls(group_impl.layout_impl, child_impl) {
-            gpu_report_validation_error(
-                device,
-                "bound bind group is incompatible with the pipeline layout",
-                loc,
-            )
+        if !_pipeline_bind_group_slot_validate(
+            device,
+            &child_impl.base,
+            slot.group,
+            &group_impl.layout_impl.base,
+            loc,
+        ) {
             return false
         }
         slot.validated_layout = pipeline_layout
@@ -422,18 +357,12 @@ vk_bind_group_offsets_validate :: proc(
 ) {
     // The slot must exist both in the fixed slot array and in the device limit.
     limits := _device_get_internal_impl(device, loc).limits
-    if group_index >= MAX_BIND_GROUPS || group_index >= limits.max_bind_groups {
-        gpu_report_validation_error(device, "bind group index exceeds max_bind_groups", loc)
+    if !_bind_group_index_validate(device, group_index, loc) {
         return nil, false
     }
     if group == {} {
         // A cleared slot carries no dynamic offsets; anything else is a caller error.
-        if len(offsets) != 0 {
-            gpu_report_validation_error(
-                device,
-                "a null bind group cannot have dynamic offsets",
-                loc,
-            )
+        if !_bind_group_dynamic_offset_count_validate(device, 0, len(offsets), true, loc) {
             return nil, false
         }
         return nil, true
@@ -455,12 +384,13 @@ vk_bind_group_offsets_validate :: proc(
         return nil, false
     }
     // One dynamic offset per dynamic binding, in binding order.
-    if len(offsets) != len(group_impl.dynamic_bindings) {
-        gpu_report_validation_error(
-            device,
-            "dynamic offset count does not match the bind group",
-            loc,
-        )
+    if !_bind_group_dynamic_offset_count_validate(
+        device,
+        len(group_impl.dynamic_bindings),
+        len(offsets),
+        false,
+        loc,
+    ) {
         return nil, false
     }
     // A bind group's resources cannot become live again once destroyed, and an
@@ -503,10 +433,6 @@ vk_bind_group_offsets_validate :: proc(
         if binding.type != .Uniform {
             alignment = u64(limits.min_storage_buffer_offset_alignment)
         }
-        if alignment > 0 && u64(offsets[i]) % alignment != 0 {
-            gpu_report_validation_error(device, "dynamic offset is not aligned", loc)
-            return nil, false
-        }
         // Compute the bound size the same way creation validated it: `WHOLE_SIZE`
         // means the rest of the buffer from the segment offset.
         visible := buffer_impl.visible_size
@@ -514,14 +440,15 @@ vk_bind_group_offsets_validate :: proc(
         if binding.binding.size != WHOLE_SIZE {
             bound_size = binding.binding.size
         }
-        // Use 128-bit math so a huge offset or size cannot wrap past the check.
-        end := u128(binding.binding.offset) + u128(offsets[i]) + u128(bound_size)
-        if end > u128(visible) {
-            gpu_report_validation_error(
-                device,
-                "dynamic offset pushes the binding past the buffer",
-                loc,
-            )
+        if !_bind_group_dynamic_offset_validate(
+            device,
+            alignment,
+            binding.binding.offset,
+            bound_size,
+            visible,
+            offsets[i],
+            loc,
+        ) {
             return nil, false
         }
     }
@@ -557,46 +484,13 @@ vk_bind_group_validate_array_length :: proc(
     is_array_resource: bool,
     loc := #caller_location,
 ) -> bool {
-    if count == 0 {
-        // A single non-array resource is the only valid form for this layout.
-        if is_array_resource {
-            gpu_report_validation_error(
-                device,
-                "bind group entry kind does not match the layout",
-                loc,
-            )
-            return false
-        }
-        return true
-    }
-    if provided == 0 {
-        // With PARTIALLY_BOUND_BINDING_ARRAY every element of an array binding
-        // may be left unbound, including binding no elements at all.
-        if device_has_feature(device, .Partially_Bound_Binding_Array) {
-            return true
-        }
-        gpu_report_validation_error(
-            device,
-            "a binding array must provide at least one resource",
-            loc,
-        )
-        return false
-    }
-    // Arrays cannot exceed the descriptor count the layout declared.
-    if provided > int(count) {
-        gpu_report_validation_error(
-            device,
-            "binding array has more resources than the layout declares",
-            loc,
-        )
-        return false
-    }
-    // A shorter array requires the partially-bound feature.
-    if provided != int(count) && !device_has_feature(device, .Partially_Bound_Binding_Array) {
-        gpu_report_validation_error(device, "binding array size does not match the layout", loc)
-        return false
-    }
-    return true
+    return _bind_group_entry_array_count_validate(
+        device,
+        count,
+        provided,
+        is_array_resource,
+        loc,
+    )
 }
 
 /*
@@ -628,7 +522,6 @@ vk_bind_group_validate :: proc(
     loc := #caller_location,
 ) -> bool {
     valid := true
-    limits := _device_get_internal_impl(device, loc).limits
 
     // Validation collects seen binding numbers on the temp allocator so a
     // failed create does not need to free anything explicitly.
@@ -660,40 +553,34 @@ vk_bind_group_validate :: proc(
     }
     // The bind group must provide one entry per layout binding, so a count
     // mismatch is reported but validation continues to list entry problems.
-    if len(descriptor.entries) != len(layout_impl.entries) {
-        gpu_report_validation_error(
-            device,
-            "bind group entry count does not match the layout",
-            loc,
-        )
+    if !_bind_group_entry_count_validate(
+        device,
+        len(descriptor.entries),
+        len(layout_impl.entries),
+        loc,
+    ) {
         valid = false
     }
 
-    features := device_get_features(device, loc)
     // Track seen binding numbers inline; descriptors are small and this avoids
     // a map allocation per create.
     seen_bindings := make([dynamic]u32, 0, len(descriptor.entries), ta)
 
     for entry in descriptor.entries {
         // Duplicate binding numbers make the entry/layout mapping ambiguous.
-        for previous in seen_bindings {
-            if previous == entry.binding {
-                gpu_report_validation_error(device, "bind group entry names a binding twice", loc)
-                valid = false
-            }
-        }
-        append(&seen_bindings, entry.binding)
-
         // Undeclared bindings are reported and skipped; the final scan below
         // catches the layout binding left without an entry.
-        layout_entry, found := layout_impl.entries[entry.binding]
-        if !found {
-            gpu_report_validation_error(
-                device,
-                "bind group entry names a binding the layout does not declare",
-                loc,
-            )
+        layout_entry, found, binding_ok := _bind_group_entry_binding_validate(
+            device,
+            layout_impl.entries,
+            entry.binding,
+            &seen_bindings,
+            loc,
+        )
+        if !binding_ok {
             valid = false
+        }
+        if !found {
             continue
         }
 
@@ -730,18 +617,6 @@ vk_bind_group_validate :: proc(
                 is_array_resource,
                 loc,
             ) {
-                valid = false
-            }
-            // The required public usage follows the layout's buffer type; the
-            // undefined type is rejected as a defensive fallback.
-            required_usage: Buffer_Usages
-            #partial switch layout.type {
-            case .Uniform:
-                required_usage = {.Uniform}
-            case .Storage, .Read_Only_Storage:
-                required_usage = {.Storage}
-            case .Undefined:
-                gpu_report_validation_error(device, "invalid buffer binding layout", loc)
                 valid = false
             }
             for binding in bindings {
@@ -782,91 +657,15 @@ vk_bind_group_validate :: proc(
                     valid = false
                     continue
                 }
-                // The buffer must be usable from its declared public usage.
-                if (buffer_impl.public_usage & required_usage) != required_usage {
-                    gpu_report_validation_error(
-                        device,
-                        "bind group buffer is missing the required usage",
-                        loc,
-                    )
-                    valid = false
-                }
-                // Offsets use the alignment limit for the buffer type, matching
-                // Vulkan's minimum offset alignment requirements.
-                alignment := u64(limits.min_uniform_buffer_offset_alignment)
-                if layout.type == .Storage || layout.type == .Read_Only_Storage {
-                    alignment = u64(limits.min_storage_buffer_offset_alignment)
-                }
-                if alignment > 0 && binding.offset % alignment != 0 {
-                    gpu_report_validation_error(
-                        device,
-                        "bind group buffer offset is not aligned",
-                        loc,
-                    )
-                    valid = false
-                }
-                // The bound range is clamped to the buffer's visible size and
-                // must fit inside it; `WHOLE_SIZE` selects the rest of the buffer.
-                visible := buffer_impl.visible_size
-                if binding.offset > visible {
-                    gpu_report_validation_error(
-                        device,
-                        "bind group buffer offset is outside the buffer",
-                        loc,
-                    )
-                    valid = false
-                    continue
-                }
-                bound_size := visible - binding.offset
-                if binding.size == 0 {
-                    gpu_report_validation_error(
-                        device,
-                        "bind group buffer size must not be zero",
-                        loc,
-                    )
-                    valid = false
-                } else if binding.size != WHOLE_SIZE {
-                    if binding.size > bound_size {
-                        gpu_report_validation_error(
-                            device,
-                            "bind group buffer range is outside the buffer",
-                            loc,
-                        )
-                        valid = false
-                        continue
-                    }
-                    bound_size = binding.size
-                }
-                // Storage buffer bindings must cover a whole number of 4-byte words.
-                if (layout.type == .Storage || layout.type == .Read_Only_Storage) &&
-                   bound_size % u64(STORAGE_BINDING_SIZE_ALIGNMENT) != 0 {
-                    gpu_report_validation_error(
-                        device,
-                        "storage buffer binding size must be a multiple of 4",
-                        loc,
-                    )
-                    valid = false
-                }
-                // Layout minimum and device maximum limits apply to the effective
-                // bound size.
-                if layout.min_binding_size != 0 && bound_size < layout.min_binding_size {
-                    gpu_report_validation_error(
-                        device,
-                        "bind group buffer range is under min_binding_size",
-                        loc,
-                    )
-                    valid = false
-                }
-                max_binding_size := limits.max_storage_buffer_binding_size
-                if layout.type == .Uniform {
-                    max_binding_size = limits.max_uniform_buffer_binding_size
-                }
-                if max_binding_size != 0 && bound_size > max_binding_size {
-                    gpu_report_validation_error(
-                        device,
-                        "bind group buffer range exceeds the binding-size limit",
-                        loc,
-                    )
+                _, buffer_ok := _bind_group_buffer_binding_validate(
+                    device,
+                    layout,
+                    binding,
+                    buffer_impl.visible_size,
+                    buffer_impl.public_usage,
+                    loc,
+                )
+                if !buffer_ok {
                     valid = false
                 }
             }
@@ -937,52 +736,20 @@ vk_bind_group_validate :: proc(
                     valid = false
                     continue
                 }
-                // Filtering is any linear filter in the sampler create info; the
-                // layout type decides which combinations are legal.
                 info := vk_sampler_impl.create_info
                 comparison := info.compareEnable
                 filtering :=
                     info.magFilter == .LINEAR ||
                     info.minFilter == .LINEAR ||
                     info.mipmapMode == .LINEAR
-                // `.Comparison` requires comparison enabled, `.Non_Filtering`
-                // rejects both comparison and filtering, and other layouts reject
-                // comparison.
-                #partial switch layout.type {
-                case .Comparison:
-                    if !comparison {
-                        gpu_report_validation_error(
-                            device,
-                            "comparison sampler layout requires a comparison sampler",
-                            loc,
-                        )
-                        valid = false
-                    }
-                case .Non_Filtering:
-                    if comparison {
-                        gpu_report_validation_error(
-                            device,
-                            "a non-filtering sampler layout cannot use a comparison sampler",
-                            loc,
-                        )
-                        valid = false
-                    } else if filtering {
-                        gpu_report_validation_error(
-                            device,
-                            "a non-filtering sampler layout cannot use a filtering sampler",
-                            loc,
-                        )
-                        valid = false
-                    }
-                case:
-                    if comparison {
-                        gpu_report_validation_error(
-                            device,
-                            "a sampler with comparison enabled requires a comparison layout",
-                            loc,
-                        )
-                        valid = false
-                    }
+                if !_bind_group_sampler_entry_validate(
+                    device,
+                    layout,
+                    bool(comparison),
+                    filtering,
+                    loc,
+                ) {
+                    valid = false
                 }
             }
 
@@ -1060,134 +827,14 @@ vk_bind_group_validate :: proc(
                     valid = false
                     continue
                 }
-                // Sampled layouts validate usage, dimension and sample count/type;
-                // storage layouts validate format, selector and swizzle instead.
-                #partial switch layout in layout_entry.type {
-                case Texture_Binding_Layout:
-                    // Both the view and its parent texture must be usable as a
-                    // sampled texture binding.
-                    if .Texture_Binding not_in view_impl.public_usage {
-                        gpu_report_validation_error(
-                            device,
-                            "texture view is missing the [Texture_Binding] usage",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if .Texture_Binding not_in texture_impl.public_usage {
-                        gpu_report_validation_error(
-                            device,
-                            "texture is missing the [Texture_Binding] usage",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if view_impl.dimension != layout.view_dimension {
-                        gpu_report_validation_error(
-                            device,
-                            "texture view dimension does not match the layout",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    // Multisampled layouts must match the texture's sample count.
-                    if (texture_impl.sample_count > 1) != layout.multisampled {
-                        gpu_report_validation_error(
-                            device,
-                            "texture multisampling does not match the layout",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    // Sample type matching follows the WebGPU rules: `.Float` only
-                    // accepts filterable floating-point views, `.Unfilterable_Float`
-                    // also allows unfilterable floats and depth, integer/depth layouts
-                    // need an exact match, and other sample types accept anything.
-                    actual := texture_format_sample_type(
-                        view_impl.format,
-                        view_impl.aspect,
-                        features[:],
-                    )
-                    sample_ok := false
-                    #partial switch layout.sample_type {
-                    case .Float:
-                        sample_ok = actual == .Float
-                    case .Unfilterable_Float:
-                        sample_ok =
-                            actual == .Float || actual == .Unfilterable_Float || actual == .Depth
-                    case .Sint, .Uint, .Depth:
-                        sample_ok = actual == layout.sample_type
-                    case:
-                        sample_ok = true
-                    }
-                    if !sample_ok {
-                        gpu_report_validation_error(
-                            device,
-                            "texture sample type does not match the layout",
-                            loc,
-                        )
-                        valid = false
-                    }
-
-                case Storage_Texture_Binding_Layout:
-                    // Storage bindings need storage usage on both view and texture,
-                    // the exact format the layout declares, a single mip level, no
-                    // component swizzle and a matching view dimension.
-                    if .Storage_Binding not_in view_impl.public_usage {
-                        gpu_report_validation_error(
-                            device,
-                            "texture view is missing the [Storage_Binding] usage",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if .Storage_Binding not_in texture_impl.public_usage {
-                        gpu_report_validation_error(
-                            device,
-                            "texture is missing the [Storage_Binding] usage",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if view_impl.format != layout.format {
-                        gpu_report_validation_error(
-                            device,
-                            "storage texture format does not match the layout",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if view_impl.selector.mip_count != 1 {
-                        gpu_report_validation_error(
-                            device,
-                            "storage texture binding must cover one mip level",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if view_impl.swizzle != {} {
-                        gpu_report_validation_error(
-                            device,
-                            "storage texture binding cannot use a component swizzle",
-                            loc,
-                        )
-                        valid = false
-                    }
-                    if view_impl.dimension != layout.view_dimension {
-                        gpu_report_validation_error(
-                            device,
-                            "storage texture dimension does not match the layout",
-                            loc,
-                        )
-                        valid = false
-                    }
-
-                case:
-                    gpu_report_validation_error(
-                        device,
-                        "bind group entry kind does not match the layout",
-                        loc,
-                    )
+                if !_bind_group_texture_binding_validate(
+                    device,
+                    layout_entry.type,
+                    &view_impl.base,
+                    texture_impl.public_usage,
+                    texture_impl.sample_count,
+                    loc,
+                ) {
                     valid = false
                 }
             }
@@ -1269,15 +916,13 @@ vk_bind_group_validate :: proc(
     // The entry count matched above, but a duplicate or undeclared binding can
     // still leave a layout binding unprovided; make sure every declared binding
     // was named.
-    for binding, _ in layout_impl.entries {
-        if !slice.contains(seen_bindings[:], binding) {
-            gpu_report_validation_error(
-                device,
-                "bind group does not provide an entry for every layout binding",
-                loc,
-            )
-            valid = false
-        }
+    if !_bind_group_entries_complete_validate(
+        device,
+        layout_impl.entries,
+        seen_bindings[:],
+        loc,
+    ) {
+        valid = false
     }
 
     return valid

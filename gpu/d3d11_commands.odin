@@ -1900,7 +1900,7 @@ d3d11_replay_copy_buffer_to_texture_locked :: proc(
     }
     d3d11_texture_ensure_zero_initialized_locked(dst_impl, loc)
 
-    block_w, _ := texture_format_block_dimensions(dst_impl.desc.format)
+    block_w, block_h := texture_format_block_dimensions(dst_impl.desc.format)
     block_bytes := d3d11_format_texel_byte_size(dst_impl.desc.format)
     row_bytes := ((command.size.width + block_w - 1) / block_w) * block_bytes
     pitch := command.src.layout.bytes_per_row
@@ -1909,7 +1909,6 @@ d3d11_replay_copy_buffer_to_texture_locked :: proc(
     }
     rows_per_image := command.src.layout.rows_per_image
     if rows_per_image == 0 || rows_per_image == COPY_STRIDE_UNDEFINED {
-        _, block_h := texture_format_block_dimensions(dst_impl.desc.format, loc)
         rows_per_image = max(u32(1), (command.size.height + block_h - 1) / block_h)
     }
     layer_pitch := u32(rows_per_image) * pitch
@@ -1923,16 +1922,13 @@ d3d11_replay_copy_buffer_to_texture_locked :: proc(
     origin := command.dst.origin
     copy_size := command.size
     desc := dst_impl.desc
-    x_bytes := (origin.x / block_w) * block_bytes
     slices := copy_size.depth_or_array_layers
     mip_w, mip_h, mip_d := d3d11_texture_mip_size(desc, command.dst.mip_level)
     full_depth_stencil := texture_format_is_depth_stencil_format(desc.format)
     for slice_index in 0 ..< slices {
-        byte_offset :=
-            command.src.layout.offset +
-            u64(slice_index) * u64(layer_pitch) +
-            u64(origin.y) * u64(pitch) +
-            u64(x_bytes)
+        // Buffer layout starts at the copy rectangle; origin only maps the
+        // destination texture box.
+        byte_offset := command.src.layout.offset + u64(slice_index) * u64(layer_pitch)
         src_slice := cast([^]u8)(uintptr(data_ptr) + uintptr(byte_offset))
         if desc.dimension == .D3 {
             box := d3d11.BOX {

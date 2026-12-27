@@ -481,41 +481,59 @@ VK_Render_Pass_Impl :: struct {
     // setters skip re-validating offsets and re-merging usage. Without this a
     // bundle pays validation twice and is slower than recording directly.
     replaying_bundle:       bool,
+    // Timestamp-write configuration captured at pass begin.
     timestamp_writes:       Render_Pass_Timestamp_Writes,
+    // Query set bound for the active occlusion query, or `{}`.
     occlusion_query_set:    Query_Set,
     // The depth/stencil attachment and the aspects the pass writes, kept so a
     // sampled/storage group bound to the same subresource can be checked per
     // aspect (the generic usage scope does not carry a view's aspect).
+    // Depth/stencil texture handle bound to the pass.
     depth_texture:          Texture,
+    // Subresource selector for the depth/stencil attachment.
     depth_selector:         Texture_Selector,
+    // Uses the pass performs on the depth/stencil attachment.
     depth_uses:             Texture_Uses,
     // Only one query may be active at a time. WebGPU's render pass encoder has a
     // single `occlusionQueryActive` flag (the CTS nested-begin tests reject a
     // second active query), and pipeline-statistics queries share that slot here.
+    // Query set of the currently active query, or `{}` when none is active.
     active_query_set:       Query_Set,
+    // Index of the currently active query inside `active_query_set`.
     active_query_index:     u32,
+    // Distinct query slots used by this pass and reset at pass end.
     used_queries:           [32]Query_Set_Write,
+    // Number of populated entries in `used_queries`.
     used_query_count:       u32,
+    // Swapchain textures that need present signaling after the pass.
     present_textures:       [MAX_ATTACHMENT_COUNT]Texture,
+    // Number of populated entries in `present_textures`.
     present_count:          u32,
     // What each color attachment's load/store ops were, kept so `render_pass_end`
     // can record the memory-initialisation actions the pass implies: a store
     // defines the range, a discard makes it undefined again.
+    // Per-color attachment load/store descriptions.
     color_attachments:      [MAX_ATTACHMENT_COUNT]Render_Pass_Color_Attachment,
+    // Number of populated entries in `color_attachments`.
     color_count:            u32,
     // The load/store ops of each depth/stencil aspect the attachment view
     // selects, resolved at begin time. An undefined load means the view does
     // not select that aspect. Read-only aspects load as `.Load` and have an
     // undefined store, so they request initialization without discarding their
     // contents.
+    // Load operation selected for the depth aspect at begin time.
     depth_load_op:          Load_Op,
+    // Store operation selected for the depth aspect at begin time.
     depth_store_op:         Store_Op,
+    // Load operation selected for the stencil aspect at begin time.
     stencil_load_op:        Load_Op,
+    // Store operation selected for the stencil aspect at begin time.
     stencil_store_op:       Store_Op,
+    // Render pass width encoded at begin time.
     width:                  u32,
+    // Render pass height encoded at begin time.
     height:                 u32,
-    // Effective multiview mask of the open pass; pipelines must match it.
-    multiview_mask:         u32,
+    // Number of debug groups pushed and not yet popped.
     debug_group_depth:      u32,
     // A tombstone for a refused `begin_render_pass`: ending it reports misuse
     // and poisons the encoder, but it records nothing.
@@ -758,8 +776,10 @@ vk_create_render_pass :: proc(
         // advertises STORE_OP_NONE (VK_KHR_maintenance5 / Vulkan 1.3) we can
         // say so precisely; otherwise fall back to STORE the driver still
         // won't write anything because the subpass is read-only.
-        store_op_for_read_only :=
-            (device_impl.caps.store_op_none ? vk.AttachmentStoreOp.NONE : vk.AttachmentStoreOp.STORE)
+        store_op_for_read_only: vk.AttachmentStoreOp = .STORE
+        if device_impl.caps.store_op_none {
+            store_op_for_read_only = .NONE
+        }
 
         if key.depth_read_only {depth_store_op = store_op_for_read_only}
         if key.stencil_read_only {stencil_store_op = store_op_for_read_only}
@@ -1265,35 +1285,124 @@ vk_framebuffer_cache_get_or_create :: proc(
     return result
 }
 
+/*
+Returns the generic `_Render_Pass_Impl` portion of a render pass.
+
+Inputs:
+
+- `render_pass`: Render pass handle to resolve.
+
+Returns:
+
+- Pointer to the shared pass header.
+
+Note:
+
+- Panics through `vk_render_pass_get_impl` when the handle is invalid.
+*/
 @(require_results)
 vk_render_pass_get_internal_impl :: #force_inline proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^_Render_Pass_Impl {
+    // The shared header is embedded in the Vulkan pass implementation.
     return vk_render_pass_get_impl(render_pass, loc)
 }
 
+/*
+Returns Vulkan render-pass metadata when the handle is still live.
+
+Inputs:
+
+- `render_pass`: Public render-pass handle.
+
+Returns:
+
+- Shared metadata header, or `nil` for a stale handle.
+*/
+@(require_results)
+vk_render_pass_get_internal_impl_if_valid :: proc "contextless" (
+    render_pass: Render_Pass,
+    loc := #caller_location,
+) -> ^_Render_Pass_Impl {
+    // Empty and device-less handles cannot name a live pass.
+    if render_pass == {} || render_pass.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(render_pass.device, loc)
+    // Probe once without panicking so a retired handle reports as stale.
+    impl := dhm_get_if_valid(
+        &device_impl.render_passes,
+        unpack_handle(VK_Render_Pass_Handle, render_pass.handle),
+    )
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Resolves a render pass handle to its Vulkan implementation.
+
+Inputs:
+
+- `render_pass`: Render pass handle to look up in its device table.
+
+Returns:
+
+- Pointer to the live `VK_Render_Pass_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 vk_render_pass_get_impl :: #force_inline proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^VK_Render_Pass_Impl {
+    // Resolve through the owning device's render pass table.
     device_impl := vk_device_get_impl(render_pass.device, loc)
     return get_handle_impl(&device_impl.render_passes, render_pass.handle, loc)
 }
 
-// Debug markers and groups are accepted but not emitted; see the command encoder.
+/*
+Validates an insert-debug-marker call on an open pass.
+
+Inputs:
+
+- `render_pass`: Pass receiving the marker.
+- `marker_label`: Marker label requested by the caller.
+
+Note:
+
+- Debug markers are accepted but not emitted; a closed pass reports a
+  validation error.
+*/
 vk_render_pass_insert_debug_marker :: proc(
     render_pass: Render_Pass,
     marker_label: string,
     loc := #caller_location,
 ) {
     impl := vk_render_pass_get_impl(render_pass, loc)
+    // Markers are not emitted, but calling after pass end is still an error.
     if !impl.is_rendering {
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
     }
 }
 
+/*
+Pops one debug group from the pass's stack.
+
+Inputs:
+
+- `render_pass`: Pass whose debug group stack is popped.
+
+Note:
+
+- A closed pass reports a validation error.
+- Popping an empty stack reports a validation error and marks the pass invalid.
+*/
 vk_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := vk_render_pass_get_impl(render_pass, loc)
     if !impl.is_rendering {

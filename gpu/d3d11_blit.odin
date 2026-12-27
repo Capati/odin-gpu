@@ -1383,17 +1383,38 @@ d3d11_blit_dispatch_texture_to_buffer_locked :: proc(
             d3d11_blit_unbind_compute_locked(impl, loc)
         }
     }
+    // The buffer now holds GPU-written data; clear compute bindings and any
+    // stale host-shadow mirror.
     d3d11_buffer_mark_updated(dst_impl, .GPU_Writable_Non_Constant_Buffer)
+    d3d11_buffer_invalidate_host_shadow(dst_impl)
     d3d11_blit_unbind_compute_locked(impl, loc)
     return true
 }
 
+/*
+Replays an encoded buffer-to-texture copy through the compute blit path.
+
+Inputs:
+
+- `ctx`: Replay context providing the device implementation.
+- `command`: Encoded buffer-to-texture copy command.
+
+Returns:
+
+- `true` when the blit dispatch succeeded; `false` when either handle is stale,
+  the source is an upload buffer, or dispatch setup fails.
+
+Note:
+
+- Caller must hold the replay lock; private helper.
+*/
 d3d11_replay_blit_buffer_to_texture_locked :: proc(
     ctx: ^D3D11_Replay_Context,
     command: Copy_Buffer_To_Texture_Cmd,
     loc := #caller_location,
 ) -> bool {
     impl := ctx.device_impl
+    // Resolve the source/destination and reject upload-buffer sources.
     src_impl, src_ok := d3d11_lookup_buffer(Device(impl), command.src.buffer, loc)
     if !src_ok || src_impl.is_upload {
         return false

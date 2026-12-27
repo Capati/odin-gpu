@@ -6,505 +6,125 @@ import intr "base:intrinsics"
 import hm "core:container/handle_map"
 import "core:strings"
 
+/*
+D3D11 render-pass recording and lifetime management.
+
+A render pass is opened from a command encoder, validates attachment usage and
+pass state, and records pipelines, bind groups, vertex/index buffers, viewport/
+scissor/blend/stencil state, immediates, draws, indirect/multi-draws, query
+operations, bundle execution and debug markers into the shared command buffer.
+*/
+
+/*
+Handle identifying a render pass in the D3D11 device table.
+*/
 D3D11_Render_Pass_Handle :: distinct hm.Handle64
+/*
+Handle-to-implementation table for D3D11 render passes.
+*/
 D3D11_DHM_Render_Passes  :: DHM_Resource(D3D11_Render_Pass_Impl, D3D11_Render_Pass_Handle)
 
+/*
+Recording state for one D3D11 render pass.
+
+Tracks the shared pass header, active pipeline/layout/bind groups, vertex/index
+buffers, depth attachment state, timestamp writes, query state, debug depth and
+the backing command buffer.
+*/
 D3D11_Render_Pass_Impl :: struct {
+    // Shared pass fields: device, encoder, formats, depth/stencil, samples,
+    // multiview and rendering flag.
     using base:              _Render_Pass_Impl,
+    // Key of this pass in the device render-pass table.
     handle:                  D3D11_Render_Pass_Handle,
+    // Owned debug label text.
     label:                   string,
+    // Set when pass validation failed.
     is_invalid:              bool,
+    // Current debug-group nesting depth.
     debug_group_depth:       u32,
+    // Backing command buffer receiving recorded render commands.
     cmdbuf:                  ^D3D11_Command_Buffer_Impl,
+    // Render target width in pixels for scissor validation.
     width:                   u32,
+    // Render target height in pixels for scissor validation.
     height:                  u32,
+    // Timestamp write configuration captured from the descriptor.
     timestamp_writes:        Render_Pass_Timestamp_Writes,
+    // Whether timestamp writes were supplied.
     has_timestamp_writes:    bool,
+    // Occlusion query set configured for this pass.
     occlusion_query_set:     Query_Set,
+    // Depth attachment texture and selector for bind-group overlap checks.
     depth_texture:           Texture,
     depth_selector:          Texture_Selector,
+    // Depth/stencil usages used by the depth attachment.
     depth_uses:              Texture_Uses,
+    // Active render pipeline handle and cached implementations.
     active_pipeline:         Render_Pipeline,
     active_pipeline_impl:    ^D3D11_Render_Pipeline_Impl,
     active_layout_impl:      ^D3D11_Pipeline_Layout_Impl,
+    // Bound bind groups by slot.
     bound_groups:            [MAX_BIND_GROUPS]Bind_Group,
+    // Bound index buffer state for draw validation.
     index_buffer:            Buffer,
     index_format:            Index_Format,
     has_index_buffer:        bool,
     index_buffer_size:       u64,
+    // Bound vertex buffer handles, offsets, resolved sizes and presence flags.
     vertex_buffers:          [MAX_VERTEX_BUFFERS]Buffer,
     vertex_offsets:          [MAX_VERTEX_BUFFERS]u64,
     vertex_sizes:            [MAX_VERTEX_BUFFERS]u64,
     has_vertex_buffer:       [MAX_VERTEX_BUFFERS]bool,
+    // Active occlusion query index and duplicate-use tracking storage.
     active_occlusion_index:  u32,
     has_occlusion_query:     bool,
     occlusion_used_inline:   [16]u32,
     occlusion_used_count:    u32,
     occlusion_used_overflow: [dynamic]u32,
+    // Active pipeline-statistics query index and state.
     active_statistics_index: u32,
     has_statistics_query:    bool,
 }
 
+/*
+Resolves a render-pass handle to its D3D11 implementation.
+
+Inputs:
+
+- `render_pass`: Render-pass handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Render_Pass_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 d3d11_render_pass_get_impl :: #force_inline proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^D3D11_Render_Pass_Impl {
+    // Resolve through the owning device's render-pass table.
     device_impl := d3d11_device_get_impl(render_pass.device, loc)
     return get_handle_impl(&device_impl.render_passes, render_pass.handle, loc)
 }
 
-// Reports an error tied to one color attachment index, or a plain error when
-// the attachment is not a color one (depth/stencil).
-@(private = "file")
-d3d11_report_attachment_error :: proc(
-    device: Device,
-    color_index: int,
-    message: string,
-    loc := #caller_location,
-) {
-    if color_index >= 0 {
-        gpu_report_color_attachment_error(device, color_index, message, loc)
-    } else {
-        gpu_report_validation_error(device, message, loc)
-    }
-}
+/*
+Adds a texture-view usage to the pass scope while checking conflicts.
 
-@(require_results)
-d3d11_render_pass_descriptor_validate :: proc(
-    device: Device,
-    descriptor: Render_Pass_Descriptor,
-    loc := #caller_location,
-) -> bool {
-    valid := true
+Inputs:
 
-    view_valid :: proc(
-        device: Device,
-        view: Texture_View,
-        color_index: int,
-        loc := #caller_location,
-    ) -> bool {
-        if view == {} {
-            d3d11_report_attachment_error(
-                device,
-                color_index,
-                "attachment view is not a live view",
-                loc,
-            )
-            return false
-        }
-        view_device := d3d11_device_get_impl(view.device, loc)
-        view_impl := dhm_get_if_valid(
-            &view_device.texture_views,
-            unpack_handle(D3D11_Texture_View_Handle, view.handle),
-        )
-        if view_impl == nil {
-            d3d11_report_attachment_error(
-                device,
-                color_index,
-                "attachment view is not a live view",
-                loc,
-            )
-            return false
-        }
-        if view_impl.device != device {
-            d3d11_report_attachment_error(
-                device,
-                color_index,
-                "attachment view belongs to another device",
-                loc,
-            )
-            return false
-        }
-        if d3d11_texture_get_impl(view_impl.texture, loc).destroyed {
-            d3d11_report_attachment_error(
-                device,
-                color_index,
-                "attachment texture has been destroyed",
-                loc,
-            )
-            return false
-        }
-        if .Render_Attachment not_in view_impl.public_usage {
-            d3d11_report_attachment_error(
-                device,
-                color_index,
-                "attachment view is missing the [Render_Attachment] usage",
-                loc,
-            )
-            return false
-        }
-        features, ok := device_describe_format_features(device, view_impl.format, loc)
-        if !ok || .Render_Attachment not_in features.allowed_usages {
-            d3d11_report_attachment_error(
-                device,
-                color_index,
-                "attachment format cannot be used as a render attachment",
-                loc,
-            )
-            return false
-        }
-        return true
-    }
+- `scope`: Usage scope to modify.
+- `device`: Device used for validation errors.
+- `view`: Texture view handle; `{}` is ignored.
+- `uses`: Usage flags for the view.
 
-    for color, color_index in descriptor.color_attachments {
-        valid &= view_valid(device, color.view, color_index, loc)
-        if color.resolve_target != {} {
-            valid &= view_valid(device, color.resolve_target, color_index, loc)
-        }
-    }
-    if descriptor.depth_stencil_attachment != nil {
-        valid &= view_valid(device, descriptor.depth_stencil_attachment.view, -1, loc)
-    }
+Returns:
 
-    if descriptor.occlusion_query_set != {} {
-        set_impl, ok := d3d11_lookup_query_set(
-            device,
-            descriptor.occlusion_query_set,
-            .Occlusion,
-            loc,
-        )
-        _ = set_impl
-        valid &= ok
-    }
-    if descriptor.timestamp_writes != nil {
-        valid &= d3d11_validate_timestamp_writes(device, descriptor.timestamp_writes^, loc)
-    }
-
-    if len(descriptor.color_attachments) == 0 && descriptor.depth_stencil_attachment == nil {
-        gpu_report_validation_error(device, "render pass has no attachments", loc)
-        return false
-    }
-
-    limits := _device_get_internal_impl(device, loc).limits
-    valid &= gpu_validate(
-        device,
-        u32(len(descriptor.color_attachments)) <= limits.max_color_attachments,
-        "render pass declares too many color attachments",
-        loc,
-    )
-
-    width, height: u32
-    have_size := false
-    color_samples: u32
-    color_attachment_bytes: u32
-
-    for color, color_index in descriptor.color_attachments {
-        view_impl := d3d11_texture_view_get_impl(color.view, loc)
-        texture_impl := d3d11_texture_get_impl(view_impl.texture, loc)
-        if texture_impl.destroyed {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "color attachment texture has been destroyed",
-                loc,
-            )
-            valid = false
-        }
-        if .Transient_Attachment in texture_impl.desc_impl.desc.usage &&
-           (color.ops.load != .Clear || color.ops.store != .Discard) {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "a transient color attachment must clear on load and discard on store",
-                loc,
-            )
-            valid = false
-        }
-        alignment := texture_format_target_component_alignment(view_impl.format, loc)
-        cost := texture_format_target_pixel_byte_cost(view_impl.format, loc)
-        if alignment > 0 {
-            color_attachment_bytes =
-                (color_attachment_bytes + alignment - 1) / alignment * alignment + cost
-        }
-        if texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "depth/stencil format cannot be a color attachment",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.mip_count != 1 {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "color attachment view must cover one mip level",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.layer_count != 1 {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "color attachment view must cover one array layer",
-                loc,
-            )
-            valid = false
-        }
-        attachment_width := max(
-            u32(1),
-            texture_impl.desc.size.width >> view_impl.selector.mip_start,
-        )
-        attachment_height := max(
-            u32(1),
-            texture_impl.desc.size.height >> view_impl.selector.mip_start,
-        )
-        if !have_size {
-            width, height, have_size = attachment_width, attachment_height, true
-        } else if attachment_width != width || attachment_height != height {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "render pass attachments must have the same size",
-                loc,
-            )
-            valid = false
-        }
-        if color_samples == 0 {
-            color_samples = texture_impl.desc.sample_count
-        } else if texture_impl.desc.sample_count != color_samples {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "render pass color attachments must have the same sample count",
-                loc,
-            )
-            valid = false
-        }
-        if color.resolve_target != {} {
-            resolve_impl := d3d11_texture_view_get_impl(color.resolve_target, loc)
-            resolve_texture := d3d11_texture_get_impl(resolve_impl.texture, loc)
-            if resolve_texture.destroyed {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target texture has been destroyed",
-                    loc,
-                )
-                valid = false
-            }
-            if texture_impl.desc.sample_count == 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "a single-sampled attachment cannot have a resolve target",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_texture.desc.sample_count != 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must be single-sampled",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.selector.mip_count != 1 || resolve_impl.selector.layer_count != 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must cover one mip level and one layer",
-                    loc,
-                )
-                valid = false
-            }
-            resolve_width := max(
-                u32(1),
-                resolve_texture.desc.size.width >> resolve_impl.selector.mip_start,
-            )
-            resolve_height := max(
-                u32(1),
-                resolve_texture.desc.size.height >> resolve_impl.selector.mip_start,
-            )
-            if resolve_width != attachment_width || resolve_height != attachment_height {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must match the attachment size",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.format != view_impl.format {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target format must match the attachment format",
-                    loc,
-                )
-                valid = false
-            }
-            if .Render_Attachment not_in resolve_texture.desc_impl.desc.usage {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target requires the [Render_Attachment] usage",
-                    loc,
-                )
-                valid = false
-            }
-            if .Transient_Attachment in resolve_texture.desc_impl.desc.usage {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target cannot have the [Transient_Attachment] usage",
-                    loc,
-                )
-                valid = false
-            }
-        }
-    }
-
-    valid &= gpu_validate(
-        device,
-        color_attachment_bytes <= limits.max_color_attachment_bytes_per_sample,
-        "render pass color attachments exceed the bytes-per-sample budget",
-        loc,
-    )
-
-    if descriptor.depth_stencil_attachment != nil {
-        ds := descriptor.depth_stencil_attachment^
-        view_impl := d3d11_texture_view_get_impl(ds.view, loc)
-        texture_impl := d3d11_texture_get_impl(view_impl.texture, loc)
-        if texture_impl.destroyed {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment texture has been destroyed",
-                loc,
-            )
-            valid = false
-        }
-        if .Transient_Attachment in texture_impl.desc_impl.desc.usage {
-            aspects := texture_format_aspects_from(view_impl.format)
-            if .Depth in aspects &&
-               (ds.depth_ops.load != .Clear || ds.depth_ops.store != .Discard) {
-                gpu_report_validation_error(
-                    device,
-                    "a transient depth attachment must clear and discard",
-                    loc,
-                )
-                valid = false
-            }
-            if .Stencil in aspects &&
-               (ds.stencil_ops.load != .Clear || ds.stencil_ops.store != .Discard) {
-                gpu_report_validation_error(
-                    device,
-                    "a transient stencil attachment must clear and discard",
-                    loc,
-                )
-                valid = false
-            }
-        }
-        if !texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment must use a depth/stencil format",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.mip_count != 1 {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment view must cover one mip level",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.layer_count != 1 {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment view must cover one array layer",
-                loc,
-            )
-            valid = false
-        }
-        depth_width := max(u32(1), texture_impl.desc.size.width >> view_impl.selector.mip_start)
-        depth_height := max(u32(1), texture_impl.desc.size.height >> view_impl.selector.mip_start)
-        if have_size && (depth_width != width || depth_height != height) {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment must match the color attachment size",
-                loc,
-            )
-            valid = false
-        }
-        if have_size && color_samples != 0 && texture_impl.desc.sample_count != color_samples {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment sample count must match the color attachments",
-                loc,
-            )
-            valid = false
-        }
-        aspects := texture_format_aspects_from(view_impl.format)
-        if .Depth in aspects {
-            if ds.depth_read_only {
-                if ds.depth_ops.load != .Undefined || ds.depth_ops.store != .Undefined {
-                    gpu_report_validation_error(
-                        device,
-                        "a read-only depth aspect cannot carry depth ops",
-                        loc,
-                    )
-                    valid = false
-                }
-            } else {
-                if ds.depth_ops.load == .Undefined || ds.depth_ops.store == .Undefined {
-                    gpu_report_validation_error(
-                        device,
-                        "depth load and store ops are required for a writable depth aspect",
-                        loc,
-                    )
-                    valid = false
-                }
-                if ds.depth_ops.load == .Clear &&
-                   !(ds.depth_ops.clear_value >= 0 && ds.depth_ops.clear_value <= 1) {
-                    gpu_report_validation_error(
-                        device,
-                        "depth clear value must be between 0 and 1",
-                        loc,
-                    )
-                    valid = false
-                }
-            }
-        }
-        if .Stencil in aspects {
-            if ds.stencil_read_only {
-                if ds.stencil_ops.load != .Undefined || ds.stencil_ops.store != .Undefined {
-                    gpu_report_validation_error(
-                        device,
-                        "a read-only stencil aspect cannot carry stencil ops",
-                        loc,
-                    )
-                    valid = false
-                }
-            } else if ds.stencil_ops.load == .Undefined || ds.stencil_ops.store == .Undefined {
-                gpu_report_validation_error(
-                    device,
-                    "stencil load and store ops are required for a writable stencil aspect",
-                    loc,
-                )
-                valid = false
-            }
-        }
-    }
-
-    return valid
-}
-
-@(require_results)
-d3d11_render_pass_timestamp_index_ok :: proc(
-    device: Device,
-    writes: Render_Pass_Timestamp_Writes,
-    loc := #caller_location,
-) -> bool {
-    return d3d11_validate_timestamp_writes(device, writes, loc)
-}
-
+- `true` when added or empty; `false` after reporting a usage conflict.
+*/
 d3d11_usage_add_view :: proc(
     scope: ^Usage_Scope,
     device: Device,
@@ -601,6 +221,11 @@ d3d11_render_pass_begin_impl :: proc(
     loc := #caller_location,
 ) -> Render_Pass {
     device_impl := d3d11_device_get_impl(encoder_impl.device, loc)
+    // Mirror the descriptor's effective multiview mask for bundle compatibility.
+    multiview_mask: u32
+    if mask, has_mask := desc.multiview_mask.?; has_mask {
+        multiview_mask = mask
+    }
     pass_impl, pass_handle := add_impl(&device_impl.render_passes, D3D11_Render_Pass_Impl {
             base = _Render_Pass_Impl {
                 device            = encoder_impl.device,
@@ -609,6 +234,7 @@ d3d11_render_pass_begin_impl :: proc(
                 depth_stencil     = desc.depth_stencil,
                 has_depth_stencil = desc.has_depth_stencil,
                 sample_count      = desc.sample_count,
+                multiview_mask    = multiview_mask,
                 is_rendering      = true,
             },
             cmdbuf = encoder_impl.cmdbuf,
@@ -916,55 +542,24 @@ d3d11_render_pass_set_vertex_buffer :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    if slot >= MAX_VERTEX_BUFFERS ||
-       slot >= _device_get_internal_impl(impl.device, loc).limits.max_vertex_buffers {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer slot exceeds the vertex buffer limit",
-            loc,
-        )
-        return
-    }
+    // Resolve the buffer and validate slot, usage, alignment and range.
     buffer_impl, ok := d3d11_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
-    if .Vertex not_in buffer_impl.public_usage {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer is missing the [Vertex] usage",
-            loc,
-        )
+    if !_render_pass_vertex_slot_validate(impl.device, slot, loc) {
         return
     }
-    if offset % 4 != 0 {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer offset must be a multiple of 4",
-            loc,
-        )
+    resolved_size, valid := _render_pass_vertex_binding_validate(
+        impl.device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        size,
+        loc,
+    )
+    if !valid {
         return
-    }
-    visible := buffer_impl.visible_size
-    resolved_size := visible - offset
-    if offset > visible {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer offset exceeds the buffer size",
-            loc,
-        )
-        return
-    }
-    if size != WHOLE_SIZE {
-        if size > visible - offset {
-            gpu_report_validation_error(
-                impl.device,
-                "vertex buffer range exceeds the buffer size",
-                loc,
-            )
-            return
-        }
-        resolved_size = size
     }
     if !d3d11_usage_add_buffer(
         &impl.cmdbuf.pass_scope,
@@ -1017,43 +612,22 @@ d3d11_render_pass_set_index_buffer :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    if format != .Uint16 && format != .Uint32 {
-        gpu_report_validation_error(impl.device, "index format must be Uint16 or Uint32", loc)
-        return
-    }
+    // Resolve the buffer and validate format, usage, alignment and range.
     buffer_impl, ok := d3d11_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
-    if .Index not_in buffer_impl.public_usage {
-        gpu_report_validation_error(impl.device, "index buffer is missing the [Index] usage", loc)
+    resolved_size, valid := _render_pass_index_binding_validate(
+        impl.device,
+        format,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        size,
+        loc,
+    )
+    if !valid {
         return
-    }
-    index_size := u64(format == .Uint16 ? 2 : 4)
-    if offset % index_size != 0 {
-        gpu_report_validation_error(impl.device, "index buffer offset is misaligned", loc)
-        return
-    }
-    visible := buffer_impl.visible_size
-    if offset > visible {
-        gpu_report_validation_error(
-            impl.device,
-            "index buffer offset exceeds the buffer size",
-            loc,
-        )
-        return
-    }
-    resolved_size := visible - offset
-    if size != WHOLE_SIZE {
-        if size > visible - offset {
-            gpu_report_validation_error(
-                impl.device,
-                "index buffer range exceeds the buffer size",
-                loc,
-            )
-            return
-        }
-        resolved_size = size
     }
     if !d3d11_usage_add_buffer(
         &impl.cmdbuf.pass_scope,
@@ -1284,95 +858,55 @@ d3d11_render_pass_set_immediates :: proc(
     }
 }
 
+/*
+Validates pipeline, targets, draw slots and bind groups before a draw.
+
+Inputs:
+
+- `impl`: Render-pass implementation.
+- `indexed`: Whether the draw is indexed.
+- `require_index`: Whether an index buffer is required.
+
+Returns:
+
+- `pipeline`: Active pipeline implementation, or `nil` when no pipeline.
+- `ok`: `true` when all draw prerequisites validate.
+*/
 @(require_results)
 d3d11_render_pass_validate_draw_state :: proc(
     impl: ^D3D11_Render_Pass_Impl,
     indexed: bool,
+    require_index: bool,
     loc := #caller_location,
 ) -> (
     pipeline: ^D3D11_Render_Pipeline_Impl,
     ok: bool,
 ) {
+    // Require a pipeline, then validate targets, slots and bind groups.
     if impl.active_pipeline == {} || impl.active_pipeline_impl == nil {
         gpu_report_validation_error(impl.device, "no render pipeline is set", loc)
         return nil, false
     }
     pipeline = impl.active_pipeline_impl
-    if pipeline.sample_count != impl.sample_count {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline sample count does not match the render pass",
-            loc,
-        )
+    if !_render_pass_pipeline_targets_validate(
+        impl.device,
+        &impl.base,
+        &pipeline.base,
+        loc,
+    ) {
         return pipeline, false
     }
-    if pipeline.color_count != u32(len(impl.color_formats)) {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline color target count does not match the render pass",
-            loc,
-        )
+    if !_render_pass_draw_slots_validate(
+        impl.device,
+        &pipeline.base,
+        impl.has_vertex_buffer[:],
+        impl.has_index_buffer,
+        impl.index_format,
+        indexed,
+        require_index,
+        loc,
+    ) {
         return pipeline, false
-    }
-    for i in 0 ..< pipeline.color_count {
-        if pipeline.color_formats[i] != impl.color_formats[i] {
-            gpu_report_validation_error(
-                impl.device,
-                "pipeline color target format does not match the render pass",
-                loc,
-            )
-            return pipeline, false
-        }
-    }
-    if pipeline.has_depth_stencil != impl.has_depth_stencil {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline depth/stencil compatibility does not match the render pass",
-            loc,
-        )
-        return pipeline, false
-    }
-    if pipeline.has_depth_stencil &&
-       pipeline.depth_format != impl.depth_stencil.depth_stencil_format {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline depth/stencil format does not match the render pass",
-            loc,
-        )
-        return pipeline, false
-    }
-    if pipeline.has_depth_stencil && impl.has_depth_stencil {
-        if impl.depth_stencil.depth_read_only && pipeline.depth_write_enabled {
-            gpu_report_validation_error(
-                impl.device,
-                "pipeline writes depth while the attachment is read-only",
-                loc,
-            )
-            return pipeline, false
-        }
-        if impl.depth_stencil.stencil_read_only && pipeline.stencil_write_enabled {
-            gpu_report_validation_error(
-                impl.device,
-                "pipeline writes stencil while the attachment is read-only",
-                loc,
-            )
-            return pipeline, false
-        }
-    }
-    if indexed {
-        if !impl.has_index_buffer {
-            gpu_report_validation_error(impl.device, "no index buffer is set", loc)
-            return pipeline, false
-        }
-    }
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline.vertex_mask & (1 << u32(slot))) == 0 {
-            continue
-        }
-        if !impl.has_vertex_buffer[slot] {
-            gpu_report_validation_error(impl.device, "vertex buffer is not set", loc)
-            return pipeline, false
-        }
     }
     if pipeline.layout_impl != nil {
         if !d3d11_pipeline_bind_groups_validate(
@@ -1387,52 +921,25 @@ d3d11_render_pass_validate_draw_state :: proc(
     return pipeline, true
 }
 
-@(require_results)
-d3d11_vertex_range_fits :: proc "contextless" (stride, last, count, bound_size: u64) -> bool {
-    if count == 0 {
-        return true
-    }
-    return stride * (count - 1) + last <= bound_size
-}
 
-@(require_results)
-d3d11_render_pass_vertex_ranges_ok :: proc(
-    impl: ^D3D11_Render_Pass_Impl,
-    pipeline_impl: ^D3D11_Render_Pipeline_Impl,
-    first_vertex, vertex_count, first_instance, instance_count: u32,
-    check_vertex: bool,
-    loc := #caller_location,
-) -> bool {
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(slot))) == 0 {
-            continue
-        }
-        count: u64
-        if pipeline_impl.vertex_step[slot] == .Vertex {
-            if !check_vertex {
-                continue
-            }
-            count = u64(first_vertex) + u64(vertex_count)
-        } else {
-            count = u64(first_instance) + u64(instance_count)
-        }
-        if !d3d11_vertex_range_fits(
-            pipeline_impl.vertex_stride[slot],
-            pipeline_impl.vertex_last[slot],
-            count,
-            impl.vertex_sizes[slot],
-        ) {
-            gpu_report_validation_error(
-                impl.device,
-                "draw reads past the bound vertex buffer",
-                loc,
-            )
-            return false
-        }
-    }
-    return true
-}
 
+
+
+/*
+Validates and records a non-indexed draw in the pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `vertex_count`: Vertices per instance.
+- `instance_count`: Instance count.
+- `first_vertex`: First vertex index.
+- `first_instance`: First instance index.
+
+Note:
+
+- Validates draw state and vertex/instance ranges before recording `Draw_Cmd`.
+*/
 d3d11_render_pass_draw :: proc(
     render_pass: Render_Pass,
     vertex_count: u32,
@@ -1445,13 +952,15 @@ d3d11_render_pass_draw :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    pipeline, ok := d3d11_render_pass_validate_draw_state(impl, false, loc)
+    // Validate draw state and vertex/instance ranges before drawing.
+    pipeline, ok := d3d11_render_pass_validate_draw_state(impl, false, false, loc)
     if !ok {
         return
     }
-    if !d3d11_render_pass_vertex_ranges_ok(
-        impl,
-        pipeline,
+    if !_render_pass_vertex_ranges_validate(
+        impl.device,
+        &pipeline.base,
+        impl.vertex_sizes[:],
         first_vertex,
         vertex_count,
         first_instance,
@@ -1499,13 +1008,15 @@ d3d11_render_pass_draw_indexed :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    pipeline, ok := d3d11_render_pass_validate_draw_state(impl, true, loc)
+    // Validate draw state, instance ranges and index range before drawing.
+    pipeline, ok := d3d11_render_pass_validate_draw_state(impl, true, true, loc)
     if !ok {
         return
     }
-    if !d3d11_render_pass_vertex_ranges_ok(
-        impl,
-        pipeline,
+    if !_render_pass_vertex_ranges_validate(
+        impl.device,
+        &pipeline.base,
+        impl.vertex_sizes[:],
         0,
         0,
         first_instance,
@@ -1515,23 +1026,17 @@ d3d11_render_pass_draw_indexed :: proc(
     ) {
         return
     }
-    if pipeline.topology == .Triangle_Strip || pipeline.topology == .Line_Strip {
-        if pipeline.strip_index_format == .Undefined ||
-           pipeline.strip_index_format != impl.index_format {
-            gpu_report_validation_error(
-                impl.device,
-                "index format does not match the pipeline strip index format",
-                loc,
-            )
-            return
-        }
-    }
-    index_size := u64(2 if impl.index_format == .Uint16 else 4)
-    available := impl.index_buffer_size / index_size
-    if u64(index_count) + u64(first_index) > available {
-        gpu_report_validation_error(impl.device, "drawIndexed index range is out of bounds", loc)
+    if !_render_pass_index_range_validate(
+        impl.device,
+        impl.index_format,
+        impl.index_buffer_size,
+        index_count,
+        first_index,
+        loc,
+    ) {
         return
     }
+    // Record the validated indexed draw.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indexed_Cmd, loc)
     cmd.index_count = index_count
     cmd.instance_count = instance_count
@@ -1564,51 +1069,46 @@ d3d11_render_pass_validate_indirect :: proc(
     arg_size: u64,
     indexed: bool,
     loc := #caller_location,
-) -> bool {
-    pipeline, state_ok := d3d11_render_pass_validate_draw_state(impl, false, loc)
+) -> (
+    buffer_impl: ^D3D11_Buffer_Impl,
+    ok: bool,
+) {
+    // Validate draw state, then resolve and range-check the indirect buffer.
+    _, state_ok := d3d11_render_pass_validate_draw_state(impl, indexed, false, loc)
     if !state_ok {
-        return false
+        return nil, false
     }
-    if indexed &&
-       impl.has_index_buffer &&
-       (pipeline.topology == .Triangle_Strip || pipeline.topology == .Line_Strip) {
-        if pipeline.strip_index_format == .Undefined ||
-           pipeline.strip_index_format != impl.index_format {
-            gpu_report_validation_error(
-                impl.device,
-                "index format does not match the pipeline strip index format",
-                loc,
-            )
-            return false
-        }
+    buffer_impl, ok = d3d11_lookup_buffer(impl.device, buffer, loc)
+    if !ok {
+        return nil, false
     }
-    buffer_impl, buffer_ok := d3d11_lookup_buffer(impl.device, buffer, loc)
-    if !buffer_ok {
-        return false
+    if !_render_pass_indirect_binding_validate(
+        impl.device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        arg_size,
+        loc,
+    ) {
+        return buffer_impl, false
     }
-    if .Indirect not_in buffer_impl.public_usage {
-        gpu_report_validation_error(
-            impl.device,
-            "indirect buffer is missing the [Indirect] usage",
-            loc,
-        )
-        return false
-    }
-    if offset % 4 != 0 {
-        gpu_report_validation_error(impl.device, "indirect offset must be a multiple of 4", loc)
-        return false
-    }
-    if offset > buffer_impl.visible_size || arg_size > buffer_impl.visible_size - offset {
-        gpu_report_validation_error(
-            impl.device,
-            "indirect buffer range exceeds the buffer size",
-            loc,
-        )
-        return false
-    }
-    return true
+    return buffer_impl, true
 }
 
+/*
+Validates and records a non-indexed indirect draw.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `indirect_buffer`: Buffer holding 16-byte draw arguments.
+- `indirect_offset`: Byte offset of arguments.
+
+Note:
+
+- Validates state/buffer/range, records `.Indirect` usage and allocates a
+  `Draw_Indirect_Cmd`.
+*/
 d3d11_render_pass_draw_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
@@ -1619,12 +1119,24 @@ d3d11_render_pass_draw_indirect :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    if !d3d11_render_pass_validate_indirect(
+    buffer_impl, valid := d3d11_render_pass_validate_indirect(
         impl,
         indirect_buffer,
         indirect_offset,
         16,
         false,
+        loc,
+    )
+    if !valid {
+        return
+    }
+    // Track the indirect read so later usage checks see it.
+    if !d3d11_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        indirect_buffer,
+        {.Indirect},
         loc,
     ) {
         return
@@ -1660,24 +1172,26 @@ d3d11_render_pass_draw_indexed_indirect :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    if !d3d11_render_pass_validate_indirect(
+    buffer_impl, valid := d3d11_render_pass_validate_indirect(
         impl,
         indirect_buffer,
         indirect_offset,
         20,
         true,
         loc,
-    ) {
+    )
+    if !valid {
         return
     }
-    pipeline := impl.active_pipeline_impl
-    if pipeline.strip_index_format != .Undefined &&
-       pipeline.strip_index_format != impl.index_format {
-        gpu_report_validation_error(
-            impl.device,
-            "index format does not match the pipeline strip index format",
-            loc,
-        )
+    // Track the indirect read so later usage checks see it.
+    if !d3d11_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        indirect_buffer,
+        {.Indirect},
+        loc,
+    ) {
         return
     }
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indirect_Cmd, loc)
@@ -1719,27 +1233,27 @@ d3d11_render_pass_multi_draw_indirect :: proc(
         return
     }
     arg_size := u64(indexed ? 20 : 16)
-    if !d3d11_render_pass_validate_indirect(
+    buffer_impl, valid := d3d11_render_pass_validate_indirect(
         impl,
         buffer,
         offset,
         arg_size * u64(count),
         indexed,
         loc,
-    ) {
+    )
+    if !valid {
         return
     }
-    if indexed {
-        pipeline := impl.active_pipeline_impl
-        if pipeline.strip_index_format != .Undefined &&
-           pipeline.strip_index_format != impl.index_format {
-            gpu_report_validation_error(
-                impl.device,
-                "index format does not match the pipeline strip index format",
-                loc,
-            )
-            return
-        }
+    // Track the indirect read so later usage checks see it.
+    if !d3d11_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        buffer,
+        {.Indirect},
+        loc,
+    ) {
+        return
     }
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indirect_Cmd, loc)
     cmd.buffer = buffer
@@ -1789,40 +1303,50 @@ d3d11_render_pass_multi_draw_indirect_count :: proc(
         return
     }
     arg_size := u64(indexed ? 20 : 16)
-    if max_count > 0 &&
-       !d3d11_render_pass_validate_indirect(
-               impl,
-               buffer,
-               offset,
-               arg_size * u64(max_count),
-               indexed,
-               loc,
-           ) {
+    buffer_impl, valid := d3d11_render_pass_validate_indirect(
+        impl,
+        buffer,
+        offset,
+        arg_size * u64(max_count),
+        indexed,
+        loc,
+    )
+    if !valid {
         return
     }
     count_impl, count_ok := d3d11_lookup_buffer(impl.device, count_buffer, loc)
     if !count_ok {
         return
     }
-    if .Indirect not_in count_impl.public_usage {
-        gpu_report_validation_error(
-            impl.device,
-            "count buffer is missing the [Indirect] usage",
-            loc,
-        )
+    if !_render_pass_indirect_binding_validate(
+        impl.device,
+        count_impl.visible_size,
+        count_impl.public_usage,
+        count_buffer_offset,
+        4,
+        loc,
+    ) {
         return
     }
-    if count_buffer_offset % 4 != 0 {
-        gpu_report_validation_error(
-            impl.device,
-            "count buffer offset must be a multiple of 4",
-            loc,
-        )
+    // Track both indirect reads so later usage checks see them.
+    if !d3d11_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        buffer,
+        {.Indirect},
+        loc,
+    ) {
         return
     }
-    if count_buffer_offset > count_impl.visible_size ||
-       4 > count_impl.visible_size - count_buffer_offset {
-        gpu_report_validation_error(impl.device, "count buffer range exceeds the buffer size", loc)
+    if !d3d11_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        count_impl,
+        count_buffer,
+        {.Indirect},
+        loc,
+    ) {
         return
     }
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Multi_Draw_Indirect_Count_Cmd, loc)
@@ -1857,12 +1381,12 @@ d3d11_render_pass_write_timestamp :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Validate the timestamp query set and index before recording.
     set_impl, ok := d3d11_lookup_query_set(impl.device, query_set, .Timestamp, loc)
     if !ok {
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "timestamp query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
@@ -1901,8 +1425,7 @@ d3d11_render_pass_begin_occlusion_query :: proc(
     if !ok {
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "occlusion query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
     if impl.has_occlusion_query {
@@ -1990,12 +1513,12 @@ d3d11_render_pass_begin_pipeline_statistics_query :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
+    // Validate the statistics query set/index and single-active-query rule.
     set_impl, ok := d3d11_lookup_query_set(impl.device, query_set, .Pipeline_Statistics, loc)
     if !ok {
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
     if impl.has_statistics_query {
@@ -2306,13 +1829,74 @@ d3d11_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_locat
     }
 }
 
+/*
+Returns the shared `_Render_Pass_Impl` portion of a render pass.
+
+Inputs:
+
+- `render_pass`: Render-pass handle to resolve.
+
+Returns:
+
+- Pointer to the shared render-pass header.
+
+Note:
+
+- Panics through `d3d11_render_pass_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_render_pass_get_internal_impl                         :: proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^_Render_Pass_Impl {
+    // The shared pass header is embedded in the D3D11 implementation.
     return &d3d11_render_pass_get_impl(render_pass, loc).base
 }
+
+/*
+Returns D3D11 render-pass metadata when the handle is still live.
+
+Inputs:
+
+- `render_pass`: Public render-pass handle.
+
+Returns:
+
+- Shared metadata header, or `nil` for a stale handle.
+*/
+@(require_results)
+d3d11_render_pass_get_internal_impl_if_valid :: proc "contextless" (
+    render_pass: Render_Pass,
+    loc := #caller_location,
+) -> ^_Render_Pass_Impl {
+    // Empty or device-less handles cannot name a live pass.
+    if render_pass == {} || render_pass.device == nil {
+        return nil
+    }
+    device_impl := d3d11_device_get_impl(render_pass.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.render_passes,
+        unpack_handle(D3D11_Render_Pass_Handle, render_pass.handle),
+    )
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+/*
+Records a non-indexed multi-draw indirect command.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `buffer`: Indirect-argument buffer.
+- `offset`: Byte offset of arguments.
+- `count`: Number of draws.
+
+Note:
+
+- Wrapper delegating to `d3d11_render_pass_multi_draw_indirect`.
+*/
 d3d11_render_pass_multi_draw_indirect_wrapper               :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,

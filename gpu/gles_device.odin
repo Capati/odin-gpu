@@ -7,76 +7,152 @@ import "base:runtime"
 import "core:log"
 import "core:strings"
 import "core:sync"
+
+// Vendor
 import gl "lib/gl"
 
+/*
+WebGL2 device payload, creation, lifecycle and resource lookup helpers.
+
+The payload owns the shared device header, a copy of the WebGL capability
+set, every per-resource handle table, the GL objects shared by the whole
+device (vertex array and scratch framebuffers), device-loss state and the
+device-owned default queue. This file creates and tears down devices,
+reports device loss through futures/callbacks and resolves public resource
+handles to their backend implementations for validation and recording.
+*/
+
+/*
+State for one WebGL2 device.
+
+Wraps the shared device header with the probed capabilities, every resource
+handle table, the device-owned GL objects, loss/destroy state and the default
+queue handle.
+*/
 Gles_Device_Impl :: struct {
+    // Shared device fields: API table, instance, adapter, limits, features,
+    // alignments, backend tag, allocator and error/loss callbacks.
     using base: _Device_Impl,
 
+    // Owned device debug label.
     label: string,
+    // WebGL capabilities probed once for the owning instance.
     caps:  Gles_Capabilities,
 
+    // Queue handle table; the device owns the default queue entry.
     queues:                 Gles_DHM_Queues,
+    // Buffer handle table (buffers keep a CPU shadow and a GL buffer).
     buffers:                Gles_DHM_Buffers,
+    // Sampler handle table.
     samplers:               Gles_DHM_Samplers,
+    // Texture handle table.
     textures:               Gles_DHM_Textures,
+    // Texture-view handle table.
     texture_views:          Gles_DHM_Texture_Views,
+    // Command-buffer handle table.
     command_buffers:        Gles_DHM_Command_Buffers,
+    // Command-encoder handle table.
     command_encoders:       Gles_DHM_Command_Encoders,
+    // Render-pass handle table.
     render_passes:          Gles_DHM_Render_Passes,
+    // Compute-pass table; compute recording is rejected on WebGL2.
     compute_passes:         Gles_DHM_Compute_Passes,
+    // Compute-pipeline table; compute pipelines are unsupported on WebGL2.
     compute_pipelines:      Gles_DHM_Compute_Pipelines,
+    // Bind-group handle table.
     bind_groups:            Gles_DHM_Bind_Groups,
+    // Bind-group layout handle table.
     bind_group_layouts:     Gles_DHM_Bind_Group_Layouts,
+    // Pipeline-layout handle table.
     pipeline_layouts:       Gles_DHM_Pipeline_Layouts,
+    // Render-pipeline handle table.
     render_pipelines:       Gles_DHM_Render_Pipelines,
+    // Render-bundle handle table.
     render_bundles:         Gles_DHM_Render_Bundles,
+    // Render-bundle encoder handle table.
     render_bundle_encoders: Gles_DHM_Render_Bundle_Encoders,
+    // Query-set handle table.
     query_sets:             Gles_DHM_Query_Sets,
+    // Shader-module handle table.
     shader_modules:         Gles_DHM_Shader_Modules,
 
+    // Empty vertex array kept bound for attribute setup and draws.
     main_vao: gl.VertexArray,
+    // Scratch framebuffer used as the draw target for clears and passes.
     draw_fbo: gl.Framebuffer,
+    // Scratch framebuffer used as the read source for copies and readbacks.
     copy_fbo: gl.Framebuffer,
 
-    error_scopes_mtx: sync.Mutex,
-    error_scopes:     [dynamic]Gles_Error_Scope,
-
+    // Device-lost callback and userdata, guarded by `state_mtx`.
     lost_callback_info: Device_Lost_Callback_Info,
+    // Set once the device is reported lost, guarded by `state_mtx`.
     lost:               bool,
+    // Set once `gles_device_destroy` ran for this device.
     destroyed:          bool,
+    // Pending lost-device future id, or zero when none was requested.
     lost_future_id:     u64,
 
+    // Device-owned default queue handle handed out by `device_get_queue`.
     default_queue: Queue,
 }
 
+/*
+Casts a public `Device` handle to its WebGL2 implementation.
+
+Inputs:
+
+- `device`: Public device handle; must not be nil.
+
+Returns:
+
+- Pointer to the `Gles_Device_Impl`.
+*/
 @(require_results)
 gles_device_get_impl :: #force_inline proc "contextless" (
     device: Device,
     loc := #caller_location,
 ) -> ^Gles_Device_Impl {
     assert_contextless(device != nil, "invalid device", loc)
+    // Public device pointers address the shared implementation header.
     return cast(^Gles_Device_Impl)device
 }
 
-@(require_results)
-gles_device_get_internal_impl :: #force_inline proc "contextless" (
-    device: Device,
-    loc := #caller_location,
-) -> ^_Device_Impl {
-    return &gles_device_get_impl(device, loc).base
-}
+/*
+Returns the core instance header that owns the GLES backend instance.
 
+Inputs:
+
+- `impl`: Device implementation whose adapter is resolved.
+
+Returns:
+
+- Pointer to the shared `_Instance_Impl`.
+*/
 @(require_results)
 gles_device_instance_impl :: #force_inline proc "contextless" (
     impl: ^Gles_Device_Impl,
     loc := #caller_location,
 ) -> ^Gles_Instance_Impl {
+    // The adapter holds the instance reference the device was created from.
     adapter_impl := gles_adapter_get_impl(impl.adapter, loc)
     return gles_instance_get_impl(adapter_impl.instance, loc)
 }
 
+/*
+Resolves a lost-device future by invoking its stored callback.
+
+Inputs:
+
+- `userdata`: Future data carrying the device, loss reason/message and the
+  callback to invoke.
+
+Note:
+
+- Other future payloads are ignored.
+*/
 @(private = "file")
 gles_device_lost_resolve :: proc(userdata: Future_Data) {
+    // Only lost-device payloads carry a callback to invoke.
     #partial switch data in userdata {
     case Future_Data_For_Lost_Device:
         if data.callback_info.callback != nil {
@@ -206,8 +282,10 @@ gles_create_device :: proc(
         return nil
     }
 
+    // Allocate the payload with the shared device header fields filled in.
     impl := new_clone(Gles_Device_Impl {
             base = _Device_Impl {
+                object                    = _Object_Impl{api = &_gles_entry.api},
                 instance                  = adapter_impl.instance,
                 adapter                   = adapter,
                 limits                    = descriptor.required_limits,
@@ -215,6 +293,7 @@ gles_create_device :: proc(
                 alignments                = adapter_impl.alignments,
                 backend                   = .OpenGLES,
                 is_embedded               = false,
+                shader_sources            = {.GLSL, .WGSL},
                 allocator                 = adapter_impl.allocator,
                 uncaptured_error_callback = descriptor.uncaptured_error_callback_info,
             },
@@ -240,9 +319,11 @@ gles_create_device :: proc(
         impl.features[j] = value
     }
 
-    impl.error_scopes = make([dynamic]Gles_Error_Scope, 0, 8, impl.allocator)
+    // Allocate the error scope stack and tracker index allocators.
+    impl.error_scopes = make([dynamic]_Error_Scope, 0, 8, impl.allocator)
     tracker_index_allocators_init(&impl.tracker_indices, impl.allocator)
 
+    // Initialize every resource handle table with the device allocator.
     dhm_init(&impl.queues, impl.allocator)
     dhm_init(&impl.buffers, impl.allocator)
     dhm_init(&impl.samplers, impl.allocator)
@@ -270,11 +351,19 @@ gles_create_device :: proc(
     gl.pixel_store_i32(gl.UNPACK_ALIGNMENT, 1)
     gl.pixel_store_i32(gl.PACK_ALIGNMENT, 1)
 
+    // Create the device-owned default queue; failure unwinds the GL state.
     queue := gles_queue_create(Device(impl), descriptor.default_queue.label, loc)
     if queue == {} {
+        // Delete the device-owned GL objects, then release the allocations made
+        // before the queue creation failed.
         gl.delete_framebuffer(impl.draw_fbo)
         gl.delete_framebuffer(impl.copy_fbo)
         gl.delete_vertex_array(impl.main_vao)
+        _device_error_scopes_destroy(&impl.base)
+        tracker_index_allocators_uninit(&impl.tracker_indices)
+        if impl.label != "" {
+            delete(impl.label, impl.allocator)
+        }
         gles_device_destroy_maps(impl)
         free(impl, impl.allocator)
         return nil
@@ -609,155 +698,148 @@ gles_device_poll :: proc(
     submission_index: ^Submission_Index,
     loc := #caller_location,
 ) -> bool {
+    // Submission replays synchronously, so there is never pending work to wait on.
     return true
 }
 
+/*
+Legacy wrapper around `gles_device_poll` without a caller location.
+
+Inputs:
+
+- `device`: Device whose queue is polled.
+- `wait`: Whether to block until completion.
+- `submission_index`: Optional submission index to wait for.
+
+Returns:
+
+- Always `true`, for the same reason as `gles_device_poll`.
+*/
 gles_device_poll_impl :: proc(
     device: Device,
     wait: bool,
     submission_index: ^Submission_Index,
 ) -> bool {
+    // Kept for callers that use the location-less variant; same synchronous result.
     return true
 }
 
-@(private = "file")
-gles_error_filter_for_type :: proc(error_type: Error_Type) -> (Error_Filter, bool) {
-    switch error_type {
-    case .Validation:
-        return .Validation, true
-    case .Out_Of_Memory:
-        return .Out_Of_Memory, true
-    case .Internal:
-        return .Internal, true
-    case .No_Error, .Unknown:
-    }
-    return {}, false
-}
+/*
+Replaces the device-lost callback info.
 
-@(require_results)
-gles_device_capture_error_scope :: proc(
-    device: Device,
-    error_type: Error_Type,
-    message: string,
-    loc := #caller_location,
-) -> bool {
-    filter, has_filter := gles_error_filter_for_type(error_type)
-    if !has_filter {
-        return false
-    }
-    impl := gles_device_get_impl(device, loc)
-    sync.guard(&impl.error_scopes_mtx)
-    for index := len(impl.error_scopes) - 1; index >= 0; index -= 1 {
-        scope := &impl.error_scopes[index]
-        if scope.filter != filter {
-            continue
-        }
-        if !scope.has_error {
-            scope.has_error = true
-            scope.error = error_type
-            scope.message = strings.clone(message, impl.allocator)
-        }
-        return true
-    }
-    return false
-}
+Inputs:
 
-@(require_results)
-gles_device_pop_error_scope :: proc(
-    device: Device,
-    callback_info: Pop_Error_Scope_Callback_Info,
-    loc := #caller_location,
-) -> Future {
-    impl := gles_device_get_impl(device, loc)
-    status := Pop_Error_Scope_Status.Success
-    error_type: Error_Type
-    message: string
-    {
-        sync.guard(&impl.error_scopes_mtx)
-        if len(impl.error_scopes) == 0 {
-            status = .Error
-        } else {
-            scope := pop(&impl.error_scopes)
-            error_type = scope.error
-            message = scope.message
-        }
-    }
-    if callback_info.callback != nil {
-        callback_info.callback(
-            status,
-            error_type,
-            message,
-            callback_info.userdata1,
-            callback_info.userdata2,
-        )
-    }
-    if message != "" {
-        delete(message, impl.allocator)
-    }
-    return {}
-}
-
-gles_device_push_error_scope :: proc(
-    device: Device,
-    filter: Error_Filter,
-    loc := #caller_location,
-) {
-    impl := gles_device_get_impl(device, loc)
-    sync.guard(&impl.error_scopes_mtx)
-    append(&impl.error_scopes, Gles_Error_Scope{filter = filter})
-}
-
+- `device`: Device whose callback is updated.
+- `callback_info`: New loss callback and userdata.
+*/
 gles_device_set_lost_callback :: proc(
     device: Device,
     callback_info: Device_Lost_Callback_Info,
     loc := #caller_location,
 ) {
     impl := gles_device_get_impl(device, loc)
+    // Update the loss callback under the device state lock.
     sync.guard(&impl.state_mtx)
     impl.lost_callback_info = callback_info
 }
 
+/*
+Replaces the uncaptured-error callback info.
+
+Inputs:
+
+- `device`: Device whose callback is updated.
+- `callback_info`: New error callback and userdata.
+*/
 gles_device_set_uncaptured_error_callback :: proc(
     device: Device,
     callback_info: Uncaptured_Error_Callback_Info,
     loc := #caller_location,
 ) {
     impl := gles_device_get_impl(device, loc)
+    // Update the error callback under the device state lock.
     sync.guard(&impl.state_mtx)
     impl.uncaptured_error_callback = callback_info
 }
 
+/*
+Returns the device's debug label.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The stored label string.
+*/
 gles_device_get_label :: proc(device: Device, loc := #caller_location) -> string {
     impl := gles_device_get_impl(device, loc)
+    // Read the label under the shared state lock.
     sync.shared_guard(&impl.state_mtx)
     return impl.label
 }
 
+/*
+Replaces the device's debug label.
+
+Inputs:
+
+- `device`: Device whose label is replaced.
+- `label`: New label text.
+*/
 gles_device_set_label :: proc(device: Device, label: string, loc := #caller_location) {
     impl := gles_device_get_impl(device, loc)
     sync.guard(&impl.state_mtx)
+    // Replace the owned label using the device allocator.
     gles_replace_label(&impl.label, label, impl.allocator)
 }
 
+/*
+Increments the device's reference count.
+
+Inputs:
+
+- `device`: Device to retain.
+*/
 gles_device_add_ref :: proc(device: Device, loc := #caller_location) {
     impl := gles_device_get_impl(device, loc)
+    // Retain the device implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 device, destroying it at zero.
+
+Inputs:
+
+- `device`: Device whose reference is dropped.
+
+Note:
+
+- Final teardown drops the device-owned default queue reference, deletes the
+  device-owned GL objects, frees error scopes, the label and the tracker
+  allocators, destroys every resource table and finally releases the adapter
+  and frees the payload.
+*/
 gles_device_release :: proc(device: Device, loc := #caller_location) {
     if device == nil {
         return
     }
     impl := gles_device_get_impl(device, loc)
+    // Drop the reference and stop here while other holders remain.
     if release_ref(impl, loc) {
+        // Teardown allocations use the device allocator.
         context.allocator = impl.allocator
         if !impl.lost {
             impl.lost = true
         }
+        // Drop the device-owned reference to the default queue.
         if impl.default_queue != {} {
             gles_queue_release_internal(impl.default_queue, loc)
             impl.default_queue = {}
         }
+        // Delete the GL objects the device created for itself.
         if impl.main_vao != 0 {
             gl.delete_vertex_array(impl.main_vao)
         }
@@ -767,16 +849,13 @@ gles_device_release :: proc(device: Device, loc := #caller_location) {
         if impl.copy_fbo != 0 {
             gl.delete_framebuffer(impl.copy_fbo)
         }
-        for scope in impl.error_scopes {
-            if scope.message != "" {
-                delete(scope.message, impl.allocator)
-            }
-        }
-        delete(impl.error_scopes)
+        // Free captured error messages, the label and the tracker allocators.
+        _device_error_scopes_destroy(&impl.base)
         if impl.label != "" {
             delete(impl.label, impl.allocator)
         }
         tracker_index_allocators_uninit(&impl.tracker_indices)
+        // Destroy every resource table, then release the adapter and payload.
         gles_device_destroy_maps(impl)
         adapter := impl.adapter
         free(impl, impl.allocator)

@@ -6,539 +6,20 @@ package gpu
 import "base:runtime"
 import "core:log"
 import "core:os"
-import "core:strings"
 import "core:sync"
-import "core:time"
 
 // Vendor
 import vk "vendor:vulkan"
 
 /*
 Everything the Vulkan backend needs from an instance: creating it, querying
-what it supports, discovering adapters, creating surfaces, waiting on futures
-and filling in the public callback table.
+what it supports, discovering adapters, creating surfaces and filling in the
+public callback table.
 
-The instance keeps the `VkInstance`, the debug messenger and the shared
-future list. Adapters and surfaces hold references back to it, and devices and
-queues reach it through their adapter.
+The payload keeps the `VkInstance` and debug messenger; the core instance owns
+the future registry. Adapters and surfaces hold references back to the core
+instance, and devices and queues reach it through their adapter.
 */
-
-/*
-Points the public API callbacks at the Vulkan implementations.
-
-Every public function this backend supports is wired to its `vk_*` version,
-along with the private hooks the rest of the library uses. These function
-pointers live in globals, so this runs once the loader is ready and again
-whenever an instance loads its instance-level functions.
-*/
-vk_set_procedures :: proc "contextless" () {
-    // -----------------------------------------------------------------------------
-    // Global procedures
-    // -----------------------------------------------------------------------------
-
-    get_instance_features = vk_get_instance_features
-    get_instance_limits = vk_get_instance_limits
-    has_instance_feature = vk_has_instance_feature
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Adapter
-    // -----------------------------------------------------------------------------
-
-    adapter_get_features = vk_adapter_get_features
-    adapter_get_info = vk_adapter_get_info
-    adapter_info_free_members = vk_adapter_info_free_members
-    adapter_get_limits = vk_adapter_get_limits
-    adapter_has_feature = vk_adapter_has_feature
-    adapter_create_device = vk_adapter_create_device
-    adapter_get_label = vk_adapter_get_label
-    adapter_set_label = vk_adapter_set_label
-    adapter_add_ref = vk_adapter_add_ref
-    adapter_release = vk_adapter_release
-
-    _adapter_get_internal_impl = vk_adapter_get_internal_impl
-    _adapter_texture_format_capabilities = vk_adapter_texture_format_capabilities
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Bind_Group
-    // -----------------------------------------------------------------------------
-
-    bind_group_get_label = vk_bind_group_get_label
-    bind_group_set_label = vk_bind_group_set_label
-    bind_group_add_ref = vk_bind_group_add_ref
-    bind_group_release = vk_bind_group_release
-
-    _bind_group_get_internal_impl = vk_bind_group_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Blas / Tlas
-    // -----------------------------------------------------------------------------
-
-    device_create_blas_copy = vk_create_blas_copy
-    blas_get_storage_size = vk_blas_get_storage_size
-    blas_get_label = vk_blas_get_label
-    blas_set_label = vk_blas_set_label
-    blas_add_ref = vk_blas_add_ref
-    blas_release = vk_blas_release
-
-    device_create_tlas_copy = vk_create_tlas_copy
-    tlas_get_storage_size = vk_tlas_get_storage_size
-    tlas_get_label = vk_tlas_get_label
-    tlas_set_label = vk_tlas_set_label
-    tlas_add_ref = vk_tlas_add_ref
-    tlas_release = vk_tlas_release
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Bind_Group_Layout
-    // -----------------------------------------------------------------------------
-
-    bind_group_layout_get_label = vk_bind_group_layout_get_label
-    bind_group_layout_set_label = vk_bind_group_layout_set_label
-    bind_group_layout_add_ref = vk_bind_group_layout_add_ref
-    bind_group_layout_release = vk_bind_group_layout_release
-
-    _bind_group_layout_get_impl = vk_bind_group_layout_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Buffer
-    // -----------------------------------------------------------------------------
-
-    buffer_destroy = vk_buffer_destroy
-    buffer_flush_mapped_ranges = vk_buffer_flush_mapped_ranges
-    buffer_get_const_mapped_range = vk_buffer_get_const_mapped_range
-    buffer_get_map_state = vk_buffer_get_map_state
-    buffer_get_mapped_range = vk_buffer_get_mapped_range
-    buffer_get_size = vk_buffer_get_size
-    buffer_get_usage = vk_buffer_get_usage
-    buffer_map_async = vk_buffer_map_async
-    buffer_map_sync = vk_buffer_map_sync
-    buffer_read_mapped_range = vk_buffer_read_mapped_range
-    buffer_get_label = vk_buffer_get_label
-    buffer_set_label = vk_buffer_set_label
-    buffer_unmap = vk_buffer_unmap
-    buffer_write_mapped_range = vk_buffer_write_mapped_range
-    buffer_add_ref = vk_buffer_add_ref
-    buffer_release = vk_buffer_release
-
-    _buffer_get_internal_impl = vk_buffer_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Command_Buffer
-    // -----------------------------------------------------------------------------
-
-    command_buffer_get_label = vk_command_buffer_get_label
-    command_buffer_set_label = vk_command_buffer_set_label
-    command_buffer_add_ref = vk_command_buffer_add_ref
-    command_buffer_release = vk_command_buffer_release
-
-    _command_buffer_get_impl = vk_command_buffer_get_public_impl
-    _command_buffer_arena_allocator = vk_command_buffer_arena_allocator
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Command_Encoder
-    // -----------------------------------------------------------------------------
-
-    command_encoder_begin_compute_pass = vk_command_encoder_begin_compute_pass
-    command_encoder_begin_ray_tracing_pass = vk_command_encoder_begin_ray_tracing_pass
-    command_encoder_begin_render_pass = vk_command_encoder_begin_render_pass
-    command_encoder_build_acceleration_structures =
-        vk_command_encoder_build_acceleration_structures
-    command_encoder_clear_buffer = vk_command_encoder_clear_buffer
-    command_encoder_clear_texture = vk_command_encoder_clear_texture
-    command_encoder_copy_acceleration_structure = vk_command_encoder_copy_acceleration_structure
-    command_encoder_update_acceleration_structures =
-        vk_command_encoder_update_acceleration_structures
-    command_encoder_copy_buffer_to_buffer = vk_command_encoder_copy_buffer_to_buffer
-    command_encoder_copy_buffer_to_texture = vk_command_encoder_copy_buffer_to_texture
-    command_encoder_copy_texture_to_buffer = vk_command_encoder_copy_texture_to_buffer
-    command_encoder_copy_texture_to_texture = vk_command_encoder_copy_texture_to_texture
-    command_encoder_finish = vk_command_encoder_finish
-    command_encoder_get_label = vk_command_encoder_get_label
-    command_encoder_insert_debug_marker = vk_command_encoder_insert_debug_marker
-    command_encoder_pop_debug_group = vk_command_encoder_pop_debug_group
-    command_encoder_push_debug_group = vk_command_encoder_push_debug_group
-    command_encoder_resolve_query_set = vk_command_encoder_resolve_query_set
-    command_encoder_set_label = vk_command_encoder_set_label
-    command_encoder_write_timestamp = vk_command_encoder_write_timestamp
-    command_encoder_write_acceleration_structure_properties =
-        vk_command_encoder_write_acceleration_structure_properties
-    command_encoder_add_ref = vk_command_encoder_add_ref
-    command_encoder_release = vk_command_encoder_release
-
-    _command_encoder_get_internal_impl = vk_command_encoder_get_internal_impl
-    _command_encoder_clear_buffer = vk_command_encoder_clear_buffer_internal
-    _command_encoder_arena_allocator = vk_command_encoder_arena_allocator
-    _command_encoder_transition_buffers = vk_command_encoder_transition_buffers
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Compute_Pass_Encoder
-    // -----------------------------------------------------------------------------
-
-    compute_pass_begin_pipeline_statistics_query = vk_compute_pass_begin_pipeline_statistics_query
-    compute_pass_dispatch_workgroups = vk_compute_pass_dispatch_workgroups
-    compute_pass_dispatch_workgroups_indirect = vk_compute_pass_dispatch_workgroups_indirect
-    compute_pass_end = vk_compute_pass_end
-    compute_pass_end_pipeline_statistics_query = vk_compute_pass_end_pipeline_statistics_query
-    compute_pass_get_label = vk_compute_pass_get_label
-    compute_pass_insert_debug_marker = vk_compute_pass_insert_debug_marker
-    compute_pass_pop_debug_group = vk_compute_pass_pop_debug_group
-    compute_pass_push_debug_group = vk_compute_pass_push_debug_group
-    compute_pass_set_bind_group = vk_compute_pass_set_bind_group
-    compute_pass_set_immediates = vk_compute_pass_set_immediates
-    compute_pass_set_label = vk_compute_pass_set_label
-    compute_pass_set_pipeline = vk_compute_pass_set_pipeline
-    compute_pass_write_timestamp = vk_compute_pass_write_timestamp
-    compute_pass_add_ref = vk_compute_pass_add_ref
-    compute_pass_release = vk_compute_pass_release
-
-    _compute_pass_get_internal_impl = vk_compute_pass_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Compute_Pipeline
-    // -----------------------------------------------------------------------------
-
-    compute_pipeline_get_bind_group_layout = vk_compute_pipeline_get_bind_group_layout
-    compute_pipeline_get_label = vk_compute_pipeline_get_label
-    compute_pipeline_set_label = vk_compute_pipeline_set_label
-    compute_pipeline_add_ref = vk_compute_pipeline_add_ref
-    compute_pipeline_release = vk_compute_pipeline_release
-
-    _compute_pipeline_get_internal_impl = vk_compute_pipeline_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Ray_Tracing_Pipeline
-    // -----------------------------------------------------------------------------
-
-    ray_tracing_pipeline_get_bind_group_layout = vk_ray_tracing_pipeline_get_bind_group_layout
-    ray_tracing_pipeline_get_label = vk_ray_tracing_pipeline_get_label
-    ray_tracing_pipeline_set_label = vk_ray_tracing_pipeline_set_label
-    ray_tracing_pipeline_add_ref = vk_ray_tracing_pipeline_add_ref
-    ray_tracing_pipeline_release = vk_ray_tracing_pipeline_release
-
-    _ray_tracing_pipeline_get_internal_impl = vk_ray_tracing_pipeline_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Ray_Tracing_Pass_Encoder
-    // -----------------------------------------------------------------------------
-
-    ray_tracing_pass_add_ref = vk_ray_tracing_pass_add_ref
-    ray_tracing_pass_end = vk_ray_tracing_pass_end
-    ray_tracing_pass_get_label = vk_ray_tracing_pass_get_label
-    ray_tracing_pass_insert_debug_marker = vk_ray_tracing_pass_insert_debug_marker
-    ray_tracing_pass_pop_debug_group = vk_ray_tracing_pass_pop_debug_group
-    ray_tracing_pass_push_debug_group = vk_ray_tracing_pass_push_debug_group
-    ray_tracing_pass_release = vk_ray_tracing_pass_release
-    ray_tracing_pass_set_bind_group = vk_ray_tracing_pass_set_bind_group
-    ray_tracing_pass_set_immediates = vk_ray_tracing_pass_set_immediates
-    ray_tracing_pass_set_label = vk_ray_tracing_pass_set_label
-    ray_tracing_pass_set_pipeline = vk_ray_tracing_pass_set_pipeline
-    ray_tracing_pass_trace_rays = vk_ray_tracing_pass_trace_rays
-    ray_tracing_pass_trace_rays_indirect = vk_ray_tracing_pass_trace_rays_indirect
-
-    _ray_tracing_pass_get_internal_impl = vk_ray_tracing_pass_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Device
-    // -----------------------------------------------------------------------------
-
-    device_get_adapter = vk_device_get_adapter
-    device_get_instance = vk_device_get_instance
-    device_get_features = vk_device_get_features
-    device_get_limits = vk_device_get_limits
-    device_has_feature = vk_device_has_feature
-    device_create_bind_group = vk_device_create_bind_group
-    device_create_bind_group_layout = vk_device_create_bind_group_layout
-    device_create_blas = vk_create_blas
-    device_create_buffer = vk_device_create_buffer
-    device_create_command_encoder = vk_device_create_command_encoder
-    device_create_compute_pipeline = vk_device_create_compute_pipeline
-    device_create_compute_pipeline_async = vk_device_create_compute_pipeline_async
-    device_create_external_texture = vk_device_create_external_texture
-    device_create_pipeline_layout = vk_device_create_pipeline_layout
-    device_create_query_set = vk_device_create_query_set
-    device_create_ray_tracing_pipeline = vk_create_ray_tracing_pipeline
-    device_create_render_bundle_encoder = vk_device_create_render_bundle_encoder
-    device_create_render_pipeline = vk_device_create_render_pipeline
-    device_create_render_pipeline_async = vk_device_create_render_pipeline_async
-    device_create_sampler = vk_device_create_sampler
-    device_create_tlas = vk_create_tlas
-    device_create_shader_module = vk_device_create_shader_module
-    device_create_shader_module_spirv = vk_device_create_shader_module_spirv
-    device_create_shader_module_trusted = vk_device_create_shader_module_trusted
-    device_create_texture = vk_device_create_texture
-    device_start_graphics_debugger_capture = vk_device_start_graphics_debugger_capture
-    device_stop_graphics_debugger_capture = vk_device_stop_graphics_debugger_capture
-    device_destroy = vk_device_destroy
-    device_get_adapter_info = vk_device_get_adapter_info
-    device_get_lost_future = vk_device_get_lost_future
-    device_get_queue = vk_device_get_queue
-    device_poll = vk_device_poll
-    device_get_native_metal_device = vk_device_get_native_metal_device
-    device_pop_error_scope = vk_device_pop_error_scope
-    device_push_error_scope = vk_device_push_error_scope
-    device_backend = vk_device_backend
-    device_is_embedded = vk_device_is_embedded
-    device_get_label = vk_device_get_label
-    device_set_label = vk_device_set_label
-    device_set_lost_callback = vk_device_set_lost_callback
-    device_set_uncaptured_error_callback = vk_device_set_uncaptured_error_callback
-    device_add_ref = vk_device_add_ref
-    device_release = vk_device_release
-
-    _device_get_internal_impl = vk_device_get_internal_impl
-    _device_capture_error_scope = vk_device_capture_error_scope
-
-    // -----------------------------------------------------------------------------
-    // Procedures of External_Texture
-    // -----------------------------------------------------------------------------
-
-    external_texture_set_label = vk_external_texture_set_label
-    external_texture_add_ref = vk_external_texture_add_ref
-    external_texture_release = vk_external_texture_release
-
-    // _external_texture_get_internal_impl = vk_external_texture_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Instance
-    // -----------------------------------------------------------------------------
-
-    instance_create_surface = vk_instance_create_surface
-    instance_get_wgsl_language_features = vk_instance_get_wgsl_language_features
-    instance_has_wgsl_language_feature = vk_instance_has_wgsl_language_feature
-    instance_process_events = vk_instance_process_events
-    instance_create_adapter = vk_instance_create_adapter
-    instance_enumerate_adapters = vk_instance_enumerate_adapters
-    instance_wait_any = vk_instance_wait_any
-    instance_backend = vk_instance_backend
-    instance_is_embedded = vk_instance_is_embedded
-    instance_get_label = vk_instance_get_label
-    instance_set_label = vk_instance_set_label
-    instance_add_ref = vk_instance_add_ref
-    instance_release = vk_instance_release
-    generate_report = vk_generate_report
-
-    _instance_get_internal_impl = vk_instance_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Pipeline_Layout
-    // -----------------------------------------------------------------------------
-
-    pipeline_layout_get_label = vk_pipeline_layout_get_label
-    pipeline_layout_set_label = vk_pipeline_layout_set_label
-    pipeline_layout_add_ref = vk_pipeline_layout_add_ref
-    pipeline_layout_release = vk_pipeline_layout_release
-
-    _pipeline_layout_get_internal_impl = vk_pipeline_layout_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Query_Set
-    // -----------------------------------------------------------------------------
-
-    query_set_destroy = vk_query_set_destroy
-    query_set_get_count = vk_query_set_get_count
-    query_set_get_label = vk_query_set_get_label
-    query_set_get_type = vk_query_set_get_type
-    query_set_set_label = vk_query_set_set_label
-    query_set_add_ref = vk_query_set_add_ref
-    query_set_release = vk_query_set_release
-
-    _query_set_get_internal_impl = vk_query_set_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Queue
-    // -----------------------------------------------------------------------------
-
-    queue_on_submitted_work_done = vk_queue_on_submitted_work_done
-    queue_get_timestamp_period = vk_queue_get_timestamp_period
-    queue_get_native_metal_command_queue = vk_queue_get_native_metal_command_queue
-    queue_get_label = vk_queue_get_label
-    queue_set_label = vk_queue_set_label
-    queue_submit = vk_queue_submit
-    queue_submit_for_index = vk_queue_submit_for_index
-    queue_write_buffer_raw = vk_queue_write_buffer_raw
-    queue_write_texture = vk_queue_write_texture
-    queue_add_ref = vk_queue_add_ref
-    queue_release = vk_queue_release
-
-    _queue_get_internal_impl = vk_queue_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Render_Bundle
-    // -----------------------------------------------------------------------------
-
-    render_bundle_get_label = vk_render_bundle_get_label
-    render_bundle_set_label = vk_render_bundle_set_label
-    render_bundle_add_ref = vk_render_bundle_add_ref
-    render_bundle_release = vk_render_bundle_release
-
-    _render_bundle_get_internal_impl = vk_render_bundle_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Render_Bundle_Encoder
-    // -----------------------------------------------------------------------------
-
-    render_bundle_encoder_draw = vk_render_bundle_encoder_draw
-    render_bundle_encoder_draw_indexed = vk_render_bundle_encoder_draw_indexed
-    render_bundle_encoder_draw_indexed_indirect = vk_render_bundle_encoder_draw_indexed_indirect
-    render_bundle_encoder_draw_indirect = vk_render_bundle_encoder_draw_indirect
-    render_bundle_encoder_finish = vk_render_bundle_encoder_finish
-    render_bundle_encoder_get_label = vk_render_bundle_encoder_get_label
-    render_bundle_encoder_insert_debug_marker = vk_render_bundle_encoder_insert_debug_marker
-    render_bundle_encoder_pop_debug_group = vk_render_bundle_encoder_pop_debug_group
-    render_bundle_encoder_push_debug_group = vk_render_bundle_encoder_push_debug_group
-    render_bundle_encoder_set_bind_group = vk_render_bundle_encoder_set_bind_group
-    render_bundle_encoder_set_immediates = vk_render_bundle_encoder_set_immediates
-    render_bundle_encoder_set_index_buffer = vk_render_bundle_encoder_set_index_buffer
-    render_bundle_encoder_set_label = vk_render_bundle_encoder_set_label
-    render_bundle_encoder_set_pipeline = vk_render_bundle_encoder_set_pipeline
-    render_bundle_encoder_set_vertex_buffer = vk_render_bundle_encoder_set_vertex_buffer
-    render_bundle_encoder_add_ref = vk_render_bundle_encoder_add_ref
-    render_bundle_encoder_release = vk_render_bundle_encoder_release
-
-    _render_bundle_encoder_get_internal_impl = vk_render_bundle_encoder_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Render_Pass_Encoder
-    // -----------------------------------------------------------------------------
-
-    render_pass_begin_occlusion_query = vk_render_pass_begin_occlusion_query
-    render_pass_begin_pipeline_statistics_query = vk_render_pass_begin_pipeline_statistics_query
-    render_pass_draw = vk_render_pass_draw
-    render_pass_draw_indexed = vk_render_pass_draw_indexed
-    render_pass_draw_indexed_indirect = vk_render_pass_draw_indexed_indirect
-    render_pass_draw_indirect = vk_render_pass_draw_indirect
-    render_pass_draw_mesh_tasks = vk_render_pass_draw_mesh_tasks
-    render_pass_draw_mesh_tasks_indirect = vk_render_pass_draw_mesh_tasks_indirect
-    render_pass_multi_draw_indirect = vk_render_pass_multi_draw_indirect
-    render_pass_multi_draw_indexed_indirect = vk_render_pass_multi_draw_indexed_indirect
-    render_pass_multi_draw_indirect_count = vk_render_pass_multi_draw_indirect_count
-    render_pass_multi_draw_indexed_indirect_count =
-        vk_render_pass_multi_draw_indexed_indirect_count
-    render_pass_end = vk_render_pass_end
-    render_pass_end_occlusion_query = vk_render_pass_end_occlusion_query
-    render_pass_end_pipeline_statistics_query = vk_render_pass_end_pipeline_statistics_query
-    render_pass_write_timestamp = vk_render_pass_write_timestamp
-    render_pass_execute_bundles = vk_render_pass_execute_bundles
-    render_pass_get_label = vk_render_pass_get_label
-    render_pass_insert_debug_marker = vk_render_pass_insert_debug_marker
-    render_pass_pop_debug_group = vk_render_pass_pop_debug_group
-    render_pass_push_debug_group = vk_render_pass_push_debug_group
-    render_pass_set_bind_group = vk_render_pass_set_bind_group
-    render_pass_set_blend_constant = vk_render_pass_set_blend_constant
-    render_pass_set_immediates = vk_render_pass_set_immediates
-    render_pass_set_index_buffer = vk_render_pass_set_index_buffer
-    render_pass_set_label = vk_render_pass_set_label
-    render_pass_set_pipeline = vk_render_pass_set_pipeline
-    render_pass_set_scissor_rect = vk_render_pass_set_scissor_rect
-    render_pass_set_stencil_reference = vk_render_pass_set_stencil_reference
-    render_pass_set_vertex_buffer = vk_render_pass_set_vertex_buffer
-    render_pass_set_viewport = vk_render_pass_set_viewport
-    render_pass_add_ref = vk_render_pass_add_ref
-    render_pass_release = vk_render_pass_release
-
-    _render_pass_get_internal_impl = vk_render_pass_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Render_Pipeline
-    // -----------------------------------------------------------------------------
-
-    render_pipeline_get_bind_group_layout = vk_render_pipeline_get_bind_group_layout
-    render_pipeline_get_label = vk_render_pipeline_get_label
-    render_pipeline_set_label = vk_render_pipeline_set_label
-    render_pipeline_add_ref = vk_render_pipeline_add_ref
-    render_pipeline_release = vk_render_pipeline_release
-
-    _render_pipeline_get_internal_impl = vk_render_pipeline_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Sampler
-    // -----------------------------------------------------------------------------
-
-    sampler_get_label = vk_sampler_get_label
-    sampler_set_label = vk_sampler_set_label
-    sampler_add_ref = vk_sampler_add_ref
-    sampler_release = vk_sampler_release
-
-    _sampler_get_internal_impl = vk_sampler_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Shader_Module
-    // -----------------------------------------------------------------------------
-
-    shader_module_get_compilation_info = vk_shader_module_get_compilation_info
-    shader_module_get_label = vk_shader_module_get_label
-    shader_module_set_label = vk_shader_module_set_label
-    shader_module_add_ref = vk_shader_module_add_ref
-    shader_module_release = vk_shader_module_release
-
-    _shader_module_get_internal_impl = vk_shader_module_get_internal_impl
-
-    // Procedures of Supported_Instance_Features
-    supported_instance_features_free_members = vk_supported_instance_features_free_members
-
-    // Procedures of Supported_WGSL_Language_Features
-    supported_wgsl_language_features_free_members =
-        vk_supported_wgsl_language_features_free_members
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Surface
-    // -----------------------------------------------------------------------------
-
-    surface_configure = vk_surface_configure
-    surface_get_configuration = vk_surface_get_configuration
-    surface_get_capabilities = vk_surface_get_capabilities
-    surface_capabilities_free_members = vk_surface_capabilities_free_members
-    surface_get_current_texture = vk_surface_get_current_texture
-    surface_present = vk_surface_present
-    surface_set_label = vk_surface_set_label
-    surface_unconfigure = vk_surface_unconfigure
-    surface_add_ref = vk_surface_add_ref
-    surface_release = vk_surface_release
-
-    _surface_get_internal_impl = vk_surface_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Surface_Texture
-    // -----------------------------------------------------------------------------
-
-    surface_texture_present = vk_surface_texture_present
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Texture
-    // -----------------------------------------------------------------------------
-
-    texture_create_view = vk_texture_create_view
-    texture_destroy = vk_texture_destroy
-    texture_get_depth_or_array_layers = vk_texture_get_depth_or_array_layers
-    texture_get_descriptor = vk_texture_get_descriptor
-    texture_get_dimension = vk_texture_get_dimension
-    texture_get_format = vk_texture_get_format
-    texture_get_height = vk_texture_get_height
-    texture_get_label = vk_texture_get_label
-    texture_get_mip_level_count = vk_texture_get_mip_level_count
-    texture_get_sample_count = vk_texture_get_sample_count
-    texture_get_size = vk_texture_get_size
-    texture_get_texture_binding_view_dimension = vk_texture_get_texture_binding_view_dimension
-    texture_get_native_metal_texture = vk_texture_get_native_metal_texture
-    texture_get_usage = vk_texture_get_usage
-    texture_get_width = vk_texture_get_width
-    texture_set_label = vk_texture_set_label
-    texture_add_ref = vk_texture_add_ref
-    texture_release = vk_texture_release
-
-    _texture_get_internal_impl = vk_texture_get_internal_impl
-
-    // -----------------------------------------------------------------------------
-    // Procedures of Texture_View
-    // -----------------------------------------------------------------------------
-
-    texture_view_get_label = vk_texture_view_get_label
-    texture_view_get_texture = vk_texture_view_get_texture
-    texture_view_set_label = vk_texture_view_set_label
-    texture_view_add_ref = vk_texture_view_add_ref
-    texture_view_release = vk_texture_view_release
-
-    _texture_view_get_internal_impl = vk_texture_view_get_internal_impl
-}
 
 /*
 The validation layer we ask for when the `Validation` flag is set.
@@ -556,31 +37,31 @@ missing, we log a warning and keep going without it.
 
 Inputs:
 
-- `allocator`: Allocator for the instance state, its future map and its copied
-  debug label.
+- `allocator`: Allocator for the instance payload and its future map.
 - `descriptor`: Instance flags, backend options and memory-budget settings.
 - `loc`: Caller location used by allocation helpers and backend setup.
 
 Returns:
 
-- The new `Instance`, or `nil` if the loader cannot start, allocation fails,
-  or `vkCreateInstance` rejects the setup.
+- The Vulkan backend payload as `rawptr`, or `nil` if the loader cannot start,
+  allocation fails, or `vkCreateInstance` rejects the setup. The core instance
+  owns the payload and releases it through `vk_release_backend_instance`.
 
 Note:
 
 - `GPU_Based_Validation` also turns on `Validation`.
 - A successful call holds one reference on the process-wide loader;
-  `vk_instance_release` releases it when the instance is destroyed.
+  `vk_release_backend_instance` releases it when the payload is destroyed.
 - A missing validation layer only logs warnings; it does not stop creation.
-- Validation callbacks can run on any thread, so the instance saves the
+- Validation callbacks can run on any thread, so the payload saves the
   caller's context when it is created.
 */
-vk_create_instance :: proc(
+vk_create_backend_instance :: proc(
     allocator: runtime.Allocator,
     descriptor: Instance_Descriptor = {},
     loc := #caller_location,
 ) -> (
-    out: Instance,
+    out: rawptr,
 ) {
     // Keep all temporary Vulkan query storage on the temporary allocator.
     ta := default_temp_allocator()
@@ -614,15 +95,12 @@ vk_create_instance :: proc(
         instance_flags |= {.Validation}
     }
 
-    // Allocate persistent instance state with its saved context and allocator.
+    // Allocate the Vulkan payload owned by the core instance entry.
     impl := new_clone(
         VK_Instance_Impl {
             ctx                      = context,
             allocator                = allocator,
             flags                    = instance_flags,
-            current_future_id        = 1,
-            backend                  = .Vulkan,
-            is_embedded              = false,
             command_pool_trim_window = command_pool_trim_window,
         },
         allocator,
@@ -630,14 +108,10 @@ vk_create_instance :: proc(
     if impl == nil {
         return nil
     }
-    init_ref(impl)
-    // Free the instance storage unless the function returns it to the caller.
+    // Free the payload unless the function returns it to the core instance.
     defer if out == nil {
         free(impl, allocator)
     }
-
-    // Future ids and future map nodes use the instance allocator.
-    impl.pending_futures.allocator = impl.allocator
 
     // Vulkan 1.0 loaders may not expose EnumerateInstanceVersion; start there
     // and cap the requested API version to 1.3 when a newer loader exists.
@@ -923,8 +397,6 @@ vk_create_instance :: proc(
         // dispatch entry.
         impl.fp_destroy_debug_messenger = vk.DestroyDebugUtilsMessengerEXT
 
-        // Reinstall the public dispatch table in case the loader was unloaded.
-        vk_set_procedures()
     }
 
     if debug_utils_enabled {
@@ -941,8 +413,8 @@ vk_create_instance :: proc(
         )
     }
 
-    // Success: hand ownership to the caller and keep the loader reference.
-    out = Instance(impl)
+    // Success: hand the payload to the core instance and keep the loader reference.
+    out = rawptr(impl)
     return
 }
 
@@ -978,119 +450,50 @@ vk_has_instance_feature :: proc(feature: Instance_Feature_Name, loc := #caller_l
 }
 
 /*
-The real object behind a Vulkan `Instance` handle.
+The Vulkan payload owned by a core `Instance` entry.
 
-`_Instance_Impl` holds the common backend pieces (tag, saved context, flags,
-allocator and refcount). The fields below add the Vulkan instance itself, its
-debug messenger and the future bookkeeping shared by adapters, surfaces and
-devices.
+Holds the allocator, flags and saved context copied from the core instance, the
+Vulkan instance and debug messenger. The core instance owns the future registry.
 */
 VK_Instance_Impl :: struct {
-    // Common header (`backend`, `ctx`, `flags`, `allocator`, `ref`).
-    using base: _Instance_Impl,
-
-    // Futures registered against this instance. `future_mtx` guards the map
-    // and `future_cond` wakes waiters on readiness and device loss.
-    pending_futures:              map[u64]Future_Impl,
-    future_mtx:                   sync.Mutex,
-    // Signaled whenever any future becomes ready. `instance_wait_any` waits
-    // here instead of blocking behind one future when the wait spans devices.
-    future_cond:                  sync.Cond,
-    // Vulkan handle destroyed when the last reference is released.
-    vk_instance:                  vk.Instance,
+    // Saved caller context restored by the debug callback and backend helpers.
+    ctx:                        runtime.Context,
+    // Allocator where this payload was created.
+    allocator:                  runtime.Allocator,
+    // Instance flags as seen by the Vulkan backend (validation implies debug).
+    flags:                      Instance_Flags,
+    // Vulkan handle destroyed when the backend payload is released.
+    vk_instance:                vk.Instance,
     // Debug-utils messenger created for this instance, or zero when debugging
     // is disabled or `VK_EXT_debug_utils` is unavailable.
-    vk_debug_messenger:           vk.DebugUtilsMessengerEXT,
+    vk_debug_messenger:         vk.DebugUtilsMessengerEXT,
     // Cached because `load_proc_addresses_instance` rewrites the global table.
-    fp_destroy_debug_messenger:   vk.ProcDestroyDebugUtilsMessengerEXT,
-    // Monotonic counter used to allocate nonzero future identifiers.
-    current_future_id:            u64,
+    fp_destroy_debug_messenger: vk.ProcDestroyDebugUtilsMessengerEXT,
     // API version requested for this instance (Vulkan 1.0 through 1.3).
-    instance_version:             u32,
+    instance_version:           u32,
     // True when `vkGetPhysicalDeviceProperties2` and
     // `vkGetPhysicalDeviceFeatures2` may be used, either because the instance
     // is Vulkan 1.1+ or because the KHR extension was enabled on a Vulkan 1.0
     // instance.
-    has_properties2:              bool,
+    has_properties2:            bool,
     // Command-encoder resets observed before idle spare command buffers are
     // trimmed from the pool.
-    command_pool_trim_window:     u32,
-    // Optional debug label copied with the instance allocator.
-    label:                        string,
+    command_pool_trim_window:   u32,
 }
 
 /*
-Gives generic backend code the shared `_Instance_Impl` part of an `Instance`.
+Returns the Vulkan payload stored on the core `Instance` entry.
 
-Useful when a helper only needs the common fields, like flags or the
-allocator, and does not care which backend owns the instance.
-*/
-@(require_results)
-vk_instance_get_internal_impl :: #force_inline proc "contextless" (
-    instance: Instance,
-    loc := #caller_location,
-) -> ^_Instance_Impl {
-    return vk_instance_get_impl(instance, loc)
-}
-
-/*
-Casts an `Instance` handle to its Vulkan implementation.
-
-Panics if `instance` is `nil`; callers always pass a live instance.
+Panics when `instance` is `nil` or was created without Vulkan active.
 */
 @(require_results)
 vk_instance_get_impl :: #force_inline proc "contextless" (
     instance: Instance,
     loc := #caller_location,
 ) -> ^VK_Instance_Impl {
-    assert_contextless(instance != nil, "invalid instance", loc)
-    return cast(^VK_Instance_Impl)instance
-}
-
-/*
-Tells which backend owns the instance. Here that is always
-`Backend_Type.Vulkan`.
-*/
-vk_instance_backend :: proc(instance: Instance, loc := #caller_location) -> Backend_Type {
-    impl := vk_instance_get_impl(instance, loc)
-    return impl.backend
-}
-
-/*
-Returns `false`: the Vulkan backend never runs as an embedded in-process
-implementation.
-*/
-vk_instance_is_embedded :: proc(instance: Instance, loc := #caller_location) -> bool {
-    impl := vk_instance_get_impl(instance, loc)
-    return impl.is_embedded
-}
-
-/*
-Returns the instance's debug label.
-
-The string belongs to the instance and stays valid until the label is replaced
-or the instance is released.
-*/
-vk_instance_get_label :: proc(instance: Instance, loc := #caller_location) -> string {
-    impl := vk_instance_get_impl(instance, loc)
-    return impl.label
-}
-
-/*
-Copies `label` into the instance, replacing any previous label.
-
-The caller can free their own copy right away. Replacing the label frees the
-older copy using the instance allocator.
-*/
-vk_instance_set_label :: proc(instance: Instance, label: string, loc := #caller_location) {
-    impl := vk_instance_get_impl(instance, loc)
-    // Clone before freeing the old value so passing the current label back in
-    // remains valid.
-    new_label := label != "" ? strings.clone(label, impl.allocator) : ""
-    if impl.label != "" {
-        delete(impl.label, impl.allocator)
-    }
-    impl.label = new_label
+    native := _instance_backend_native(instance, .Vulkan, loc)
+    assert_contextless(native != nil, "invalid Vulkan instance", loc)
+    return cast(^VK_Instance_Impl)native
 }
 
 /*
@@ -1104,38 +507,41 @@ vk_generate_report :: proc(instance: Instance, loc := #caller_location) -> Globa
 }
 
 /*
-Creates a native presentation surface for this instance.
+Creates a Vulkan surface payload for the core surface `core`.
 
 Pick the `descriptor.source` variant that matches the platform you are on:
 Wayland, XCB or Xlib on Linux, an HWND on Windows, or a Metal layer on Darwin.
 The matching WSI extension must also have been enabled when the instance was
-created. A non-empty `descriptor.label` is copied and later attached to the
-device labels and debug-utils object name once the surface is configured. The
-returned surface holds one reference to itself and one to the instance; free
-it with `vk_surface_release`.
+created. The core surface owns the label and instance reference; this only
+wraps the native handle and creates the Vulkan payload.
 
 Inputs:
 
 - `instance`: Vulkan instance whose `VkInstance` owns the new surface.
-- `descriptor`: Native surface handles and an optional debug label.
+- `core`: Core surface header that keeps the surface alive and stores config.
+- `descriptor`: Native surface handles.
 - `loc`: Caller location reported if validation or allocation fails.
 
 Returns:
 
-- A new `Surface`, or a zero handle if the native surface or its backing
-  allocation could not be created.
+- The Vulkan surface payload as `rawptr`, or `nil` when the native surface or
+  its backing allocation could not be created.
 
 Note:
 
-- Bad source handles, a missing WSI extension, an unsupported platform or the
-  wrong source variant will panic.
+- Bad source handles or a missing WSI extension still panic; the wrong source
+  variant is logged and returns failure so other backends can try.
 */
 @(require_results)
 vk_instance_create_surface :: proc(
     instance: Instance,
+    core: ^_Surface_Impl,
     descriptor: Surface_Descriptor,
     loc := #caller_location,
-) -> Surface {
+) -> (
+    native: rawptr,
+    ok: bool,
+) {
     impl := vk_instance_get_impl(instance, loc)
 
     // Filled by the platform-specific creation call below.
@@ -1189,7 +595,8 @@ vk_instance_create_surface :: proc(
             }
             vk_check(vk.CreateXlibSurfaceKHR(impl.vk_instance, &ci, nil, &vk_surface))
         case:
-            panic("VULKAN: Invalid surface source for Linux", loc)
+            log.errorf("VULKAN: Invalid surface source for Linux", location = loc)
+            return nil, false
         }
     } else when ODIN_OS == .Windows {
         #partial switch source in descriptor.source {
@@ -1208,7 +615,8 @@ vk_instance_create_surface :: proc(
             }
             vk_check(vk.CreateWin32SurfaceKHR(impl.vk_instance, &ci, nil, &vk_surface))
         case:
-            panic("VULKAN: Invalid surface source for Windows", loc)
+            log.errorf("VULKAN: Invalid surface source for Windows", location = loc)
+            return nil, false
         }
     } else when ODIN_OS == .Darwin {
         #partial switch source in descriptor.source {
@@ -1226,7 +634,8 @@ vk_instance_create_surface :: proc(
             }
             vk_check(vk.CreateMetalSurfaceEXT(impl.vk_instance, &ci, nil, &vk_surface))
         case:
-            panic("VULKAN: Invalid surface source for Darwin", loc)
+            log.errorf("VULKAN: Invalid surface source for Darwin", location = loc)
+            return nil, false
         }
     } else {
         #panic("VULKAN: Unsupported platform")
@@ -1235,39 +644,31 @@ vk_instance_create_surface :: proc(
     // A successful creation must yield a usable native handle.
     ensure(vk_surface != {}, "VULKAN: Failed to create vk.SurfaceKHR", loc)
 
-    // The surface keeps its instance alive and starts with a small submit-history
-    // reservation for latency tracking.
+    // The payload links back to the core surface and starts with a small
+    // submit-history reservation for latency tracking.
     surface_impl := new_clone(
         VK_Surface_Impl {
-            instance       = instance,
-            allocator      = impl.allocator,
+            base           = core,
             vk_surface     = vk_surface,
             get_next_image = true,
         },
-        impl.allocator,
+        core.allocator,
     )
     if surface_impl == nil {
         // Allocation failure rolls back the native object created above.
         vk.DestroySurfaceKHR(impl.vk_instance, vk_surface, nil)
-        return {}
+        return nil, false
     }
-    init_ref(surface_impl)
-    // Copy the optional label now that the surface storage is live; it is
-    // applied to the device label store and debug object once configured.
-    if descriptor.label != "" {
-        surface_impl.label = strings.clone(descriptor.label, impl.allocator)
-    }
-    surface_impl.submit_history.allocator = impl.allocator
+    surface_impl.submit_history.allocator = core.allocator
     reserve(&surface_impl.submit_history, 4)
-    vk_instance_add_ref(instance, loc)
-    return Surface(surface_impl)
+    return rawptr(surface_impl), true
 }
 
 /*
 Returns the WGSL language extensions Vulkan can compile.
 
 The set is fixed in `WGSL_LANGUAGE_FEATURES_VULKAN`. The returned slice is
-allocated with `allocator`; free it with
+allocated with `allocator`; release it with
 `supported_wgsl_language_features_free_members` using the same allocator.
 */
 vk_instance_get_wgsl_language_features :: proc(
@@ -1275,16 +676,13 @@ vk_instance_get_wgsl_language_features :: proc(
     allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Supported_WGSL_Language_Features {
-    // The feature set is backend-wide and does not depend on the instance.
     features := make(
         []WGSL_Language_Feature_Name,
         len(WGSL_LANGUAGE_FEATURES_VULKAN),
         allocator,
     )
     copy(features, WGSL_LANGUAGE_FEATURES_VULKAN)
-    return Supported_WGSL_Language_Features {
-        features = features,
-    }
+    return Supported_WGSL_Language_Features{features = features}
 }
 
 /*
@@ -1299,8 +697,6 @@ vk_instance_has_wgsl_language_feature :: proc(
     feature: WGSL_Language_Feature_Name,
     loc := #caller_location,
 ) -> bool {
-    _ = instance
-    _ = loc
     for supported in WGSL_LANGUAGE_FEATURES_VULKAN {
         if supported == feature {
             return true
@@ -1370,66 +766,6 @@ vk_instance_create_adapter :: proc(
         }
     }
 
-    // Score one physical device; zero means the device is filtered out.
-    rate_physical_device :: proc(pd: vk.PhysicalDevice, options: Request_Adapter_Options) -> u32 {
-        properties: vk.PhysicalDeviceProperties
-        vk.GetPhysicalDeviceProperties(pd, &properties)
-
-        // Every suitable device gets at least the base score.
-        score: u32 = 1
-
-        // Rate the preferred device type.
-        if options.force_fallback_adapter {
-            // Force a software/CPU renderer; other device types are rejected.
-            if properties.deviceType != .CPU {
-                return 0
-            }
-        } else {
-            #partial switch options.power_preference {
-            case .High_Performance:
-                // Prefer discrete GPUs, then integrated, virtual and software.
-                #partial switch properties.deviceType {
-                case .DISCRETE_GPU:
-                    score += 1000
-                case .INTEGRATED_GPU:
-                    score += 100
-                case .VIRTUAL_GPU:
-                    score += 50
-                case .CPU:
-                    score += 10
-                case:
-                    score += 1
-                }
-            case .Low_Power:
-                // Prefer integrated GPUs, then virtual, software and discrete.
-                switch properties.deviceType {
-                case .INTEGRATED_GPU:
-                    score += 1000
-                case .VIRTUAL_GPU:
-                    score += 100
-                case .CPU:
-                    score += 50
-                case .DISCRETE_GPU:
-                    score += 10
-                case .OTHER:
-                    score += 1
-                }
-            case:
-                // No preference: gently favor discrete over integrated.
-                if properties.deviceType == .DISCRETE_GPU {
-                    score += 100
-                }
-                if properties.deviceType == .INTEGRATED_GPU {
-                    score += 50
-                }
-            }
-        }
-
-        // Larger 2D image limits break ties between same-class devices.
-        score += properties.limits.maxImageDimension2D
-        return score
-    }
-
     // Temporary storage for the physical-device list.
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -1460,7 +796,11 @@ vk_instance_create_adapter :: proc(
         }
 
         // A zero score is a hard filter (currently force_fallback_adapter).
-        score := rate_physical_device(pd, options)
+        score := _adapter_rate(
+            adapter.device_type,
+            adapter.limits.max_texture_dimension_2d,
+            options,
+        )
         if score == 0 {
             vk_adapter_release_internal(&adapter)
             continue
@@ -1494,225 +834,6 @@ vk_instance_create_adapter :: proc(
     }
     init_ref(adapter_impl)
     return Adapter(adapter_impl)
-}
-
-/*
-How long a wait-any waits between re-polls when it cannot block on one future.
-
-If pending futures live on different devices or several are pending on one
-device, no single wait covers all of them. The loop wakes after at most this
-delay and checks again.
-*/
-VK_FUTURE_REPOLL_WAIT_SLICE :: time.Millisecond
-
-/*
-Gets the device that owns a future, so wait-any can tell when a wait spans
-devices.
-
-Work-done, lost-device and async map futures all carry a device; anything else
-returns a zero device and `false`.
-*/
-@(require_results)
-vk_future_wait_device :: proc(userdata: Future_Data) -> (device: Device, ok: bool) {
-    switch data in userdata {
-    case Future_Data_For_Work_Done:
-        return data.device, true
-    case Future_Data_For_Lost_Device:
-        return data.device, true
-    case Future_Data_For_Map_Buffer_Async:
-        return data.buffer.device, true
-    }
-    return {}, false
-}
-
-/*
-Waits until at least one future in `futures` finishes or `timeout_ns` runs
-out.
-
-Callers pass each entry with `completed` set to `false`; this function flips
-it to `true` for every future that resolves, including entries with id zero or
-ones no longer in the instance future map. Resolution callbacks run after
-`future_mtx` is released, so they can safely call back into the API.
-
-Inputs:
-
-- `instance`: Instance that owns the future map and condition variable.
-- `futures`: Wait entries to check; `nil` entries are skipped.
-- `timeout_ns`: How long to wait, in nanoseconds. `0` checks once,
-  `max(u64)` waits forever, and anything else requires the `Timed_Wait_Any`
-  feature and must respect `vk_get_instance_limits`.
-- `loc`: Caller location forwarded to feature checks.
-
-Returns:
-
-- `.Success` if at least one future completed.
-- `.Timed_Out` if nothing completed in time or no futures are left pending.
-- `.Error` if timed waits are unsupported or over the limit, or a pending
-  future has no wait callback.
-
-Note:
-
-- A single pending future sleeps for the whole remaining timeout. With
-  multiple pending futures, or futures on different devices, wait-any
-  re-polls on `VK_FUTURE_REPOLL_WAIT_SLICE` so another future can win first.
-*/
-vk_instance_wait_any :: proc(
-    instance: Instance,
-    futures: []^Future_Wait_Info,
-    timeout_ns: u64 = max(u64),
-    loc := #caller_location,
-) -> Wait_Status {
-    impl := vk_instance_get_impl(instance, loc)
-
-    // Any finite timeout other than zero requires timed-wait support and must
-    // respect the advertised maximum future count.
-    if timeout_ns != 0 && timeout_ns != max(u64) {
-        if !vk_has_instance_feature(.Timed_Wait_Any, loc) {
-            return .Error
-        }
-        limit := vk_get_instance_limits(loc).timed_wait_any_max_count
-        if limit != max(uint) && uint(len(futures)) > limit {
-            return .Error
-        }
-    }
-
-    // Scratch lists live for the duration of this call only.
-    ta := default_temp_allocator()
-    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-
-    start := time.tick_now()
-    to_resolve := make([dynamic]Future_Impl, 0, len(futures), ta)
-    to_wait := make([dynamic]Future_Impl, 0, len(futures), ta)
-
-    for {
-        // Reset the per-pass scratch lists and wait classification.
-        clear(&to_resolve)
-        clear(&to_wait)
-        resolved := false
-        mixed_devices := false
-        wait_device: Device
-        have_wait_device := false
-
-        {
-            // Collect completions and still-pending poll futures atomically
-            // with respect to producers updating the future map.
-            sync.guard(&impl.future_mtx)
-            for f in futures {
-                // Nil entries cannot be waited on; completed entries are done.
-                if f == nil || f.completed {
-                    continue
-                }
-                id := f.future.id
-                if id == 0 {
-                    // No operation: already complete.
-                    f.completed = true
-                    resolved = true
-                    continue
-                }
-                pending, ok := impl.pending_futures[id]
-                if !ok {
-                    // Unknown ids have already been resolved.
-                    f.completed = true
-                    resolved = true
-                    continue
-                }
-                if pending.poll && !pending.ready {
-                    // Poll futures resolve only after their producer marks them
-                    // ready. Track whether the pending set spans devices.
-                    if dev, has_device := vk_future_wait_device(pending.userdata); has_device {
-                        if !have_wait_device {
-                            wait_device = dev
-                            have_wait_device = true
-                        } else if dev != wait_device {
-                            mixed_devices = true
-                        }
-                    }
-                    append(&to_wait, pending)
-                    continue
-                }
-
-                // Producer-marked-ready and non-poll futures resolve now.
-                delete_key(&impl.pending_futures, id)
-                f.completed = true
-                resolved = true
-                append(&to_resolve, pending)
-            }
-        }
-
-        // Callbacks may call back into the API; never run them under future_mtx.
-        for pending in to_resolve {
-            if pending.resolve != nil {
-                pending.resolve(pending.userdata)
-            }
-        }
-        if resolved {
-            return .Success
-        }
-        if len(to_wait) == 0 || timeout_ns == 0 {
-            return .Timed_Out
-        }
-
-        // Compute the remaining timeout once all ready futures are ruled out.
-        remaining := timeout_ns
-        if timeout_ns != max(u64) {
-            elapsed := u64(time.tick_since(start))
-            if elapsed >= timeout_ns {
-                return .Timed_Out
-            }
-            remaining = timeout_ns - elapsed
-        }
-
-        // Advance every pending future without blocking first, so a ready
-        // future on another device is not hidden behind the first one.
-        progressed := false
-        for pending in to_wait {
-            if pending.wait != nil && pending.wait(pending.userdata, 0) {
-                progressed = true
-            }
-        }
-        if progressed {
-            continue
-        }
-
-        first := to_wait[0]
-        if first.wait == nil {
-            return .Error
-        }
-
-        // Blocking only on the first future can hide another pending future on
-        // the same device, and a cross-device set has no single wait primitive.
-        // Re-poll on a short slice in those cases instead.
-        if mixed_devices || len(to_wait) > 1 {
-            wait_slice := VK_FUTURE_REPOLL_WAIT_SLICE
-            if remaining < u64(wait_slice) {
-                wait_slice = time.Duration(remaining)
-            }
-            if mixed_devices {
-                // Wait for a producer wake-up or the next poll slice.
-                sync.mutex_lock(&impl.future_mtx)
-                sync.cond_wait_with_timeout(&impl.future_cond, &impl.future_mtx, wait_slice)
-                sync.mutex_unlock(&impl.future_mtx)
-            } else {
-                // Bound the first future's wait so the others are re-polled.
-                _ = first.wait(first.userdata, u64(wait_slice))
-            }
-            continue
-        }
-
-        // A single pending future can block for the full remaining timeout.
-        _ = first.wait(first.userdata, remaining)
-    }
-}
-
-/*
-Adds one reference to the instance.
-
-Adapters, surfaces and devices each keep a reference to their instance, so it
-is only destroyed when the last one goes away.
-*/
-vk_instance_add_ref :: proc(instance: Instance, loc := #caller_location) {
-    impl := vk_instance_get_impl(instance, loc)
-    add_ref(impl, loc)
 }
 
 /*
@@ -1790,45 +911,34 @@ vk_instance_enumerate_adapters :: proc(
 }
 
 /*
-Drops one reference to the instance.
+Destroys the Vulkan instance payload.
 
-When the last reference goes away, this warns about any futures that never
-resolved, frees the future map, label and instance storage, destroys the debug
-messenger and `VkInstance`, and releases the process-wide loader reference. If
-anything still holds a reference, nothing is destroyed.
+Called by the core instance once its reference count reaches zero, so this
+only tears down backend-owned state: it destroys the debug messenger and
+`VkInstance`, releases the process-wide loader reference and frees the payload.
+The core instance header, future registry and debug label are owned by the core
+and are not touched here.
 */
-vk_instance_release :: proc(instance: Instance, loc := #caller_location) {
+vk_release_backend_instance :: proc(instance: Instance, loc := #caller_location) {
     impl := vk_instance_get_impl(instance, loc)
-    if release_ref(impl, loc) {
-        // Use the instance allocator for all frees below.
-        context.allocator = impl.allocator
+    // Use the payload allocator for all frees below.
+    context.allocator = impl.allocator
 
-        // Warn about futures whose producers never resolved them.
-        if len(impl.pending_futures) > 0 {
-            log.warnf("Leaked [%d] pending futures", len(impl.pending_futures))
+    // Prefer the per-instance destroy function captured at creation, then
+    // fall back to the current global table if it was unavailable.
+    if impl.vk_debug_messenger != {} {
+        if impl.fp_destroy_debug_messenger != nil {
+            impl.fp_destroy_debug_messenger(impl.vk_instance, impl.vk_debug_messenger, nil)
+        } else {
+            vk.DestroyDebugUtilsMessengerEXT(impl.vk_instance, impl.vk_debug_messenger, nil)
         }
-        delete(impl.pending_futures)
-
-        if impl.label != "" {
-            delete(impl.label, impl.allocator)
-        }
-
-        // Prefer the per-instance destroy function captured at creation, then
-        // fall back to the current global table if it was unavailable.
-        if impl.vk_debug_messenger != {} {
-            if impl.fp_destroy_debug_messenger != nil {
-                impl.fp_destroy_debug_messenger(impl.vk_instance, impl.vk_debug_messenger, nil)
-            } else {
-                vk.DestroyDebugUtilsMessengerEXT(impl.vk_instance, impl.vk_debug_messenger, nil)
-            }
-        }
-
-        // Destroy the Vulkan instance before dropping the loader reference, so
-        // the loader remains loaded for the call.
-        vk.DestroyInstance(impl.vk_instance, nil)
-        _ = vk_initialization(.Uninit)
-        free(impl, impl.allocator)
     }
+
+    // Destroy the Vulkan instance before dropping the loader reference, so the
+    // loader remains loaded for the call.
+    vk.DestroyInstance(impl.vk_instance, nil)
+    _ = vk_initialization(.Uninit)
+    free(impl, impl.allocator)
 }
 
 /*

@@ -8,48 +8,86 @@ import "core:log"
 import "core:strings"
 import gl "lib/gl"
 
+/*
+WebGL2 surface configuration, swapchain objects and presentation.
+
+The WebGL2 backend renders into an offscreen texture owned by the surface and
+presents it to the default framebuffer either with a blit or, for sRGB formats,
+with a small blit-equivalent shader that performs the linear-to-sRGB encode.
+This file validates configuration, creates and destroys the GL texture,
+framebuffer and present program, and tracks acquire/present state.
+*/
+
+/*
+GLES surface payload linked to the core `_Surface_Impl` header.
+
+The core surface owns the label, configuration, pinned device and reference
+count; this payload keeps the WebGL swapchain objects and present state.
+*/
 Gles_Surface_Impl :: struct {
-    using base:        _Surface_Impl,
-    label:             string,
+    // Shared core surface header: device, config, label, refcount and backend
+    // payloads.
+    using base:        ^_Surface_Impl,
+    // Whether a swapchain configuration is currently live.
     configured:        bool,
+    // Whether the current frame's swapchain texture was acquired and not yet
+    // presented.
     acquired:          bool,
+    // GL texture backing the offscreen swapchain image.
     gl_texture:        gl.Texture,
+    // GL framebuffer attaching `gl_texture` as color attachment zero.
     gl_framebuffer:    gl.Framebuffer,
+    // Synthetic texture handle exposed to API consumers for `gl_texture`.
     swapchain_texture: Texture,
+    // Blit program used to encode linear sRGB values for sRGB surfaces, or `0`
+    // for non-sRGB surfaces.
     present_program:   gl.Program,
+    // Resolved GL format description for the surface format.
     format_desc:       Gles_Texture_Format_Desc,
+    // Whether the configured surface format is an sRGB format.
     is_srgb:           bool,
 }
 
+/*
+Returns the GLES payload behind a core `Surface` handle.
+*/
 @(require_results)
 gles_surface_get_impl :: #force_inline proc "contextless" (
     surface: Surface,
-) -> ^Gles_Surface_Impl {
-    return cast(^Gles_Surface_Impl)surface
-}
-
-@(require_results)
-gles_surface_get_internal_impl :: proc "contextless" (
-    surface: Surface,
     loc := #caller_location,
-) -> ^_Surface_Impl {
-    return &gles_surface_get_impl(surface).base
+) -> ^Gles_Surface_Impl {
+    // The core surface stores each backend payload inline in its backend table.
+    core := _surface_get_internal_impl(surface, loc)
+    backend := core.backends[.OpenGLES]
+    native := backend.native
+    assert_contextless(native != nil, "invalid GLES surface", loc)
+    return cast(^Gles_Surface_Impl)native
 }
 
+/*
+Creates the GLES surface payload for the core surface `core`.
+*/
+@(require_results)
 gles_instance_create_surface :: proc(
     instance: Instance,
+    core: ^_Surface_Impl,
     descriptor: Surface_Descriptor,
     loc := #caller_location,
-) -> Surface {
+) -> (
+    native: rawptr,
+    ok: bool,
+) {
+    // Resolve the owning instance payload and require a canvas selector source.
     inst_impl := gles_instance_get_impl(instance, loc)
-    source, ok := descriptor.source.(Surface_Source_Canvas_HTML_Selector)
-    if !ok {
+    source, source_ok := descriptor.source.(Surface_Source_Canvas_HTML_Selector)
+    if !source_ok {
         log.errorf(
             "GLES: WebGL surface source must be Surface_Source_Canvas_HTML_Selector",
             location = loc,
         )
-        return nil
+        return nil, false
     }
+    // An empty source selector inherits the instance canvas selector.
     if source.selector != "" && !gles_selectors_match(source.selector, inst_impl.selector) {
         log.errorf(
             "GLES: surface selector %q does not match the instance canvas selector %q",
@@ -57,23 +95,38 @@ gles_instance_create_surface :: proc(
             inst_impl.selector,
             location = loc,
         )
-        return nil
+        return nil, false
     }
+    // Clone the payload and link it to the shared core surface header.
     impl := new_clone(Gles_Surface_Impl {
-            base = _Surface_Impl {
-                instance  = instance,
-                allocator = inst_impl.allocator,
-            },
-            label = strings.clone(descriptor.label, inst_impl.allocator),
-        }, inst_impl.allocator)
+            base = core,
+        }, core.allocator)
     if impl == nil {
-        return nil
+        return nil, false
     }
-    init_ref(impl)
-    gles_instance_add_ref(instance, loc)
-    return Surface(impl)
+    return rawptr(impl), true
 }
 
+/*
+Compiles and links the present shader program from GLSL ES 3.0 sources.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `vertex_source`: GLSL vertex shader source.
+- `fragment_source`: GLSL fragment shader source.
+- `loc`: Caller location.
+
+Returns:
+
+- The linked GL program, or `0` when shader creation, compilation or linking
+  fails.
+
+Note:
+
+- Shader objects are deleted before returning; a failed link deletes the
+  program, and only the returned program is owned by the caller.
+*/
 @(private = "file")
 gles_surface_compile_program :: proc(
     device: Device,
@@ -81,15 +134,24 @@ gles_surface_compile_program :: proc(
     fragment_source: string,
     loc := #caller_location,
 ) -> gl.Program {
+    // Create both shader objects up front so a failure can be cleaned up.
     vs := gl.create_shader(gl.VERTEX_SHADER)
     fs := gl.create_shader(gl.FRAGMENT_SHADER)
     if vs == 0 || fs == 0 {
+        // Delete whichever shader object was created before failing.
+        if vs != 0 {
+            gl.delete_shader(vs)
+        }
+        if fs != 0 {
+            gl.delete_shader(fs)
+        }
         gpu_report_validation_error(device, "failed to create present shader objects", loc)
         return 0
     }
     defer gl.delete_shader(vs)
     defer gl.delete_shader(fs)
 
+    // Compile the vertex shader and surface its info log on failure.
     gl.shader_source(vs, vertex_source)
     gl.compile_shader(vs)
     if !gl.get_shader_compile_status(vs) {
@@ -136,21 +198,51 @@ gles_surface_compile_program :: proc(
     return program
 }
 
+/*
+Picks the shader info log text, falling back when the driver returned an empty
+or whitespace-only message.
+
+Inputs:
+
+- `msg`: Raw shader or program info log slice.
+- `fallback`: Message used when `msg` is blank.
+
+Returns:
+
+- A borrowed string valid while `msg` (or `fallback`) stays alive.
+*/
 @(private = "file")
 strings_clone_temp_shader_log :: proc(msg, fallback: string) -> string {
+    // Prefer the driver log only when it carries real text.
     if strings.trim_space(msg) == "" {
         return fallback
     }
     return msg
 }
 
+/*
+Destroys the swapchain texture handle, GL framebuffer, GL texture and present
+program of `impl` and clears its configured state.
+
+Inputs:
+
+- `impl`: Surface payload to tear down.
+- `loc`: Caller location.
+
+Note:
+
+- Idempotent; missing GL objects and an empty texture handle are ignored.
+- Clears the core surface device and config because the backend payload is
+  being detached.
+*/
 @(private = "file")
 gles_surface_unconfigure_internal :: proc(impl: ^Gles_Surface_Impl, loc := #caller_location) {
-    device := impl.base.device
+    // Release the synthetic swapchain texture handle first.
     if impl.swapchain_texture != {} {
         gles_texture_release_internal(impl.swapchain_texture, loc)
         impl.swapchain_texture = {}
     }
+    // Delete the GL framebuffer, backing texture and present program.
     if impl.gl_framebuffer != 0 {
         gl.delete_framebuffer(impl.gl_framebuffer)
         impl.gl_framebuffer = 0
@@ -163,18 +255,28 @@ gles_surface_unconfigure_internal :: proc(impl: ^Gles_Surface_Impl, loc := #call
         gl.delete_program(impl.present_program)
         impl.present_program = 0
     }
+    // Clear configured state and detach the core surface from the device.
     impl.configured = false
     impl.acquired = false
     impl.base.device = nil
     impl.base.config = {}
-    _ = device
 }
 
+/*
+Frees the slices returned by `gles_surface_get_capabilities`.
+
+Inputs:
+
+- `caps`: Capability struct whose owned slices are freed.
+- `allocator`: Allocator passed to `gles_surface_get_capabilities`.
+- `loc`: Caller location.
+*/
 gles_surface_capabilities_free_members :: proc(
     caps: Surface_Capabilities,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
+    // Free each owned capability slice with the matching allocator.
     if caps.formats != nil {
         delete(caps.formats, allocator)
     }
@@ -189,13 +291,35 @@ gles_surface_capabilities_free_members :: proc(
     }
 }
 
+/*
+Returns the formats, present modes and alpha modes supported by a WebGL2
+surface.
+
+Inputs:
+
+- `surface`: Surface being queried.
+- `adapter`: Adapter that will be used to configure the surface.
+- `allocator`: Allocator for the returned capability slices.
+- `loc`: Caller location.
+
+Returns:
+
+- Capability slices allocated with `allocator`, or empty capabilities when
+  `adapter` is nil or belongs to another instance.
+
+Note:
+
+- The WebGL2 backend exposes RGBA8 UNORM/sRGB formats, FIFO presentation and
+  opaque alpha only.
+*/
 gles_surface_get_capabilities :: proc(
     surface: Surface,
     adapter: Adapter,
     allocator := context.allocator,
     loc := #caller_location,
 ) -> Surface_Capabilities {
-    impl := gles_surface_get_impl(surface)
+    impl := gles_surface_get_impl(surface, loc)
+    // Nil or foreign adapters cannot serve this surface.
     if adapter == nil {
         return {}
     }
@@ -230,13 +354,30 @@ gles_surface_get_capabilities :: proc(
     }
 }
 
+/*
+Configures the WebGL2 swapchain for `config.device`.
+
+Inputs:
+
+- `surface`: Surface being configured.
+- `config`: Requested format, usage, color space, size and present settings.
+- `backend_options`: Optional backend options; must be empty for WebGL2.
+- `loc`: Caller location.
+
+Note:
+
+- Invalid configurations report a validation error and leave the previous
+  configuration untouched until validation passes.
+- Reconfiguring first tears down the previous GL texture, framebuffer, present
+  program and swapchain texture handle.
+*/
 gles_surface_configure :: proc(
     surface: Surface,
     config: Surface_Configuration,
     backend_options := Surface_Backend_Options{},
     loc := #caller_location,
 ) {
-    impl := gles_surface_get_impl(surface)
+    impl := gles_surface_get_impl(surface, loc)
     device := config.device
     if device == nil {
         log.error("GLES: surface configuration has no device", location = loc)
@@ -339,10 +480,9 @@ gles_surface_configure :: proc(
     }
     gl.bind_framebuffer(gl.FRAMEBUFFER, framebuffer)
     gl.framebuffer_texture_2d(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl_texture, 0)
-    status := gl.get_parameter_i32(gl.FRAMEBUFFER_BINDING) // keep FBO bound briefly
-    _ = status
     gl.bind_framebuffer(gl.FRAMEBUFFER, {})
 
+    // Wrap the GL texture in a synthetic Texture handle for API consumers.
     surface_texture := gles_create_swapchain_texture(
         device,
         surface,
@@ -352,7 +492,16 @@ gles_surface_configure :: proc(
         Extent_3D{width = config.width, height = config.height, depth_or_array_layers = 1},
         loc,
     )
+    if surface_texture == {} {
+        // Roll back the GL objects when the texture handle cannot be created.
+        gl.delete_framebuffer(framebuffer)
+        gl.delete_texture(gl_texture)
+        gpu_report_validation_error(device, "failed to create swapchain texture handle", loc)
+        return
+    }
 
+    // sRGB surfaces need an explicit encode pass when presenting to the
+    // non-sRGB default framebuffer.
     is_srgb := texture_format_is_srgb(config.format)
     present_program: gl.Program
     if is_srgb {
@@ -420,11 +569,37 @@ void main() {
     impl.acquired = false
 }
 
+/*
+Releases the WebGL2 swapchain configuration.
+
+Inputs:
+
+- `surface`: Surface to unconfigure.
+- `loc`: Caller location.
+
+Note:
+
+- Existing `Surface_Texture` values from this surface become invalid.
+*/
 gles_surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
-    impl := gles_surface_get_impl(surface)
+    impl := gles_surface_get_impl(surface, loc)
+    // Tear down GL objects and clear configured state.
     gles_surface_unconfigure_internal(impl, loc)
 }
 
+/*
+Returns the active WebGL2 surface configuration.
+
+Inputs:
+
+- `surface`: Surface whose configuration is queried.
+- `loc`: Caller location.
+
+Returns:
+
+- The stored configuration and `true`, or a zero configuration and `false`
+  when the surface is unconfigured.
+*/
 gles_surface_get_configuration :: proc(
     surface: Surface,
     loc := #caller_location,
@@ -432,21 +607,37 @@ gles_surface_get_configuration :: proc(
     Surface_Configuration,
     bool,
 ) {
-    impl := gles_surface_get_impl(surface)
+    impl := gles_surface_get_impl(surface, loc)
+    // Return the live configuration only while the surface is configured.
     if !impl.configured {
         return {}, false
     }
     return impl.base.config, true
 }
 
+/*
+Acquires the WebGL2 swapchain texture for the current frame.
+
+Inputs:
+
+- `surface`: Configured surface to acquire from.
+- `loc`: Caller location.
+
+Returns:
+
+- The acquired `Surface_Texture` with `.Success`, or a `.Lost` result when the
+  surface is unconfigured or a texture is already acquired.
+*/
 gles_surface_get_current_texture :: proc(
     surface: Surface,
     loc := #caller_location,
 ) -> Surface_Texture {
-    impl := gles_surface_get_impl(surface)
+    impl := gles_surface_get_impl(surface, loc)
+    // Unconfigured or texture-less surfaces report Lost.
     if !impl.configured || impl.swapchain_texture == {} {
         return Surface_Texture{surface = surface, status = .Lost}
     }
+    // Only one outstanding acquisition is allowed at a time.
     if impl.acquired {
         return Surface_Texture{surface = surface, status = .Lost}
     }
@@ -458,8 +649,28 @@ gles_surface_get_current_texture :: proc(
     }
 }
 
+/*
+Presents the WebGL2 swapchain texture to the default framebuffer.
+
+Inputs:
+
+- `surface`: Configured surface to present.
+- `loc`: Caller location.
+
+Returns:
+
+- `.Success` when the present commands were issued, or `.Error` when the
+  surface is unconfigured or the WebGL context is lost.
+
+Note:
+
+- sRGB surfaces encode linear values through the cached present program;
+  non-sRGB surfaces copy the offscreen framebuffer with a blit.
+- Clears the acquired flag after presenting.
+*/
 gles_surface_present :: proc(surface: Surface, loc := #caller_location) -> Status {
-    impl := gles_surface_get_impl(surface)
+    impl := gles_surface_get_impl(surface, loc)
+    // Reject unconfigured surfaces and lost contexts before touching GL state.
     if !impl.configured || impl.gl_texture == 0 {
         return .Error
     }
@@ -468,20 +679,30 @@ gles_surface_present :: proc(surface: Surface, loc := #caller_location) -> Statu
     }
     config := impl.base.config
     if impl.is_srgb && impl.present_program != 0 {
+        // Encode linear sRGB values into the non-sRGB default framebuffer with
+        // a full-screen triangle.
         gl.viewport(0, 0, i32(config.width), i32(config.height))
         gl.bind_framebuffer(gl.DRAW_FRAMEBUFFER, {})
-        gl.bind_sampler(0, {})
-        gl.active_texture(gl.TEXTURE0)
-        gl.bind_texture(gl.TEXTURE_2D, impl.gl_texture)
-        gl.use_program(impl.present_program)
+        // Reset pipeline state a previous render pass may have left behind.
         gl.disable(gl.DEPTH_TEST)
         gl.disable(gl.STENCIL_TEST)
         gl.disable(gl.SCISSOR_TEST)
         gl.disable(gl.BLEND)
         gl.disable(gl.CULL_FACE)
+        gl.disable(gl.POLYGON_OFFSET_FILL)
+        gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+        gl.color_mask(true, true, true, true)
+        gl.bind_sampler(0, {})
+        gl.active_texture(gl.TEXTURE0)
+        gl.bind_texture(gl.TEXTURE_2D, impl.gl_texture)
+        gl.use_program(impl.present_program)
         gl.draw_buffers({gl.BACK})
         gl.draw_arrays(gl.TRIANGLES, 0, 3)
     } else {
+        // Blits are affected by the scissor state and color mask, so reset both
+        // before copying the offscreen framebuffer into the default framebuffer.
+        gl.disable(gl.SCISSOR_TEST)
+        gl.color_mask(true, true, true, true)
         gl.bind_framebuffer(gl.READ_FRAMEBUFFER, impl.gl_framebuffer)
         gl.bind_framebuffer(gl.DRAW_FRAMEBUFFER, {})
         // The compiled GLSL does not invert clip-space Y, so the offscreen
@@ -524,33 +745,40 @@ gles_surface_texture_present :: proc(texture: Surface_Texture, loc := #caller_lo
     return gles_surface_present(texture.surface, loc)
 }
 
+/*
+Replaces the stored surface label with a copy owned by the core surface.
+*/
 gles_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {
     impl := gles_surface_get_impl(surface)
     gles_replace_label(&impl.label, label, impl.base.allocator)
 }
 
+/*
+Returns the core-owned surface debug label.
+*/
 gles_surface_get_label :: proc(surface: Surface, loc := #caller_location) -> string {
     return gles_surface_get_impl(surface).label
 }
 
+/*
+Adds one reference to the core surface header.
+*/
 gles_surface_add_ref :: proc(surface: Surface, loc := #caller_location) {
-    impl := gles_surface_get_impl(surface)
+    impl := _surface_get_internal_impl(surface, loc)
     add_ref(impl, loc)
 }
 
+/*
+Destroys the GLES surface payload owned by a core surface.
+*/
 gles_surface_release :: proc(surface: Surface, loc := #caller_location) {
     if surface == nil {
         return
     }
-    impl := gles_surface_get_impl(surface)
-    if release_ref(impl, loc) {
-        context.allocator = impl.base.allocator
-        gles_surface_unconfigure_internal(impl, loc)
-        instance := impl.base.instance
-        if impl.label != "" {
-            delete(impl.label, impl.base.allocator)
-        }
-        free(impl, impl.base.allocator)
-        gles_instance_release(instance, loc)
-    }
+    impl := gles_surface_get_impl(surface, loc)
+    context.allocator = impl.base.allocator
+    // Tear down swapchain objects before freeing the backend payload; the core
+    // surface header, label and instance reference stay core-owned.
+    gles_surface_unconfigure_internal(impl, loc)
+    free(impl, impl.base.allocator)
 }

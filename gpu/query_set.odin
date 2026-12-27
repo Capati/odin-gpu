@@ -62,87 +62,49 @@ Query_Set_Descriptor :: struct {
     pipeline_statistics: []Pipeline_Statistics_Types,
 }
 
-// Creates a query set.
-//
-// `count` must be at most `QUERY_SET_MAX_QUERIES`; zero is allowed and creates
-// a set no query can name. Timestamp and pipeline-statistics sets require their
-// corresponding device features.
-//
-// Returns `{}` when the descriptor is invalid.
-device_create_query_set: proc(
+/*
+Creates a query set.
+
+`count` must be at most `QUERY_SET_MAX_QUERIES`; zero is allowed and creates a
+set no query can name. Timestamp, pipeline-statistics and compacted-size sets
+require their corresponding device features.
+
+Inputs:
+
+- `device`: Device that will own the query set.
+- `descriptor`: Query type, slot count and pipeline-statistics selection.
+
+Returns:
+
+- The new `Query_Set`, or `{}` when the descriptor is invalid.
+
+Note:
+
+- Pipeline-statistics entries must be non-empty and unique.
+*/
+device_create_query_set :: proc(
     device: Device,
     descriptor: Query_Set_Descriptor,
     loc := #caller_location,
-) -> Query_Set
+) -> Query_Set {
+    api := _device_get_device_api_impl(device, loc)
 
-// Releases the query set's native resources as soon as possible.
-//
-// The handle stays valid until `query_set_release()`.
-query_set_destroy: proc(query_set: Query_Set, loc := #caller_location)
-
-// Returns the number of query slots in the set.
-query_set_get_count: proc(query_set: Query_Set, loc := #caller_location) -> u32
-
-// Returns the kind of query stored in the set.
-query_set_get_type: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type
-
-// Returns the query set's debug label.
-//
-// The string is owned by the query set and stays valid until the next
-// `query_set_set_label()` or until the query set is released.
-query_set_get_label: proc(query_set: Query_Set, loc := #caller_location) -> string
-
-// Sets the query set's debug label.
-//
-// The query set keeps its own copy of `label`, so the caller may release its
-// copy immediately after this call.
-query_set_set_label: proc(query_set: Query_Set, label: string, loc := #caller_location)
-
-// Increments the query set's reference count.
-query_set_add_ref: proc(query_set: Query_Set, loc := #caller_location)
-
-// Decrements the query set's reference count, destroying it when it reaches
-// zero.
-query_set_release: proc(query_set: Query_Set, loc := #caller_location)
-
-// -----------------------------------------------------------------------------
-// @private - Not part of the public API
-// -----------------------------------------------------------------------------
-
-_Query_Set_Impl :: struct {
-    device: Device,
-    type:   Query_Type,
-    ref:    Ref_Count_Type,
-}
-
-// Returns the concrete implementation behind a query set handle.
-_query_set_get_internal_impl: proc "contextless" (
-    query_set: Query_Set,
-    loc := #caller_location,
-) -> ^_Query_Set_Impl
-
-_Query_Set_Descriptor_Impl :: struct {
-    type:              Query_Type,
-    count:             u32,
-    results_per_query: u32,
-}
-
-// Backend-independent query-set validation and result-layout resolution.
-_resolve_query_set_descriptor :: proc(
-    device: Device,
-    descriptor: Query_Set_Descriptor,
-    loc := #caller_location,
-) -> (
-    _Query_Set_Descriptor_Impl,
-    bool,
-) {
+    // Query types have a fixed enum surface; unknown values must be refused.
+    query_type_ok := false
+    #partial switch descriptor.type {
+    case .Occlusion, .Timestamp, .Pipeline_Statistics, .Acceleration_Structure_Compacted_Size:
+        query_type_ok = true
+    }
+    if !gpu_validate(device, query_type_ok, "query set type is invalid", loc) {
+        return {}
+    }
     if !gpu_validate(
         device,
         descriptor.count <= QUERY_SET_MAX_QUERIES,
         "query set count exceeds maxQueryCount",
         loc,
     ) {
-        return {}, false
+        return {}
     }
     if descriptor.type == .Timestamp &&
        !gpu_validate(
@@ -151,9 +113,11 @@ _resolve_query_set_descriptor :: proc(
                "timestamp queries require the [Timestamp_Query] feature",
                loc,
            ) {
-        return {}, false
+        return {}
     }
 
+    // Pipeline-statistics sets require the feature and a non-empty, unique set
+    // of statistic bits; the result stride follows the number of bits.
     results_per_query: u32 = 1
     if descriptor.type == .Pipeline_Statistics {
         if !gpu_validate(
@@ -162,7 +126,7 @@ _resolve_query_set_descriptor :: proc(
             "pipeline-statistics queries require the [Pipeline_Statistics_Query] feature",
             loc,
         ) {
-            return {}, false
+            return {}
         }
         if !gpu_validate(
             device,
@@ -170,7 +134,7 @@ _resolve_query_set_descriptor :: proc(
             "pipeline-statistics queries require at least one statistic",
             loc,
         ) {
-            return {}, false
+            return {}
         }
         seen: [5]bool
         for statistic in descriptor.pipeline_statistics {
@@ -188,7 +152,7 @@ _resolve_query_set_descriptor :: proc(
                 "pipeline-statistics entry is invalid",
                 loc,
             ) {
-                return {}, false
+                return {}
             }
             if !gpu_validate(
                 device,
@@ -196,7 +160,7 @@ _resolve_query_set_descriptor :: proc(
                 "pipeline-statistics entries must be unique",
                 loc,
             ) {
-                return {}, false
+                return {}
             }
             seen[index] = true
         }
@@ -209,13 +173,230 @@ _resolve_query_set_descriptor :: proc(
             "compacted-size queries require the [Ray_Query] or [Ray_Tracing_Pipelines] feature",
             loc,
         ) {
-            return {}, false
+            return {}
         }
     }
 
-    return {
-            type              = descriptor.type,
-            count             = descriptor.count,
-            results_per_query = results_per_query,
-        }, true
+    // Backends receive the resolved result layout alongside the public descriptor.
+    resolved := _Query_Set_Descriptor_Impl {
+        type              = descriptor.type,
+        count             = descriptor.count,
+        results_per_query = results_per_query,
+    }
+    return api.create_query_set(device, descriptor, resolved, loc)
+}
+
+/*
+Releases the query set's native resources as soon as possible.
+
+The handle stays valid until `query_set_release()`.
+
+Inputs:
+
+- `query_set`: Query set whose native storage is destroyed.
+
+Note:
+
+- Destroying `{}` is a no-op.
+*/
+query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
+    // Empty handles carry no native storage to destroy.
+    if query_set == {} {
+        return
+    }
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // Let the backend destroy native resources early.
+    api.query_set_destroy(query_set, loc)
+}
+
+/*
+Returns the number of query slots in the set.
+
+Inputs:
+
+- `query_set`: Query set whose slot count is queried.
+
+Returns:
+
+- The number of result slots in the set.
+*/
+query_set_get_count :: proc(query_set: Query_Set, loc := #caller_location) -> u32 {
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // Query the backend-owned slot count.
+    return api.query_set_get_count(query_set, loc)
+}
+
+/*
+Returns the kind of query stored in the set.
+
+Inputs:
+
+- `query_set`: Query set whose query type is queried.
+
+Returns:
+
+- The `Query_Type` stored in the set.
+*/
+query_set_get_type :: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type {
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // Query the backend-owned query type.
+    return api.query_set_get_type(query_set, loc)
+}
+
+/*
+Returns the query set's debug label.
+
+The string is owned by the query set and stays valid until the next
+`query_set_set_label()` or until the query set is released.
+
+Inputs:
+
+- `query_set`: Query set whose label is queried.
+
+Returns:
+
+- The query set's current debug label.
+*/
+query_set_get_label :: proc(query_set: Query_Set, loc := #caller_location) -> string {
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // The backend owns the label storage for the query set.
+    return api.query_set_get_label(query_set, loc)
+}
+
+/*
+Sets the query set's debug label.
+
+The query set keeps its own copy of `label`, so the caller may release its copy
+immediately after this call.
+
+Inputs:
+
+- `query_set`: Query set whose label is updated.
+- `label`: New debug label.
+*/
+query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #caller_location) {
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // Let the backend copy the label into set-owned storage.
+    api.query_set_set_label(query_set, label, loc)
+}
+
+/*
+Increments the query set's reference count.
+
+Inputs:
+
+- `query_set`: Query set receiving another reference.
+
+Note:
+
+- Every `query_set_add_ref()` call must be balanced by `query_set_release()`.
+*/
+query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // Reference accounting lives in the backend implementation header.
+    api.query_set_add_ref(query_set, loc)
+}
+
+/*
+Decrements the query set's reference count, destroying it at zero.
+
+Inputs:
+
+- `query_set`: Query set whose reference is released.
+
+Note:
+
+- Releasing `{}` is a no-op.
+*/
+query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
+    // Empty handles carry no backend state to release.
+    if query_set == {} {
+        return
+    }
+    api := _device_get_device_api_impl(query_set.device, loc)
+    // Let the backend drop its reference and free at zero.
+    api.query_set_release(query_set, loc)
+}
+
+// -----------------------------------------------------------------------------
+// @private - Not part of the public API
+// -----------------------------------------------------------------------------
+
+/*
+Shared query-set state embedded at the start of every native query-set implementation.
+*/
+_Query_Set_Impl :: struct {
+    // Backend device that owns the query set.
+    device:            Device,
+    // Query kind stored in the set.
+    type:              Query_Type,
+    // Total number of result slots.
+    count:             u32,
+    // Result slots written per query (more than one for statistics).
+    results_per_query: u32,
+    // Set by `query_set_destroy` before final release.
+    destroyed:         bool,
+    ref:               Ref_Count_Type,
+}
+
+/*
+Returns the concrete implementation behind a query set handle.
+
+Inputs:
+
+- `query_set`: Non-empty query-set handle.
+
+Returns:
+
+- The backend-specific implementation header.
+*/
+_query_set_get_internal_impl :: #force_inline proc "contextless" (
+    query_set: Query_Set,
+    loc := #caller_location,
+) -> ^_Query_Set_Impl {
+    // The public entry guard ensures callers pass a non-empty handle.
+    assert_contextless(query_set != {}, "invalid query set", loc)
+    api := _device_get_device_api_impl(query_set.device, loc)
+    return api.query_set_get_internal_impl(query_set, loc)
+}
+
+/*
+Returns shared query-set metadata when `query_set` is live, or `nil` for a
+stale, destroyed or released handle.
+
+Inputs:
+
+- `query_set`: Public query-set handle to resolve.
+
+Returns:
+
+- The shared query-set header, or `nil` when the handle is not live.
+*/
+_query_set_lookup_internal_impl :: #force_inline proc "contextless" (
+    query_set: Query_Set,
+    loc := #caller_location,
+) -> ^_Query_Set_Impl {
+    // Empty or device-less handles can never resolve to live metadata.
+    if query_set == {} || query_set.device == nil {
+        return nil
+    }
+    api := _device_get_device_api_impl(query_set.device, loc)
+    lookup := api.query_set_get_internal_impl_if_valid
+    // Backends without metadata parity cannot answer the safe lookup.
+    if lookup == nil {
+        return nil
+    }
+    return lookup(query_set, loc)
+}
+
+/*
+Resolved query-set descriptor passed to backend creation.
+*/
+_Query_Set_Descriptor_Impl :: struct {
+    // Validated query kind.
+    type:              Query_Type,
+    // Validated slot count.
+    count:             u32,
+    // Resolved result stride per query.
+    results_per_query: u32,
 }

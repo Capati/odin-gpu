@@ -362,79 +362,16 @@ vk_render_pipeline_polygon_mode :: proc "contextless" (mode: Polygon_Mode) -> vk
 }
 
 /*
-Safely validates an explicit pipeline layout before shared descriptor checks.
-
-The shared validator resolves a non-empty layout through the backend's
-`_pipeline_layout_get_internal_impl` hook, which panics on stale handles. A
-layout released on another device can also share the same slot and generation
-bits as a live layout here, so this precheck resolves the layout on its own
-device with `dhm_get_if_valid` and rejects stale, cross-device and publicly
-released layouts without panicking.
-
-Inputs:
-
-- `device`: Device creating the render pipeline.
-- `layout`: Explicit layout handle from the descriptor, or `{}` for an inferred
-  or empty layout.
-- `loc`: Caller location attached to validation reports.
-
-Returns:
-
-- `true` when `layout` is empty or is a live, non-released layout on `device`.
-*/
-@(private = "file")
-vk_render_pipeline_layout_handle_ok :: proc(
-    device: Device,
-    layout: Pipeline_Layout,
-    loc := #caller_location,
-) -> bool {
-    // An empty handle asks for an inferred or fallback empty layout.
-    if layout == {} {
-        return true
-    }
-    // A malformed handle with no device cannot name a live layout.
-    if layout.device == nil {
-        gpu_report_validation_error(device, "render pipeline layout is not live", loc)
-        return false
-    }
-
-    layout_device := vk_device_get_impl(layout.device, loc)
-    layout_impl := dhm_get_if_valid(
-        &layout_device.pipeline_layouts,
-        unpack_handle(VK_Pipeline_Layout_Handle, layout.handle),
-    )
-    if layout_impl == nil {
-        gpu_report_validation_error(device, "render pipeline layout is not live", loc)
-        return false
-    }
-    if layout_impl.device != device {
-        gpu_report_validation_error(
-            device,
-            "render pipeline layout belongs to another device",
-            loc,
-        )
-        return false
-    }
-    // A layout can stay live while another pipeline borrows it after its public
-    // references were released; it still must not be used for a new pipeline.
-    if intr.atomic_load_explicit(&layout_impl.ref, .Relaxed) == 0 {
-        gpu_report_validation_error(device, "render pipeline layout has been released", loc)
-        return false
-    }
-    return true
-}
-
-/*
 Creates a Vulkan graphics pipeline from a public render-pipeline descriptor.
 
-Descriptor validation runs first, with the explicit layout handle's liveness
-checked safely so the shared validator cannot panic on a stale cross-device
-handle. The shader stages are reflected and translated into specialization
-info and subgroup options, optional mesh/vertex/fragment state is assembled
-into Vulkan create structures, and the explicit or reflection-inferred pipeline
-layout is resolved. A compatible render pass comes from the device cache, then
-the pipeline is created and registered in the device's handle table. Failures
-before pipeline creation release any layout ownership or borrow exactly once.
+Core validation has already checked the descriptor and resolved shader-module
+and pipeline-layout handles. The shader stages are reflected and translated
+into specialization info and subgroup options, optional mesh/vertex/fragment
+state is assembled into Vulkan create structures, and the explicit or
+reflection-inferred pipeline layout is resolved. A compatible render pass comes
+from the device cache, then the pipeline is created and registered in the
+device's handle table. Failures before pipeline creation release any layout
+ownership or borrow exactly once.
 
 Inputs:
 
@@ -454,15 +391,6 @@ vk_create_render_pipeline :: proc(
 ) -> Render_Pipeline {
     impl := vk_device_get_impl(device, loc)
     adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
-
-    // The shared validator resolves layout handles through a panicking hook, so
-    // reject stale, cross-device and released layouts before calling it.
-    if !vk_render_pipeline_layout_handle_ok(device, descriptor.layout, loc) {
-        return {}
-    }
-    if !_validate_render_pipeline_descriptor(device, descriptor, loc) {
-        return {}
-    }
 
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()

@@ -126,7 +126,7 @@ D3D11_RASTERIZER_DESC1_INIT :: D3D11_RASTERIZER_DESC1 {
 }
 
 D3D11_IRasterizerState1_UUID_STRING :: "1217d7a6-5039-418c-b042-9cbe256afd6e"
-D3D11_IID_IRasterizerState1_UUID := &win32.IID {
+D3D11_IRasterizerState1_UUID := &win32.IID {
     0x1217d7a6,
     0x5039,
     0x418c,
@@ -561,7 +561,7 @@ D3D11_IVideoDevice1_VTable :: struct {
 }
 
 D3D11_IVideoProcessorEnumerator1_UUID_STRING :: "465217F2-5568-43CF-B5B9-F61D54531CA1"
-IID_IVideoProcessorEnumerator1_UUID := &win32.IID {
+D3D11_IVideoProcessorEnumerator1_UUID := &win32.IID {
     0x465217F2,
     0x5568,
     0x43CF,
@@ -662,5 +662,5 @@ D3D11_ID3DUserDefinedAnnotation_VTable :: struct {
         This: ^D3D11_ID3DUserDefinedAnnotation,
         Name: win32.LPCWSTR,
     ),
-    GetStatus:             proc "system" (This: ^D3D11_ID3DUserDefinedAnnotation),
+    GetStatus:             proc "system" (This: ^D3D11_ID3DUserDefinedAnnotation) -> win32.BOOL,
 }

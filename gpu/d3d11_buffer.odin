@@ -13,24 +13,74 @@ import win32 "core:sys/windows"
 // Vendor
 import "vendor:directx/d3d11"
 
+/*
+D3D11 buffer storage, mapping and lifetime.
+
+A D3D11 buffer can back its data with several storage variants (staging,
+CPU-writable/DYNAMIC or GPU/DEFAULT constant/non-constant buffers). This file
+creates and synchronizes those storages, implements WebGPU map/unmap and host
+write paths, caches raw SRV/UAV views, tracks initialization and host-shadow
+mirrors, and releases COM resources through the deferred queue.
+*/
+
+/*
+Handle identifying a buffer in the D3D11 device table.
+
+The handle is distinct from other handle-map keys so it cannot be confused with
+another resource.
+*/
 D3D11_Buffer_Handle :: distinct hm.Handle64
 
+/*
+Handle-to-implementation table for D3D11 buffers.
+
+Maps each public `Buffer` handle to its `D3D11_Buffer_Impl` for the lifetime of
+the owning device.
+*/
 D3D11_DHM_Buffers :: DHM_Resource(D3D11_Buffer_Impl, D3D11_Buffer_Handle)
 
+/*
+Storage variant used to back a D3D11 buffer.
+
+A buffer can hold one storage of each kind, lazily created when a path needs it.
+*/
 D3D11_Buffer_Storage_Type :: enum u8 {
+    // STAGING storage used for readback and synchronization copies.
     Staging,
+    // DYNAMIC constant buffer updated from the host.
     CPU_Writable_Constant_Buffer,
+    // DEFAULT constant buffer usable as a GPU copy destination.
     GPU_Copy_Dst_Constant_Buffer,
+    // DYNAMIC non-constant buffer updated from the host.
     CPU_Writable_Non_Constant_Buffer,
+    // DEFAULT non-constant buffer used for GPU reads/writes.
     GPU_Writable_Non_Constant_Buffer,
 }
 
-D3D11_MAX_BUFFER_STORAGES        :: 5
+/*
+Number of storage variants indexed by `D3D11_Buffer_Storage_Type`.
+*/
+D3D11_MAX_BUFFER_STORAGES :: 5
+
+/*
+Maximum visible size of a buffer emulated as a CPU-side upload shadow.
+
+Larger Map_Write buffers use GPU/DYNAMIC storage instead of emulation.
+*/
 D3D11_MAX_CPU_UPLOAD_BUFFER_SIZE :: 64 * 1024
 
+/*
+One lazily created native D3D11 buffer storage for a core buffer.
+
+Tracks the COM buffer, its content revision, the storage role and capability
+flags used for mapping and raw UAV clears.
+*/
 D3D11_Buffer_Storage :: struct {
+    // Native D3D11 buffer for this storage variant, or nil until created.
     d3d_buffer:       ^d3d11.IBuffer,
+    // Content revision last written to this storage.
     revision:         u64,
+    // Storage variant represented by this entry.
     storage_type:     D3D11_Buffer_Storage_Type,
     // True when this DEFAULT storage was created with CPU_ACCESS_READ|WRITE
     // through the D3D11.1 MapOnDefaultBuffers path.
@@ -40,58 +90,125 @@ D3D11_Buffer_Storage :: struct {
     supports_raw_uav: bool,
 }
 
+/*
+Cache key identifying a raw buffer SRV or UAV view.
+
+Views are keyed by the backing native buffer, byte offset and byte size so a
+view can be reused across blit and copy paths.
+*/
 D3D11_Buffer_View_Key :: struct {
+    // Native D3D11 buffer that backs the view.
     d3d_buffer: ^d3d11.IBuffer,
+    // Byte offset of the view inside the buffer.
     offset:     u64,
+    // Byte size of the view.
     size:       u64,
 }
 
+/*
+One contiguous index range that contains no primitive restart value.
+*/
 D3D11_Index_Restart_Run :: struct {
+    // First index value in the run.
     first_index: u32,
+    // Number of consecutive indices in the run.
     index_count: u32,
 }
 
+/*
+Cached primitive-restart analysis for an index buffer.
+
+Stores the source revision and binding range plus the parsed runs of indices
+that avoid the restart value, allowing strip-restart emulation to reuse the
+scan while the buffer contents and binding are unchanged.
+*/
 D3D11_Index_Restart_Cache :: struct {
+    // Whether the cached analysis matches the current binding and contents.
     valid:            bool,
+    // Revision of the source storage when the runs were parsed.
     revision:         u64,
+    // Storage variant whose revision was recorded.
     storage_type:     D3D11_Buffer_Storage_Type,
+    // Whether the buffer had a last-updated storage at parse time.
     has_last_updated: bool,
+    // Byte offset of the analyzed index binding.
     index_offset:     u64,
+    // First index argument used for the analysis.
     first_index:      u32,
+    // Number of indices analyzed.
     index_count:      u32,
+    // Index element format used by the analysis.
     format:           Index_Format,
+    // Parsed runs of indices that avoid primitive restart.
     runs:             [dynamic]D3D11_Index_Restart_Run,
 }
 
+/*
+Recorded state for one D3D11 buffer.
+
+The shared base holds public size/usage/tracker state; the rest owns storage
+variants, cached views, upload-shadow data, index-restart analysis and the
+optional host-shadow mirror used for CPU reads during replay.
+*/
 D3D11_Buffer_Impl :: struct {
+    // Shared buffer fields: device, size, usage, tracking and refcount.
     using base: _Buffer_Impl,
 
+    // Key of this buffer in the device buffer table.
     handle:                D3D11_Buffer_Handle,
+    // Owned debug label text.
     label:                 string,
-    public_usage:          Buffer_Usages,
+    // Lazily created storage variants indexed by storage type.
     storages:              [D3D11_MAX_BUFFER_STORAGES]D3D11_Buffer_Storage,
+    // Storage variant holding the latest authoritative contents.
     last_updated_storage:  D3D11_Buffer_Storage_Type,
+    // Storage variant currently mapped by the application.
     mappable_storage:      D3D11_Buffer_Storage_Type,
     // Storage currently mapped by internal temporary read/write helpers.
     temporary_map_storage: D3D11_Buffer_Storage_Type,
+    // Whether any storage has been written yet.
     has_last_updated:      bool,
+    // Whether `mappable_storage` holds an active native mapping.
     has_mappable:          bool,
+    // Whether contents live in an emulated CPU-side upload shadow.
     is_upload:             bool,
+    // Host shadow bytes for upload-emulated buffers.
     upload_data:           []u8,
+    // Whether the GPU storage has been zero-initialized.
     gpu_initialized:       bool,
-    destroyed:             bool,
+    // Cached raw buffer SRVs keyed by native storage/range.
     srv_cache:             map[D3D11_Buffer_View_Key]^d3d11.IShaderResourceView,
+    // Cached raw buffer UAVs keyed by native storage/range.
     uav_cache:             map[D3D11_Buffer_View_Key]^d3d11.IUnorderedAccessView,
+    // Cached primitive-restart analysis for index reads.
     index_restart_cache:   D3D11_Index_Restart_Cache,
     // Optional CPU mirror of a buffer's visible bytes for CPU reads done
     // during replay (strip-restart indices, indirect/count arguments). Only
     // buffers with .Index/.Indirect usage and host writes use slots in the
     // device's inline shadow pool; no per-buffer heap.
+    // Whether a CPU-read path has observed this buffer's shadow.
     host_shadow_seen:      bool,
-    host_shadow_slot:      u32, // 0 = none, otherwise slot index + 1
+    // Shadow pool token: 0 = none, otherwise slot index + 1 or small token.
+    host_shadow_slot:      u32,
+    // Whether the shadow bytes currently mirror the authoritative contents.
     host_shadow_valid:     bool,
 }
 
+/*
+Returns the shared `_Buffer_Impl` portion of a buffer.
+
+Inputs:
+
+- `buffer`: Buffer handle to resolve.
+
+Returns:
+
+- Pointer to the shared buffer header.
+
+Note:
+
+- Panics through `d3d11_buffer_get_impl` when the handle is invalid.
+*/
 @(require_results)
 d3d11_buffer_get_internal_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
@@ -100,16 +217,80 @@ d3d11_buffer_get_internal_impl :: #force_inline proc "contextless" (
     return d3d11_buffer_get_impl(buffer, loc)
 }
 
+/*
+Returns shared buffer metadata when `buffer` is live, or nil for a stale handle.
+
+Inputs:
+
+- `buffer`: Public buffer handle to inspect.
+
+Returns:
+
+- Shared `_Buffer_Impl`, or `nil` when the handle is empty, stale or has no
+  device.
+
+Note:
+
+- Probes the device table without panicking.
+*/
+@(require_results)
+d3d11_buffer_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    buffer: Buffer,
+    loc := #caller_location,
+) -> ^_Buffer_Impl {
+    // Empty and device-less handles cannot name a live buffer.
+    if buffer == {} || buffer.device == nil {
+        return nil
+    }
+    device_impl := d3d11_device_get_impl(buffer.device, loc)
+    // Probe once without panicking so stale handles return nil.
+    impl := dhm_get_if_valid(
+        &device_impl.buffers,
+        unpack_handle(D3D11_Buffer_Handle, buffer.handle),
+    )
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Resolves a buffer handle to its D3D11 implementation.
+
+Inputs:
+
+- `buffer`: Buffer handle to look up in its device table.
+
+Returns:
+
+- Pointer to the live `D3D11_Buffer_Impl`.
+
+Note:
+
+- Panics when the handle is empty or stale.
+*/
 @(require_results)
 d3d11_buffer_get_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
 ) -> ^D3D11_Buffer_Impl {
+    // Reject null handles before resolving the device table entry.
     assert_contextless(buffer != {}, "invalid buffer", loc)
     device_impl := d3d11_device_get_impl(buffer.device, loc)
     return get_handle_impl(&device_impl.buffers, buffer.handle, loc)
 }
 
+/*
+Returns the tracker index assigned to a buffer.
+
+Inputs:
+
+- `buffer`: Buffer whose tracker index is queried.
+
+Returns:
+
+- The buffer's dense tracker index.
+*/
 d3d11_buffer_tracker_index :: proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
@@ -121,10 +302,28 @@ d3d11_buffer_tracker_index :: proc "contextless" (
 // Storage management
 // -----------------------------------------------------------------------------
 
+/*
+Reports whether a buffer can be emulated with a CPU-side upload shadow.
+
+Inputs:
+
+- `usage`: Public buffer usage set.
+- `visible_size`: Application-visible buffer size in bytes.
+
+Returns:
+
+- `true` when usage is limited to Map_Write (and optionally Copy_Src) and the
+  visible size fits `D3D11_MAX_CPU_UPLOAD_BUFFER_SIZE`; `false` otherwise.
+
+Note:
+
+- Emulated upload buffers keep zeroed host memory and create D3D storage lazily.
+*/
 d3d11_buffer_can_emulate_upload :: proc "contextless" (
     usage: Buffer_Usages,
     visible_size: u64,
 ) -> bool {
+    // Only Map_Write buffers that may also be copied out can use the shadow.
     if .Map_Write not_in usage {
         return false
     }
@@ -134,7 +333,20 @@ d3d11_buffer_can_emulate_upload :: proc "contextless" (
     return visible_size <= D3D11_MAX_CPU_UPLOAD_BUFFER_SIZE
 }
 
+/*
+Returns the aligned byte size of a buffer's native D3D11 storage.
+
+Inputs:
+
+- `impl`: Buffer implementation whose size and usage are inspected.
+
+Returns:
+
+- Storage size aligned to 256 bytes for uniform buffers, or 16 bytes otherwise,
+  with a minimum of 4 bytes and 12 bytes for indirect buffers.
+*/
 d3d11_buffer_storage_size :: proc "contextless" (impl: ^D3D11_Buffer_Impl) -> u64 {
+    // Keep a 4-byte minimum, then apply usage-specific alignment/minimum rules.
     size := max(impl.size, u64(4))
     if .Uniform in impl.usage {
         // SetConstantBuffers1 counts are 16-constant (256-byte) aligned.
@@ -147,14 +359,29 @@ d3d11_buffer_storage_size :: proc "contextless" (impl: ^D3D11_Buffer_Impl) -> u6
     return align_size(size, 16)
 }
 
-// Returns whether this buffer is eligible for the D3D11.1 MapOnDefaultBuffers
-// path (DEFAULT storage with CPU access flags shared by CPU mapping and GPU
-// binding). Buffers with uniform/vertex/index/indirect usage are excluded, and
-// on non-UMA adapters MapWrite keeps the DYNAMIC path unless explicitly forced.
+/*
+Reports whether a buffer is eligible for the D3D11.1 MapOnDefaultBuffers path.
+
+Inputs:
+
+- `impl`: Buffer implementation to inspect.
+
+Returns:
+
+- `true` when the buffer is not upload-emulated, the device path and adapter
+  capability are enabled, usage excludes uniform/vertex/index/indirect, and the
+  requested map mode is allowed; `false` otherwise.
+
+Note:
+
+- Buffers with uniform/vertex/index/indirect usage are excluded.
+- On non-UMA adapters Map_Write keeps the DYNAMIC path unless explicitly forced.
+*/
 d3d11_buffer_can_use_mappable_default :: proc(
     impl: ^D3D11_Buffer_Impl,
     loc := #caller_location,
 ) -> bool {
+    // Upload-emulated buffers already hold a CPU shadow; check device paths.
     if impl.is_upload {
         return false
     }
@@ -179,9 +406,22 @@ d3d11_buffer_can_use_mappable_default :: proc(
     return true
 }
 
+/*
+Reports whether a storage variant can be the destination of a resource copy.
+
+Inputs:
+
+- `storage`: Storage variant to inspect.
+
+Returns:
+
+- `true` for GPU copy-destination constant buffers, GPU-writable non-constant
+  buffers and staging buffers; `false` for CPU-writable DYNAMIC storage.
+*/
 d3d11_buffer_storage_supports_copy_dst :: proc "contextless" (
     storage: ^D3D11_Buffer_Storage,
 ) -> bool {
+    // DEFAULT GPU storages and staging buffers accept direct resource copies.
     #partial switch storage.storage_type {
     case .GPU_Copy_Dst_Constant_Buffer, .GPU_Writable_Non_Constant_Buffer, .Staging:
         return true
@@ -189,8 +429,26 @@ d3d11_buffer_storage_supports_copy_dst :: proc "contextless" (
     return false
 }
 
+/*
+Computes the effective buffer usage set for D3D11 path selection.
+
+Inputs:
+
+- `impl`: Buffer implementation whose usage is inspected.
+
+Returns:
+
+- The public/backend usage set, with `.Copy_Src` added when a GPU-writable
+  storage or indirect buffer is also CPU-visible.
+
+Note:
+
+- The added Copy_Src permits a staging/readback path without changing the
+  public usage.
+*/
 d3d11_buffer_effective_uses :: proc "contextless" (impl: ^D3D11_Buffer_Impl) -> Buffer_Uses {
     uses := impl.usage
+    // GPU-visible storage/indirect reads that are also CPU-visible need Copy_Src.
     has_gpu_writable := (uses & Buffer_Uses{.Storage_Read_Write, .Indirect}) != {}
     has_cpu_visible := .Map_Read in uses || (uses & BUFFER_USES_STAGING) == BUFFER_USES_STAGING
     if has_gpu_writable && has_cpu_visible {
@@ -199,6 +457,28 @@ d3d11_buffer_effective_uses :: proc "contextless" (impl: ^D3D11_Buffer_Impl) -> 
     return uses
 }
 
+/*
+Returns the requested storage variant, creating its native buffer on first use.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the storage array.
+- `storage_type`: Storage variant to create or reuse.
+
+Returns:
+
+- Pointer to the populated `D3D11_Buffer_Storage`.
+
+Note:
+
+- DYNAMIC constant/non-constant storages get CPU write access and bind flags;
+  DEFAULT GPU storage gets device-local flags and optional mappable-default
+  CPU access; staging storage gets STAGING usage.
+- Constant-buffer storages are capped at 64 KiB and have a minimum 16-byte
+  width.
+- `CreateBuffer` failure is fatal through `d3d_check`.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_get_or_create_storage_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     storage_type: D3D11_Buffer_Storage_Type,
@@ -211,6 +491,7 @@ d3d11_buffer_get_or_create_storage_locked :: proc(
 
     device_impl := d3d11_device_get_impl(impl.device, loc)
 
+    // Build the descriptor appropriate for the requested storage role.
     byte_width := u32(d3d11_buffer_storage_size(impl))
     desc := d3d11.BUFFER_DESC {
         ByteWidth           = byte_width,
@@ -267,6 +548,7 @@ d3d11_buffer_get_or_create_storage_locked :: proc(
         desc.ByteWidth = max(desc.ByteWidth, 16)
     }
 
+    // Record raw-UAV capability before creating the native buffer.
     storage.supports_raw_uav =
         (.UNORDERED_ACCESS in desc.BindFlags) && (.BUFFER_ALLOW_RAW_VIEWS in desc.MiscFlags)
     d3d_buffer: ^d3d11.IBuffer
@@ -282,18 +564,52 @@ d3d11_buffer_get_or_create_storage_locked :: proc(
     return storage
 }
 
+/*
+Marks a storage variant as the latest authoritative buffer contents.
+
+Inputs:
+
+- `impl`: Buffer implementation to update.
+- `storage_type`: Storage variant that received the new contents.
+
+Note:
+
+- Advances the storage revision and records it as `last_updated_storage`.
+- Callers that mutate GPU-visible bytes must also invalidate any host-shadow
+  mirror when the mutation did not come through the host-write shadow path.
+*/
 d3d11_buffer_mark_updated :: proc(
     impl: ^D3D11_Buffer_Impl,
     storage_type: D3D11_Buffer_Storage_Type,
 ) {
+    // Advance the storage revision and remember it as the authoritative copy.
     storage := &impl.storages[storage_type]
     storage.revision += 1
     impl.last_updated_storage = storage_type
     impl.has_last_updated = true
 }
 
-// Copies the authoritative contents into `storage_type`. Caller holds the
-// device context lock.
+/*
+Copies authoritative buffer contents into a target storage when needed.
+
+Inputs:
+
+- `impl`: Buffer implementation being synchronized.
+- `storage_type`: Storage variant to synchronize as the destination.
+
+Returns:
+
+- Pointer to the synchronized destination storage.
+
+Note:
+
+- Returns immediately when no storage was updated yet, the target already holds
+  the current revision, or the target is the same storage.
+- Copy-destination storages use `CopyResource` or a bounded
+  `CopySubresourceRegion` for constant buffers; DYNAMIC storages synchronize
+  through staging and mapped copies.
+- Caller must hold the device context lock.
+*/
 d3d11_buffer_sync_storage_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     storage_type: D3D11_Buffer_Storage_Type,
@@ -303,6 +619,7 @@ d3d11_buffer_sync_storage_locked :: proc(
     ctx := device_impl.d3d_context
 
     dst := d3d11_buffer_get_or_create_storage_locked(impl, storage_type, loc)
+    // Nothing to copy until a storage has authoritative contents.
     if !impl.has_last_updated {
         return dst
     }
@@ -311,6 +628,7 @@ d3d11_buffer_sync_storage_locked :: proc(
     if current_type == storage_type || current.d3d_buffer == nil {
         return dst
     }
+    // Skip the copy when the destination already matches the revision.
     if dst.revision == current.revision && dst.d3d_buffer != nil {
         return dst
     }
@@ -416,9 +734,23 @@ d3d11_buffer_sync_storage_locked :: proc(
     return dst
 }
 
-// Clears `[start, end)` of a GPU storage to zero. Uses D3D11.1 ClearView on a
-// cached raw UAV when enabled and supported, otherwise the zero staging copy
-// fallback. Caller holds the device context lock.
+/*
+Clears a byte range of GPU storage to zero.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the storage.
+- `storage`: GPU storage to clear.
+- `start`: First byte offset to clear.
+- `end`: One past the last byte offset to clear.
+
+Note:
+
+- Invalidates any host-shadow mirror.
+- Uses D3D11.1 `ClearView` on a cached raw UAV when enabled, supported and
+  alignment allows; otherwise falls back to the zero-staging copy helper.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_clear_storage_range_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     storage: ^D3D11_Buffer_Storage,
@@ -457,13 +789,28 @@ d3d11_buffer_clear_storage_range_locked :: proc(
     d3d11_device_clear_buffer_range_locked(device_impl, storage.d3d_buffer, start, end, loc)
 }
 
+/*
+Ensures a GPU-backed buffer has been zero-initialized once.
+
+Inputs:
+
+- `impl`: Buffer implementation whose initialization state is checked.
+
+Note:
+
+- When `gpu_initialized` is false, clears the GPU-writable storage, marks it
+  updated, records the initialization tracker range and sets the flag.
+- Caller must hold the device context lock.
+*/
 d3d11_buffer_ensure_zero_initialized_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     loc := #caller_location,
 ) {
+    // Already initialized GPU storage needs no further work.
     if impl.gpu_initialized {
         return
     }
+    // Clear the GPU storage once and record the initialized range.
     storage := d3d11_buffer_get_or_create_storage_locked(
         impl,
         .GPU_Writable_Non_Constant_Buffer,
@@ -475,11 +822,28 @@ d3d11_buffer_ensure_zero_initialized_locked :: proc(
     impl.gpu_initialized = true
 }
 
-// Maps a byte range of the authoritative buffer contents for CPU reading.
-// Upload buffers return their host memory directly. GPU buffers copy only the
-// requested (4-byte-aligned) range into the staging storage, avoiding a full
-// buffer CopyResource for small readbacks such as indirect arguments or strip
-// index scans. Call `d3d11_buffer_unmap_read_range_locked` when done.
+/*
+Maps a byte range of the authoritative buffer contents for CPU reading.
+
+Inputs:
+
+- `impl`: Buffer implementation to read.
+- `offset`: First visible byte offset to map.
+- `size`: Number of bytes to map; zero returns a nil pointer with `ok == true`.
+
+Returns:
+
+- `ptr`: Pointer to the mapped bytes, or `nil` on failure.
+- `ok`: `true` when the range was mapped; `false` when bounds or mapping failed.
+
+Note:
+
+- Upload buffers return their host memory directly.
+- GPU buffers ensure zero initialization, then use the mappable-default READ
+  path when eligible or copy only the requested aligned range into staging.
+- Call `d3d11_buffer_unmap_read_range_locked` when done; caller holds the
+  context lock.
+*/
 d3d11_buffer_map_read_range_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     offset: u64,
@@ -489,6 +853,7 @@ d3d11_buffer_map_read_range_locked :: proc(
     ptr: rawptr,
     ok: bool,
 ) {
+    // Empty ranges map successfully without touching storage.
     if size == 0 {
         return nil, true
     }
@@ -511,6 +876,7 @@ d3d11_buffer_map_read_range_locked :: proc(
         return nil, false
     }
 
+    // Prefer mapping the default CPU-mappable storage when available.
     if d3d11_buffer_can_use_mappable_default(impl, loc) {
         storage := d3d11_buffer_sync_storage_locked(impl, .GPU_Writable_Non_Constant_Buffer, loc)
         if storage == nil || storage.d3d_buffer == nil {
@@ -524,6 +890,7 @@ d3d11_buffer_map_read_range_locked :: proc(
         return rawptr(uintptr(mapped.pData) + uintptr(offset)), true
     }
 
+    // Otherwise use staging, copying only the requested aligned range.
     staging: ^D3D11_Buffer_Storage
     if impl.has_last_updated &&
        impl.last_updated_storage == .Staging &&
@@ -577,18 +944,44 @@ d3d11_buffer_map_read_range_locked :: proc(
     return rawptr(uintptr(mapped.pData) + uintptr(offset)), true
 }
 
+/*
+Ends a temporary mapped read range.
+
+Inputs:
+
+- `impl`: Buffer implementation whose temporary mapping is released.
+
+Note:
+
+- Upload buffers are a no-op.
+- Unmaps `temporary_map_storage` when its native buffer exists and resets the
+  tracked storage type to staging.
+*/
 d3d11_buffer_unmap_read_range_locked :: proc(impl: ^D3D11_Buffer_Impl, loc := #caller_location) {
+    // Upload buffers were never natively mapped.
     if impl.is_upload {
         return
     }
     device_impl := d3d11_device_get_impl(impl.device, loc)
     storage := &impl.storages[impl.temporary_map_storage]
+    // Release the native mapping when the temporary storage exists.
     if storage.d3d_buffer != nil {
         device_impl.d3d_context->Unmap(cast(^d3d11.IResource)storage.d3d_buffer, 0)
     }
     impl.temporary_map_storage = .Staging
 }
 
+/*
+Frees the cached primitive-restart runs and clears validity.
+
+Inputs:
+
+- `impl`: Buffer implementation whose cache is freed.
+
+Note:
+
+- Private file helper.
+*/
 @(private = "file")
 d3d11_buffer_free_index_restart_cache :: proc(impl: ^D3D11_Buffer_Impl) {
     if impl.index_restart_cache.runs != nil {
@@ -598,6 +991,24 @@ d3d11_buffer_free_index_restart_cache :: proc(impl: ^D3D11_Buffer_Impl) {
     impl.index_restart_cache.valid = false
 }
 
+/*
+Reports whether a buffer may keep a CPU host-shadow mirror.
+
+Inputs:
+
+- `impl`: Buffer implementation to inspect.
+
+Returns:
+
+- `true` when public usage includes Index or Indirect and excludes Storage;
+  `false` otherwise.
+
+Note:
+
+- Writable storage/UAV buffers are excluded because the application can mutate
+  them on the GPU; host-write mirroring is only valid for read-oriented inputs.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_buffer_can_shadow_cpu_read :: proc(impl: ^D3D11_Buffer_Impl) -> bool {
     // Buffers the application can bind as writable storage/UAV cannot be
@@ -610,21 +1021,43 @@ d3d11_buffer_can_shadow_cpu_read :: proc(impl: ^D3D11_Buffer_Impl) -> bool {
     )
 }
 
+/*
+Marks the buffer's host-shadow mirror as stale.
+
+Inputs:
+
+- `impl`: Buffer implementation whose shadow validity is cleared.
+*/
 d3d11_buffer_invalidate_host_shadow :: proc(impl: ^D3D11_Buffer_Impl) {
     impl.host_shadow_valid = false
 }
 
+/*
+Returns the device-pool shadow slice backing a buffer's host mirror.
+
+Inputs:
+
+- `device_impl`: Device owning the inline shadow slots.
+- `impl`: Buffer implementation whose slot token and visible size are used.
+
+Returns:
+
+- Slice of the slot sized to `visible_size`, or `nil` when the token is invalid
+  or the size does not fit the slot.
+*/
 d3d11_buffer_host_shadow_slice :: proc(
     device_impl: ^D3D11_Device_Impl,
     impl: ^D3D11_Buffer_Impl,
 ) -> []u8 {
     slot := impl.host_shadow_slot
+    // Regular slot tokens are 1..D3D11_HOST_SHADOW_SLOT_COUNT.
     if slot >= 1 && slot <= D3D11_HOST_SHADOW_SLOT_COUNT {
         if impl.visible_size == 0 || impl.visible_size > D3D11_HOST_SHADOW_SLOT_SIZE {
             return nil
         }
         return device_impl.host_shadow_slots[int(slot - 1)][:int(impl.visible_size)]
     }
+    // Small-slot tokens start at D3D11_HOST_SHADOW_SMALL_TOKEN_BASE.
     if slot >= D3D11_HOST_SHADOW_SMALL_TOKEN_BASE &&
        slot < D3D11_HOST_SHADOW_SMALL_TOKEN_BASE + D3D11_HOST_SHADOW_SMALL_SLOT_COUNT {
         if impl.visible_size == 0 || impl.visible_size > D3D11_HOST_SHADOW_SMALL_SLOT_SIZE {
@@ -636,12 +1069,31 @@ d3d11_buffer_host_shadow_slice :: proc(
     return nil
 }
 
+/*
+Reserves an inline device shadow slot for a buffer.
+
+Inputs:
+
+- `device_impl`: Device owning the shadow pool.
+- `size`: Visible buffer size in bytes.
+
+Returns:
+
+- A slot token (`0` when none is available), where small slots use a dedicated
+  token range and regular slots use index + 1.
+
+Note:
+
+- Uses the small-slot pool first when `size` fits it, then the general pool.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_host_shadow_acquire :: proc(device_impl: ^D3D11_Device_Impl, size: u64) -> u32 {
     if size == 0 || size > D3D11_HOST_SHADOW_SLOT_SIZE {
         return 0
     }
     sync.guard(&device_impl.host_shadow_mtx)
+    // Try compact small slots first, then fall back to regular slots.
     if size <= D3D11_HOST_SHADOW_SMALL_SLOT_SIZE {
         for i in 0 ..< D3D11_HOST_SHADOW_SMALL_SLOT_COUNT {
             bit := u32(1) << u32(i)
@@ -661,12 +1113,27 @@ d3d11_host_shadow_acquire :: proc(device_impl: ^D3D11_Device_Impl, size: u64) ->
     return 0
 }
 
+/*
+Releases a buffer's inline host-shadow slot back to the device pool.
+
+Inputs:
+
+- `impl`: Buffer implementation to detach from its slot.
+- `device_impl`: Device owning the shadow pool.
+
+Note:
+
+- Clears the corresponding used bit under `host_shadow_mtx`, resets the slot
+  token to zero and invalidates the shadow.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_buffer_release_host_shadow :: proc(
     impl: ^D3D11_Buffer_Impl,
     device_impl: ^D3D11_Device_Impl,
 ) {
     slot := impl.host_shadow_slot
+    // Clear the matching used bit for either regular or small slot tokens.
     if slot != 0 {
         if slot <= D3D11_HOST_SHADOW_SLOT_COUNT {
             sync.guard(&device_impl.host_shadow_mtx)
@@ -682,17 +1149,37 @@ d3d11_buffer_release_host_shadow :: proc(
     impl.host_shadow_valid = false
 }
 
+/*
+Seeds a buffer's host-shadow mirror with a full snapshot.
+
+Inputs:
+
+- `impl`: Buffer implementation receiving the shadow.
+- `device_impl`: Device owning the shadow pool.
+- `data`: Source bytes; must cover at least `visible_size`.
+
+Returns:
+
+- `true` when the shadow was filled and marked valid; `false` when the buffer
+  is ineligible, too large, the slot is unavailable or the slice is invalid.
+
+Note:
+
+- Acquires a slot lazily when the buffer has none yet.
+*/
 d3d11_buffer_seed_host_shadow_full :: proc(
     impl: ^D3D11_Buffer_Impl,
     device_impl: ^D3D11_Device_Impl,
     data: []u8,
 ) -> bool {
+    // Reject undersized sources, oversized buffers or ineligible usage.
     if len(data) < int(impl.visible_size) ||
        impl.visible_size == 0 ||
        impl.visible_size > D3D11_HOST_SHADOW_SLOT_SIZE ||
        !d3d11_buffer_can_shadow_cpu_read(impl) {
         return false
     }
+    // Acquire a pool slot lazily when the buffer has none yet.
     if impl.host_shadow_slot == 0 {
         slot := d3d11_host_shadow_acquire(device_impl, impl.visible_size)
         if slot == 0 {
@@ -704,16 +1191,31 @@ d3d11_buffer_seed_host_shadow_full :: proc(
     if shadow == nil {
         return false
     }
+    // Copy the full visible snapshot and mark the mirror valid.
     copy(shadow, data[:int(impl.visible_size)])
     impl.host_shadow_valid = true
     return true
 }
 
-// Mirrors host writes into the optional buffer shadow. A full overwrite after
-// the buffer was seen by a CPU-read path (strip-restart split or indirect
-// argument read) acquires/revalidates a pool slot; partial writes update an
-// already-valid shadow. If the pool is exhausted or the buffer exceeds the
-// slot size, the shadow stays disabled and reads use the GPU readback fallback.
+/*
+Mirrors host writes into the optional buffer shadow.
+
+Inputs:
+
+- `impl`: Buffer implementation receiving the write.
+- `device_impl`: Device owning the shadow pool.
+- `offset`: Byte offset of the write within the buffer.
+- `data`: Bytes written by the host.
+
+Note:
+
+- A valid shadow is updated in place for full or partial writes.
+- A previously unseen shadow is acquired on a full overwrite only when the
+  buffer has been observed by a CPU-read path.
+- If the pool is exhausted or the buffer exceeds the slot size, the shadow
+  stays disabled and reads fall back to GPU readback.
+- Private file helper.
+*/
 @(private = "file")
 d3d11_buffer_update_host_shadow_host_write :: proc(
     impl: ^D3D11_Buffer_Impl,
@@ -721,12 +1223,14 @@ d3d11_buffer_update_host_shadow_host_write :: proc(
     offset: u64,
     data: []u8,
 ) {
+    // Ignore empty writes, oversized buffers or ineligible usage.
     if len(data) == 0 ||
        impl.visible_size == 0 ||
        impl.visible_size > D3D11_HOST_SHADOW_SLOT_SIZE ||
        !d3d11_buffer_can_shadow_cpu_read(impl) {
         return
     }
+    // Update an already-valid shadow in place for partial or full writes.
     if impl.host_shadow_valid && impl.host_shadow_slot != 0 {
         shadow := d3d11_buffer_host_shadow_slice(device_impl, impl)
         if shadow == nil || offset >= impl.visible_size {
@@ -736,24 +1240,58 @@ d3d11_buffer_update_host_shadow_host_write :: proc(
         copy(shadow[int(offset):int(offset + n)], data[:int(n)])
         return
     }
+    // Otherwise seed only on a full overwrite after a CPU-read observation.
     if !impl.host_shadow_seen || offset != 0 || u64(len(data)) < impl.visible_size {
         return
     }
     d3d11_buffer_seed_host_shadow_full(impl, device_impl, data)
 }
 
-// Returns a GPU-usable storage for non-uniform reads/writes, synchronized with
-// the authoritative contents. Caller holds the device context lock.
+/*
+Returns a GPU-writable non-constant storage synchronized with authoritative data.
+
+Inputs:
+
+- `impl`: Buffer implementation whose storage is requested.
+- `for_write`: Reserved write-path hint (currently both reads and writes use the
+  same synchronized GPU storage).
+
+Returns:
+
+- Pointer to the synchronized GPU-writable storage.
+
+Note:
+
+- Ensures zero initialization before synchronization.
+- Caller must hold the device context lock.
+*/
 d3d11_buffer_get_gpu_storage_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     for_write := false,
     loc := #caller_location,
 ) -> ^D3D11_Buffer_Storage {
+    // Ensure initialized storage holds the latest authoritative contents.
     d3d11_buffer_ensure_zero_initialized_locked(impl, loc)
     storage := d3d11_buffer_sync_storage_locked(impl, .GPU_Writable_Non_Constant_Buffer, loc)
     return storage
 }
 
+/*
+Returns a GPU copy-destination constant-buffer storage synchronized with
+authoritative data.
+
+Inputs:
+
+- `impl`: Buffer implementation whose constant storage is requested.
+
+Returns:
+
+- Pointer to the synchronized constant-buffer storage.
+
+Note:
+
+- Ensures zero initialization before synchronization.
+*/
 d3d11_buffer_get_constant_storage_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     loc := #caller_location,
@@ -762,6 +1300,14 @@ d3d11_buffer_get_constant_storage_locked :: proc(
     return d3d11_buffer_sync_storage_locked(impl, .GPU_Copy_Dst_Constant_Buffer, loc)
 }
 
+/*
+Marks a storage write through the standard revision path.
+
+Inputs:
+
+- `impl`: Buffer implementation to update.
+- `storage_type`: Storage variant that received the write.
+*/
 d3d11_buffer_mark_write_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     storage_type: D3D11_Buffer_Storage_Type,
@@ -769,6 +1315,24 @@ d3d11_buffer_mark_write_locked :: proc(
     d3d11_buffer_mark_updated(impl, storage_type)
 }
 
+/*
+Writes host bytes into a buffer range.
+
+Inputs:
+
+- `dst`: Destination buffer implementation.
+- `offset`: Byte offset within the buffer.
+- `data`: Source bytes to write.
+
+Note:
+
+- Upload-emulated buffers copy into `upload_data` and mark the range initialized.
+- GPU buffers ensure zero initialization, update the GPU storage range through
+  `d3d11_update_subresource_locked`, advance the revision, mark initialization
+  and update the host-shadow mirror.
+- Out-of-range upload writes are ignored.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_write_host_bytes_locked :: proc(
     dst: ^D3D11_Buffer_Impl,
     offset: u64,
@@ -778,6 +1342,7 @@ d3d11_buffer_write_host_bytes_locked :: proc(
     if len(data) == 0 {
         return
     }
+    // Upload-emulated buffers write their CPU shadow directly.
     if dst.is_upload {
         start := int(offset)
         end := start + len(data)
@@ -788,6 +1353,7 @@ d3d11_buffer_write_host_bytes_locked :: proc(
         buffer_init_tracker_mark_initialized(&dst.init, offset, u64(len(data)))
         return
     }
+    // Native buffers update the synchronized GPU storage range.
     device_impl := d3d11_device_get_impl(dst.device, loc)
     d3d11_buffer_ensure_zero_initialized_locked(dst, loc)
     storage := d3d11_buffer_get_gpu_storage_locked(dst, true, loc)
@@ -817,8 +1383,25 @@ d3d11_buffer_write_host_bytes_locked :: proc(
     d3d11_buffer_update_host_shadow_host_write(dst, device_impl, offset, data)
 }
 
-// Copies `size` bytes inside/between buffers on the immediate context. Caller
-// holds the device context lock.
+/*
+Copies bytes between two buffer implementations on the immediate context.
+
+Inputs:
+
+- `src`: Source buffer implementation.
+- `src_offset`: Source byte offset.
+- `dst`: Destination buffer implementation.
+- `dst_offset`: Destination byte offset.
+- `size`: Number of bytes to copy.
+
+Note:
+
+- Upload sources route through `d3d11_buffer_write_host_bytes_locked`; upload
+  destinations are ignored.
+- GPU copies use `CopySubresourceRegion`, mark the destination updated and
+  invalidate its host shadow.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_copy_to_buffer_locked :: proc(
     src: ^D3D11_Buffer_Impl,
     src_offset: u64,
@@ -827,6 +1410,7 @@ d3d11_buffer_copy_to_buffer_locked :: proc(
     size: u64,
     loc := #caller_location,
 ) {
+    // Empty copies are no-ops; upload sources are routed through host writes.
     if size == 0 {
         return
     }
@@ -839,12 +1423,14 @@ d3d11_buffer_copy_to_buffer_locked :: proc(
         d3d11_buffer_write_host_bytes_locked(dst, dst_offset, src.upload_data[start:end], loc)
         return
     }
+    // Upload-emulated destinations are not valid GPU copy targets.
     if dst.is_upload {
         return
     }
     device_impl := d3d11_device_get_impl(dst.device, loc)
     ctx := device_impl.d3d_context
 
+    // Synchronize both GPU storages, then copy the source subresource region.
     src_storage := d3d11_buffer_get_gpu_storage_locked(src, false, loc)
     dst_storage := d3d11_buffer_get_gpu_storage_locked(dst, true, loc)
 
@@ -870,14 +1456,29 @@ d3d11_buffer_copy_to_buffer_locked :: proc(
     d3d11_buffer_invalidate_host_shadow(dst)
 }
 
-// Clears a byte range to zero in the GPU storage. Caller holds the device
-// context lock.
+/*
+Clears a byte range of a buffer to zero.
+
+Inputs:
+
+- `impl`: Buffer implementation to clear.
+- `offset`: First byte offset to clear.
+- `size`: Number of bytes to clear.
+
+Note:
+
+- Upload buffers zero their host shadow range and mark initialization.
+- GPU buffers ensure zero initialization, clear the GPU storage range and mark
+  the storage updated.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_clear_range_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     offset: u64,
     size: u64,
     loc := #caller_location,
 ) {
+    // Empty clears are no-ops; upload shadows zero their host range directly.
     if size == 0 {
         return
     }
@@ -891,6 +1492,7 @@ d3d11_buffer_clear_range_locked :: proc(
         buffer_init_tracker_mark_initialized(&impl.init, offset, size)
         return
     }
+    // GPU buffers clear the synchronized storage range and mark it updated.
     d3d11_buffer_ensure_zero_initialized_locked(impl, loc)
     storage := d3d11_buffer_get_gpu_storage_locked(impl, true, loc)
     d3d11_buffer_clear_storage_range_locked(impl, storage, offset, offset + size, loc)
@@ -901,6 +1503,26 @@ d3d11_buffer_clear_range_locked :: proc(
 // Raw SRV / UAV views
 // -----------------------------------------------------------------------------
 
+/*
+Returns a cached raw buffer SRV for a byte range, creating it on first use.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the SRV cache.
+- `offset`: Byte offset of the view.
+- `size`: Byte size of the view.
+
+Returns:
+
+- Cached or newly created raw `IShaderResourceView`.
+
+Note:
+
+- Uses the synchronized GPU storage and caches by native buffer/offset/size.
+- Size is aligned to a minimum of 4 bytes.
+- Creation failure is fatal through `d3d_check`.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_get_or_create_srv_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     offset: u64,
@@ -913,6 +1535,7 @@ d3d11_buffer_get_or_create_srv_locked :: proc(
         offset     = offset,
         size       = size,
     }
+    // Reuse a cached raw view for this storage range.
     if cached, ok := impl.srv_cache[key]; ok {
         return cached
     }
@@ -937,6 +1560,26 @@ d3d11_buffer_get_or_create_srv_locked :: proc(
     return srv
 }
 
+/*
+Returns a cached raw UAV for a storage and byte range, creating it on first use.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the UAV cache.
+- `storage`: Storage variant that supplies the native buffer.
+- `offset`: Byte offset of the view.
+- `size`: Byte size of the view.
+
+Returns:
+
+- Cached or newly created raw `IUnorderedAccessView`.
+
+Note:
+
+- Caches by native buffer/offset/size and aligns size to a minimum of 4 bytes.
+- Creation failure is fatal through `d3d_check`.
+- Caller must hold the device context lock; internal helper.
+*/
 d3d11_buffer_get_or_create_uav_for_storage_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     storage: ^D3D11_Buffer_Storage,
@@ -949,6 +1592,7 @@ d3d11_buffer_get_or_create_uav_for_storage_locked :: proc(
         offset     = offset,
         size       = size,
     }
+    // Reuse a cached raw view for this storage range.
     if cached, ok := impl.uav_cache[key]; ok {
         return cached
     }
@@ -973,12 +1617,30 @@ d3d11_buffer_get_or_create_uav_for_storage_locked :: proc(
     return uav
 }
 
+/*
+Returns a cached raw UAV on the buffer's GPU storage.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the UAV cache.
+- `offset`: Byte offset of the view.
+- `size`: Byte size of the view.
+
+Returns:
+
+- Cached or newly created raw `IUnorderedAccessView`.
+
+Note:
+
+- Resolves the synchronized GPU-writable storage before creating the view.
+*/
 d3d11_buffer_get_or_create_uav_locked :: proc(
     impl: ^D3D11_Buffer_Impl,
     offset: u64,
     size: u64,
     loc := #caller_location,
 ) -> ^d3d11.IUnorderedAccessView {
+    // Resolve the GPU storage and delegate to the storage-keyed cache helper.
     storage := d3d11_buffer_get_gpu_storage_locked(impl, true, loc)
     return d3d11_buffer_get_or_create_uav_for_storage_locked(impl, storage, offset, size, loc)
 }
@@ -987,32 +1649,50 @@ d3d11_buffer_get_or_create_uav_locked :: proc(
 // Creation
 // -----------------------------------------------------------------------------
 
+/*
+Creates a D3D11 buffer implementation and public handle.
+
+Inputs:
+
+- `device`: Device that will own the buffer.
+- `descriptor`: Resolved buffer descriptor from the core path.
+
+Returns:
+
+- A new `Buffer` handle, or `{}` when table allocation fails.
+
+Note:
+
+- Publishes shared size/usage/tracker fields, clones the label and allocates
+  the SRV/UAV caches.
+- Upload-emulated buffers allocate a zeroed CPU-side shadow up front and mark
+  initialization complete; native D3D storage is created lazily.
+*/
 @(require_results)
 d3d11_create_buffer :: proc(
     device: Device,
-    descriptor: Buffer_Descriptor,
+    descriptor: Buffer_Descriptor_Impl,
     loc := #caller_location,
 ) -> Buffer {
     device_impl := d3d11_device_get_impl(device, loc)
-
-    desc, ok := pre_device_create_buffer(device, descriptor, loc)
-    if !ok {
-        return {}
-    }
+    desc := descriptor
 
     impl, handle := add_impl(&device_impl.buffers, D3D11_Buffer_Impl {
-        map_state    = Buffer_Map_State_Idle{},
-        device       = device,
-        size         = desc.size,
-        visible_size = desc.visible_size,
-        public_usage = descriptor.usage,
-        usage        = desc.usage,
-        is_coherent  = true,
+        base = _Buffer_Impl {
+            device       = device,
+            size         = desc.size,
+            visible_size = desc.visible_size,
+            map_state    = Buffer_Map_State_Idle{},
+            usage        = desc.usage,
+            public_usage = desc.public_usage,
+            is_coherent  = true,
+        },
     })
     if impl == nil {
         return {}
     }
 
+    // Own the label and initialize per-buffer view caches.
     context.allocator = device_impl.allocator
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, device_impl.allocator)
@@ -1025,151 +1705,101 @@ d3d11_create_buffer :: proc(
         map[D3D11_Buffer_View_Key]^d3d11.IUnorderedAccessView,
         device_impl.allocator,
     )
-    buffer_init_tracker_init(&impl.init, device_impl.allocator, desc.size)
 
-    out := new_handle(Buffer, device, handle)
-
-    if !d3d11_post_device_create_buffer(device, out, desc, loc) {
-        d3d11_buffer_release(out, loc)
-        return {}
+    // Upload-emulated buffers keep a CPU-side zeroed shadow as their
+    // authoritative copy; the actual backing storage is created on demand.
+    if d3d11_buffer_can_emulate_upload(desc.public_usage, desc.visible_size) {
+        impl.is_upload = true
+        impl.upload_data = make([]u8, int(desc.size), device_impl.allocator)
+        mem.set(raw_data(impl.upload_data), 0, int(desc.size))
+        impl.gpu_initialized = true
     }
 
-    return out
+    return new_handle(Buffer, device, handle)
 }
 
-d3d11_post_device_create_buffer :: proc(
-    device: Device,
+/*
+Zeroes an initialization range of a D3D11 buffer through its storage path.
+
+Inputs:
+
+- `buffer`: Buffer to zero.
+- `offset`: First byte offset of the initialization range.
+- `size`: Number of bytes to initialize.
+
+Returns:
+
+- `true` when the range was zeroed (or `size == 0`); `false` when an
+  upload-shadow range is out of bounds.
+
+Note:
+
+- Upload-emulated buffers zero the requested shadow range.
+- GPU-backed buffers map and zero the native storage, mark the storage updated
+  and record the buffer as initialized.
+*/
+d3d11_buffer_zero_initialization :: proc(
     buffer: Buffer,
-    descriptor: Buffer_Descriptor_Impl,
+    offset: u64,
+    size: u64,
     loc := #caller_location,
 ) -> bool {
-    device_impl := d3d11_device_get_impl(device, loc)
     impl := d3d11_buffer_get_impl(buffer, loc)
-
-    impl.tracker_index = shared_tracker_index_allocator_alloc(&device_impl.tracker_indices.buffers)
-
-    zero_buffer_mapping_locked :: proc(
-        buffer: Buffer,
-        impl: ^D3D11_Buffer_Impl,
-        size: u64,
-        loc := #caller_location,
-    ) {
-        device_impl2 := d3d11_device_get_impl(buffer.device, loc)
-        sync.guard(&device_impl2.context_mtx)
-        storage_type := impl_storage_for_write(impl, loc)
-        storage := d3d11_buffer_get_or_create_storage_locked(impl, storage_type, loc)
-        mapped: d3d11.MAPPED_SUBRESOURCE
-        if storage.mappable_default {
-            d3d_check(
-                device_impl2.d3d_context->Map(storage.d3d_buffer, 0, .READ_WRITE, {}, &mapped),
-                "D3D11: Map(buffer zero READ_WRITE) failed",
-                loc,
-            )
-        } else {
-            d3d_check(
-                device_impl2.d3d_context->Map(storage.d3d_buffer, 0, .WRITE_DISCARD, {}, &mapped),
-                "D3D11: Map(buffer zero WRITE_DISCARD) failed",
-                loc,
-            )
-        }
-        mem.set(mapped.pData, 0, int(d3d11_buffer_storage_size(impl)))
-        device_impl2.d3d_context->Unmap(storage.d3d_buffer, 0)
-        d3d11_buffer_mark_updated(impl, storage_type)
-        buffer_init_tracker_mark_initialized(&impl.init, 0, size)
-        impl.gpu_initialized = true
-    }
-
-    if d3d11_buffer_can_emulate_upload(impl.public_usage, impl.visible_size) {
-        impl.is_upload = true
-        impl.upload_data = make([]u8, int(impl.size), device_impl.allocator)
-        mem.set(raw_data(impl.upload_data), 0, int(impl.size))
-        buffer_init_tracker_mark_initialized(&impl.init, 0, impl.size)
-        impl.gpu_initialized = true
-        upload_use: Buffer_Uses
-        if descriptor.mapped_at_creation {
-            ptr: rawptr
-            if impl.visible_size > 0 {
-                ptr = rawptr(raw_data(impl.upload_data))
-            }
-            impl.map_state = Buffer_Map_State_Active {
-                ptr         = ptr,
-                is_coherent = true,
-                range       = {0, impl.visible_size},
-                mode        = .Write,
-            }
-            impl.mapped_ptr = ptr
-            intr.atomic_add(&device_impl.mapped_buffers, 1)
-            upload_use = {.Map_Write}
-        }
-        if sync.guard(&device_impl.trackers_mtx) {
-            device_buffer_tracker_insert_single(
-                &device_impl.trackers.buffers,
-                impl.tracker_index,
-                buffer,
-                upload_use,
-            )
-        }
+    if size == 0 {
         return true
     }
-
-    visible_size := impl.visible_size
-    actual_size := impl.size
-
-    buffer_use: Buffer_Uses
-    if !descriptor.mapped_at_creation {
-        if .Map_Write in descriptor.usage || .Map_Read in descriptor.usage {
-            zero_buffer_mapping_locked(buffer, impl, visible_size, loc)
-            buffer_init_tracker_mark_initialized(&impl.init, 0, actual_size)
-            impl.gpu_initialized = true
-        }
-    } else if .Map_Write in descriptor.usage {
-        zero_buffer_mapping_locked(buffer, impl, actual_size, loc)
-        ptr: rawptr
-        map_size := visible_size
-        if map_size == 0 {
-            ptr = nil
-        } else {
-            ptr = d3d11_buffer_map_range(buffer, .Write, 0, uint(map_size), loc)
-        }
-        impl.map_state = Buffer_Map_State_Active {
-            ptr         = ptr,
-            is_coherent = true,
-            range       = {0, map_size},
-            mode        = .Write,
-        }
-        impl.mapped_ptr = ptr
-        buffer_use = {.Map_Write}
-    } else {
-        staging_buffer: Staging_Buffer
-        if !staging_buffer_init_or_error(&staging_buffer, device, actual_size, loc) {
-            gpu_report_error(
-                device,
-                .Out_Of_Memory,
-                "failed to allocate buffer initialization staging buffer",
-                loc,
-            )
+    // Upload-emulated buffers zero the requested host-shadow slice.
+    if impl.is_upload {
+        start := int(offset)
+        end := start + int(size)
+        if start < 0 || end > len(impl.upload_data) {
             return false
         }
-        staging_buffer_write_zeros(&staging_buffer)
-
-        impl.map_state = Buffer_Map_State_Init {
-            staging_buffer = staging_buffer,
-        }
-        buffer_use = {.Copy_Dst}
+        mem.set(raw_data(impl.upload_data[start:end]), 0, int(size))
+        buffer_init_tracker_mark_initialized(&impl.init, offset, offset + size)
+        impl.gpu_initialized = true
+        return true
     }
-
-    {
-        sync.guard(&device_impl.trackers_mtx)
-        device_buffer_tracker_insert_single(
-            &device_impl.trackers.buffers,
-            impl.tracker_index,
-            buffer,
-            buffer_use,
+    device_impl := d3d11_device_get_impl(impl.device, loc)
+    sync.guard(&device_impl.context_mtx)
+    storage_type := impl_storage_for_write(impl, loc)
+    storage := d3d11_buffer_get_or_create_storage_locked(impl, storage_type, loc)
+    // Map the write storage; mappable-default keeps surrounding bytes intact.
+    mapped: d3d11.MAPPED_SUBRESOURCE
+    if storage.mappable_default {
+        d3d_check(
+            device_impl.d3d_context->Map(storage.d3d_buffer, 0, .READ_WRITE, {}, &mapped),
+            "D3D11: Map(buffer zero READ_WRITE) failed",
+            loc,
+        )
+    } else {
+        d3d_check(
+            device_impl.d3d_context->Map(storage.d3d_buffer, 0, .WRITE_DISCARD, {}, &mapped),
+            "D3D11: Map(buffer zero WRITE_DISCARD) failed",
+            loc,
         )
     }
+    mem.set(mapped.pData, 0, int(d3d11_buffer_storage_size(impl)))
+    device_impl.d3d_context->Unmap(storage.d3d_buffer, 0)
+    d3d11_buffer_mark_updated(impl, storage_type)
+    buffer_init_tracker_mark_initialized(&impl.init, 0, impl.size)
+    impl.gpu_initialized = true
     return true
 }
 
+/*
+Selects the storage variant to map for host writes.
+
+Inputs:
+
+- `impl`: Buffer implementation whose usage and mappable defaults are checked.
+
+Returns:
+
+- `.CPU_Writable_Constant_Buffer` for uniform-only buffers,
+  `.GPU_Writable_Non_Constant_Buffer` when mappable-default sharing applies, or
+  `.CPU_Writable_Non_Constant_Buffer` otherwise.
+*/
 impl_storage_for_write :: proc(
     impl: ^D3D11_Buffer_Impl,
     loc := #caller_location,
@@ -1191,6 +1821,28 @@ impl_storage_for_write :: proc(
 // Mapping
 // -----------------------------------------------------------------------------
 
+/*
+Resolves and validates a mapped byte range of a buffer.
+
+Inputs:
+
+- `buffer`: Buffer handle to inspect.
+- `offset`: Byte offset within the mapped range.
+- `size`: Requested byte size or `WHOLE_MAP_SIZE`.
+- `writable`: Whether the caller needs a writable mapping.
+
+Returns:
+
+- Pointer into the mapped range, or `nil` on validation failure.
+- `ok`: `true` when the range was mapped and validated.
+
+Note:
+
+- Validates live/not-destroyed state, map state, read-only writes, 8-byte
+  offset alignment, 4-byte size alignment and range bounds against the mapped
+  region.
+- Reports validation errors through the device validation path.
+*/
 d3d11_buffer_get_mapped_range_checked :: proc(
     buffer: Buffer,
     offset: uint,
@@ -1202,6 +1854,7 @@ d3d11_buffer_get_mapped_range_checked :: proc(
     bool,
 ) {
     device_impl := d3d11_device_get_impl(buffer.device, loc)
+    // Resolve without panicking so stale/destroyed handles report validation errors.
     impl := dhm_get_if_valid(
         &device_impl.buffers,
         unpack_handle(D3D11_Buffer_Handle, buffer.handle),
@@ -1215,6 +1868,7 @@ d3d11_buffer_get_mapped_range_checked :: proc(
         return nil, false
     }
 
+    // Derive the mapped region and base pointer from the current map state.
     mapped_start, mapped_end: u64
     base: rawptr
     switch &state in impl.map_state {
@@ -1224,6 +1878,7 @@ d3d11_buffer_get_mapped_range_checked :: proc(
         base = state.staging_buffer.ptr
 
     case Buffer_Map_State_Active:
+        // A read-only mapping cannot satisfy a writable range request.
         if writable && state.mode == .Read {
             gpu_report_validation_error(
                 buffer.device,
@@ -1244,6 +1899,7 @@ d3d11_buffer_get_mapped_range_checked :: proc(
         return nil, false
     }
 
+    // Validate alignment, WHOLE_MAP_SIZE resolution and mapped-region bounds.
     valid := true
     valid &= gpu_validate(
         buffer.device,
@@ -1277,12 +1933,26 @@ d3d11_buffer_get_mapped_range_checked :: proc(
     return rawptr(uintptr(base) + uintptr(u64(offset) - mapped_start)), true
 }
 
+/*
+Returns a read-only pointer into the buffer's current mapping.
+
+Inputs:
+
+- `buffer`: Buffer handle to read.
+- `offset`: Byte offset within the mapped range.
+- `size`: Requested byte size or `WHOLE_MAP_SIZE`.
+
+Returns:
+
+- Pointer into the mapped range, or `nil` when mapping validation fails.
+*/
 d3d11_buffer_get_const_mapped_range :: proc(
     buffer: Buffer,
     offset: uint = 0,
     size: uint = WHOLE_MAP_SIZE,
     loc := #caller_location,
 ) -> rawptr {
+    // Reject writable accesses; return nil on validation failure.
     ptr, ok := d3d11_buffer_get_mapped_range_checked(buffer, offset, size, false, loc)
     if !ok {
         return nil
@@ -1290,12 +1960,26 @@ d3d11_buffer_get_const_mapped_range :: proc(
     return ptr
 }
 
+/*
+Returns a writable pointer into the buffer's current mapping.
+
+Inputs:
+
+- `buffer`: Buffer handle to read/write.
+- `offset`: Byte offset within the mapped range.
+- `size`: Requested byte size or `WHOLE_MAP_SIZE`.
+
+Returns:
+
+- Pointer into the mapped range, or `nil` when mapping validation fails.
+*/
 d3d11_buffer_get_mapped_range :: proc(
     buffer: Buffer,
     offset: uint = 0,
     size: uint = WHOLE_MAP_SIZE,
     loc := #caller_location,
 ) -> rawptr {
+    // Allow writable accesses; return nil on validation failure.
     ptr, ok := d3d11_buffer_get_mapped_range_checked(buffer, offset, size, true, loc)
     if !ok {
         return nil
@@ -1303,15 +1987,29 @@ d3d11_buffer_get_mapped_range :: proc(
     return ptr
 }
 
+/*
+Returns the public map state of a buffer.
+
+Inputs:
+
+- `buffer`: Buffer handle to inspect.
+
+Returns:
+
+- `.Mapped` for initial or active mappings, `.Pending` for a pending async
+  mapping, or `.Unmapped` for idle or stale handles.
+*/
 d3d11_buffer_get_map_state :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Map_State {
     device_impl := d3d11_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
         unpack_handle(D3D11_Buffer_Handle, buffer.handle),
     )
+    // Stale handles read as unmapped without panicking.
     if impl == nil {
         return .Unmapped
     }
+    // Map internal states to the public map-state enum.
     switch state in impl.map_state {
     case Buffer_Map_State_Active:
         return .Mapped
@@ -1325,16 +2023,61 @@ d3d11_buffer_get_map_state :: proc(buffer: Buffer, loc := #caller_location) -> B
     return .Unmapped
 }
 
+/*
+Returns the buffer's application-visible size in bytes.
+
+Inputs:
+
+- `buffer`: Buffer handle to inspect.
+
+Returns:
+
+- The visible byte size.
+*/
 d3d11_buffer_get_size :: proc(buffer: Buffer, loc := #caller_location) -> u64 {
     impl := d3d11_buffer_get_impl(buffer, loc)
     return impl.visible_size
 }
 
+/*
+Returns the buffer's public usage set.
+
+Inputs:
+
+- `buffer`: Buffer handle to inspect.
+
+Returns:
+
+- The public `Buffer_Usages`.
+*/
 d3d11_buffer_get_usage :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Usages {
     impl := d3d11_buffer_get_impl(buffer, loc)
     return impl.public_usage
 }
 
+/*
+Maps a byte range of a buffer for CPU access.
+
+Inputs:
+
+- `buffer`: Buffer handle to map.
+- `mode`: Read or write mapping mode.
+- `offset`: Byte offset of the mapped range.
+- `size`: Requested byte size or `WHOLE_MAP_SIZE`/zero.
+
+Returns:
+
+- Pointer to the mapped bytes.
+
+Note:
+
+- Returns the existing pointer when a mapping is already active.
+- Upload-emulated buffers map their host shadow directly.
+- GPU write mappings invalidate the host shadow, zero-initialize and choose
+  mappable-default `READ_WRITE` or `WRITE_DISCARD` with staging preservation.
+- GPU read mappings synchronize the appropriate read storage and map it `READ`.
+- Updates the active map state and `mapped_buffers` count.
+*/
 d3d11_buffer_map_range :: proc(
     buffer: Buffer,
     mode: Map_Mode,
@@ -1346,17 +2089,20 @@ d3d11_buffer_map_range :: proc(
     assert(!impl.destroyed, "buffer has been destroyed", loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
 
+    // An already-active mapping returns its existing pointer.
     #partial switch state in impl.map_state {
     case Buffer_Map_State_Active:
         return state.ptr
     }
 
+    // Resolve WHOLE_MAP_SIZE/zero from the remaining visible range.
     resolved_size := size
     if resolved_size == WHOLE_MAP_SIZE || resolved_size == 0 {
         ensure(u64(offset) <= impl.visible_size, "offset out of bounds", loc)
         resolved_size = uint(impl.visible_size) - offset
     }
 
+    // Upload-emulated buffers map their CPU shadow directly.
     if impl.is_upload {
         base := raw_data(impl.upload_data)
         ptr: rawptr
@@ -1383,6 +2129,7 @@ d3d11_buffer_map_range :: proc(
         return ptr
     }
 
+    // GPU mappings hold the context lock across map setup.
     sync.guard(&device_impl.context_mtx)
 
     mapped_base: rawptr
@@ -1449,6 +2196,7 @@ d3d11_buffer_map_range :: proc(
         impl.has_mappable = true
         mapped_base = mapped.pData
     } else {
+        // Read mappings sync into staging or mappable-default storage first.
         d3d11_buffer_ensure_zero_initialized_locked(impl, loc)
         map_storage_type := D3D11_Buffer_Storage_Type.Staging
         if d3d11_buffer_can_use_mappable_default(impl, loc) {
@@ -1487,6 +2235,26 @@ d3d11_buffer_map_range :: proc(
     return ptr
 }
 
+/*
+Synchronously maps a buffer range, waiting for prior queue work on reads.
+
+Inputs:
+
+- `buffer`: Buffer handle to map.
+- `mode`: Read or write mapping mode.
+- `offset`: Byte offset of the mapped range.
+- `size`: Requested byte size or `WHOLE_MAP_SIZE`/zero.
+
+Returns:
+
+- Pointer to the mapped bytes.
+
+Note:
+
+- Read mappings wait for the last issued queue value before mapping.
+- Write mappings forward directly to `d3d11_buffer_map_range`.
+- Returns the existing pointer when a mapping is already active.
+*/
 d3d11_buffer_map_sync :: proc(
     buffer: Buffer,
     mode: Map_Mode,
@@ -1502,6 +2270,7 @@ d3d11_buffer_map_sync :: proc(
         return state.ptr
     }
 
+    // Sync read mappings wait for all currently issued queue work first.
     if mode == .Read {
         device_impl := d3d11_device_get_impl(impl.device, loc)
         last: u64
@@ -1517,11 +2286,25 @@ d3d11_buffer_map_sync :: proc(
     return d3d11_buffer_map_range(buffer, mode, offset, size, loc)
 }
 
+/*
+Waits on a pending `buffer_map_async` future.
+
+Inputs:
+
+- `userdata`: Future payload for a pending async buffer mapping.
+- `timeout_ns`: Wait budget in nanoseconds.
+
+Returns:
+
+- `true` when the future is ready (upload buffers resolve without waiting);
+  `false` when the queue wait times out or the payload is not a map future.
+*/
 d3d11_buffer_map_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
         device_impl := d3d11_device_get_impl(data.buffer.device)
         buffer_impl := d3d11_buffer_get_impl(data.buffer)
+        // Upload shadows resolve without waiting on queue work.
         if buffer_impl == nil || !buffer_impl.is_upload {
             target: u64
             {
@@ -1535,23 +2318,31 @@ d3d11_buffer_map_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
                 return false
             }
         }
-        instance_impl := d3d11_device_instance_impl(device_impl)
-        {
-            sync.guard(&instance_impl.future_mtx)
-            if pending, ok := instance_impl.pending_futures[data.future_id]; ok {
-                pending.ready = true
-                instance_impl.pending_futures[data.future_id] = pending
-            }
-        }
-        sync.cond_broadcast(&instance_impl.future_cond)
+        // Mark the mapping future ready once its target work completed.
+        adapter_impl := d3d11_adapter_get_impl(device_impl.adapter)
+        _instance_future_mark_ready(adapter_impl.instance, data.future_id)
         return true
     }
     return false
 }
 
+/*
+Resolves a pending async buffer-mapping future.
+
+Inputs:
+
+- `userdata`: Future payload containing the map request.
+
+Note:
+
+- Performs the mapping with the stored mode/offset/size and invokes the user
+  callback with `.Success` when present.
+- Other future payload variants are unreachable.
+*/
 d3d11_buffer_map_sync_resolve :: proc(userdata: Future_Data) {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
+        // Perform the stored mapping and report success to the callback.
         _ = d3d11_buffer_map_range(data.buffer, data.mode, data.offset, data.size, data.loc)
         if data.callback_info.callback != nil {
             data.callback_info.callback(
@@ -1566,6 +2357,28 @@ d3d11_buffer_map_sync_resolve :: proc(userdata: Future_Data) {
     }
 }
 
+/*
+Starts an asynchronous buffer mapping and returns its future.
+
+Inputs:
+
+- `buffer`: Buffer handle to map.
+- `mode`: Read or write mapping mode.
+- `offset`: Byte offset of the mapped range.
+- `size`: Requested byte size or `WHOLE_MAP_SIZE`/zero.
+- `callback_info`: Optional callback invoked when the mapping resolves.
+
+Returns:
+
+- A pending `Future`, or `{}` when validation fails.
+
+Note:
+
+- Validates live/destroyed state, mode usage, idle map state, alignment and
+  bounds before allocating a future id.
+- Marks the buffer as pending, increments `mapped_buffers` and registers the
+  future's resolve/wait hooks.
+*/
 @(require_results)
 d3d11_buffer_map_async :: proc(
     buffer: Buffer,
@@ -1589,6 +2402,7 @@ d3d11_buffer_map_async :: proc(
         return {}
     }
 
+    // Validate usage, map state, alignment and the requested range.
     valid := true
     if mode == .Read {
         valid &= gpu_validate(
@@ -1644,8 +2458,10 @@ d3d11_buffer_map_async :: proc(
         return {}
     }
 
-    instance_impl := d3d11_device_instance_impl(device_impl, loc)
-    id := intr.atomic_add(&instance_impl.current_future_id, 1)
+    // Allocate a future id, mark the buffer pending and register the future.
+    adapter_impl := d3d11_adapter_get_impl(device_impl.adapter, loc)
+    instance := adapter_impl.instance
+    id := _instance_alloc_future_id(instance, loc)
 
     impl.map_state = Buffer_Pending_Mapping {
         range = {u64(offset), u64(offset) + resolved_size},
@@ -1655,27 +2471,46 @@ d3d11_buffer_map_async :: proc(
     }
     intr.atomic_add(&device_impl.mapped_buffers, 1)
 
-    sync.guard(&instance_impl.future_mtx)
-    instance_impl.pending_futures[id] = {
-        resolve = d3d11_buffer_map_sync_resolve,
-        wait = d3d11_buffer_map_wait,
-        userdata = Future_Data_For_Map_Buffer_Async {
-            buffer        = buffer,
-            mode          = mode,
-            offset        = offset,
-            size          = uint(resolved_size),
-            callback_info = callback_info,
-            loc           = loc,
-            future_id     = id,
+    _instance_register_future_with_id(
+        instance,
+        id,
+        Future_Impl {
+            resolve = d3d11_buffer_map_sync_resolve,
+            wait    = d3d11_buffer_map_wait,
+            userdata = Future_Data_For_Map_Buffer_Async {
+                buffer        = buffer,
+                mode          = mode,
+                offset        = offset,
+                size          = uint(resolved_size),
+                callback_info = callback_info,
+                loc           = loc,
+                future_id     = id,
+            },
+            poll  = true,
+            ready = false,
         },
-        poll = true,
-        ready = false,
-    }
-    sync.cond_broadcast(&instance_impl.future_cond)
+        loc,
+    )
 
     return {id = id}
 }
 
+/*
+Unmaps a buffer and finalizes any staged or pending work.
+
+Inputs:
+
+- `buffer`: Buffer handle to unmap.
+
+Note:
+
+- Stale or destroyed handles are ignored.
+- Pending same-generation async mappings remove their future; active mappings
+  unmap native storage and mark write mappings updated.
+- Initial (mapped-at-creation) mappings copy the staging buffer into upload data
+  for emulated uploads or enqueue a GPU buffer copy for native storage.
+- `mapped_buffers` is decremented for active/pending/initial mappings.
+*/
 d3d11_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
     device_impl := d3d11_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
@@ -1689,10 +2524,12 @@ d3d11_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
         return
     }
 
+    // Capture the old mapping, then clear the live mapping state first.
     mapping := impl.map_state
     impl.map_state = Buffer_Map_State_Idle{}
     impl.mapped_ptr = nil
 
+    // Decrement the mapped-buffer count for every non-idle state.
     #partial switch _ in mapping {
     case Buffer_Map_State_Idle:
     case:
@@ -1706,29 +2543,45 @@ d3d11_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
         return
 
     case Buffer_Map_State_Init:
-        flushed := staging_buffer_flush(&state.staging_buffer, loc)
-        d3d11_queue_enqueue_buffer_copy(
-            device_impl,
-            flushed.buffer,
-            0,
-            buffer,
-            0,
-            flushed.size,
-            true,
-            loc,
-        )
-        buffer_init_tracker_mark_initialized(&impl.init, 0, flushed.size)
-        impl.gpu_initialized = true
+        // Flush a mapped-at-creation staging buffer into its owner.
+        if impl.is_upload {
+            // Upload-emulated buffers own a CPU shadow; copy staged contents
+            // directly into it instead of queueing a GPU copy.
+            data := staging_buffer_get_data(&state.staging_buffer, loc)
+            n := min(len(impl.upload_data), len(data))
+            if n > 0 {
+                copy(impl.upload_data[:n], data[:n])
+            }
+            _ = staging_buffer_flush(&state.staging_buffer, loc)
+            staging_buffer_uninit(&state.staging_buffer, loc)
+            buffer_init_tracker_mark_initialized(&impl.init, 0, u64(n))
+            impl.gpu_initialized = true
+        } else {
+            flushed := staging_buffer_flush(&state.staging_buffer, loc)
+            d3d11_queue_enqueue_buffer_copy(
+                device_impl,
+                flushed.buffer,
+                0,
+                buffer,
+                0,
+                flushed.size,
+                true,
+                loc,
+            )
+            buffer_init_tracker_mark_initialized(&impl.init, 0, flushed.size)
+            impl.gpu_initialized = true
+        }
 
     case Buffer_Pending_Mapping:
+        // Cancel a pending async mapping future.
         if state.future_id != 0 {
-            instance_impl := d3d11_device_instance_impl(device_impl, loc)
-            sync.guard(&instance_impl.future_mtx)
-            delete_key(&instance_impl.pending_futures, state.future_id)
+            adapter_impl := d3d11_adapter_get_impl(device_impl.adapter, loc)
+            _instance_remove_future(adapter_impl.instance, state.future_id, loc)
             state.future_id = 0
         }
 
     case Buffer_Map_State_Active:
+        // Active upload mappings only clear map state; GPU mappings unmap.
         if impl.is_upload {
             return
         }
@@ -1744,6 +2597,19 @@ d3d11_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
     }
 }
 
+/*
+Flushes a mapped range to device-visible memory.
+
+Inputs:
+
+- `buffer`: Buffer whose mapping is flushed.
+- `offset`: First byte offset to flush.
+- `size`: Number of bytes to flush.
+
+Note:
+
+- No-op because D3D11 host-visible memory is coherent.
+*/
 d3d11_buffer_flush_mapped_ranges :: proc(
     buffer: Buffer,
     offset: uint,
@@ -1753,6 +2619,20 @@ d3d11_buffer_flush_mapped_ranges :: proc(
     // D3D11 host-visible memory is coherent; nothing to flush.
 }
 
+/*
+Copies bytes out of a mapped buffer range.
+
+Inputs:
+
+- `buffer`: Buffer handle to read.
+- `offset`: Byte offset within the mapped range.
+- `data`: Destination pointer.
+- `size`: Number of bytes to copy.
+
+Returns:
+
+- `.Success` when the range was copied; `.Error` when mapping validation fails.
+*/
 d3d11_buffer_read_mapped_range :: proc(
     buffer: Buffer,
     offset: uint,
@@ -1760,6 +2640,7 @@ d3d11_buffer_read_mapped_range :: proc(
     size: uint,
     loc := #caller_location,
 ) -> Status {
+    // Resolve the read-only mapped range before copying bytes out.
     src, ok := d3d11_buffer_get_mapped_range_checked(buffer, offset, size, false, loc)
     if !ok {
         return .Error
@@ -1768,6 +2649,20 @@ d3d11_buffer_read_mapped_range :: proc(
     return .Success
 }
 
+/*
+Copies bytes into a mapped buffer range.
+
+Inputs:
+
+- `buffer`: Buffer handle to write.
+- `offset`: Byte offset within the mapped range.
+- `data`: Source pointer.
+- `size`: Number of bytes to copy.
+
+Returns:
+
+- `.Success` when the range was copied; `.Error` when mapping validation fails.
+*/
 d3d11_buffer_write_mapped_range :: proc(
     buffer: Buffer,
     offset: uint,
@@ -1775,6 +2670,7 @@ d3d11_buffer_write_mapped_range :: proc(
     size: uint,
     loc := #caller_location,
 ) -> Status {
+    // Resolve the writable mapped range before copying bytes in.
     dst, ok := d3d11_buffer_get_mapped_range_checked(buffer, offset, size, true, loc)
     if !ok {
         return .Error
@@ -1787,6 +2683,23 @@ d3d11_buffer_write_mapped_range :: proc(
 // Lifetime
 // -----------------------------------------------------------------------------
 
+/*
+Marks a buffer destroyed and queues its COM resources for deferred release.
+
+Inputs:
+
+- `buffer`: Buffer handle to destroy.
+
+Note:
+
+- Idempotent for stale/already-destroyed handles.
+- Unmaps any active/pending/initial mapping, marks the buffer destroyed,
+  increments `destroyed_resources`, queues storages and cached SRV/UAV views for
+  deferred deletion, clears the caches, frees index-restart and host-shadow
+  state.
+- The implementation and handle table entry remain until the last reference is
+  released.
+*/
 d3d11_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
     device_impl := d3d11_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
@@ -1800,12 +2713,14 @@ d3d11_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
         return
     }
 
+    // Drop any active or pending mapping before queueing COM destruction.
     #partial switch _ in impl.map_state {
     case Buffer_Map_State_Init, Buffer_Map_State_Active, Buffer_Pending_Mapping:
         d3d11_buffer_unmap(buffer, loc)
     case Buffer_Map_State_Idle:
     }
 
+    // Mark destroyed and queue native buffers/views for deferred release.
     impl.destroyed = true
     intr.atomic_add(&device_impl.destroyed_resources, 1)
 
@@ -1827,15 +2742,41 @@ d3d11_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
     d3d11_buffer_release_host_shadow(impl, device_impl)
 }
 
+/*
+Returns the buffer's debug label.
+
+Inputs:
+
+- `buffer`: Buffer whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_buffer_get_label :: proc(buffer: Buffer, loc := #caller_location) -> string {
     impl := d3d11_buffer_get_impl(buffer, loc)
+    // Return the owned label text.
     return impl.label
 }
 
+/*
+Replaces the buffer's debug label and updates storage debug names.
+
+Inputs:
+
+- `buffer`: Buffer whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The label is cloned with the device allocator and applied to every existing
+  storage's D3D debug name.
+*/
 d3d11_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_location) {
     impl := d3d11_buffer_get_impl(buffer, loc)
     device_impl := d3d11_device_get_impl(impl.device, loc)
     context.allocator = device_impl.allocator
+    // Replace the owned label and mirror it to existing native buffers.
     if impl.label != "" {
         delete(impl.label, device_impl.allocator)
     }
@@ -1850,11 +2791,38 @@ d3d11_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_loc
     }
 }
 
+/*
+Increments the buffer's reference count.
+
+Inputs:
+
+- `buffer`: Buffer to retain.
+
+Note:
+
+- Balance with `d3d11_buffer_release`.
+*/
 d3d11_buffer_add_ref :: proc(buffer: Buffer, loc := #caller_location) {
     impl := d3d11_buffer_get_impl(buffer, loc)
+    // Retain the buffer implementation.
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a D3D11 buffer.
+
+Inputs:
+
+- `buffer`: Buffer handle whose reference is dropped.
+
+Note:
+
+- Empty and stale handles are ignored.
+- Unmaps while the user reference is still live; the last reference queues
+  remaining storages and views for deferred destruction when not already
+  destroyed, frees tracker index, label, caches, restart cache, host shadow,
+  init tracker and upload data, then retires the table entry.
+*/
 d3d11_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
     if buffer == {} {
         return
@@ -1877,6 +2845,7 @@ d3d11_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
         context.allocator = device_impl.allocator
 
+        // If destroy did not already queue native resources, queue them now.
         if !impl.destroyed {
             for &storage in impl.storages {
                 if storage.d3d_buffer != nil {
@@ -1892,6 +2861,7 @@ d3d11_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
             }
         }
 
+        // Free tracker metadata, owned maps/shadow/init state and upload data.
         shared_tracker_index_allocator_free(
             &device_impl.tracker_indices.buffers,
             impl.tracker_index,

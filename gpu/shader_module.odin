@@ -1,34 +1,72 @@
 #+vet explicit-allocators
 package gpu
 
-// Handle to a compiled shader module.
-//
-// A `Shader_Module` represents a compiled shader module on the GPU. It can be
-// created by passing source code to `device_create_shader_module`.
-//
-// Corresponds to [WebGPU
-// `GPUShaderModule`](https://gpuweb.github.io/gpuweb/#shader-module).
+/*
+Shader module creation and compilation metadata.
+
+Shader modules wrap WGSL, SPIR-V or backend-specific precompiled shaders. Core
+validates source payload shape and backend source-kind support before the
+selected backend translates or compiles the module.
+*/
+
+/*
+Identifies the source representation carried by a `Shader_Source` variant.
+*/
+_Shader_Source_Kind :: enum u8 {
+    SPIRV,
+    WGSL,
+    GLSL,
+    SLANG,
+    DXIL,
+    DXBC,
+    MSL,
+    Metallib,
+}
+
+/*
+Set of shader source representations a backend device can consume.
+*/
+_Shader_Source_Kinds :: bit_set[_Shader_Source_Kind;u8]
+
+/*
+Handle to a compiled shader module.
+
+A `Shader_Module` represents a compiled shader module on the GPU. It can be
+created by passing source code to `device_create_shader_module`.
+
+Corresponds to [WebGPU
+`GPUShaderModule`](https://gpuweb.github.io/gpuweb/#shader-module).
+*/
 Shader_Module :: distinct Handle
 
-// SPIR-V module represented as a slice of words.
+/*
+SPIR-V module represented as a slice of words.
+*/
 Shader_Source_SPIRV :: struct {
     code: []u32,
 }
 
-// WGSL module as a string. Consumed directly by WebGPU, lowered to GLSL ES on
-// WebGL2, to SPIR-V on Vulkan, and to HLSL + D3DCompile on Direct3D 11.
+/*
+WGSL module as a string. Consumed directly by WebGPU, lowered to GLSL ES on
+WebGL2, to SPIR-V on Vulkan, and to HLSL + D3DCompile on Direct3D 11.
+*/
 Shader_Source_WGSL :: struct {
     code: string,
 }
 
-// Key-value pairs to represent defines sent to the glsl preprocessor.
-//
-// If the same name is defined multiple times, the last value is used.
+/*
+Key-value pairs to represent defines sent to the glsl preprocessor.
+
+If the same name is defined multiple times, the last value is used.
+*/
 Shader_Define :: struct {
     name:  string,
     value: string,
 }
 
+/*
+GLSL source and preprocessor options for a shader module.
+*/
 Shader_Source_GLSL :: struct {
     // The source code of the shader.
     shader:   string,
@@ -246,36 +284,156 @@ Compilation_Message :: struct {
     length:       u64,
 }
 
-// Compilation messages reported by `shader_module_get_compilation_info()`.
+/*
+Compilation messages reported by `shader_module_get_compilation_info()`.
+*/
 Compilation_Info :: struct {
     messages: []Compilation_Message,
 }
 
-// Creates a shader module.
-//
-// The Vulkan backend accepts SPIR-V; the browser backend accepts WGSL. Other
-// sources are backend-specific. Invalid source is reported through the device's
-// validation path and returns `{}`.
-device_create_shader_module: proc(
+/*
+Creates a shader module.
+
+The Vulkan backend accepts SPIR-V and WGSL; Direct3D 11 accepts WGSL and DXBC;
+GLES/WebGL accepts GLSL and WGSL; the browser WebGPU backend accepts WGSL.
+Invalid or unsupported source is reported through the device validation path.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: Label and shader source to validate and compile.
+
+Returns:
+
+- The new `Shader_Module`, or `{}` when validation or compilation fails.
+*/
+device_create_shader_module :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     loc := #caller_location,
-) -> Shader_Module
+) -> Shader_Module {
+    api := _device_get_device_api_impl(device, loc)
+    device_impl := _device_get_internal_impl(device, loc)
 
-// Creates a shader module from SPIR-V words.
-//
-// Requires the `Shader_Source_SPIRV` instance feature. The browser backend does
-// not support this and reports a validation error.
-device_create_shader_module_spirv: proc(
+    // Resolve the source representation and reject empty or malformed payloads
+    // before backend translation or compilation.
+    valid := true
+    source_kind: _Shader_Source_Kind
+    #partial switch source in descriptor.source {
+    case Shader_Source_SPIRV:
+        source_kind = .SPIRV
+        valid &= gpu_validate(device, len(source.code) > 0, "shader code is empty", loc)
+        valid &= gpu_validate(
+            device,
+            len(source.code) >= 5,
+            "shader bytecode is too small to be valid SPIR-V",
+            loc,
+        )
+    case Shader_Source_WGSL:
+        source_kind = .WGSL
+        valid &= gpu_validate(device, len(source.code) > 0, "WGSL shader source is empty", loc)
+    case Shader_Source_GLSL:
+        source_kind = .GLSL
+        valid &= gpu_validate(device, len(source.shader) > 0, "GLSL shader source is empty", loc)
+    case Shader_Source_SLANG:
+        source_kind = .SLANG
+    case Shader_Source_DXIL:
+        source_kind = .DXIL
+    case Shader_Source_DXBC:
+        source_kind = .DXBC
+        valid &= gpu_validate(device, len(source.bytecode) > 0, "DXBC bytecode is empty", loc)
+        valid &= gpu_validate(
+            device,
+            source.stage == .Vertex || source.stage == .Fragment || source.stage == .Compute,
+            "shader module has an invalid stage",
+            loc,
+        )
+        if len(source.bytecode) > 0 {
+            valid &= gpu_validate(
+                device,
+                len(source.bytecode) >= 4 && string(source.bytecode[:4]) == "DXBC",
+                "DXBC bytecode is invalid",
+                loc,
+            )
+        }
+    case Shader_Source_MSL:
+        source_kind = .MSL
+    case Shader_Source_Metallib:
+        source_kind = .Metallib
+    case:
+        gpu_report_validation_error(device, "shader source is empty or invalid", loc)
+        return {}
+    }
+
+    valid &= gpu_validate(
+        device,
+        source_kind in device_impl.shader_sources,
+        "shader source kind is not supported by this backend",
+        loc,
+    )
+    if !valid {
+        return {}
+    }
+    return api.create_shader_module(device, descriptor, loc)
+}
+
+/*
+Creates a shader module from SPIR-V words.
+
+Requires the `Shader_Source_SPIRV` instance feature. The browser, Direct3D 11
+and GLES backends reject SPIR-V through the core source-kind capability check.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: SPIR-V words and optional passthrough entry-point metadata.
+
+Returns:
+
+- The new `Shader_Module`, or `{}` when validation or compilation fails.
+*/
+device_create_shader_module_spirv :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor_SpirV,
     loc := #caller_location,
-) -> Shader_Module
+) -> Shader_Module {
+    api := _device_get_device_api_impl(device, loc)
+    device_impl := _device_get_internal_impl(device, loc)
 
-// Creates a shader module from precompiled Direct3D 11 DXBC bytecode and its
-// binding metadata sidecar.
-//
-// Other backends report a validation error for the DXBC shader source kind.
+    valid := gpu_validate(
+        device,
+        .SPIRV in device_impl.shader_sources,
+        "shader source kind is not supported by this backend",
+        loc,
+    )
+    valid &= gpu_validate(device, len(descriptor.source) > 0, "shader code is empty", loc)
+    valid &= gpu_validate(
+        device,
+        len(descriptor.source) >= 5,
+        "shader bytecode is too small to be valid SPIR-V",
+        loc,
+    )
+    if !valid {
+        return {}
+    }
+    return api.create_shader_module_spirv(device, descriptor, loc)
+}
+
+/*
+Creates a shader module from precompiled Direct3D 11 DXBC bytecode and its
+binding metadata sidecar.
+
+Other backends report a validation error for the DXBC shader source kind.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: DXBC bytecode, stage and binding sidecar text.
+
+Returns:
+
+- The new `Shader_Module`, or `{}` when validation or allocation fails.
+*/
 device_create_shader_module_dxbc :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor_DXBC,
@@ -291,58 +449,232 @@ device_create_shader_module_dxbc :: proc(
         }, loc)
 }
 
-// Creates a shader module from source already trusted by the caller.
-//
-// `runtime_checks` selects which safety checks the translator should keep.
-// Backends that consume the module directly ignore them.
-device_create_shader_module_trusted: proc(
+/*
+Creates a shader module from source already trusted by the caller.
+
+`runtime_checks` selects which safety checks the translator should keep;
+backends that consume the module directly ignore them. Payload validation and
+backend source-kind checks still run in core.
+
+Inputs:
+
+- `device`: Device that will own the shader module.
+- `descriptor`: Label and shader source to validate and compile.
+- `runtime_checks`: Translator safety checks to preserve when translating.
+
+Returns:
+
+- The new `Shader_Module`, or `{}` when validation or compilation fails.
+*/
+device_create_shader_module_trusted :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     runtime_checks: Shader_Runtime_Checks,
     loc := #caller_location,
-) -> Shader_Module
+) -> Shader_Module {
+    api := _device_get_device_api_impl(device, loc)
+    device_impl := _device_get_internal_impl(device, loc)
 
-// Requests compilation messages for the shader module.
-//
-// The returned `Future` resolves when the information is available;
-// `callback_info` receives the result. The Vulkan backend validates SPIR-V at
-// pipeline creation, so it returns an already-complete future with no messages.
-shader_module_get_compilation_info: proc(
+    // Trusted source still has to be structurally valid and supported by the
+    // selected backend; the trust flag only relaxes translator instrumentation.
+    valid := true
+    source_kind: _Shader_Source_Kind
+    #partial switch source in descriptor.source {
+    case Shader_Source_SPIRV:
+        source_kind = .SPIRV
+        valid &= gpu_validate(device, len(source.code) > 0, "shader code is empty", loc)
+        valid &= gpu_validate(
+            device,
+            len(source.code) >= 5,
+            "shader bytecode is too small to be valid SPIR-V",
+            loc,
+        )
+    case Shader_Source_WGSL:
+        source_kind = .WGSL
+        valid &= gpu_validate(device, len(source.code) > 0, "WGSL shader source is empty", loc)
+    case Shader_Source_GLSL:
+        source_kind = .GLSL
+        valid &= gpu_validate(device, len(source.shader) > 0, "GLSL shader source is empty", loc)
+    case Shader_Source_SLANG:
+        source_kind = .SLANG
+    case Shader_Source_DXIL:
+        source_kind = .DXIL
+    case Shader_Source_DXBC:
+        source_kind = .DXBC
+        valid &= gpu_validate(device, len(source.bytecode) > 0, "DXBC bytecode is empty", loc)
+        valid &= gpu_validate(
+            device,
+            source.stage == .Vertex || source.stage == .Fragment || source.stage == .Compute,
+            "shader module has an invalid stage",
+            loc,
+        )
+        if len(source.bytecode) > 0 {
+            valid &= gpu_validate(
+                device,
+                len(source.bytecode) >= 4 && string(source.bytecode[:4]) == "DXBC",
+                "DXBC bytecode is invalid",
+                loc,
+            )
+        }
+    case Shader_Source_MSL:
+        source_kind = .MSL
+    case Shader_Source_Metallib:
+        source_kind = .Metallib
+    case:
+        gpu_report_validation_error(device, "shader source is empty or invalid", loc)
+        return {}
+    }
+
+    valid &= gpu_validate(
+        device,
+        source_kind in device_impl.shader_sources,
+        "shader source kind is not supported by this backend",
+        loc,
+    )
+    if !valid {
+        return {}
+    }
+    return api.create_shader_module_trusted(device, descriptor, runtime_checks, loc)
+}
+
+/*
+Requests compilation messages for the shader module.
+
+Inputs:
+
+- `shader_module`: Shader module whose compilation info is requested.
+- `callback_info`: Callback and userdata notified with the result.
+
+Returns:
+
+- A `Future` that resolves when compilation info is available.
+
+Note:
+
+- The Vulkan backend validates SPIR-V at pipeline creation, so it returns an
+  already-complete future with no messages.
+*/
+shader_module_get_compilation_info :: proc(
     shader_module: Shader_Module,
     callback_info: Compilation_Info_Callback_Info,
     loc := #caller_location,
-) -> Future
+) -> Future {
+    api := _device_get_device_api_impl(shader_module.device, loc)
+    // Let the backend collect or synthesize compilation messages.
+    return api.shader_module_get_compilation_info(shader_module, callback_info, loc)
+}
 
-// Returns the shader module's debug label.
-//
-// The string is owned by the shader module and stays valid until the next
-// `shader_module_set_label()` or until the shader module is released.
-shader_module_get_label: proc(shader_module: Shader_Module, loc := #caller_location) -> string
+/*
+Returns the shader module's debug label.
 
-// Sets the shader module's debug label.
-//
-// The shader module keeps its own copy of `label`, so the caller may release its
-// copy immediately after this call.
-shader_module_set_label: proc(shader_module: Shader_Module, label: string, loc := #caller_location)
+The string is owned by the module and stays valid until the next
+`shader_module_set_label()` or until the module is released.
 
-// Increments the shader module's reference count.
-shader_module_add_ref: proc(shader_module: Shader_Module, loc := #caller_location)
+Inputs:
 
-// Decrements the shader module's reference count, destroying it when it reaches
-// zero.
-shader_module_release: proc(shader_module: Shader_Module, loc := #caller_location)
+- `shader_module`: Shader module whose label is queried.
+
+Returns:
+
+- The shader module's current debug label.
+*/
+shader_module_get_label :: proc(shader_module: Shader_Module, loc := #caller_location) -> string {
+    api := _device_get_device_api_impl(shader_module.device, loc)
+    // The backend owns the label storage for the shader module.
+    return api.shader_module_get_label(shader_module, loc)
+}
+
+/*
+Sets the shader module's debug label.
+
+The module keeps its own copy of `label`, so the caller may release its copy
+immediately after this call.
+
+Inputs:
+
+- `shader_module`: Shader module whose label is updated.
+- `label`: New debug label.
+*/
+shader_module_set_label :: proc(
+    shader_module: Shader_Module,
+    label: string,
+    loc := #caller_location,
+) {
+    api := _device_get_device_api_impl(shader_module.device, loc)
+    // Let the backend copy the label into module-owned storage.
+    api.shader_module_set_label(shader_module, label, loc)
+}
+
+/*
+Increments the shader module's reference count.
+
+Inputs:
+
+- `shader_module`: Shader module receiving another reference.
+
+Note:
+
+- Every `shader_module_add_ref()` call must be balanced by a release.
+*/
+shader_module_add_ref :: proc(shader_module: Shader_Module, loc := #caller_location) {
+    api := _device_get_device_api_impl(shader_module.device, loc)
+    // Reference accounting lives in the backend implementation header.
+    api.shader_module_add_ref(shader_module, loc)
+}
+
+/*
+Decrements the shader module's reference count, destroying it at zero.
+
+Inputs:
+
+- `shader_module`: Shader module whose reference is released.
+
+Note:
+
+- Releasing `{}` is a no-op.
+*/
+shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_location) {
+    // Empty handles carry no backend state to release.
+    if shader_module == {} {
+        return
+    }
+    api := _device_get_device_api_impl(shader_module.device, loc)
+    // Let the backend drop its reference and free at zero.
+    api.shader_module_release(shader_module, loc)
+}
 
 // -----------------------------------------------------------------------------
 // @private - Not part of the public API
 // -----------------------------------------------------------------------------
 
+/*
+Shared shader-module state embedded at the start of every native implementation.
+*/
 _Shader_Module_Impl :: struct {
+    // Backend device that owns the shader module.
     device: Device,
     ref:    Ref_Count_Type,
 }
 
-// Backend hook: resolve a shader module to its owning device and liveness.
-_shader_module_get_internal_impl: proc "contextless" (
+/*
+Resolves a shader module to its shared metadata header.
+
+Inputs:
+
+- `shader_module`: Public shader-module handle to resolve.
+
+Returns:
+
+- The shared shader-module header, or `nil` when the handle is not live.
+*/
+_shader_module_get_internal_impl :: #force_inline proc "contextless" (
     shader_module: Shader_Module,
     loc := #caller_location,
-) -> ^_Shader_Module_Impl
+) -> ^_Shader_Module_Impl {
+    // Empty or device-less handles can never resolve to live metadata.
+    if shader_module == {} || shader_module.device == nil {
+        return nil
+    }
+    api := _device_get_device_api_impl(shader_module.device, loc)
+    return api.shader_module_get_internal_impl(shader_module, loc)
+}

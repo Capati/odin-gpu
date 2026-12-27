@@ -3,42 +3,136 @@
 package gpu
 
 // Core
+import intr "base:intrinsics"
 import "core:strings"
 import gl "lib/gl"
 
+/*
+WebGL2 query-set implementation, lazy GL query creation and lifetime management.
+
+Query sets support timestamp queries, lazily create one GL query per slot,
+reject occlusion and pipeline-statistics sets, and free native queries on
+destroy or final release.
+*/
+
+/*
+State for one WebGL2 query set.
+
+Wraps the shared query-set metadata with the table handle, owned label and
+lazily allocated GL query objects.
+*/
 Gles_Query_Set_Impl :: struct {
+    // Shared query-set metadata: device, type, count, results_per_query,
+    // destroyed state and refcount.
     using base:        _Query_Set_Impl,
+    // Key of this set in the device query-set table.
     handle:            Gles_Query_Set_Handle,
+    // Owned debug label text.
     label:             string,
-    count:             u32,
-    results_per_query: u32,
+    // Lazily allocated GL query objects, one per slot.
     queries:           []gl.Query,
-    destroyed:         bool,
 }
 
+/*
+Resolves a query-set handle to its WebGL2 implementation.
+
+Inputs:
+
+- `query_set`: Query-set handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Query_Set_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_query_set_get_impl :: #force_inline proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^Gles_Query_Set_Impl {
+    // Resolve through the owning device's query-set table.
     device_impl := gles_device_get_impl(query_set.device, loc)
     return get_handle_impl(&device_impl.query_sets, query_set.handle, loc)
 }
 
+/*
+Returns the shared `_Query_Set_Impl` portion of a query set.
+
+Inputs:
+
+- `query_set`: Query-set handle to resolve.
+
+Returns:
+
+- Pointer to the shared query-set header.
+*/
 @(require_results)
 gles_query_set_get_internal_impl :: proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^_Query_Set_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_query_set_get_impl(query_set, loc).base
 }
 
+/*
+Returns shared query-set metadata when `query_set` is live, or `nil` for a
+stale, destroyed or released handle.
+
+Inputs:
+
+- `query_set`: Public query-set handle to resolve.
+
+Returns:
+
+- The shared query-set header, or `nil` when the handle is not live.
+*/
+@(require_results)
+gles_query_set_get_internal_impl_if_valid :: proc "contextless" (
+    query_set: Query_Set,
+    loc := #caller_location,
+) -> ^_Query_Set_Impl {
+    // Empty or device-less handles cannot name a live query set.
+    if query_set == {} || query_set.device == nil {
+        return nil
+    }
+    device_impl := gles_device_get_impl(query_set.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(Gles_Query_Set_Handle, query_set.handle),
+    )
+    // Reject stale, destroyed and reference-less sets.
+    if impl == nil ||
+       impl.destroyed ||
+       intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Returns the GL query for an index, creating it lazily on first use.
+
+Inputs:
+
+- `set_impl`: Query-set implementation.
+- `index`: Query index.
+- `device_impl`: Device providing the allocator.
+
+Returns:
+
+- The GL query object, or `0` when invalid/out-of-range/creation fails.
+*/
 gles_query_set_get_or_create_query :: proc(
     set_impl: ^Gles_Query_Set_Impl,
     index: u32,
     device_impl: ^Gles_Device_Impl,
     loc := #caller_location,
 ) -> gl.Query {
+    // Validate set/index and lazily allocate the query array.
     if set_impl == nil || set_impl.destroyed || index >= set_impl.count {
         return 0
     }
@@ -57,33 +151,56 @@ gles_query_set_get_or_create_query :: proc(
     return query
 }
 
+/*
+Creates a WebGL2 query set for timestamp queries.
+
+Inputs:
+
+- `device`: Device that will own the query set.
+- `descriptor`: Public query-set descriptor.
+- `resolved`: Resolved type/count/results-per-query metadata.
+
+Returns:
+
+- A new `Query_Set` handle, or `{}` for unsupported query types or allocation
+  failure.
+
+Note:
+
+- Occlusion and pipeline-statistics query sets are rejected by WebGL2; native
+  queries are created lazily per index.
+*/
 gles_create_query_set :: proc(
     device: Device,
     descriptor: Query_Set_Descriptor,
+    resolved: _Query_Set_Descriptor_Impl,
     loc := #caller_location,
 ) -> Query_Set {
+    // WebGL2 rejects occlusion and pipeline-statistics query sets.
     device_impl := gles_device_get_impl(device, loc)
-    if descriptor.type != .Occlusion && descriptor.type != .Timestamp {
+    if descriptor.type != .Timestamp {
         gpu_report_validation_error(
             device,
-            "WebGL2 only supports occlusion and timestamp query sets; pipeline statistics queries are unavailable",
+            "WebGL2 only supports timestamp query sets; " +
+            "occlusion and pipeline statistics queries are unavailable",
             loc,
         )
         return {}
     }
-    resolved, ok := _resolve_query_set_descriptor(device, descriptor, loc)
-    if !ok {
-        return {}
-    }
+    // Publish the query set with shared metadata and empty query storage.
     impl, handle := add_impl(&device_impl.query_sets, Gles_Query_Set_Impl {
-            base = _Query_Set_Impl{device = device, type = resolved.type},
+            base = _Query_Set_Impl {
+                device            = device,
+                type              = resolved.type,
+                count             = resolved.count,
+                results_per_query = resolved.results_per_query,
+            },
             handle = {},
-            count = resolved.count,
-            results_per_query = resolved.results_per_query,
         })
     if impl == nil {
         return {}
     }
+    // Set handle and clone the optional label.
     impl.handle = handle
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, device_impl.allocator)

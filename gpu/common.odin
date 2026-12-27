@@ -1442,25 +1442,49 @@ Pipeline_Statistics_Types :: enum i32 {
     Compute_Shader_Invocations,
 }
 
-// Identifier for a particular `queue_submit_for_index` call.
-//
-// The value is implementation-defined and only meaningful with the backend
-// that produced it. A value of `0` means no submission.
+/*
+Identifier for a particular `queue_submit_for_index` call.
+
+The value is implementation-defined and only meaningful with the backend
+that produced it. A value of `0` means no submission.
+*/
 Submission_Index :: distinct u64
 
-// RGBA double precision color.
-//
-// This is not to be used as a generic color type, only for specific gpu interfaces.
+/*
+RGBA double precision color.
+
+This is not to be used as a generic color type, only for specific gpu interfaces.
+*/
 Color :: [4]f64
 
+/*
+Transparent black RGBA color.
+*/
 COLOR_TRANSPARENT :: Color{0, 0, 0, 0}
-COLOR_BLACK       :: Color{0, 0, 0, 1}
-COLOR_WHITE       :: Color{1, 1, 1, 1}
-COLOR_RED         :: Color{1, 0, 0, 1}
-COLOR_GREEN       :: Color{0, 1, 0, 1}
-COLOR_BLUE        :: Color{0, 0, 1, 1}
+/*
+Opaque black RGBA color.
+*/
+COLOR_BLACK :: Color{0, 0, 0, 1}
+/*
+Opaque white RGBA color.
+*/
+COLOR_WHITE :: Color{1, 1, 1, 1}
+/*
+Opaque red RGBA color.
+*/
+COLOR_RED :: Color{1, 0, 0, 1}
+/*
+Opaque green RGBA color.
+*/
+COLOR_GREEN :: Color{0, 1, 0, 1}
+/*
+Opaque blue RGBA color.
+*/
+COLOR_BLUE :: Color{0, 0, 1, 1}
 
-// Generic status code returned by many WebGPU operations.
+/*
+Generic status code returned by many WebGPU operations.
+*/
 Status :: enum i32 {
     // The operation completed successfully.
     Success,

@@ -5,29 +5,23 @@ package gpu
 /*
 External-texture entry points for the Vulkan backend.
 
-The Vulkan backend does not implement external textures: creation always
-reports a validation error and returns an empty handle, so the label and
-reference-count entry points below can never be reached with a live handle and
-are left as `unimplemented` traps.
+The Vulkan backend does not implement external textures: core capability
+validation rejects creation before dispatch, so creation returns an empty handle
+and the label and reference-count entry points below can never be reached with a
+live handle and are left as `unimplemented` traps.
 */
 
 /*
-Rejects external-texture creation on the Vulkan backend.
-
-External textures are unsupported here, so every call reports a validation
-error through the device callback and returns `{}`; `descriptor` is not used.
+Returns an empty handle; Vulkan does not implement external textures.
 */
 vk_device_create_external_texture :: proc(
     device: Device,
     descriptor: External_Texture_Descriptor,
     loc := #caller_location,
 ) -> External_Texture {
+    _ = device
     _ = descriptor
-    gpu_report_validation_error(
-        device,
-        "external textures are not supported by the Vulkan backend",
-        loc,
-    )
+    _ = loc
     return {}
 }
 

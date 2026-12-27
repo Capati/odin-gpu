@@ -384,48 +384,70 @@ d3d11_lookup_query_set :: proc(
     return impl, true
 }
 
+/*
+Validates timestamp-write configuration against the encoder device.
+
+Inputs:
+
+- `device`: Device used for lookup and validation.
+- `writes`: Timestamp-writes structure from a pass descriptor.
+
+Returns:
+
+- `true` when the configuration is valid; `false` after reporting a validation
+  error.
+
+Note:
+
+- Empty or foreign-device query sets are forwarded to the shared validator with
+  no implementation; live local sets pass their destroyed flag and query count.
+*/
 @(require_results)
 d3d11_validate_timestamp_writes :: proc(
     device: Device,
     writes: Render_Pass_Timestamp_Writes,
     loc := #caller_location,
 ) -> bool {
-    if writes.query_set == {} {
-        gpu_report_validation_error(device, "timestamp writes require a live query set", loc)
-        return false
+    // Invalid or foreign sets fall through to the shared tombstone validator.
+    if writes.query_set == {} || writes.query_set.device != device {
+        return _query_set_timestamp_writes_validate(device, writes, nil, false, 0, loc)
     }
-    if !device_has_feature(device, .Timestamp_Query) {
-        gpu_report_validation_error(
-            device,
-            "timestamp writes require the [Timestamp_Query] feature",
-            loc,
-        )
-        return false
+    device_impl := d3d11_device_get_impl(device, loc)
+    set_impl := dhm_get_if_valid(
+        &device_impl.query_sets,
+        unpack_handle(D3D11_Query_Set_Handle, writes.query_set.handle),
+    )
+    if set_impl == nil {
+        return _query_set_timestamp_writes_validate(device, writes, nil, false, 0, loc)
     }
-    set_impl, ok := d3d11_lookup_query_set(device, writes.query_set, .Timestamp, loc)
-    if !ok {
-        return false
-    }
-    valid := true
-    if writes.beginning_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.beginning_of_pass_write_index >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp write index is out of range", loc)
-        valid = false
-    }
-    if writes.end_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.end_of_pass_write_index >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp write index is out of range", loc)
-        valid = false
-    }
-    if writes.beginning_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.end_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.beginning_of_pass_write_index == writes.end_of_pass_write_index {
-        gpu_report_validation_error(device, "timestamp writes must use different slots", loc)
-        valid = false
-    }
-    return valid
+    // Live local sets pass their destroyed state and query count.
+    return _query_set_timestamp_writes_validate(
+        device,
+        writes,
+        &set_impl.base,
+        !set_impl.destroyed,
+        set_impl.count,
+        loc,
+    )
 }
 
+/*
+Creates a command encoder and its backing command buffer.
+
+Inputs:
+
+- `device`: Device that will own the encoder.
+- `descriptor`: Encoder descriptor providing the label.
+
+Returns:
+
+- A new `Command_Encoder` handle with recording enabled.
+
+Note:
+
+- Allocates and initializes a command buffer, publishes the encoder table entry,
+  clones the label and returns a handle wrapping the encoder.
+*/
 d3d11_create_command_encoder :: proc(
     device: Device,
     descriptor: Command_Encoder_Descriptor,
@@ -452,46 +474,91 @@ d3d11_create_command_encoder :: proc(
             cmdbuf = cb_impl,
         },
     )
+    // Clone the label onto the encoder and return the public handle.
     encoder_impl.label = strings.clone(descriptor.label, device_impl.allocator)
     return new_handle(Command_Encoder, device, encoder_handle)
 }
 
+/*
+Records the start of a compute pass and opens a compute-pass handle.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the pass.
+- `descriptor`: Compute pass descriptor (optional timestamp writes).
+- `resolved`: Resolved compute-pass validation state from the core path.
+
+Returns:
+
+- A new `Compute_Pass` handle, or a failed-pass tombstone when encoder state or
+  descriptor validation fails.
+
+Note:
+
+- Records a `Begin_Compute_Pass_Cmd` carrying timestamp writes before delegating
+  to the compute-pass begin implementation.
+*/
 d3d11_command_encoder_begin_compute_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Compute_Pass_Descriptor = {},
+    resolved: _Compute_Pass_Descriptor_Impl,
     loc := #caller_location,
 ) -> Compute_Pass {
     impl := d3d11_command_encoder_get_impl(command_encoder, loc)
     if !d3d11_encoder_check(impl, .Compute, loc) {
         return d3d11_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
-    if descriptor.timestamp_writes != nil {
-        if !d3d11_validate_timestamp_writes(impl.device, descriptor.timestamp_writes^, loc) {
-            return d3d11_command_encoder_fail_compute_pass(impl, command_encoder, loc)
-        }
+    // Timestamp writes were already validated in core; keep the failed-pass
+    // tombstone when the shared validator rejected them.
+    if !resolved.valid {
+        return d3d11_command_encoder_fail_compute_pass(impl, command_encoder, loc)
     }
+    // Read optional timestamp writes and record the begin command.
     timestamp_writes: Render_Pass_Timestamp_Writes
     if descriptor.timestamp_writes != nil {
         timestamp_writes = descriptor.timestamp_writes^
     }
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Begin_Compute_Pass_Cmd, loc)
     cmd.timestamp_writes = timestamp_writes
+    // Open the compute pass handle over the encoder.
     return d3d11_compute_pass_begin_impl(impl, command_encoder, descriptor, loc)
 }
 
+/*
+Records the start of a render pass and opens a render-pass handle.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the pass.
+- `descriptor`: Render pass descriptor with attachments and labels.
+- `resolved`: Resolved query-validation state from the core path.
+
+Returns:
+
+- A new `Render_Pass` handle, or a failed-pass tombstone when encoder/pass state
+  is invalid.
+
+Note:
+
+- Resolves the descriptor, records a `Begin_Render_Pass_Cmd` with resolved
+  attachment/query/timestamp state and delegates to the render-pass begin
+  implementation.
+*/
 d3d11_command_encoder_begin_render_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Render_Pass_Descriptor,
+    resolved: _Render_Pass_Query_Validation,
     loc := #caller_location,
 ) -> Render_Pass {
     impl := d3d11_command_encoder_get_impl(command_encoder, loc)
     if !d3d11_encoder_check(impl, .Render, loc) {
         return d3d11_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
-    if !d3d11_render_pass_descriptor_validate(impl.device, descriptor, loc) {
+    if !resolved.valid {
         return d3d11_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
+    // Resolve attachment/query state and record the begin command.
     desc := _resolve_render_pass_descriptor(impl.device, descriptor, loc)
 
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Begin_Render_Pass_Cmd, loc)
@@ -767,85 +834,29 @@ d3d11_command_encoder_clear_buffer_internal :: proc(
     if !impl.is_encoding {
         return
     }
+    // Internal path skips public validation and records directly.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Clear_Buffer_Cmd, loc)
     cmd.dst = buffer
     cmd.offset = offset
     cmd.size = size
 }
 
-@(require_results)
-d3d11_texture_copy_region_validate :: proc(
-    device: Device,
-    texture_impl: ^D3D11_Texture_Impl,
-    mip_level: u32,
-    origin: Origin_3D,
-    copy_size: Extent_3D,
-    aspect: Texture_Aspect,
-    loc := #caller_location,
-) -> bool {
-    valid := true
-    desc := texture_impl.desc
-    if mip_level >= desc.mip_level_count {
-        gpu_report_validation_error(device, "copy mip level is out of range", loc)
-        valid = false
-    }
-    if copy_size.width == 0 || copy_size.height == 0 || copy_size.depth_or_array_layers == 0 {
-        gpu_report_validation_error(device, "copy extent must be non-zero", loc)
-        valid = false
-    }
-    if !valid {
-        return false
-    }
-    base_w := max(u32(1), desc.size.width >> mip_level)
-    base_h := max(u32(1), desc.size.height >> mip_level)
-    if origin.x > base_w ||
-       origin.y > base_h ||
-       copy_size.width > base_w - origin.x ||
-       copy_size.height > base_h - origin.y {
-        gpu_report_validation_error(device, "copy extent is out of texture bounds", loc)
-        valid = false
-    }
-    if desc.dimension == .D3 {
-        base_d := max(u32(1), desc.size.depth_or_array_layers >> mip_level)
-        if origin.z > base_d || copy_size.depth_or_array_layers > base_d - origin.z {
-            gpu_report_validation_error(device, "copy depth is out of texture bounds", loc)
-            valid = false
-        }
-    } else {
-        layers := desc.size.depth_or_array_layers
-        if origin.z > layers || copy_size.depth_or_array_layers > layers - origin.z {
-            gpu_report_validation_error(device, "copy array layer range is out of bounds", loc)
-            valid = false
-        }
-    }
-    if copy_size.depth_or_array_layers > 1 && desc.sample_count > 1 {
-        gpu_report_validation_error(
-            device,
-            "cannot copy multiple layers of a multisampled texture",
-            loc,
-        )
-        valid = false
-    }
-    is_ds := texture_format_is_depth_stencil_format(desc.format)
-    if is_ds {
-        #partial switch aspect {
-        case .Depth_Only, .Stencil_Only:
-        case .All:
-        case:
-            gpu_report_validation_error(
-                device,
-                "copy aspect is invalid for a depth/stencil texture",
-                loc,
-            )
-            valid = false
-        }
-    } else if aspect != .All {
-        gpu_report_validation_error(device, "copy aspect must be All for a color texture", loc)
-        valid = false
-    }
-    return valid
-}
+/*
+Validates and records a texture clear command.
 
+Inputs:
+
+- `command_encoder`: Open encoder receiving the clear.
+- `texture`: Destination texture handle.
+- `range`: Subresource range to clear.
+
+Note:
+
+- Validates mip/layer ranges, 3D layer constraints and depth/stencil or color
+  aspect rules before recording.
+- Resolves zero mip/layer counts to the remaining range, records a
+  `Clear_Texture_Cmd` and folds the global usage scope.
+*/
 d3d11_command_encoder_clear_texture :: proc(
     command_encoder: Command_Encoder,
     texture: Texture,
@@ -856,96 +867,27 @@ d3d11_command_encoder_clear_texture :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve the destination texture and its descriptor.
     tex_impl, ok := d3d11_lookup_texture(impl.device, texture, loc)
     if !ok {
         return
     }
     desc := tex_impl.desc
-    valid := true
-    mip_count := range.mip_level_count
-    if mip_count == 0 {
-        mip_count = desc.mip_level_count - range.base_mip_level
-    }
-    mips := desc.mip_level_count
-    if range.base_mip_level >= mips {
-        gpu_report_validation_error(impl.device, "clear texture base mip is out of range", loc)
-        valid = false
-    } else if mip_count == 0 || range.base_mip_level + mip_count > mips {
-        gpu_report_validation_error(impl.device, "clear texture mip range is out of range", loc)
-        valid = false
-    }
-    layer_count: u32
-    if desc.dimension == .D3 {
-        if range.base_array_layer != 0 {
-            gpu_report_validation_error(
-                impl.device,
-                "clear texture 3D layer range must start at zero",
-                loc,
-            )
-            valid = false
-        }
-        layer_count = 1
-        if range.array_layer_count != 0 && range.array_layer_count != 1 {
-            gpu_report_validation_error(
-                impl.device,
-                "clear texture 3D layer count must be one",
-                loc,
-            )
-            valid = false
-        }
-    } else {
-        layers := desc.size.depth_or_array_layers
-        layer_count = range.array_layer_count
-        if layer_count == 0 {
-            layer_count = layers - range.base_array_layer
-        }
-        if range.base_array_layer >= layers {
-            gpu_report_validation_error(
-                impl.device,
-                "clear texture base layer is out of range",
-                loc,
-            )
-            valid = false
-        } else if layer_count == 0 || range.base_array_layer + layer_count > layers {
-            gpu_report_validation_error(
-                impl.device,
-                "clear texture layer range is out of range",
-                loc,
-            )
-            valid = false
-        }
-    }
-    aspect := range.aspect
-    is_ds := texture_format_is_depth_stencil_format(desc.format)
-    if is_ds {
-        if aspect != .Depth_Only && aspect != .Stencil_Only && aspect != .All {
-            gpu_report_validation_error(impl.device, "clear texture aspect is invalid", loc)
-            valid = false
-        }
-        if .Depth in texture_format_aspects_from(desc.format) &&
-           .Stencil in texture_format_aspects_from(desc.format) {
-            if aspect == .All {
-                // Both aspects clear together.
-            }
-        }
-    } else if aspect != .All {
-        gpu_report_validation_error(
-            impl.device,
-            "clear texture aspect must be All for a color texture",
-            loc,
-        )
-        valid = false
-    }
-    if !valid {
+    mip_count, layer_count, range_ok := _texture_clear_range_validate(
+        impl.device,
+        &tex_impl.base,
+        range,
+        loc,
+    )
+    if !range_ok {
         return
     }
+
+    // Store the resolved subresource range on the clear command.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Clear_Texture_Cmd, loc)
     cmd.dst = texture
     cmd.subresource_range = range
     cmd.subresource_range.mip_level_count = mip_count
-    if cmd.subresource_range.array_layer_count == 0 {
-        cmd.subresource_range.mip_level_count = mip_count
-    }
     if desc.dimension == .D3 {
         cmd.subresource_range.array_layer_count = 1
     } else {
@@ -1100,225 +1042,21 @@ d3d11_validate_texel_buffer_info :: proc(
     return buffer_impl, true
 }
 
-@(require_results)
-d3d11_copy_aspect_valid :: proc(
-    format: Texture_Format,
-    aspect: Texture_Aspect,
-    loc := #caller_location,
-) -> bool {
-    if aspect == .All {
-        return true
-    }
-    return texture_format_aspect_specific_format(format, aspect, loc) != .Undefined
-}
+/*
+Validates and records a buffer-to-texture copy command.
 
-@(require_results)
-d3d11_texture_buffer_copy_validate :: proc(
-    device: Device,
-    texture_impl: ^D3D11_Texture_Impl,
-    buffer_impl: ^D3D11_Buffer_Impl,
-    texture_info: Texel_Copy_Texture_Info,
-    buffer_info: Texel_Copy_Buffer_Info,
-    size: Extent_3D,
-    buffer_to_texture: bool,
-    loc := #caller_location,
-) -> bool {
-    valid := true
-    desc := texture_impl.desc
-    valid &= gpu_validate(device, !texture_impl.destroyed, "copy texture has been destroyed", loc)
-    valid &= gpu_validate(device, !buffer_impl.destroyed, "copy buffer has been destroyed", loc)
-    if buffer_to_texture {
-        valid &= gpu_validate(
-            device,
-            .Copy_Dst in desc.usage,
-            "copy destination texture requires the [Copy_Dst] usage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            .Copy_Src in buffer_impl.public_usage,
-            "copy source buffer requires the [Copy_Src] usage",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            device,
-            .Copy_Src in desc.usage,
-            "copy source texture requires the [Copy_Src] usage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            .Copy_Dst in buffer_impl.public_usage,
-            "copy destination buffer requires the [Copy_Dst] usage",
-            loc,
-        )
-    }
-    valid &= gpu_validate(
-        device,
-        desc.sample_count == 1,
-        "multisampled textures cannot be copied to or from a buffer",
-        loc,
-    )
-    valid &= gpu_validate(
-        device,
-        texture_info.mip_level < desc.mip_level_count,
-        "copy mip level is out of bounds",
-        loc,
-    )
-    aspects := texture_format_aspects_from(desc.format)
-    aspect_ok := d3d11_copy_aspect_valid(desc.format, texture_info.aspect, loc)
-    if aspect_ok &&
-       !texture_format_depth_stencil_copy_supported(
-               desc.format,
-               texture_info.aspect,
-               buffer_to_texture,
-           ) {
-        aspect_ok = false
-    }
-    valid &= gpu_validate(
-        device,
-        aspect_ok,
-        "copy aspect is not valid for the texture format",
-        loc,
-    )
-    if !valid {
-        return false
-    }
+Inputs:
 
-    mip_width := max(u32(1), desc.size.width >> texture_info.mip_level)
-    mip_height := max(u32(1), desc.size.height >> texture_info.mip_level)
-    mip_depth := max(u32(1), desc.size.depth_or_array_layers >> texture_info.mip_level)
-    valid &= gpu_validate(
-        device,
-        u64(texture_info.origin.x) + u64(size.width) <= u64(mip_width) &&
-        u64(texture_info.origin.y) + u64(size.height) <= u64(mip_height),
-        "copy rectangle is out of bounds",
-        loc,
-    )
-    if desc.dimension == .D3 {
-        valid &= gpu_validate(
-            device,
-            u64(texture_info.origin.z) + u64(size.depth_or_array_layers) <= u64(mip_depth),
-            "copy depth is out of bounds",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            device,
-            u64(texture_info.origin.z) + u64(size.depth_or_array_layers) <=
-            u64(desc.size.depth_or_array_layers),
-            "copy layers are out of bounds",
-            loc,
-        )
-    }
+- `command_encoder`: Open encoder receiving the copy.
+- `source`: Source buffer info; requires `Copy_Src` usage.
+- `destination`: Destination texture info; requires `Copy_Dst` usage.
+- `copy_size`: Copy extent in texels.
 
-    layout := buffer_info.layout
-    block_width, block_height := texture_format_block_dimensions(desc.format)
-    block_size := texture_format_block_copy_size(desc.format, texture_info.aspect)
-    width_blocks := u64((size.width + block_width - 1) / block_width)
-    height_blocks := u64((size.height + block_height - 1) / block_height)
-    layers := u64(size.depth_or_array_layers)
-    bytes_in_last_row := width_blocks * u64(block_size)
+Note:
 
-    offset_alignment := u64(block_size)
-    if .Depth in aspects || .Stencil in aspects {
-        offset_alignment = max(offset_alignment, 4)
-    }
-    valid &= gpu_validate(
-        device,
-        layout.offset % offset_alignment == 0,
-        "copy buffer offset is not block aligned",
-        loc,
-    )
-
-    if texture_format_is_compressed(desc.format) {
-        valid &= gpu_validate(
-            device,
-            texture_info.origin.x % block_width == 0 &&
-            texture_info.origin.y % block_height == 0 &&
-            size.width % block_width == 0 &&
-            size.height % block_height == 0,
-            "compressed copy rectangle must be block aligned",
-            loc,
-        )
-    }
-
-    bytes_per_row := u64(layout.bytes_per_row)
-    rows_per_image := u64(layout.rows_per_image)
-    defined_pitch := layout.bytes_per_row != COPY_STRIDE_UNDEFINED
-    defined_rows := layout.rows_per_image != COPY_STRIDE_UNDEFINED
-    if defined_pitch {
-        valid &= gpu_validate(
-            device,
-            bytes_per_row % 256 == 0,
-            "copy bytesPerRow must be a multiple of 256",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            bytes_per_row >= bytes_in_last_row,
-            "copy bytesPerRow is smaller than a row",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            bytes_per_row != 0 || height_blocks <= 1,
-            "copy bytesPerRow is required for a multi-row copy",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            device,
-            height_blocks <= 1,
-            "copy bytesPerRow is required for a multi-row copy",
-            loc,
-        )
-        bytes_per_row = (bytes_in_last_row + 255) & ~u64(255)
-    }
-    if !defined_rows {
-        valid &= gpu_validate(
-            device,
-            layers <= 1,
-            "copy rowsPerImage is required for a multi-image copy",
-            loc,
-        )
-        rows_per_image = height_blocks
-    } else if rows_per_image == 0 {
-        valid &= gpu_validate(
-            device,
-            layers <= 1,
-            "copy rowsPerImage is required for a multi-image copy",
-            loc,
-        )
-        rows_per_image = height_blocks
-    } else {
-        valid &= gpu_validate(
-            device,
-            rows_per_image >= height_blocks,
-            "copy rowsPerImage is smaller than the copy height",
-            loc,
-        )
-    }
-    if valid {
-        required := u128(layout.offset)
-        if layers > 1 {
-            required += u128(bytes_per_row) * u128(rows_per_image) * u128(layers - 1)
-        }
-        if height_blocks > 1 {
-            required += u128(bytes_per_row) * u128(height_blocks - 1)
-        }
-        required += u128(bytes_in_last_row)
-        valid &= gpu_validate(
-            device,
-            required <= u128(buffer_impl.visible_size),
-            "copy buffer is too small for the layout",
-            loc,
-        )
-    }
-    return valid
-}
-
+- Validates handle liveness and layout through shared core validation,
+  records `Copy_Buffer_To_Texture_Cmd` and folds the global usage scope.
+*/
 d3d11_command_encoder_copy_buffer_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Buffer_Info,
@@ -1339,18 +1077,12 @@ d3d11_command_encoder_copy_buffer_to_texture :: proc(
     if !tex_ok {
         return
     }
-    if .Copy_Dst not_in tex_impl.desc.usage {
-        gpu_report_validation_error(
-            impl.device,
-            "copy destination texture is missing the [Copy_Dst] usage",
-            loc,
-        )
-        return
-    }
-    if !d3d11_texture_buffer_copy_validate(
+    if !_texture_buffer_copy_validate(
         impl.device,
-        tex_impl,
-        buffer_impl,
+        destination.texture,
+        &tex_impl.base,
+        source.buffer,
+        &buffer_impl.base,
         destination,
         source,
         copy_size,
@@ -1393,16 +1125,9 @@ d3d11_command_encoder_copy_texture_to_buffer :: proc(
     if !d3d11_encoder_check(impl, .None, loc) {
         return
     }
+    // Resolve source texture and destination buffer with usage checks.
     tex_impl, tex_ok := d3d11_lookup_texture(impl.device, source.texture, loc)
     if !tex_ok {
-        return
-    }
-    if .Copy_Src not_in tex_impl.desc.usage {
-        gpu_report_validation_error(
-            impl.device,
-            "copy source texture is missing the [Copy_Src] usage",
-            loc,
-        )
         return
     }
     buffer_impl, buf_ok := d3d11_validate_texel_buffer_info(
@@ -1414,10 +1139,12 @@ d3d11_command_encoder_copy_texture_to_buffer :: proc(
     if !buf_ok {
         return
     }
-    if !d3d11_texture_buffer_copy_validate(
+    if !_texture_buffer_copy_validate(
         impl.device,
-        tex_impl,
-        buffer_impl,
+        source.texture,
+        &tex_impl.base,
+        destination.buffer,
+        &buffer_impl.base,
         source,
         destination,
         copy_size,
@@ -1471,189 +1198,20 @@ d3d11_command_encoder_copy_texture_to_texture :: proc(
     if !dst_ok {
         return
     }
-    valid := true
-    valid &= gpu_validate(
+    if !_texture_copy_texture_validate(
         impl.device,
-        .Copy_Src in src_impl.desc.usage,
-        "copy source requires the [Copy_Src] usage",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        .Copy_Dst in dst_impl.desc.usage,
-        "copy destination requires the [Copy_Dst] usage",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        src_impl.desc.sample_count == dst_impl.desc.sample_count,
-        "copy textures must have the same sample count",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        texture_format_remove_srgb_suffix(src_impl.desc.format, loc) ==
-        texture_format_remove_srgb_suffix(dst_impl.desc.format, loc),
-        "copy textures must have compatible formats",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        source.aspect == destination.aspect,
-        "copy source and destination aspects must match",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        d3d11_copy_aspect_valid(src_impl.desc.format, source.aspect, loc),
-        "copy source aspect is invalid for the format",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        d3d11_copy_aspect_valid(dst_impl.desc.format, destination.aspect, loc),
-        "copy destination aspect is invalid for the format",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        copy_size.width > 0 && copy_size.height > 0 && copy_size.depth_or_array_layers > 0,
-        "copy extent must be non-zero",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        source.mip_level < src_impl.desc.mip_level_count,
-        "copy source mip level is out of bounds",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        destination.mip_level < dst_impl.desc.mip_level_count,
-        "copy destination mip level is out of bounds",
-        loc,
-    )
-    if !valid {
-        return
-    }
-
-    src_mip_width := max(u32(1), src_impl.desc.size.width >> source.mip_level)
-    src_mip_height := max(u32(1), src_impl.desc.size.height >> source.mip_level)
-    src_mip_depth := max(u32(1), src_impl.desc.size.depth_or_array_layers >> source.mip_level)
-    dst_mip_width := max(u32(1), dst_impl.desc.size.width >> destination.mip_level)
-    dst_mip_height := max(u32(1), dst_impl.desc.size.height >> destination.mip_level)
-    dst_mip_depth := max(u32(1), dst_impl.desc.size.depth_or_array_layers >> destination.mip_level)
-    block_width, block_height := texture_format_block_dimensions(src_impl.desc.format)
-    if texture_format_is_compressed(src_impl.desc.format) {
-        src_mip_width = (src_mip_width + block_width - 1) / block_width * block_width
-        src_mip_height = (src_mip_height + block_height - 1) / block_height * block_height
-        dst_mip_width = (dst_mip_width + block_width - 1) / block_width * block_width
-        dst_mip_height = (dst_mip_height + block_height - 1) / block_height * block_height
-    }
-    if src_impl.desc.sample_count > 1 {
-        valid &= gpu_validate(
-            impl.device,
-            source.origin.x == 0 &&
-            source.origin.y == 0 &&
-            destination.origin.x == 0 &&
-            destination.origin.y == 0 &&
-            copy_size.width == src_mip_width &&
-            copy_size.height == src_mip_height,
-            "a multisampled copy must cover the whole subresource",
-            loc,
-        )
-    }
-    if !_validate_copy_texture_to_texture_overlap(
-        impl.device,
+        source.texture,
+        &src_impl.base,
+        destination.texture,
+        &dst_impl.base,
         source,
         destination,
         copy_size,
-        src_impl.desc.dimension,
         loc,
     ) {
-        valid = false
-    }
-    if texture_format_is_depth_stencil_format(src_impl.desc.format) {
-        valid &= gpu_validate(
-            impl.device,
-            source.origin.x == 0 &&
-            source.origin.y == 0 &&
-            destination.origin.x == 0 &&
-            destination.origin.y == 0 &&
-            copy_size.width == src_mip_width &&
-            copy_size.height == src_mip_height &&
-            copy_size.width == dst_mip_width &&
-            copy_size.height == dst_mip_height,
-            "a depth/stencil copy must cover the whole subresource",
-            loc,
-        )
-    }
-    valid &= gpu_validate(
-        impl.device,
-        u64(source.origin.x) + u64(copy_size.width) <= u64(src_mip_width) &&
-        u64(source.origin.y) + u64(copy_size.height) <= u64(src_mip_height),
-        "copy source rectangle is out of bounds",
-        loc,
-    )
-    valid &= gpu_validate(
-        impl.device,
-        u64(destination.origin.x) + u64(copy_size.width) <= u64(dst_mip_width) &&
-        u64(destination.origin.y) + u64(copy_size.height) <= u64(dst_mip_height),
-        "copy destination rectangle is out of bounds",
-        loc,
-    )
-    if src_impl.desc.dimension == .D3 {
-        valid &= gpu_validate(
-            impl.device,
-            u64(source.origin.z) + u64(copy_size.depth_or_array_layers) <= u64(src_mip_depth),
-            "copy source depth is out of bounds",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            impl.device,
-            u64(source.origin.z) + u64(copy_size.depth_or_array_layers) <=
-            u64(src_impl.desc.size.depth_or_array_layers),
-            "copy source layers are out of bounds",
-            loc,
-        )
-    }
-    if dst_impl.desc.dimension == .D3 {
-        valid &= gpu_validate(
-            impl.device,
-            u64(destination.origin.z) + u64(copy_size.depth_or_array_layers) <= u64(dst_mip_depth),
-            "copy destination depth is out of bounds",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            impl.device,
-            u64(destination.origin.z) + u64(copy_size.depth_or_array_layers) <=
-            u64(dst_impl.desc.size.depth_or_array_layers),
-            "copy destination layers are out of bounds",
-            loc,
-        )
-    }
-    if texture_format_is_compressed(src_impl.desc.format) {
-        valid &= gpu_validate(
-            impl.device,
-            source.origin.x % block_width == 0 &&
-            source.origin.y % block_height == 0 &&
-            destination.origin.x % block_width == 0 &&
-            destination.origin.y % block_height == 0,
-            "compressed copy origins must be block aligned",
-            loc,
-        )
-        valid &= gpu_validate(
-            impl.device,
-            copy_size.width % block_width == 0 && copy_size.height % block_height == 0,
-            "compressed copy extents must be block aligned",
-            loc,
-        )
-    }
-    if !valid {
         return
     }
+    // Record the validated copy and flush pending usage state.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Copy_Texture_To_Texture_Cmd, loc)
     cmd.src = source
     cmd.dst = destination
@@ -1783,22 +1341,47 @@ d3d11_command_encoder_write_timestamp :: proc(
     if !ok {
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "timestamp query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
+    // Record the timestamp write for replay.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
     cmd.query_set = query_set
     cmd.query_index = query_index
 }
 
+/*
+Returns the command encoder's debug label.
+
+Inputs:
+
+- `command_encoder`: Encoder whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_command_encoder_get_label :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the encoder implementation.
     return d3d11_command_encoder_get_impl(command_encoder, loc).label
 }
 
+/*
+Replaces the command encoder's debug label.
+
+Inputs:
+
+- `command_encoder`: Encoder whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed, so passing the
+  current label back in is safe.
+*/
 d3d11_command_encoder_set_label :: proc(
     command_encoder: Command_Encoder,
     label: string,

@@ -15,20 +15,49 @@ import "core:time"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
-D3D11_Error_Scope :: struct {
-    filter:  Error_Filter,
-    error:   Error_Type,
-    message: string,
-}
+/*
+D3D11 device creation, optional-path resolution, lifecycle and device-loss state.
 
+The device payload owns the D3D11 device/context interface versions, resource
+tables, trackers, queue state, host-shadow/zero-staging helpers and optional
+D3D11.1-11.4 feature paths. This file creates and tears down devices, resolves
+opt-in optimization paths from adapter capabilities/overrides, polls queue
+completion and reports device-lost futures/callbacks.
+*/
+
+/*
+Inclusive ordered buffer-use mask tracked by the D3D11 device, including CPU
+mapping writes.
+*/
 D3D11_DEVICE_BUFFER_ORDERED_USES_MASK  :: BUFFER_USES_INCLUSIVE | {.Map_Write}
+/*
+Inclusive ordered texture-use mask tracked by the D3D11 device.
+*/
 D3D11_DEVICE_TEXTURE_ORDERED_USES_MASK :: TEXTURE_USES_INCLUSIVE
 
+/*
+Byte size of one general host-shadow slot.
+*/
 D3D11_HOST_SHADOW_SLOT_SIZE        :: 4096
+/*
+Number of general host-shadow slots in the inline pool.
+*/
 D3D11_HOST_SHADOW_SLOT_COUNT       :: 16
+/*
+Inline storage for one general host-shadow slot.
+*/
 D3D11_Host_Shadow_Slot             :: [D3D11_HOST_SHADOW_SLOT_SIZE]u8
+/*
+Byte size of one small host-shadow slot.
+*/
 D3D11_HOST_SHADOW_SMALL_SLOT_SIZE  :: 64
+/*
+Number of small host-shadow slots in the inline pool.
+*/
 D3D11_HOST_SHADOW_SMALL_SLOT_COUNT :: 32
+/*
+Inline storage for one small host-shadow slot.
+*/
 D3D11_Host_Shadow_Small_Slot       :: [D3D11_HOST_SHADOW_SMALL_SLOT_SIZE]u8
 // Tokens 1..16 are big slots; tokens 17..48 are small slots.
 D3D11_HOST_SHADOW_SMALL_TOKEN_BASE :: D3D11_HOST_SHADOW_SLOT_COUNT + 1
@@ -317,7 +346,8 @@ d3d11_resolve_optional_paths :: proc(
             paths.sync_mode = .System_Event
         } else {
             log.warnf(
-                "D3D11: Flush1 event sync requested but ID3D11DeviceContext3 is unavailable; using %v",
+                "D3D11: Flush1 event sync requested but ID3D11DeviceContext3 is " +
+                "unavailable; using %v",
                 auto_mode,
             )
         }
@@ -381,21 +411,18 @@ D3D11_Device_Impl :: struct {
     clear_view_calls:     u64,
     rw_subresource_calls: u64,
 
+    // Immediate-context lock and queue completion state.
     context_mtx: sync.Mutex,
     queue_state: D3D11_Queue_State,
 
+    // Left: default queue label, callbacks, label and loss state.
     default_queue_label: string,
     lost_callback_info:  Device_Lost_Callback_Info,
     label:               string,
-    error_scopes_mtx:    sync.Mutex,
-    error_scopes:        [dynamic]D3D11_Error_Scope,
     lost:                bool,
     destroyed:           bool,
     lost_future_id:      u64,
 
-    // Monotonic count of buffers not in `Idle`; lets submission validation
-    // skip the mapped-buffer scan while zero.
-    mapped_buffers:      u64,
     // Monotonic count of destroyed resources; skips some validation scans.
     destroyed_resources: u64,
 
@@ -432,42 +459,70 @@ D3D11_Device_Impl :: struct {
     clear_rasterizer_state:         ^d3d11.IRasterizerState,
     clear_depth_stencil_state:      ^d3d11.IDepthStencilState,
 
+    // Shared blit parameter buffer and cached compute shaders.
     blit_params_buffer: ^d3d11.IBuffer,
     blit_shaders:       map[D3D11_Blit_Shader_Key]^d3d11.IComputeShader,
 }
 
-@(require_results)
-d3d11_device_get_internal_impl :: #force_inline proc "contextless" (
-    device: Device,
-    loc := #caller_location,
-) -> ^_Device_Impl {
-    return d3d11_device_get_impl(device, loc)
-}
+/*
+Casts a public `Device` handle to its D3D11 implementation.
 
+Inputs:
+
+- `device`: Public device handle; must not be nil.
+
+Returns:
+
+- Pointer to the `D3D11_Device_Impl`.
+*/
 @(require_results)
 d3d11_device_get_impl :: #force_inline proc "contextless" (
     device: Device,
     loc := #caller_location,
 ) -> ^D3D11_Device_Impl {
+    // Public device pointers point directly at the implementation header.
     assert_contextless(device != nil, "invalid device", loc)
     return cast(^D3D11_Device_Impl)device
 }
 
+/*
+Returns the core instance header that owns the backend instance of `device_impl`.
+*/
 @(require_results)
 d3d11_device_instance_impl :: #force_inline proc "contextless" (
     device_impl: ^D3D11_Device_Impl,
     loc := #caller_location,
-) -> ^D3D11_Instance_Impl {
+) -> ^_Instance_Impl {
     adapter_impl := d3d11_adapter_get_impl(device_impl.adapter, loc)
-    return d3d11_instance_get_impl(adapter_impl.instance, loc)
+    return _instance_get_internal_impl(adapter_impl.instance, loc)
 }
 
+/*
+Creates a D3D11 device for an adapter and descriptor.
+
+Inputs:
+
+- `adapter`: D3D11 adapter to create the device on.
+- `descriptor`: Required features/limits, callbacks and labels.
+
+Returns:
+
+- A new `Device` handle, or `nil` when adapter/limit validation, device
+  creation, interface queries or clear-pipeline setup fails.
+
+Note:
+
+- Tries feature level 11.1 then 11.0, retries without debug flags on failure,
+  queries optional device/context versions/annotation, initializes trackers and
+  tables, resolves optional paths and retains the adapter.
+*/
 @(require_results)
 d3d11_create_device :: proc(
     adapter: Adapter,
     descriptor: Device_Descriptor = {},
     loc := #caller_location,
 ) -> Device {
+    // Validate required features/limits before creating the D3D11 device.
     adapter_impl := d3d11_adapter_get_impl(adapter, loc)
 
     for feature in descriptor.required_features {
@@ -544,15 +599,19 @@ d3d11_create_device :: proc(
         return nil
     }
 
+    // Allocate the device payload and set up failure cleanup.
     impl := new_clone(D3D11_Device_Impl {
             allocator                 = adapter_impl.allocator,
             instance                  = adapter_impl.instance,
             adapter                   = adapter,
+            object                    = _Object_Impl{api = adapter_impl.api},
             limits                    = descriptor.required_limits,
             dl_features               = adapter_impl.dl_features,
             alignments                = adapter_impl.alignments,
             backend                   = .D3D11,
             is_embedded               = false,
+            tracks_resources          = true,
+            shader_sources            = {.WGSL, .DXBC},
             d3d_device                = d3d_device,
             d3d_context               = d3d_context,
             lost_callback_info        = descriptor.lost_callback_info,
@@ -668,15 +727,17 @@ d3d11_create_device :: proc(
         impl.annotation = annotation
     }
 
+    // Clone labels and initialize error-scope/blit-shader containers.
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, impl.allocator)
     }
     if descriptor.default_queue.label != "" {
         impl.default_queue_label = strings.clone(descriptor.default_queue.label, impl.allocator)
     }
-    impl.error_scopes = make([dynamic]D3D11_Error_Scope, 0, 8, impl.allocator)
+    impl.error_scopes = make([dynamic]_Error_Scope, 0, 8, impl.allocator)
     impl.blit_shaders = make(map[D3D11_Blit_Shader_Key]^d3d11.IComputeShader, impl.allocator)
 
+    // Initialize trackers, tracker-index allocators and resource handle tables.
     device_tracker_init(
         &impl.trackers,
         impl.allocator,
@@ -1073,11 +1134,26 @@ d3d11_device_note_lost :: proc(
     }
 }
 
+/*
+Returns a future tracking device loss for this device.
+
+Inputs:
+
+- `device`: Device whose loss is tracked.
+
+Returns:
+
+- A future handle, or `{}` when the device is already lost; repeated calls reuse
+  the same pending future id.
+*/
 @(require_results)
 d3d11_device_get_lost_future :: proc(device: Device, loc := #caller_location) -> Future {
     impl := d3d11_device_get_impl(device, loc)
-    instance_impl := d3d11_device_instance_impl(impl, loc)
+    adapter_impl := d3d11_adapter_get_impl(impl.adapter, loc)
+    instance := adapter_impl.instance
+    instance_impl := _instance_get_internal_impl(instance, loc)
 
+    // Snapshot callback info under the state lock, then register/lookup future.
     lost_callback_info: Device_Lost_Callback_Info
     {
         sync.shared_guard(&impl.state_mtx)
@@ -1092,7 +1168,8 @@ d3d11_device_get_lost_future :: proc(device: Device, loc := #caller_location) ->
         return {id = impl.lost_future_id}
     }
 
-    id := intr.atomic_add(&instance_impl.current_future_id, 1)
+    // Allocate and store a pollable lost-device future.
+    id := _instance_alloc_future_id(instance, loc)
     instance_impl.pending_futures[id] = {
         resolve = d3d11_device_lost_resolve,
         wait = d3d11_device_lost_wait,
@@ -1168,124 +1245,73 @@ d3d11_device_poll :: proc(
     return d3d11_queue_is_idle(impl)
 }
 
-@(require_results)
-d3d11_error_filter_for_type :: proc(error_type: Error_Type) -> (Error_Filter, bool) {
-    switch error_type {
-    case .Validation:
-        return .Validation, true
-    case .Out_Of_Memory:
-        return .Out_Of_Memory, true
-    case .Internal:
-        return .Internal, true
-    case .No_Error, .Unknown:
-    }
-    return {}, false
-}
+/*
+Replaces the device-lost callback info.
 
-@(require_results)
-d3d11_device_capture_error_scope :: proc(
-    device: Device,
-    error_type: Error_Type,
-    message: string,
-    loc := #caller_location,
-) -> bool {
-    filter, has_filter := d3d11_error_filter_for_type(error_type)
-    if !has_filter {
-        return false
-    }
-    impl := d3d11_device_get_impl(device, loc)
-    sync.guard(&impl.error_scopes_mtx)
-    for index := len(impl.error_scopes) - 1; index >= 0; index -= 1 {
-        scope := &impl.error_scopes[index]
-        if scope.filter != filter {
-            continue
-        }
-        if scope.error == .No_Error {
-            scope.error = error_type
-            scope.message = strings.clone(message, impl.allocator)
-        }
-        return true
-    }
-    return false
-}
+Inputs:
 
-@(require_results)
-d3d11_device_pop_error_scope :: proc(
-    device: Device,
-    callback_info: Pop_Error_Scope_Callback_Info,
-    loc := #caller_location,
-) -> Future {
-    impl := d3d11_device_get_impl(device, loc)
-
-    status := Pop_Error_Scope_Status.Success
-    error_type: Error_Type
-    message: string
-    {
-        sync.guard(&impl.error_scopes_mtx)
-        if len(impl.error_scopes) == 0 {
-            status = .Error
-        } else {
-            scope := impl.error_scopes[len(impl.error_scopes) - 1]
-            pop(&impl.error_scopes)
-            error_type = scope.error
-            message = scope.message
-        }
-    }
-
-    if callback_info.callback != nil {
-        callback_info.callback(
-            status,
-            error_type,
-            message,
-            callback_info.userdata1,
-            callback_info.userdata2,
-        )
-    }
-    if message != "" {
-        delete(message, impl.allocator)
-    }
-
-    return {}
-}
-
-d3d11_device_push_error_scope :: proc(
-    device: Device,
-    filter: Error_Filter,
-    loc := #caller_location,
-) {
-    impl := d3d11_device_get_impl(device, loc)
-    sync.guard(&impl.error_scopes_mtx)
-    append(&impl.error_scopes, D3D11_Error_Scope{filter = filter})
-}
-
+- `device`: Device whose callback is updated.
+- `callback_info`: New loss callback and userdata.
+*/
 d3d11_device_set_lost_callback :: proc(
     device: Device,
     callback_info: Device_Lost_Callback_Info,
     loc := #caller_location,
 ) {
     impl := d3d11_device_get_impl(device, loc)
+    // Update the loss callback under the device state lock.
     sync.guard(&impl.state_mtx)
     impl.lost_callback_info = callback_info
 }
 
+/*
+Replaces the uncaptured-error callback info.
+
+Inputs:
+
+- `device`: Device whose callback is updated.
+- `callback_info`: New uncaptured-error callback and userdata.
+*/
 d3d11_device_set_uncaptured_error_callback :: proc(
     device: Device,
     callback_info: Uncaptured_Error_Callback_Info,
     loc := #caller_location,
 ) {
     impl := d3d11_device_get_impl(device, loc)
+    // Update the uncaptured-error callback under the device state lock.
     sync.guard(&impl.state_mtx)
     impl.uncaptured_error_callback = callback_info
 }
 
+/*
+Returns the device's debug label.
+
+Inputs:
+
+- `device`: Device to query.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_device_get_label :: proc(device: Device, loc := #caller_location) -> string {
     impl := d3d11_device_get_impl(device, loc)
+    // Read the label under the shared state lock.
     sync.shared_guard(&impl.state_mtx)
     return impl.label
 }
 
+/*
+Replaces the device's debug label and updates the native debug name.
+
+Inputs:
+
+- `device`: Device whose label is replaced.
+- `label`: New label text.
+*/
 d3d11_device_set_label :: proc(device: Device, label: string, loc := #caller_location) {
     impl := d3d11_device_get_impl(device, loc)
+    // Replace the owned label under the state lock, then update native name.
     {
         sync.guard(&impl.state_mtx)
         if impl.label != "" {
@@ -1447,13 +1473,9 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
         if impl.default_queue_label != "" {
             delete(impl.default_queue_label, impl.allocator)
         }
-        for scope in impl.error_scopes {
-            if scope.message != "" {
-                delete(scope.message, impl.allocator)
-            }
-        }
-        delete(impl.error_scopes)
+        _device_error_scopes_destroy(&impl.base)
 
+        // Destroy all resource tables, trackers and helper caches.
         dhm_destroy(&impl.buffers)
         dhm_destroy(&impl.queues)
         dhm_destroy(&impl.samplers)

@@ -187,19 +187,12 @@ Note:
 @(require_results)
 vk_create_texture :: proc(
     device: Device,
-    descriptor: Texture_Descriptor,
+    descriptor: _Texture_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture {
     impl := vk_device_get_impl(device, loc)
     adapter_impl := vk_adapter_get_impl(impl.adapter, loc)
-
-    // Resolve defaults and validate the public descriptor before allocating
-    // anything. The normalized descriptor lands in `desc`.
-    descriptor_copy := descriptor
-    desc, ok := _resolve_texture_descriptor(device, &descriptor_copy, loc)
-    if !ok {
-        return {}
-    }
+    desc := descriptor
 
     // The descriptor keeps `view_formats` for later `texture_get_descriptor` and
     // view validation, so own a copy instead of borrowing the caller's slice.
@@ -476,6 +469,28 @@ vk_texture_get_internal_impl :: #force_inline proc "contextless" (
     loc := #caller_location,
 ) -> ^_Texture_Impl {
     return vk_texture_get_impl(texture, loc)
+}
+
+/*
+Returns shared texture metadata when `texture` is live, or nil for a stale handle.
+*/
+@(require_results)
+vk_texture_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    texture: Texture,
+    loc := #caller_location,
+) -> ^_Texture_Impl {
+    if texture == {} || texture.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(texture.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.textures,
+        unpack_handle(VK_Texture_Handle, texture.handle),
+    )
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
 }
 
 /*

@@ -829,33 +829,39 @@ d3d11_conv_to_filter :: proc "contextless" (
         return .ANISOTROPIC
     }
 
+    // Comparison samplers select the COMPARISON_* filter family.
     if compare {
         switch min {
         case .Nearest:
             switch mag {
             case .Nearest:
-                return(
-                    .COMPARISON_MIN_MAG_MIP_POINT if mip == .Nearest else .COMPARISON_MIN_MAG_POINT_MIP_LINEAR \
-                )
+                if mip == .Nearest {
+                    return .COMPARISON_MIN_MAG_MIP_POINT
+                }
+                return .COMPARISON_MIN_MAG_POINT_MIP_LINEAR
             case .Linear:
-                return(
-                    .COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT if mip == .Nearest else .COMPARISON_MIN_POINT_MAG_MIP_LINEAR \
-                )
+                if mip == .Nearest {
+                    return .COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT
+                }
+                return .COMPARISON_MIN_POINT_MAG_MIP_LINEAR
             }
         case .Linear:
             switch mag {
             case .Nearest:
-                return(
-                    .COMPARISON_MIN_LINEAR_MAG_MIP_POINT if mip == .Nearest else .COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR \
-                )
+                if mip == .Nearest {
+                    return .COMPARISON_MIN_LINEAR_MAG_MIP_POINT
+                }
+                return .COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR
             case .Linear:
-                return(
-                    .COMPARISON_MIN_MAG_LINEAR_MIP_POINT if mip == .Nearest else .COMPARISON_MIN_MAG_MIP_LINEAR \
-                )
+                if mip == .Nearest {
+                    return .COMPARISON_MIN_MAG_LINEAR_MIP_POINT
+                }
+                return .COMPARISON_MIN_MAG_MIP_LINEAR
             }
         }
     }
 
+    // Non-comparison sampling selects the standard min/mag/mip filter family.
     switch min {
     case .Nearest:
         switch mag {

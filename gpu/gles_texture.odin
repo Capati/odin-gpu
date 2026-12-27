@@ -183,25 +183,109 @@ gles_texture_compressed_shadow_offset :: proc(
     return
 }
 
+/*
+Resolves a texture handle to its WebGL2 implementation.
+
+Inputs:
+
+- `texture`: Texture handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Texture_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_texture_get_impl :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
 ) -> ^Gles_Texture_Impl {
+    // Resolve through the owning device's texture table.
     device_impl := gles_device_get_impl(texture.device, loc)
     return get_handle_impl(&device_impl.textures, texture.handle, loc)
 }
 
+/*
+Returns the shared `_Texture_Impl` portion of a texture.
+
+Inputs:
+
+- `texture`: Texture handle to resolve.
+
+Returns:
+
+- Pointer to the shared texture header.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_texture_get_internal_impl :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
 ) -> ^_Texture_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_texture_get_impl(texture, loc).base
 }
 
+/*
+Returns shared texture metadata when `texture` is live, or nil for a stale
+handle.
+
+Inputs:
+
+- `texture`: Public texture handle to resolve.
+
+Returns:
+
+- The shared texture header, or `nil` when the handle is empty, device-less or
+  stale.
+
+Note:
+
+- Probes the device table without panicking.
+*/
+@(require_results)
+gles_texture_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    texture: Texture,
+    loc := #caller_location,
+) -> ^_Texture_Impl {
+    // Empty or device-less handles cannot name a live texture.
+    if texture == {} || texture.device == nil {
+        return nil
+    }
+    device_impl := gles_device_get_impl(texture.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.textures,
+        unpack_handle(Gles_Texture_Handle, texture.handle),
+    )
+    // Stale handles resolve to nil.
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Builds the tracked-texture descriptor used by usage scopes.
+
+Inputs:
+
+- `texture`: Public texture handle.
+- `impl`: Resolved implementation of the same texture.
+
+Returns:
+
+- A `Tracked_Texture` carrying the tracker slot, handle and full mip/layer
+  range.
+*/
 @(require_results)
 gles_texture_tracked :: proc(texture: Texture, impl: ^Gles_Texture_Impl) -> Tracked_Texture {
+    // The tracked descriptor always covers the whole resource.
     return tracked_texture(
         impl.tracker_index,
         texture,
@@ -210,20 +294,37 @@ gles_texture_tracked :: proc(texture: Texture, impl: ^Gles_Texture_Impl) -> Trac
     )
 }
 
+/*
+Validates a texture descriptor against the WebGL2 backend capabilities.
+
+Inputs:
+
+- `device`: Device whose capabilities validate the descriptor.
+- `descriptor`: Resolved texture descriptor to check.
+
+Returns:
+
+- The resolved descriptor and `true`, or a zero descriptor and `false` when the
+  descriptor is not representable on WebGL2.
+
+Note:
+
+- Rejects 1D textures, oversized multisample counts, multisampled textures
+  without `[Render_Attachment]` usage, multisampled bindings, multi-planar
+  formats, unsupported formats and unsupported dimensions.
+*/
 @(private = "file")
 gles_texture_describe :: proc(
     device: Device,
-    desc: ^Texture_Descriptor,
+    descriptor: _Texture_Descriptor_Impl,
     loc := #caller_location,
 ) -> (
-    impl_desc: _Texture_Descriptor_Impl,
+    resolved: _Texture_Descriptor_Impl,
     ok: bool,
 ) {
     device_impl := gles_device_get_impl(device, loc)
-    resolved, resolved_ok := _resolve_texture_descriptor(device, desc, loc)
-    if !resolved_ok {
-        return {}, false
-    }
+    resolved = descriptor
+    // WebGL2 has no 1D texture targets.
     if resolved.dimension == .D1 {
         gpu_report_validation_error(
             device,
@@ -289,15 +390,37 @@ gles_texture_describe :: proc(
     return resolved, true
 }
 
+/*
+Creates a WebGL2 texture or renderbuffer and publishes its handle.
+
+Inputs:
+
+- `device`: Device that will own the texture.
+- `descriptor`: Resolved texture descriptor with validated size, format, usage
+  and optional label.
+
+Returns:
+
+- A new `Texture` handle, or `{}` when validation, GL object creation or the
+  table insert fails.
+
+Note:
+
+- `Stencil8` formats and multisampled textures allocate a GL renderbuffer; every
+  other texture allocates immutable storage with `texStorage2D`/`texStorage3D`.
+- Compressed formats allocate a packed host shadow sized by the mip chain.
+- The texture is published with `owns_gl = true` and released by
+  `gles_texture_release`/`gles_texture_release_internal`.
+*/
 @(require_results)
 gles_create_texture :: proc(
     device: Device,
-    descriptor: Texture_Descriptor,
+    descriptor: _Texture_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture {
     device_impl := gles_device_get_impl(device, loc)
-    desc_copy := descriptor
-    resolved, ok := gles_texture_describe(device, &desc_copy, loc)
+    // Validate the descriptor and resolve the format/target pair.
+    resolved, ok := gles_texture_describe(device, descriptor, loc)
     if !ok {
         return {}
     }
@@ -513,11 +636,24 @@ gles_create_swapchain_texture :: proc(
     return new_handle(Texture, device, handle)
 }
 
+/*
+Releases the texture's native GL storage early while keeping the handle valid.
+
+Inputs:
+
+- `texture`: Texture whose native storage is destroyed.
+
+Note:
+
+- Empty, stale and already-destroyed handles are ignored without panicking, so
+  repeated destroys are harmless.
+- Swapchain textures are owned by their surface and are left untouched.
+- Only the GL objects this texture owns are deleted; the label, shadow, tracker
+  slot and table entry stay alive until the last release.
+*/
 gles_texture_destroy :: proc(texture: Texture, loc := #caller_location) {
+    // Empty handles name no live texture.
     if texture == {} {
-        return
-    }
-    if texture_impl := gles_texture_get_impl(texture, loc); texture_impl.swapchain_surface != {} {
         return
     }
     device_impl := gles_device_get_impl(texture.device, loc)
@@ -525,10 +661,16 @@ gles_texture_destroy :: proc(texture: Texture, loc := #caller_location) {
         &device_impl.textures,
         unpack_handle(Gles_Texture_Handle, texture.handle),
     )
+    // Probe without panicking; repeated destroys are harmless.
     if impl == nil || impl.destroyed {
         return
     }
+    // Surface-owned textures are released when the surface is reconfigured.
+    if impl.swapchain_surface != {} {
+        return
+    }
     impl.destroyed = true
+    // Delete only the GL objects owned by this texture.
     if impl.owns_gl {
         if impl.gl_texture != 0 {
             gl.delete_texture(impl.gl_texture)
@@ -911,17 +1053,4 @@ gles_texture_release :: proc(texture: Texture, loc := #caller_location) {
         return
     }
     gles_texture_release_internal(texture, loc)
-}
-
-gles_texture_target_for_view :: proc(
-    view_impl: ^Gles_Texture_View_Impl,
-) -> (
-    target: u32,
-    ok: bool,
-) {
-    texture_impl := gles_texture_get_impl(view_impl.texture)
-    if texture_impl.is_renderbuffer {
-        return 0, false
-    }
-    return texture_impl.target, true
 }

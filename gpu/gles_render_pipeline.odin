@@ -300,7 +300,8 @@ gles_validate_module_bindings_layout :: proc(
         if !found || tex_entry.kind != .Texture {
             gpu_report_validation_error(
                 device,
-                "shader sampled texture is not declared as a texture binding in the pipeline layout",
+                "shader sampled texture is not declared as a texture binding " +
+                "in the pipeline layout",
                 loc,
             )
             valid = false
@@ -309,11 +310,13 @@ gles_validate_module_bindings_layout :: proc(
         if !gles_stage_in_visibility(tex_entry.visibility, stage) {
             gpu_report_validation_error(
                 device,
-                "shader sampled texture is not visible from this shader stage in the pipeline layout",
+                "shader sampled texture is not visible from this shader stage " +
+                "in the pipeline layout",
                 loc,
             )
             valid = false
         }
+        // Combined image samplers also need a visible sampler binding.
         if sampler.has_sampler {
             sampler_entry, sampler_found := gles_layout_find_entry(
                 layout_impl,
@@ -698,10 +701,7 @@ gles_create_render_pipeline :: proc(
 ) -> Render_Pipeline {
     device_impl := gles_device_get_impl(device, loc)
 
-    if !_validate_render_pipeline_descriptor(device, descriptor, loc) {
-        return {}
-    }
-
+    // Validate the sample count against `GL_MAX_SAMPLES`.
     sample_count := descriptor.multisample.count
     if sample_count == 0 {
         sample_count = 1
@@ -723,16 +723,9 @@ gles_create_render_pipeline :: proc(
         )
         return {}
     }
+    // Multiview masks must be contiguous and fit `MAX_VIEWS_OVR`.
     multiview_mask := descriptor.multiview_mask
     if multiview_mask != 0 {
-        if !device_has_feature(device, .Multiview) {
-            gpu_report_validation_error(
-                device,
-                "multiview pipelines require the [Multiview] feature",
-                loc,
-            )
-            return {}
-        }
         if (multiview_mask & (multiview_mask + 1)) != 0 {
             gpu_report_validation_error(
                 device,
@@ -758,16 +751,9 @@ gles_create_render_pipeline :: proc(
             )
             return {}
         }
-        if multiview_views > device_impl.limits.max_multiview_view_count {
-            gpu_report_validation_error(
-                device,
-                "multiview pipeline view count exceeds max_multiview_view_count",
-                loc,
-            )
-            return {}
-        }
     }
 
+    // Resolve the optional explicit pipeline layout.
     layout_empty := descriptor.layout == {}
     var_layout_impl: ^Gles_Pipeline_Layout_Impl
     if !layout_empty {
@@ -879,15 +865,19 @@ gles_create_render_pipeline :: proc(
             }
         }
     }
+    // Bail out with a full cleanup when any vertex attribute failed.
     if !build_ok {
         cleanup_build(device_impl, program, vertex_buffers, &vertex_attributes, color_targets)
         return {}
     }
 
+    // Derive depth/stencil state from the descriptor's format aspects.
     depth_state: Maybe(Gles_Depth_State_Desc)
     stencil_state: Maybe(Gles_Stencil_State_Desc)
     has_depth := false
     has_stencil := false
+    depth_read_only := true
+    stencil_read_only := true
     depth_bias: Depth_Bias_State
     depth_format := Texture_Format.Undefined
     if ds := descriptor.depth_stencil; ds != nil {
@@ -901,12 +891,15 @@ gles_create_render_pipeline :: proc(
                 mask = ds.depth_write_enabled,
             }
             depth_bias = ds.bias
+            depth_read_only = !ds.depth_write_enabled
         }
         if has_stencil {
             stencil_state = gles_conv_to_stencil_state(ds.stencil)
+            stencil_read_only = ds.stencil.write_mask == 0
         }
     }
 
+    // Publish the pipeline and fill the shared draw-time metadata.
     impl, handle := add_impl(&device_impl.render_pipelines, Gles_Render_Pipeline_Impl {
         base = _Render_Pipeline_Impl {
             device             = device,
@@ -940,14 +933,20 @@ gles_create_render_pipeline :: proc(
         cleanup_build(device_impl, program, vertex_buffers, &vertex_attributes, color_targets)
         return {}
     }
+    // Record the handle and read-only flags used by bundle validation.
     impl.handle = handle
+    impl.depth_read_only = depth_read_only
+    impl.stencil_read_only = stencil_read_only
     // Fill shared base target/vertex metadata used by render pass validation.
     if fragment := descriptor.fragment; fragment != nil {
-        impl.color_count = u32(len(fragment.targets))
-        for target, i in fragment.targets {
+        // Core validation already caps the target count; clamping keeps the
+        // array write in bounds regardless, matching the other backends.
+        impl.color_count = min(u32(len(fragment.targets)), u32(MAX_COLOR_ATTACHMENTS))
+        for target, i in fragment.targets[:impl.color_count] {
             impl.color_formats[i] = target.format
         }
     }
+    // Cache per-slot stride/step and the last used byte for range checks.
     for vb, slot in descriptor.vertex.buffers {
         if len(vb.attributes) == 0 {
             continue

@@ -5,217 +5,190 @@ package gpu
 // Core
 import "core:strings"
 
+/*
+WebGL2 render-pass recording, validation and lifetime management.
+
+Render passes record validated state and draw commands into the owning command
+buffer, retain every referenced pipeline, bind group, buffer, query set and
+render bundle, and track attachment usage for conflict detection. This file also
+validates GLES-specific multiview restrictions and unsupported WebGL2 paths.
+*/
+
+/*
+State for one WebGL2 render pass.
+
+Wraps the shared render-pass header with cached draw state, attachment usage
+tracking, active pipeline/bind-group references and query bookkeeping.
+*/
 Gles_Render_Pass_Impl :: struct {
+    // Shared render-pass metadata: device, encoder, formats, sample count and
+    // rendering state.
     using base:             _Render_Pass_Impl,
+    // Key of this pass in the device render-pass table.
     handle:                 Gles_Render_Pass_Handle,
+    // Owned debug label text.
     label:                  string,
+    // Set when a failed begin or validation error invalidates the pass.
     is_invalid:             bool,
+    // Nested debug-group push depth.
     debug_group_depth:      u32,
+    // Command buffer receiving this pass's recorded commands.
     cmdbuf:                 ^Gles_Command_Buffer_Impl,
+    // Width of the render attachments in pixels.
     width:                  u32,
+    // Height of the render attachments in pixels.
     height:                 u32,
-    multiview_mask:         u32,
+    // Timestamp write configuration copied from the descriptor.
     timestamp_writes:       Render_Pass_Timestamp_Writes,
+    // Whether `timestamp_writes` is present.
     has_timestamp_writes:   bool,
+    // Occlusion query set used by this pass.
     occlusion_query_set:    Query_Set,
+    // Backing texture of the depth/stencil attachment, or `{}` when absent.
     depth_texture:          Texture,
+    // Subresource selector of the depth/stencil attachment.
     depth_selector:         Texture_Selector,
+    // Tracked uses of the depth/stencil attachment.
     depth_uses:             Texture_Uses,
+    // Most recently bound render pipeline handle.
     active_pipeline:        Render_Pipeline,
+    // Resolved implementation of `active_pipeline`.
     active_pipeline_impl:   ^Gles_Render_Pipeline_Impl,
+    // Pipeline layout used to validate bound groups.
     active_layout_impl:     ^Gles_Pipeline_Layout_Impl,
+    // Currently bound bind groups indexed by group slot.
     bound_groups:           [MAX_BIND_GROUPS]Bind_Group,
+    // Most recently bound index buffer handle.
     index_buffer:           Buffer,
+    // Format of `index_buffer`.
     index_format:           Index_Format,
+    // Whether an index buffer has been bound in this pass.
     has_index_buffer:       bool,
+    // Resolved byte size of the index buffer binding.
     index_buffer_size:      u64,
+    // Bound vertex buffer handles indexed by vertex slot.
     vertex_buffers:         [MAX_VERTEX_BUFFERS]Buffer,
+    // Byte offset of each vertex buffer binding.
     vertex_offsets:         [MAX_VERTEX_BUFFERS]u64,
+    // Resolved byte size of each vertex buffer binding.
     vertex_sizes:           [MAX_VERTEX_BUFFERS]u64,
+    // Whether each vertex slot has a bound buffer.
     has_vertex_buffer:      [MAX_VERTEX_BUFFERS]bool,
+    // Query slot of the active occlusion query.
     active_occlusion_index: u32,
+    // Whether an occlusion query is currently active.
     has_occlusion_query:    bool,
+    // Query slots already used by occlusion queries in this pass.
     occlusion_used:         [dynamic]u32,
+    // Whether a pipeline-statistics query is active (unsupported on WebGL2).
     has_statistics_query:   bool,
 }
 
+/*
+Resolves a render-pass handle to its WebGL2 implementation.
+
+Inputs:
+
+- `render_pass`: Render-pass handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Render_Pass_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 gles_render_pass_get_impl :: #force_inline proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^Gles_Render_Pass_Impl {
+    // Resolve through the owning device's render-pass table.
     device_impl := gles_device_get_impl(render_pass.device, loc)
     return get_handle_impl(&device_impl.render_passes, render_pass.handle, loc)
 }
 
+/*
+Returns the shared `_Render_Pass_Impl` portion of a render pass.
+
+Inputs:
+
+- `render_pass`: Render-pass handle to resolve.
+
+Returns:
+
+- Pointer to the shared render-pass header.
+*/
 @(require_results)
 gles_render_pass_get_internal_impl :: proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^_Render_Pass_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_render_pass_get_impl(render_pass, loc).base
 }
 
-// Reports an error tied to one color attachment index, or a plain error when
-// the attachment is not a color one (depth/stencil).
-@(private = "file")
-gles_report_attachment_error :: proc(
-    device: Device,
-    color_index: int,
-    message: string,
-    loc := #caller_location,
-) {
-    if color_index >= 0 {
-        gpu_report_color_attachment_error(device, color_index, message, loc)
-    } else {
-        gpu_report_validation_error(device, message, loc)
-    }
-}
+/*
+Returns GLES render-pass metadata when the handle is still live.
 
-@(private = "file")
-gles_render_pass_view_valid :: proc(
-    device: Device,
-    view: Texture_View,
-    color_index: int,
-    loc := #caller_location,
-) -> bool {
-    if view == {} {
-        gles_report_attachment_error(
-            device,
-            color_index,
-            "attachment view is not a live view",
-            loc,
-        )
-        return false
-    }
-    if view.device != device {
-        gles_report_attachment_error(
-            device,
-            color_index,
-            "attachment view belongs to another device",
-            loc,
-        )
-        return false
-    }
-    view_impl, ok := gles_lookup_texture_view(device, view, loc)
-    if !ok {
-        return false
-    }
-    tex_impl, tex_ok := gles_lookup_texture(device, view_impl.texture, loc)
-    if !tex_ok {
-        return false
-    }
-    if tex_impl.destroyed {
-        gles_report_attachment_error(
-            device,
-            color_index,
-            "attachment texture has been destroyed",
-            loc,
-        )
-        return false
-    }
-    if .Render_Attachment not_in view_impl.public_usage {
-        gles_report_attachment_error(
-            device,
-            color_index,
-            "attachment view is missing the [Render_Attachment] usage",
-            loc,
-        )
-        return false
-    }
-    features, features_ok := device_describe_format_features(device, view_impl.format, loc)
-    if !features_ok || .Render_Attachment not_in features.allowed_usages {
-        gles_report_attachment_error(
-            device,
-            color_index,
-            "attachment format cannot be used as a render attachment",
-            loc,
-        )
-        return false
-    }
-    return true
-}
+Inputs:
 
+- `render_pass`: Public render-pass handle.
+
+Returns:
+
+- Shared metadata header, or `nil` for a stale handle.
+*/
 @(require_results)
-gles_render_pass_descriptor_validate :: proc(
+gles_render_pass_get_internal_impl_if_valid :: proc "contextless" (
+    render_pass: Render_Pass,
+    loc := #caller_location,
+) -> ^_Render_Pass_Impl {
+    // Empty or device-less handles cannot name a live render pass.
+    if render_pass == {} || render_pass.device == nil {
+        return nil
+    }
+    device_impl := gles_device_get_impl(render_pass.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.render_passes,
+        unpack_handle(Gles_Render_Pass_Handle, render_pass.handle),
+    )
+    // Stale, released and invalidated handles resolve to nil.
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Validates GLES-only render-pass restrictions after core attachment checks.
+
+Inputs:
+
+- `device`: Device recording the pass.
+- `descriptor`: Public render-pass descriptor to validate.
+
+Returns:
+
+- `true` when multiview attachment layers and mask constraints pass.
+*/
+@(require_results)
+gles_render_pass_descriptor_validate_backend :: proc(
     device: Device,
     descriptor: Render_Pass_Descriptor,
     loc := #caller_location,
 ) -> bool {
     valid := true
-    views_valid := true
-
-    for color, color_index in descriptor.color_attachments {
-        views_valid &= gles_render_pass_view_valid(device, color.view, color_index, loc)
-        if color.resolve_target != {} {
-            views_valid &= gles_render_pass_view_valid(
-                device,
-                color.resolve_target,
-                color_index,
-                loc,
-            )
-        }
-    }
-    if descriptor.depth_stencil_attachment != nil {
-        views_valid &= gles_render_pass_view_valid(
-            device,
-            descriptor.depth_stencil_attachment.view,
-            -1,
-            loc,
-        )
-    }
-    if !views_valid {
-        return false
-    }
-
-    if descriptor.occlusion_query_set != {} {
-        _, ok := gles_lookup_query_set(device, descriptor.occlusion_query_set, loc)
-        if !ok {
-            return false
-        }
-        set_impl := gles_query_set_get_impl(descriptor.occlusion_query_set, loc)
-        if set_impl.type != .Occlusion {
-            gpu_report_validation_error(device, "occlusion query set has the wrong type", loc)
-            return false
-        }
-    }
-    if descriptor.timestamp_writes != nil {
-        if !gles_render_pass_timestamp_index_ok(device, descriptor.timestamp_writes^, loc) {
-            return false
-        }
-    }
-
-    if len(descriptor.color_attachments) == 0 && descriptor.depth_stencil_attachment == nil {
-        gpu_report_validation_error(device, "render pass has no attachments", loc)
-        return false
-    }
-
     limits := _device_get_internal_impl(device, loc).limits
     caps := gles_device_get_impl(device, loc).caps
-    valid &= gpu_validate(
-        device,
-        u32(len(descriptor.color_attachments)) <= limits.max_color_attachments,
-        "render pass declares too many color attachments",
-        loc,
-    )
-
-    width, height: u32
-    have_size := false
-    color_samples: u32
-    color_attachment_bytes: u32
     have_layers := false
     first_layers: u32
 
+    // Every attachment must agree on the layer count and respect multiview
+    // support, view limits and the 2D-array view requirement.
     for color, color_index in descriptor.color_attachments {
-        view_impl := gles_texture_view_get_impl(color.view, loc)
-        texture_impl := gles_texture_get_impl(view_impl.texture, loc)
-        if texture_impl.destroyed {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "color attachment texture has been destroyed",
-                loc,
-            )
-            valid = false
+        view_impl := _texture_view_lookup_internal_impl(color.view, loc)
+        if view_impl == nil {
             continue
         }
         view_layers := view_impl.selector.layer_count
@@ -263,305 +236,61 @@ gles_render_pass_descriptor_validate :: proc(
                 valid = false
             }
         }
-        alignment := texture_format_target_component_alignment(view_impl.format, loc)
-        cost := texture_format_target_pixel_byte_cost(view_impl.format, loc)
-        if alignment > 0 {
-            color_attachment_bytes =
-                (color_attachment_bytes + alignment - 1) / alignment * alignment + cost
-        }
-        if .Transient_Attachment in texture_impl.desc.usage &&
-           (color.ops.load != .Clear || color.ops.store != .Discard) {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "a transient color attachment must clear on load and discard on store",
-                loc,
-            )
-            valid = false
-        }
-        if texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "depth/stencil format cannot be a color attachment",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.mip_count != 1 {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "color attachment view must cover one mip level",
-                loc,
-            )
-            valid = false
-        }
-        attachment_width := max(
-            u32(1),
-            texture_impl.desc.size.width >> view_impl.selector.mip_start,
-        )
-        attachment_height := max(
-            u32(1),
-            texture_impl.desc.size.height >> view_impl.selector.mip_start,
-        )
-        if !have_size {
-            width, height, have_size = attachment_width, attachment_height, true
-        } else if attachment_width != width || attachment_height != height {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "render pass attachments must have the same size",
-                loc,
-            )
-            valid = false
-        }
-        if color_samples == 0 {
-            color_samples = texture_impl.desc.sample_count
-        } else if texture_impl.desc.sample_count != color_samples {
-            gpu_report_color_attachment_error(
-                device,
-                color_index,
-                "render pass color attachments must have the same sample count",
-                loc,
-            )
-            valid = false
-        }
-        if color.resolve_target != {} {
-            resolve_impl := gles_texture_view_get_impl(color.resolve_target, loc)
-            resolve_texture := gles_texture_get_impl(resolve_impl.texture, loc)
-            if resolve_texture.destroyed {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target texture has been destroyed",
-                    loc,
-                )
-                valid = false
-            }
-            if texture_impl.desc.sample_count == 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "a single-sampled attachment cannot have a resolve target",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_texture.desc.sample_count != 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must be single-sampled",
-                    loc,
-                )
-                valid = false
-            }
-            if resolve_impl.selector.mip_count != 1 || resolve_impl.selector.layer_count != 1 {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must cover one mip level and one layer",
-                    loc,
-                )
-                valid = false
-            }
-            if texture_format_remove_srgb_suffix(resolve_impl.format, loc) !=
-               texture_format_remove_srgb_suffix(view_impl.format, loc) {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target format must match the color attachment format",
-                    loc,
-                )
-                valid = false
-            }
-            resolve_width := max(
-                u32(1),
-                resolve_texture.desc.size.width >> resolve_impl.selector.mip_start,
-            )
-            resolve_height := max(
-                u32(1),
-                resolve_texture.desc.size.height >> resolve_impl.selector.mip_start,
-            )
-            if resolve_width != width || resolve_height != height {
-                gpu_report_color_attachment_error(
-                    device,
-                    color_index,
-                    "resolve target must match the color attachment size",
-                    loc,
-                )
-                valid = false
-            }
-        }
     }
-    valid &= gpu_validate(
-        device,
-        color_attachment_bytes <= limits.max_color_attachment_bytes_per_sample,
-        "render pass color attachments exceed the bytes-per-sample budget",
-        loc,
-    )
 
+    // Apply the same layer and multiview rules to the depth/stencil attachment.
     if descriptor.depth_stencil_attachment != nil {
-        ds := descriptor.depth_stencil_attachment^
-        view_impl := gles_texture_view_get_impl(ds.view, loc)
-        texture_impl := gles_texture_get_impl(view_impl.texture, loc)
-        if texture_impl.destroyed {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment texture has been destroyed",
-                loc,
-            )
-            valid = false
-        }
-        if .Transient_Attachment in texture_impl.desc.usage {
-            aspects := texture_format_aspects_from(view_impl.format)
-            if .Depth in aspects &&
-               (ds.depth_ops.load != .Clear || ds.depth_ops.store != .Discard) {
-                gpu_report_validation_error(
-                    device,
-                    "a transient depth attachment must clear and discard",
-                    loc,
-                )
-                valid = false
-            }
-            if .Stencil in aspects &&
-               (ds.stencil_ops.load != .Clear || ds.stencil_ops.store != .Discard) {
-                gpu_report_validation_error(
-                    device,
-                    "a transient stencil attachment must clear and discard",
-                    loc,
-                )
-                valid = false
-            }
-        }
-        if !texture_format_is_depth_stencil_format(view_impl.format) {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment must use a depth/stencil format",
-                loc,
-            )
-            valid = false
-        }
-        if view_impl.selector.mip_count != 1 {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment view must cover one mip level",
-                loc,
-            )
-            valid = false
-        }
-        ds_layers := view_impl.selector.layer_count
-        if have_layers {
-            if ds_layers != first_layers {
-                gpu_report_validation_error(
-                    device,
-                    "render pass attachments must have the same layer count",
-                    loc,
-                )
-                valid = false
-            }
-        } else {
-            have_layers = true
-            first_layers = ds_layers
-        }
-        if ds_layers > 1 {
-            if !device_has_feature(device, .Multiview) {
-                gpu_report_validation_error(
-                    device,
-                    "multiview attachments require the [Multiview] feature",
-                    loc,
-                )
-                valid = false
-            }
-            if view_impl.dimension != .D2_Array {
-                gpu_report_validation_error(
-                    device,
-                    "multiview attachments must use a 2D array view",
-                    loc,
-                )
-                valid = false
-            }
-            if ds_layers > caps.max_multiview_views ||
-               ds_layers > limits.max_multiview_view_count {
-                gpu_report_validation_error(
-                    device,
-                    "multiview attachment layer count exceeds the multiview view limit",
-                    loc,
-                )
-                valid = false
-            }
-        }
-        depth_width := max(u32(1), texture_impl.desc.size.width >> view_impl.selector.mip_start)
-        depth_height := max(u32(1), texture_impl.desc.size.height >> view_impl.selector.mip_start)
-        if have_size && (depth_width != width || depth_height != height) {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment must match the color attachment size",
-                loc,
-            )
-            valid = false
-        }
-        if have_size && color_samples != 0 && texture_impl.desc.sample_count != color_samples {
-            gpu_report_validation_error(
-                device,
-                "depth/stencil attachment sample count must match the color attachments",
-                loc,
-            )
-            valid = false
-        }
-        aspects := texture_format_aspects_from(view_impl.format)
-        if .Depth in aspects {
-            if ds.depth_read_only {
-                if ds.depth_ops.load != .Undefined || ds.depth_ops.store != .Undefined {
+        view_impl := _texture_view_lookup_internal_impl(
+            descriptor.depth_stencil_attachment.view,
+            loc,
+        )
+        if view_impl != nil {
+            ds_layers := view_impl.selector.layer_count
+            if have_layers {
+                if ds_layers != first_layers {
                     gpu_report_validation_error(
                         device,
-                        "a read-only depth aspect cannot carry depth ops",
+                        "render pass attachments must have the same layer count",
                         loc,
                     )
                     valid = false
                 }
             } else {
-                if ds.depth_ops.load == .Undefined || ds.depth_ops.store == .Undefined {
-                    gpu_report_validation_error(
-                        device,
-                        "depth load and store ops are required for a writable depth aspect",
-                        loc,
-                    )
-                    valid = false
-                }
-                if ds.depth_ops.load == .Clear &&
-                   !(ds.depth_ops.clear_value >= 0 && ds.depth_ops.clear_value <= 1) {
-                    gpu_report_validation_error(
-                        device,
-                        "depth clear value must be between 0 and 1",
-                        loc,
-                    )
-                    valid = false
-                }
+                have_layers = true
+                first_layers = ds_layers
             }
-        }
-        if .Stencil in aspects {
-            if ds.stencil_read_only {
-                if ds.stencil_ops.load != .Undefined || ds.stencil_ops.store != .Undefined {
+            if ds_layers > 1 {
+                if !device_has_feature(device, .Multiview) {
                     gpu_report_validation_error(
                         device,
-                        "a read-only stencil aspect cannot carry stencil ops",
+                        "multiview attachments require the [Multiview] feature",
                         loc,
                     )
                     valid = false
                 }
-            } else if ds.stencil_ops.load == .Undefined || ds.stencil_ops.store == .Undefined {
-                gpu_report_validation_error(
-                    device,
-                    "stencil load and store ops are required for a writable stencil aspect",
-                    loc,
-                )
-                valid = false
+                if view_impl.dimension != .D2_Array {
+                    gpu_report_validation_error(
+                        device,
+                        "multiview attachments must use a 2D array view",
+                        loc,
+                    )
+                    valid = false
+                }
+                if ds_layers > caps.max_multiview_views ||
+                   ds_layers > limits.max_multiview_view_count {
+                    gpu_report_validation_error(
+                        device,
+                        "multiview attachment layer count exceeds the multiview view limit",
+                        loc,
+                    )
+                    valid = false
+                }
             }
         }
     }
 
+    // A multiview mask requires multilayer attachments; WebGL2 only accepts
+    // full, contiguous masks.
     multiview_views := have_layers ? first_layers : 1
     if descriptor.multiview_mask != 0 {
         if multiview_views < 2 {
@@ -587,52 +316,25 @@ gles_render_pass_descriptor_validate :: proc(
     return valid
 }
 
-@(private = "file")
-gles_render_pass_timestamp_index_ok :: proc(
-    device: Device,
-    writes: Render_Pass_Timestamp_Writes,
-    loc := #caller_location,
-) -> bool {
-    if writes.query_set == {} {
-        gpu_report_validation_error(device, "timestamp writes require a live query set", loc)
-        return false
-    }
-    if !device_has_feature(device, .Timestamp_Query) {
-        gpu_report_validation_error(
-            device,
-            "timestamp writes require the [Timestamp_Query] feature",
-            loc,
-        )
-        return false
-    }
-    set_impl, ok := gles_lookup_query_set(device, writes.query_set, loc)
-    if !ok {
-        return false
-    }
-    if set_impl.type != .Timestamp {
-        gpu_report_validation_error(device, "timestamp writes require a timestamp query set", loc)
-        return false
-    }
-    valid := true
-    if writes.beginning_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.beginning_of_pass_write_index >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp write index is out of range", loc)
-        valid = false
-    }
-    if writes.end_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.end_of_pass_write_index >= set_impl.count {
-        gpu_report_validation_error(device, "timestamp write index is out of range", loc)
-        valid = false
-    }
-    if writes.beginning_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.end_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED &&
-       writes.beginning_of_pass_write_index == writes.end_of_pass_write_index {
-        gpu_report_validation_error(device, "timestamp writes must use different slots", loc)
-        valid = false
-    }
-    return valid
-}
+/*
+Records a texture-view usage in the render pass usage scope.
 
+Inputs:
+
+- `scope`: Usage scope of the pass being recorded.
+- `device`: Device that reports conflicts.
+- `view`: Texture view being used; `{}` is ignored.
+- `uses`: Texture uses introduced by the attachment or binding.
+- `loc`: Caller location.
+
+Returns:
+
+- `true` when the usage was recorded without a conflict.
+
+Note:
+
+- Reports a validation error for conflicting buffer or texture usages.
+*/
 @(private = "file")
 gles_render_pass_usage_add_view :: proc(
     scope: ^Usage_Scope,
@@ -792,29 +494,33 @@ gles_render_pass_begin_impl :: proc(
                 depth_stencil     = desc.depth_stencil,
                 has_depth_stencil = desc.has_depth_stencil,
                 sample_count      = desc.sample_count,
+                multiview_mask    = multiview_mask,
                 is_rendering      = true,
             },
             handle = {},
             cmdbuf = encoder_impl.cmdbuf,
             width = desc.width,
             height = desc.height,
-            multiview_mask = multiview_mask,
             occlusion_query_set = desc.occlusion_query_set,
         })
     if pass_impl == nil {
+        // Poison the encoder when no pass state can be allocated.
         encoder_impl.is_rendering = true
         return {}
     }
+    // Publish the handle, allocator and optional cloned debug label.
     pass_impl.handle = pass_handle
     pass_impl.occlusion_used.allocator = device_impl.allocator
     if label != "" {
         pass_impl.label = strings.clone(label, device_impl.allocator)
     }
+    // Reset the pass usage scope and record every attachment usage.
     {
         scope := &encoder_impl.cmdbuf.pass_scope
         usage_scope_clear(scope)
         attached: [MAX_COLOR_ATTACHMENTS * 2 + 1]Texture_View
         attached_count := 0
+        // Report an attachment that overlaps a previously attached subresource.
         check_duplicate :: proc(
             device: Device,
             attached: []Texture_View,
@@ -1119,56 +825,26 @@ gles_render_pass_set_vertex_buffer :: proc(
     if !gles_render_pass_check_open(impl, loc) {
         return
     }
-    if slot >= MAX_VERTEX_BUFFERS ||
-       slot >= _device_get_internal_impl(impl.device, loc).limits.max_vertex_buffers {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer slot exceeds the vertex buffer limit",
-            loc,
-        )
-        return
-    }
+    // Resolve the buffer and validate slot, usage, alignment and range.
     buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
-    if .Vertex not_in buffer_impl.public_usage {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer is missing the [Vertex] usage",
-            loc,
-        )
+    if !_render_pass_vertex_slot_validate(impl.device, slot, loc) {
         return
     }
-    if offset % 4 != 0 {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer offset must be a multiple of 4",
-            loc,
-        )
+    resolved_size, valid := _render_pass_vertex_binding_validate(
+        impl.device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        size,
+        loc,
+    )
+    if !valid {
         return
     }
-    visible := buffer_impl.visible_size
-    if offset > visible {
-        gpu_report_validation_error(
-            impl.device,
-            "vertex buffer offset exceeds the buffer size",
-            loc,
-        )
-        return
-    }
-    resolved_size := visible - offset
-    if size != WHOLE_SIZE {
-        if size > visible - offset {
-            gpu_report_validation_error(
-                impl.device,
-                "vertex buffer range exceeds the buffer size",
-                loc,
-            )
-            return
-        }
-        resolved_size = size
-    }
+    // Record the vertex usage in the pass usage scope.
     if !gles_render_pass_usage_add_buffer(
         &impl.cmdbuf.pass_scope,
         impl.device,
@@ -1222,44 +898,24 @@ gles_render_pass_set_index_buffer :: proc(
     if !gles_render_pass_check_open(impl, loc) {
         return
     }
-    if format != .Uint16 && format != .Uint32 {
-        gpu_report_validation_error(impl.device, "index format must be Uint16 or Uint32", loc)
-        return
-    }
+    // Resolve the buffer and validate format, usage, alignment and range.
     buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
-    if .Index not_in buffer_impl.public_usage {
-        gpu_report_validation_error(impl.device, "index buffer is missing the [Index] usage", loc)
+    resolved_size, valid := _render_pass_index_binding_validate(
+        impl.device,
+        format,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        offset,
+        size,
+        loc,
+    )
+    if !valid {
         return
     }
-    index_size := u64(format == .Uint16 ? 2 : 4)
-    if offset % index_size != 0 {
-        gpu_report_validation_error(impl.device, "index buffer offset is misaligned", loc)
-        return
-    }
-    visible := buffer_impl.visible_size
-    if offset > visible {
-        gpu_report_validation_error(
-            impl.device,
-            "index buffer offset exceeds the buffer size",
-            loc,
-        )
-        return
-    }
-    resolved_size := visible - offset
-    if size != WHOLE_SIZE {
-        if size > visible - offset {
-            gpu_report_validation_error(
-                impl.device,
-                "index buffer range exceeds the buffer size",
-                loc,
-            )
-            return
-        }
-        resolved_size = size
-    }
+    // Record the index usage in the pass usage scope.
     if !gles_render_pass_usage_add_buffer(
         &impl.cmdbuf.pass_scope,
         impl.device,
@@ -1526,88 +1182,29 @@ gles_render_pass_validate_draw_state :: proc(
         )
         return pipeline, false
     }
-    if pipeline.sample_count != impl.sample_count {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline sample count does not match the render pass",
-            loc,
-        )
+    // Attachment formats and sample counts must match the pipeline targets.
+    if !_render_pass_pipeline_targets_validate(
+        impl.device,
+        &impl.base,
+        &pipeline.base,
+        loc,
+    ) {
         return pipeline, false
     }
-    if pipeline.color_count != u32(len(impl.color_formats)) {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline color target count does not match the render pass",
-            loc,
-        )
+    // Required vertex slots and index buffer state must be bound.
+    if !_render_pass_draw_slots_validate(
+        impl.device,
+        &pipeline.base,
+        impl.has_vertex_buffer[:],
+        impl.has_index_buffer,
+        impl.index_format,
+        indexed,
+        indexed,
+        loc,
+    ) {
         return pipeline, false
     }
-    for i in 0 ..< pipeline.color_count {
-        if pipeline.color_formats[i] != impl.color_formats[i] {
-            gpu_report_validation_error(
-                impl.device,
-                "pipeline color target format does not match the render pass",
-                loc,
-            )
-            return pipeline, false
-        }
-    }
-    if pipeline.has_depth_stencil != impl.has_depth_stencil {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline depth/stencil compatibility does not match the render pass",
-            loc,
-        )
-        return pipeline, false
-    }
-    if pipeline.has_depth_stencil &&
-       pipeline.depth_format != impl.depth_stencil.depth_stencil_format {
-        gpu_report_validation_error(
-            impl.device,
-            "pipeline depth/stencil format does not match the render pass",
-            loc,
-        )
-        return pipeline, false
-    }
-    if pipeline.has_depth_stencil && impl.has_depth_stencil {
-        if impl.depth_stencil.depth_read_only && pipeline.has_depth {
-            if d, has_d := pipeline.depth.?; has_d && d.mask {
-                gpu_report_validation_error(
-                    impl.device,
-                    "pipeline writes depth while the attachment is read-only",
-                    loc,
-                )
-                return pipeline, false
-            }
-        }
-        if impl.depth_stencil.stencil_read_only && pipeline.has_stencil {
-            if s, has_s := pipeline.stencil.?; has_s {
-                if s.front.mask_write != 0 || s.back.mask_write != 0 {
-                    gpu_report_validation_error(
-                        impl.device,
-                        "pipeline writes stencil while the attachment is read-only",
-                        loc,
-                    )
-                    return pipeline, false
-                }
-            }
-        }
-    }
-    if indexed {
-        if !impl.has_index_buffer {
-            gpu_report_validation_error(impl.device, "no index buffer is set", loc)
-            return pipeline, false
-        }
-    }
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline.vertex_mask & (1 << u32(slot))) == 0 {
-            continue
-        }
-        if !impl.has_vertex_buffer[slot] {
-            gpu_report_validation_error(impl.device, "vertex buffer is not set", loc)
-            return pipeline, false
-        }
-    }
+    // Validate that bound groups satisfy the pipeline layout.
     if pipeline.layout_impl != nil {
         if !gles_pipeline_bind_groups_validate(
             pipeline.device,
@@ -1621,52 +1218,26 @@ gles_render_pass_validate_draw_state :: proc(
     return pipeline, true
 }
 
-@(require_results)
-gles_vertex_range_fits :: proc "contextless" (stride, last, count, bound_size: u64) -> bool {
-    if count == 0 {
-        return true
-    }
-    return stride * (count - 1) + last <= bound_size
-}
 
-@(require_results)
-gles_render_pass_vertex_ranges_ok :: proc(
-    impl: ^Gles_Render_Pass_Impl,
-    pipeline_impl: ^Gles_Render_Pipeline_Impl,
-    first_vertex, vertex_count, first_instance, instance_count: u32,
-    check_vertex: bool,
-    loc := #caller_location,
-) -> bool {
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(slot))) == 0 {
-            continue
-        }
-        count: u64
-        if pipeline_impl.vertex_step[slot] == .Vertex {
-            if !check_vertex {
-                continue
-            }
-            count = u64(first_vertex) + u64(vertex_count)
-        } else {
-            count = u64(first_instance) + u64(instance_count)
-        }
-        if !gles_vertex_range_fits(
-            pipeline_impl.vertex_stride[slot],
-            pipeline_impl.vertex_last[slot],
-            count,
-            impl.vertex_sizes[slot],
-        ) {
-            gpu_report_validation_error(
-                impl.device,
-                "draw reads past the bound vertex buffer",
-                loc,
-            )
-            return false
-        }
-    }
-    return true
-}
 
+
+
+/*
+Validates and records a non-indexed draw in the pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `vertex_count`: Vertices per instance.
+- `instance_count`: Instance count.
+- `first_vertex`: First vertex index.
+- `first_instance`: First instance index.
+- `loc`: Caller location.
+
+Note:
+
+- Validates draw state and vertex/instance ranges before recording `Draw_Cmd`.
+*/
 gles_render_pass_draw :: proc(
     render_pass: Render_Pass,
     vertex_count: u32,
@@ -1679,13 +1250,15 @@ gles_render_pass_draw :: proc(
     if !gles_render_pass_check_open(impl, loc) {
         return
     }
+    // Validate draw state and vertex/instance ranges before drawing.
     pipeline, ok := gles_render_pass_validate_draw_state(impl, false, loc)
     if !ok {
         return
     }
-    if !gles_render_pass_vertex_ranges_ok(
-        impl,
-        pipeline,
+    if !_render_pass_vertex_ranges_validate(
+        impl.device,
+        &pipeline.base,
+        impl.vertex_sizes[:],
         first_vertex,
         vertex_count,
         first_instance,
@@ -1743,13 +1316,15 @@ gles_render_pass_draw_indexed :: proc(
         )
         return
     }
+    // Validate draw state, instance ranges and index range before drawing.
     pipeline, ok := gles_render_pass_validate_draw_state(impl, true, loc)
     if !ok {
         return
     }
-    if !gles_render_pass_vertex_ranges_ok(
-        impl,
-        pipeline,
+    if !_render_pass_vertex_ranges_validate(
+        impl.device,
+        &pipeline.base,
+        impl.vertex_sizes[:],
         0,
         0,
         first_instance,
@@ -1759,23 +1334,17 @@ gles_render_pass_draw_indexed :: proc(
     ) {
         return
     }
-    if pipeline.topology == .Triangle_Strip || pipeline.topology == .Line_Strip {
-        if pipeline.strip_index_format == .Undefined ||
-           pipeline.strip_index_format != impl.index_format {
-            gpu_report_validation_error(
-                impl.device,
-                "index format does not match the pipeline strip index format",
-                loc,
-            )
-            return
-        }
-    }
-    index_size := u64(2 if impl.index_format == .Uint16 else 4)
-    available := impl.index_buffer_size / index_size
-    if u64(index_count) + u64(first_index) > available {
-        gpu_report_validation_error(impl.device, "drawIndexed index range is out of bounds", loc)
+    if !_render_pass_index_range_validate(
+        impl.device,
+        impl.index_format,
+        impl.index_buffer_size,
+        index_count,
+        first_index,
+        loc,
+    ) {
         return
     }
+    // Record the validated indexed draw.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indexed_Cmd, loc)
     cmd.index_count = index_count
     cmd.instance_count = instance_count
@@ -2066,16 +1635,30 @@ gles_render_pass_write_timestamp :: proc(
         )
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "timestamp write index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
+    // Record the write and retain the query set for the command.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
     cmd.query_set = query_set
     cmd.query_index = query_index
     gles_query_set_add_ref(query_set, loc)
 }
 
+/*
+Validates and begins an occlusion query inside the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `query_index`: Query slot in the pass's occlusion query set.
+- `loc`: Caller location.
+
+Note:
+
+- Requires a pass occlusion query set of type `.Occlusion`, no active query and
+  an unused query slot; records `Begin_Occlusion_Query_Cmd`.
+*/
 gles_render_pass_begin_occlusion_query :: proc(
     render_pass: Render_Pass,
     query_index: u32,
@@ -2098,10 +1681,10 @@ gles_render_pass_begin_occlusion_query :: proc(
         gpu_report_validation_error(impl.device, "occlusion query set has the wrong type", loc)
         return
     }
-    if query_index >= set_impl.count {
-        gpu_report_validation_error(impl.device, "occlusion query index is out of range", loc)
+    if !_query_set_index_validate(impl.device, query_index, set_impl.count, loc) {
         return
     }
+    // Only one active query and one use per slot are allowed per pass.
     if impl.has_occlusion_query {
         gpu_report_validation_error(impl.device, "an occlusion query is already active", loc)
         return
@@ -2320,33 +1903,76 @@ gles_render_pass_push_debug_group :: proc(
     if !gles_render_pass_check_open(impl, loc) {
         return
     }
+    // Track nesting and record the push with an arena-copied label.
     impl.debug_group_depth += 1
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
     cmd.label = gles_cmdbuf_dup_string(impl.cmdbuf, group_label)
 }
 
+/*
+Pops a debug group inside the render pass.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `loc`: Caller location.
+
+Note:
+
+- A pop without a matching push reports an underflow error and invalidates the
+  pass.
+*/
 gles_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := gles_render_pass_get_impl(render_pass, loc)
     if !gles_render_pass_check_open(impl, loc) {
         return
     }
+    // Reject pops below the bottom of the debug group stack.
     if impl.debug_group_depth == 0 {
         gpu_report_validation_error(impl.device, "debug group stack underflow", loc)
         impl.is_invalid = true
         return
     }
+    // Close one nesting level and record the pop command.
     impl.debug_group_depth -= 1
     _ = command_allocator_allocate(&impl.cmdbuf.commands, Pop_Debug_Group_Cmd, loc)
 }
 
+/*
+Ends the render pass and closes its recorded state.
+
+Inputs:
+
+- `render_pass`: Open render pass.
+- `loc`: Caller location.
+
+Note:
+
+- Reports validation errors for active queries and unclosed debug groups.
+- An active occlusion query is ended in the command stream so native GL query
+  state stays consistent even though the pass is invalid.
+- Records the end-of-pass timestamp when configured, clears encoder rendering
+  state and drops the per-pass usage scope.
+*/
 gles_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
     impl := gles_render_pass_get_impl(render_pass, loc)
     if !impl.is_rendering || impl.is_invalid {
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
     }
+    // Active queries and unclosed debug groups report errors at end.
     if impl.has_occlusion_query || impl.has_statistics_query {
         gpu_report_validation_error(impl.device, "render pass has an active query", loc)
+        // Close any still-active occlusion query so GL query state stays
+        // consistent with the recorded pass.
+        if impl.has_occlusion_query {
+            _ = command_allocator_allocate(
+                &impl.cmdbuf.commands,
+                End_Occlusion_Query_Cmd,
+                loc,
+            )
+            impl.has_occlusion_query = false
+        }
     }
     if impl.debug_group_depth != 0 {
         gpu_report_validation_error(

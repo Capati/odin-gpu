@@ -275,20 +275,25 @@ vk_compute_pass_dispatch_workgroups :: proc(
     encoder_impl := impl.cached_encoder
     device_impl := vk_device_get_impl(impl.device, loc)
 
+    // The pass must still be open.
     if !impl.is_computing {
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // A compute pipeline must be active before dispatching.
     if impl.active_pipeline == {} {
         gpu_report_validation_error(impl.device, "dispatch requires a compute pipeline", loc)
         return
     }
     pipeline_impl := vk_compute_pipeline_get_impl(impl.active_pipeline, loc)
+    pipeline_layout_impl :=
+        pipeline_impl.layout != {} ? vk_pipeline_layout_get_impl(pipeline_impl.layout, loc) : nil
+    // Re-validate bound groups only after a pipeline or slot change.
     if impl.bind_groups_dirty {
         if !vk_pipeline_bind_groups_validate(
             impl.device,
             pipeline_impl.layout,
-            pipeline_impl.layout != {} ? vk_pipeline_layout_get_impl(pipeline_impl.layout, loc) : nil,
+            pipeline_layout_impl,
             impl.bind_group_slots[:],
             loc,
         ) {
@@ -364,20 +369,25 @@ vk_compute_pass_dispatch_workgroups_indirect :: proc(
     encoder_impl := impl.cached_encoder
     device_impl := vk_device_get_impl(impl.device, loc)
 
+    // The pass must still be open.
     if !impl.is_computing {
         gpu_report_validation_error(impl.device, "compute pass has ended", loc)
         return
     }
+    // A compute pipeline must be active before dispatching.
     if impl.active_pipeline == {} {
         gpu_report_validation_error(impl.device, "dispatch requires a compute pipeline", loc)
         return
     }
     pipeline_impl := vk_compute_pipeline_get_impl(impl.active_pipeline, loc)
+    pipeline_layout_impl :=
+        pipeline_impl.layout != {} ? vk_pipeline_layout_get_impl(pipeline_impl.layout, loc) : nil
+    // Re-validate bound groups only after a pipeline or slot change.
     if impl.bind_groups_dirty {
         if !vk_pipeline_bind_groups_validate(
             impl.device,
             pipeline_impl.layout,
-            pipeline_impl.layout != {} ? vk_pipeline_layout_get_impl(pipeline_impl.layout, loc) : nil,
+            pipeline_layout_impl,
             impl.bind_group_slots[:],
             loc,
         ) {

@@ -399,28 +399,30 @@ vk_queue_on_submitted_work_done :: proc(
     }
 
     adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
-    instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
-    id := intrinsics.atomic_add(&instance_impl.current_future_id, 1)
+    instance := adapter_impl.instance
+    id := _instance_alloc_future_id(instance, loc)
     // Keep the device alive while the future can still be waited on; device
     // teardown cancels the entry and releases this reference.
     vk_device_add_work_done_ref(impl.device, loc)
-    {
-        sync.guard(&instance_impl.future_mtx)
-        instance_impl.pending_futures[id] = {
-            resolve  = vk_queue_work_done_resolve,
-            wait     = vk_queue_work_done_wait,
+    _instance_register_future_with_id(
+        instance,
+        id,
+        Future_Impl {
+            resolve = vk_queue_work_done_resolve,
+            wait    = vk_queue_work_done_wait,
             userdata = Future_Data_For_Work_Done {
                 device          = impl.device,
-                instance        = adapter_impl.instance,
+                instance        = instance,
                 future_id       = id,
                 value           = target,
                 callback_info   = callback_info,
                 owns_device_ref = true,
             },
-            poll     = true,
-            ready    = false,
-        }
-    }
+            poll  = true,
+            ready = false,
+        },
+        loc,
+    )
 
     // The submission may have completed between the check above and this
     // append; purge will resolve the entry as soon as it runs again.
@@ -493,7 +495,7 @@ vk_queue_work_done_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool 
         // Revalidate the pending entry before touching `data.device`; a
         // concurrent device teardown may have canceled this future already.
         if data.instance != nil && data.future_id != 0 {
-            instance_impl := vk_instance_get_impl(data.instance)
+            instance_impl := _instance_get_internal_impl(data.instance)
             {
                 sync.guard(&instance_impl.future_mtx)
                 if pending, ok := instance_impl.pending_futures[data.future_id]; ok {
@@ -1057,53 +1059,15 @@ vk_queue_write_texture_validate :: proc(
         return true
     }
 
+    // The aspect must select one aspect the format owns and be copyable in
+    // the buffer-to-texture direction.
     valid &= gpu_validate(
         device,
-        destination.mip_level < texture_impl.num_levels,
-        "write mip level is out of bounds",
-        loc,
-    )
-
-    // Match the aspect against the format's actual aspects. Planes only exist
-    // on multi-planar formats, depth/stencil aspects only on formats carrying
-    // them, and `.All` cannot name a plane of a multi-planar image.
-    format_aspects := texture_format_aspects_from(texture_impl.format)
-    aspect_ok: bool
-    switch destination.aspect {
-    case .All:
-        aspect_ok =
-            !texture_format_is_multi_planar(texture_impl.format) &&
-            texture_format_depth_stencil_copy_supported(
-                texture_impl.format,
-                destination.aspect,
-                true,
-            )
-    case .Depth_Only:
-        aspect_ok =
-            .Depth in format_aspects &&
-            texture_format_depth_stencil_copy_supported(
-                texture_impl.format,
-                destination.aspect,
-                true,
-            )
-    case .Stencil_Only:
-        aspect_ok =
-            .Stencil in format_aspects &&
-            texture_format_depth_stencil_copy_supported(
-                texture_impl.format,
-                destination.aspect,
-                true,
-            )
-    case .Plane0:
-        aspect_ok = .Plane0 in format_aspects
-    case .Plane1:
-        aspect_ok = .Plane1 in format_aspects
-    case .Plane2:
-        aspect_ok = .Plane2 in format_aspects
-    }
-    valid &= gpu_validate(
-        device,
-        aspect_ok,
+        _texture_buffer_copy_aspect_valid(
+            texture_impl.format,
+            destination.aspect,
+            true,
+        ),
         "write aspect is not valid for the texture format",
         loc,
     )
@@ -1111,34 +1075,16 @@ vk_queue_write_texture_validate :: proc(
         return false
     }
 
-    mip_width := max(u32(1), u32(texture_impl.vk_extent.width) >> destination.mip_level)
-    mip_height := max(u32(1), u32(texture_impl.vk_extent.height) >> destination.mip_level)
-    mip_depth := max(u32(1), u32(texture_impl.vk_extent.depth) >> destination.mip_level)
-
-    // Widen before adding so large origins cannot wrap around u32 bounds.
-    origin_x_end := u64(destination.origin.x) + u64(write_size.width)
-    origin_y_end := u64(destination.origin.y) + u64(write_size.height)
-    valid &= gpu_validate(
+    if !_texture_copy_region_validate(
         device,
-        origin_x_end <= u64(mip_width) && origin_y_end <= u64(mip_height),
-        "write rectangle is out of bounds",
+        &texture_impl.base,
+        destination.mip_level,
+        destination.origin,
+        write_size,
+        destination.aspect,
         loc,
-    )
-    origin_z_end := u64(destination.origin.z) + u64(write_size.depth_or_array_layers)
-    if texture_impl.dimension == .D3 {
-        valid &= gpu_validate(
-            device,
-            origin_z_end <= u64(mip_depth),
-            "write depth is out of bounds",
-            loc,
-        )
-    } else {
-        valid &= gpu_validate(
-            device,
-            origin_z_end <= u64(texture_impl.num_layers),
-            "write layers are out of bounds",
-            loc,
-        )
+    ) {
+        return false
     }
 
     block_width, block_height := texture_format_block_dimensions(texture_impl.format)
@@ -2444,7 +2390,7 @@ vk_submit_context_purge_locked :: proc(
     if len(self.work_done) > 0 {
         device_impl := vk_device_get_impl(self.device, loc)
         adapter_impl := vk_adapter_get_impl(device_impl.adapter, loc)
-        instance_impl := vk_instance_get_impl(adapter_impl.instance, loc)
+        instance_impl := _instance_get_internal_impl(adapter_impl.instance, loc)
         sync.guard(&instance_impl.future_mtx)
         write := 0
         resolved_any := false

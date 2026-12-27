@@ -105,46 +105,93 @@ gles_command_buffer_init :: proc(
     ensure(arena_err == nil)
 }
 
+/*
+Frees the command buffer's usage scope, command allocator and temp arena.
+
+Inputs:
+
+- `buf`: Command-buffer implementation to tear down.
+- `loc`: Caller location.
+*/
 gles_command_buffer_uninit :: proc(buf: ^Gles_Command_Buffer_Impl, loc := #caller_location) {
+    // Free the usage scope, command allocator and temp arena.
     usage_scope_free(&buf.pass_scope)
     command_allocator_destroy(&buf.commands, loc)
     virtual.arena_destroy(&buf.temp_arena)
 }
 
+/*
+Returns the command buffer's temporary arena allocator.
+
+Inputs:
+
+- `command_buffer`: Command-buffer handle.
+
+Returns:
+
+- Allocator backed by the command buffer temp arena.
+*/
 @(require_results)
 gles_command_buffer_arena_allocator :: proc(
     command_buffer: Command_Buffer,
     loc := #caller_location,
 ) -> runtime.Allocator {
+    // Return the temp arena owned by this command buffer.
     impl := gles_command_buffer_get_impl(command_buffer, loc)
     return virtual.arena_allocator(&impl.temp_arena)
 }
 
-gles_cmdbuf_dup_bytes :: proc(cb: ^Gles_Command_Buffer_Impl, src: []u8) -> []u8 {
-    if len(src) == 0 {
-        return nil
-    }
-    dst := make([]u8, len(src), virtual.arena_allocator(&cb.temp_arena))
-    copy(dst, src)
-    return dst
-}
+/*
+Copies u32 values into the command buffer's temp arena.
 
+Inputs:
+
+- `cb`: Command buffer owning the arena.
+- `src`: Source values.
+
+Returns:
+
+- Arena-owned copy, or `nil` when empty.
+*/
 gles_cmdbuf_dup_u32 :: proc(cb: ^Gles_Command_Buffer_Impl, src: []u32) -> []u32 {
+    // Empty payloads need no arena allocation.
     if len(src) == 0 {
         return nil
     }
+    // Copy into command-buffer arena storage.
     dst := make([]u32, len(src), virtual.arena_allocator(&cb.temp_arena))
     copy(dst, src)
     return dst
 }
 
+/*
+Clones a string into the command buffer's temp arena.
+
+Inputs:
+
+- `cb`: Command buffer owning the arena.
+- `src`: Source string.
+
+Returns:
+
+- Arena-owned copy, or `""` when empty.
+*/
 gles_cmdbuf_dup_string :: proc(cb: ^Gles_Command_Buffer_Impl, src: string) -> string {
+    // Empty strings need no arena allocation.
     if src == "" {
         return ""
     }
     return strings.clone(src, virtual.arena_allocator(&cb.temp_arena))
 }
 
+/*
+Replaces the command buffer's debug label.
+
+Inputs:
+
+- `command_buffer`: Command buffer whose label is replaced.
+- `label`: New label text.
+*/
 gles_command_buffer_set_label :: proc(
     command_buffer: Command_Buffer,
     label: string,

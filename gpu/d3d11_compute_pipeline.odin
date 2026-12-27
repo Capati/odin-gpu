@@ -127,43 +127,14 @@ d3d11_create_compute_pipeline :: proc(
 ) -> Compute_Pipeline {
     device_impl := d3d11_device_get_impl(device, loc)
 
-    module_state := _shader_module_get_internal_impl(descriptor.module, loc)
-    if module_state == nil {
-        gpu_report_validation_error(device, "compute pipeline shader module is not live", loc)
-        return {}
-    }
-    if module_state.device != device {
-        gpu_report_validation_error(
-            device,
-            "compute pipeline shader module belongs to another device",
-            loc,
-        )
-        return {}
-    }
-    if descriptor.entry_point == "" {
-        gpu_report_validation_error(device, "compute pipeline entry point is empty", loc)
-        return {}
-    }
-
+    // Resolve the optional pipeline layout before compiling the shader variant.
     is_empty_layout := descriptor.layout == {}
     layout_impl: ^D3D11_Pipeline_Layout_Impl
     if !is_empty_layout {
-        layout_state := _pipeline_layout_get_internal_impl(descriptor.layout, loc)
-        if layout_state == nil {
-            gpu_report_validation_error(device, "compute pipeline layout is not live", loc)
-            return {}
-        }
-        if layout_state.device != device {
-            gpu_report_validation_error(
-                device,
-                "compute pipeline layout belongs to another device",
-                loc,
-            )
-            return {}
-        }
         layout_impl = d3d11_pipeline_layout_get_impl(descriptor.layout, loc)
     }
 
+    // Compile or validate the compute shader against the resolved layout.
     module := d3d11_shader_module_get_impl(descriptor.module, loc)
     compiled, msg, ok := d3d11_shader_module_get_compiled_shader(
         module,

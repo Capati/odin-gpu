@@ -660,9 +660,15 @@ texture_format_required_features :: proc "contextless" (
     return {}
 }
 
-// Feature flags for a texture format.
+/*
+Bit set of optional capabilities exposed by a `Texture_Format`.
+*/
 Texture_Format_Feature_Flags :: bit_set[Texture_Format_Feature_Flag;u32]
-Texture_Format_Feature_Flag  :: enum u32 {
+
+/*
+Individual optional capabilities used by `Texture_Format_Feature_Flags`.
+*/
+Texture_Format_Feature_Flag :: enum u32 {
     // If not present, the texture can't be sampled with a filtering sampler.
     // This may overwrite TextureSampleType.Float
     Filterable,

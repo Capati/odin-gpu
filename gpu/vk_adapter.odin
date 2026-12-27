@@ -325,20 +325,6 @@ vk_adapter_get_impl :: #force_inline proc "contextless" (
 }
 
 /*
-Returns the generic `_Adapter_Impl` portion of an `Adapter`.
-
-Code that only cares about shared fields such as `features` or `limits` can
-use this instead of depending on the whole Vulkan implementation struct.
-*/
-@(require_results)
-vk_adapter_get_internal_impl :: #force_inline proc "contextless" (
-    adapter: Adapter,
-    loc := #caller_location,
-) -> ^_Adapter_Impl {
-    return vk_adapter_get_impl(adapter, loc)
-}
-
-/*
 Reports whether a cooperative matrix component type is usable by Odin shaders.
 
 `FLOAT32` is always usable. `FLOAT16` is only allowed when the adapter exposes
@@ -618,6 +604,7 @@ vk_create_adapter :: proc(
 
     out.instance = instance
     out.allocator = instance_impl.allocator
+    out.api = &_vk_entry.api
     out.vk_physical_device = pd
 
     // Enumerate device extensions twice: first for the count, then for the
@@ -673,6 +660,19 @@ vk_create_adapter :: proc(
     // Start with the core properties and clamp the API version to the lower of
     // the physical device and the instance that created it.
     vk.GetPhysicalDeviceProperties(pd, &out.vk_properties.properties)
+
+    // Map Vulkan's device type to the public enum for core adapter ranking.
+    #partial switch out.vk_properties.properties.deviceType {
+    case .INTEGRATED_GPU:
+        out.device_type = .Integrated_Gpu
+    case .DISCRETE_GPU:
+        out.device_type = .Discrete_Gpu
+    case .VIRTUAL_GPU:
+        out.device_type = .Virtual_Gpu
+    case .CPU:
+        out.device_type = .Cpu
+    }
+
     api_version := min(out.vk_properties.apiVersion, instance_impl.instance_version)
     has_properties2 := instance_impl.has_properties2
 
@@ -2129,7 +2129,7 @@ vk_create_adapter :: proc(
     }
 
     // The adapter keeps a reference to the instance for its whole lifetime.
-    add_ref(vk_instance_get_impl(instance, loc))
+    instance_add_ref(instance, loc)
     return out, true
 }
 
@@ -2656,20 +2656,8 @@ vk_adapter_get_info :: proc(
 
     info.vendor = props.vendorID
     info.device = props.deviceID
-
-    // Translate Vulkan's device type enum to the public one.
-    switch props.deviceType {
-    case .OTHER:
-        info.device_type = .Unknown
-    case .INTEGRATED_GPU:
-        info.device_type = .Integrated_Gpu
-    case .DISCRETE_GPU:
-        info.device_type = .Discrete_Gpu
-    case .VIRTUAL_GPU:
-        info.device_type = .Virtual_Gpu
-    case .CPU:
-        info.device_type = .Cpu
-    }
+    // Use the device type mapped when the adapter was created.
+    info.device_type = impl.device_type
 
     // PCI bus info uses the conventional domain:bus:device.function spelling.
     if props, props_ok := impl.vk_properties.pci_bus_info.?; props_ok {
@@ -2789,7 +2777,7 @@ vk_adapter_release_internal :: proc(impl: ^VK_Adapter_Impl, loc := #caller_locat
     if impl.label != "" {
         delete(impl.label, impl.allocator)
     }
-    vk_instance_release(impl.instance, loc)
+    instance_release(impl.instance, loc)
 }
 
 /*

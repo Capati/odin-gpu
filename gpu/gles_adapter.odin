@@ -55,17 +55,22 @@ gles_adapter_get_impl :: #force_inline proc "contextless" (
     return cast(^Gles_Adapter_Impl)adapter
 }
 
-@(require_results)
-gles_adapter_get_internal_impl :: proc "contextless" (
-    adapter: Adapter,
-    loc := #caller_location,
-) -> ^_Adapter_Impl {
-    return &gles_adapter_get_impl(adapter, loc).base
-}
+/*
+Appends a feature to the adapter's feature list, skipping duplicates.
 
+Inputs:
+
+- `adapter`: Adapter whose feature list grows.
+- `feature`: Feature to advertise.
+
+Note:
+
+- Private file helper; the list is built once at adapter creation.
+*/
 @(private = "file")
 gles_adapter_add_feature :: proc(adapter: ^Gles_Adapter_Impl, feature: Feature_Name) {
     for existing in adapter.features {
+        // Already advertised, so keep the list free of duplicates.
         if existing == feature {
             return
         }
@@ -246,31 +251,71 @@ gles_adapter_fill_limits :: proc(adapter: ^Gles_Adapter_Impl) {
     }
 }
 
+/*
+Creates the GLES adapter with the shared header pointing at the GLES table.
+
+The adapter owns its feature and limit copies and holds one core instance
+reference, released by `gles_adapter_release`.
+*/
 gles_create_adapter :: proc(instance: Instance, loc := #caller_location) -> Adapter {
     inst_impl := gles_instance_get_impl(instance, loc)
+    // Allocate the adapter from the instance allocator and copy capabilities.
     impl := new_clone(Gles_Adapter_Impl {
             base = _Adapter_Impl {
-                instance  = instance,
-                allocator = inst_impl.allocator,
+                object      = _Object_Impl{api = &_gles_entry.api},
+                instance    = instance,
+                device_type = .Unknown,
+                allocator   = inst_impl.allocator,
             },
             caps = inst_impl.caps,
         }, inst_impl.allocator)
     if impl == nil {
         return nil
     }
+    // Derive features and limits, then publish the reference count.
     gles_adapter_fill_features(impl)
     gles_adapter_fill_limits(impl)
     init_ref(impl)
-    gles_instance_add_ref(instance, loc)
+    instance_add_ref(instance, loc)
     return Adapter(impl)
 }
 
+/*
+Returns the features advertised by the adapter.
+
+Inputs:
+
+- `adapter`: Adapter whose feature list is queried.
+
+Returns:
+
+- A copy of the adapter's feature slice, owned by the adapter.
+*/
 @(require_results)
 gles_adapter_get_features :: proc(adapter: Adapter, loc := #caller_location) -> Features {
     impl := gles_adapter_get_impl(adapter, loc)
     return impl.features
 }
 
+/*
+Returns adapter information with caller-owned strings allocated from `allocator`.
+
+Inputs:
+
+- `adapter`: Adapter whose information is queried.
+- `allocator`: Allocator used for the returned name and driver strings.
+
+Returns:
+
+- An `Adapter_Info` describing the WebGL2 context.
+
+Note:
+
+- Release the strings with `gles_adapter_info_free_members` using the same
+  allocator.
+- Fields the WebGL2 backend cannot report (device id, PCI bus id, driver) are
+  left zero or empty; subgroup sizes use the default values.
+*/
 @(require_results)
 gles_adapter_get_info :: proc(
     adapter: Adapter,
@@ -278,13 +323,18 @@ gles_adapter_get_info :: proc(
     loc := #caller_location,
 ) -> Adapter_Info {
     impl := gles_adapter_get_impl(adapter, loc)
-    name, vendor, _renderer, version := gles_web_adapter_info_strings(allocator, loc)
+    // Clone the context's identification strings into the caller allocator.
+    name, vendor, renderer, version := gles_web_adapter_info_strings(allocator, loc)
 
+    // Map the reported vendor string onto a PCI-style vendor id.
     vendor_id: u32
     lower := strings.to_lower(vendor, context.temp_allocator)
+    // "ati" is a substring of "imagination", so test Imagination first.
     switch {
     case strings.contains(lower, "nvidia"):
         vendor_id = VENDOR_NVIDIA
+    case strings.contains(lower, "imagination") || strings.contains(lower, "imgtec"):
+        vendor_id = VENDOR_IMGTEC
     case strings.contains(lower, "amd") || strings.contains(lower, "ati"):
         vendor_id = VENDOR_AMD
     case strings.contains(lower, "intel"):
@@ -295,14 +345,13 @@ gles_adapter_get_info :: proc(
         vendor_id = VENDOR_QUALCOMM
     case strings.contains(lower, "arm"):
         vendor_id = VENDOR_ARM
-    case strings.contains(lower, "imagination") || strings.contains(lower, "imgtec"):
-        vendor_id = VENDOR_IMGTEC
     case strings.contains(lower, "broadcom"):
         vendor_id = VENDOR_BROADCOM
     case strings.contains(lower, "mesa"):
         vendor_id = VENDOR_MESA
     }
 
+    // Fill the public info record; WebGL2 exposes no device id or driver.
     info: Adapter_Info
     info.name = name
     info.vendor = vendor_id
@@ -314,14 +363,30 @@ gles_adapter_get_info :: proc(
     info.backend = .OpenGLES
     info.subgroup_min_size = DEFAULT_SUBGROUP_MIN_SIZE
     info.subgroup_max_size = DEFAULT_SUBGROUP_MAX_SIZE
+    // `Adapter_Info` has no renderer field, so release the helper's separate
+    // clone instead of leaking it (`info.name` is its own allocation).
+    delete(renderer, allocator)
     return info
 }
 
+/*
+Frees the caller-owned strings inside an `Adapter_Info`.
+
+Inputs:
+
+- `adapter_info`: Information returned by `gles_adapter_get_info`.
+- `allocator`: Allocator that created the strings.
+
+Note:
+
+- Empty strings are skipped, so partially populated info values are safe.
+*/
 gles_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
     allocator := context.allocator,
     loc := #caller_location,
 ) {
+    // Free each non-empty string with the allocator that created it.
     if len(adapter_info.name) > 0 {
         delete(adapter_info.name, allocator)
     }
@@ -407,41 +472,104 @@ gles_adapter_create_device :: proc(
     return gles_create_device(adapter, descriptor, loc)
 }
 
+/*
+Returns the adapter's debug label.
+
+Inputs:
+
+- `adapter`: Adapter whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 gles_adapter_get_label :: proc(adapter: Adapter, loc := #caller_location) -> string {
     return gles_adapter_get_impl(adapter, loc).label
 }
 
+/*
+Replaces the adapter's debug label.
+
+Inputs:
+
+- `adapter`: Adapter whose label is replaced.
+- `label`: New label text; an empty string clears the stored label.
+
+Note:
+
+- The replacement is cloned before the old label is freed, so passing the
+  current label back in is safe.
+*/
 gles_adapter_set_label :: proc(adapter: Adapter, label: string, loc := #caller_location) {
     impl := gles_adapter_get_impl(adapter, loc)
     gles_replace_label(&impl.label, label, impl.allocator)
 }
 
+/*
+Increments the adapter's reference count.
+
+Inputs:
+
+- `adapter`: Adapter to retain.
+
+Note:
+
+- Balance with `gles_adapter_release`.
+*/
 gles_adapter_add_ref :: proc(adapter: Adapter, loc := #caller_location) {
     impl := gles_adapter_get_impl(adapter, loc)
     add_ref(impl, loc)
 }
 
+/*
+Releases one reference to a WebGL2 adapter.
+
+Inputs:
+
+- `adapter`: Adapter handle whose reference is dropped.
+
+Note:
+
+- `nil` adapters are ignored.
+- The last reference frees the label and implementation, then releases the
+  instance reference taken by `gles_create_adapter`.
+*/
 gles_adapter_release :: proc(adapter: Adapter, loc := #caller_location) {
+    // A nil adapter names no live object.
     if adapter == nil {
         return
     }
     impl := gles_adapter_get_impl(adapter, loc)
     if release_ref(impl, loc) {
+        // Free owned state, then drop the instance reference held by the adapter.
         context.allocator = impl.allocator
         if impl.label != "" {
             delete(impl.label, impl.allocator)
         }
         instance := impl.instance
         free(impl, impl.allocator)
-        gles_instance_release(instance, loc)
+        instance_release(instance, loc)
     }
 }
 
+/*
+Reports the capabilities of a texture format on this adapter.
+
+Inputs:
+
+- `adapter`: Adapter whose probed capabilities answer the query.
+- `format`: Public texture format to inspect.
+
+Returns:
+
+- Feature flags describing how the WebGL2 context can use `format`.
+*/
 gles_adapter_texture_format_capabilities :: proc(
     adapter: Adapter,
     format: Texture_Format,
     loc := #caller_location,
 ) -> Texture_Format_Capabilities {
     impl := gles_adapter_get_impl(adapter, loc)
+    // Answer from the cached context capabilities and advertised features.
     return gles_texture_format_capabilities(&impl.caps, impl.features, format, loc)
 }

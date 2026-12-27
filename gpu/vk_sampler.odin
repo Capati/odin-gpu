@@ -3,6 +3,7 @@
 package gpu
 
 // Core
+import intr "base:intrinsics"
 import "base:runtime"
 import hm "core:container/handle_map"
 import "core:math"
@@ -86,15 +87,10 @@ Returns:
 vk_create_sampler :: proc(
     device: Device,
     descriptor: Sampler_Descriptor,
+    resolved: _Sampler_Descriptor_Impl,
     loc := #caller_location,
 ) -> Sampler {
     impl := vk_device_get_impl(device, loc)
-
-    // Reject descriptors that fail shared validation before touching Vulkan.
-    resolved, ok := _resolve_sampler_descriptor(device, descriptor, loc)
-    if !ok {
-        return {}
-    }
 
     // Fill the fields that map directly from the descriptor. Optional state
     // (comparison and anisotropy) stays at its disabled default below.
@@ -152,6 +148,7 @@ vk_create_sampler :: proc(
         base        = _Sampler_Impl {
             comparison = is_comparison,
             filtering  = is_filtering,
+            resolved   = resolved,
         },
         device      = device,
         vk_sampler  = vk_sampler,
@@ -175,6 +172,38 @@ vk_sampler_get_internal_impl :: #force_inline proc "contextless" (
     loc := #caller_location,
 ) -> ^_Sampler_Impl {
     return &vk_sampler_get_impl(sampler, loc).base
+}
+
+/*
+Returns shared sampler metadata when `sampler` is live, or `nil` for a stale,
+foreign or released handle.
+
+Inputs:
+
+- `sampler`: Public sampler handle to resolve.
+- `loc`: Caller location reported by lookup assertions.
+
+Returns:
+
+- The shared sampler header, or `nil` when the handle is not live.
+*/
+@(require_results)
+vk_sampler_get_internal_impl_if_valid :: proc "contextless" (
+    sampler: Sampler,
+    loc := #caller_location,
+) -> ^_Sampler_Impl {
+    if sampler == {} || sampler.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(sampler.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.samplers,
+        unpack_handle(VK_Sampler_Handle, sampler.handle),
+    )
+    if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
 }
 
 /*

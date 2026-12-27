@@ -10,45 +10,126 @@ import "core:strconv"
 import "core:strings"
 import gl "lib/gl"
 
+/*
+WebGL2 shader-module implementation: GLSL ES compilation, WGSL-to-GLSL
+lowering, `.glsl.bindings` sidecar parsing and module lifetime management.
+
+Each module owns one compiled `gl.Shader` per render entry point (a
+"variant") plus the binding metadata parsed from the variant's sidecar.
+Variants keep their compiled source so the render-pipeline backend can
+re-emit a multiview copy; a reference count deletes the GL shader objects,
+the metadata, the compilation messages and the label on final release.
+*/
+
+/*
+Version header every GLSL ES binding sidecar must start with.
+
+Sidecars are emitted by `gpu/shader` and parsed by
+`gles_parse_glsl_bindings`; the header rejects stale or foreign sidecar
+text.
+*/
 GLES_GLSL_BINDINGS_HEADER :: "# oda glsl bindings v1"
 
+/*
+One compiled GLSL ES entry point of a WebGL2 shader module.
+
+Owns the GL shader object, the compiled source text kept for multiview
+recompiles and the binding metadata parsed from the sidecar.
+*/
 Gles_Shader_Variant :: struct {
+    // Native GL shader object, deleted when the variant is freed.
     shader:   gl.Shader,
+    // Shader stage this variant compiles for.
     stage:    Shader_Stage,
+    // Binding metadata parsed from the `.glsl.bindings` sidecar.
     bindings: Gles_Shader_Bindings,
+    // Owned compiled GLSL ES source, including injected defines.
     source:   string,
 }
 
+/*
+State for one WebGL2 shader module.
+
+Wraps the shared shader-module header with the table handle, the owned
+label, the compiled render variants and the compilation messages reported
+through `shader_module_get_compilation_info`.
+*/
 Gles_Shader_Module_Impl :: struct {
+    // Shared shader-module metadata: device, refcount and lifecycle flags.
     using base: _Shader_Module_Impl,
+    // Key of this module in the device shader-module table.
     handle:     Gles_Shader_Module_Handle,
+    // Owned debug label text.
     label:      string,
+    // Compiled per-entry-point variants; cleared when the module is freed.
     variants:   []Gles_Shader_Variant,
+    // Owned compilation log messages reported to callers.
     messages:   []Compilation_Message,
+    // Set once the module is torn down. The WebGL2 backend has no shader
+    // destroy entry point, so this stays `false`; the flag is kept for parity
+    // with the other backends and defensive shader-deletion checks.
     destroyed:  bool,
 }
 
+/*
+Finds the compiled variant for a shader stage and entry-point name.
+
+Inputs:
+
+- `module`: Shader module to search.
+- `stage`: Required shader stage.
+- `entry_point`: Requested entry-point name; an empty name selects the first
+  variant of `stage`, matching the descriptor rule for single-entry modules.
+
+Returns:
+
+- Pointer to the matching variant, or `nil` when the module has no variant
+  for that stage/entry point.
+
+Note:
+
+- Variants without sidecar metadata are single-entry GLSL ES modules, so
+  they match any requested entry point of their stage.
+*/
 @(require_results)
 gles_shader_module_find_variant :: proc(
     module: ^Gles_Shader_Module_Impl,
     stage: Shader_Stage,
     entry_point: string,
 ) -> ^Gles_Shader_Variant {
+    // Match on stage first, then on the requested entry-point name.
     for &variant in module.variants {
         if variant.stage != stage {
             continue
         }
-        if !variant.bindings.has_metadata || variant.bindings.entry_point == entry_point {
+        // An empty request selects the stage's entry point, matching the
+        // descriptor rule; modules without sidecar metadata have a single
+        // entry point per stage and therefore accept any name.
+        if entry_point == "" || !variant.bindings.has_metadata ||
+           variant.bindings.entry_point == entry_point {
             return &variant
         }
     }
     return nil
 }
 
+/*
+Reports whether the module has a compiled variant for a shader stage.
+
+Inputs:
+
+- `module`: Shader module to inspect.
+- `stage`: Shader stage to look for.
+
+Returns:
+
+- `true` when at least one variant compiles for `stage`.
+*/
 gles_shader_module_has_stage :: proc(
     module: ^Gles_Shader_Module_Impl,
     stage: Shader_Stage,
 ) -> bool {
+    // Any variant compiled for the stage satisfies the check.
     for variant in module.variants {
         if variant.stage == stage {
             return true
@@ -368,8 +449,13 @@ gles_parse_glsl_bindings :: proc(
                 valid = false
                 break
             }
+            // A repeated `entry` line replaces the previously cloned name.
+            if out.entry_point != "" {
+                delete(out.entry_point, allocator)
+            }
             out.entry_point = strings.clone(fields[1], allocator)
             have_entry = true
+        // `block <group> <binding> <glsl_name>`: uniform block binding.
         case "block":
             if len(fields) != 4 {
                 gpu_report_validation_error(
@@ -476,12 +562,25 @@ gles_parse_glsl_bindings :: proc(
         )
         valid = false
     }
+    // Discard everything parsed so far and report failure.
     if !valid {
+        // Free the GLSL names cloned for entries parsed before the error.
+        for entry in blocks {
+            if entry.glsl_name != "" {
+                delete(entry.glsl_name, allocator)
+            }
+        }
+        for entry in samplers {
+            if entry.glsl_name != "" {
+                delete(entry.glsl_name, allocator)
+            }
+        }
         delete(blocks)
         delete(samplers)
         gles_free_shader_bindings(&out, allocator)
         return {}, false
     }
+    // Publish the parsed metadata and detach the local arrays.
     out.has_metadata = true
     out.stage = expected_stage
     out.blocks = blocks[:]
@@ -780,11 +879,8 @@ gles_compile_shader_module :: proc(
             &messages,
             loc,
         )
+    // WGSL: lower every render entry point to GLSL ES, then compile it.
     case Shader_Source_WGSL:
-        if len(src.code) == 0 {
-            gpu_report_validation_error(device, "WGSL shader source is empty", loc)
-            return {}
-        }
         entries, compile_error := wgsl_compile_to_glsl_entries(src.code, device_impl.allocator)
         if len(compile_error) > 0 {
             gpu_report_validation_error(

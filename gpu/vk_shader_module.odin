@@ -434,24 +434,9 @@ vk_create_shader_module_internal :: proc(
     // Pick the SPIR-V words to hand to Vulkan; WGSL is compiled in-process.
     #partial switch source in descriptor.source {
     case Shader_Source_SPIRV:
-        if !gpu_validate(device, len(source.code) > 0, "shader code is empty", loc) {
-            return {}
-        }
-        // A SPIR-V module starts with a five-word header.
-        if !gpu_validate(
-            device,
-            len(source.code) >= 5,
-            "shader bytecode is too small to be valid SPIR-V",
-            loc,
-        ) {
-            return {}
-        }
         // Raw words go straight to `vkCreateShaderModule`.
         code = source.code
     case Shader_Source_WGSL:
-        if !gpu_validate(device, len(source.code) > 0, "shader code is empty", loc) {
-            return {}
-        }
         // Compile WGSL to SPIR-V using the device's allowed generator options.
         compiled = compile_wgsl_module(
             source.code,

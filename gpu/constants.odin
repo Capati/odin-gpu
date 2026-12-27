@@ -54,19 +54,65 @@ IMMEDIATE_DATA_ALIGNMENT :: 4
 // Storage buffer binding sizes must be multiples of this value.
 STORAGE_BINDING_SIZE_ALIGNMENT :: 4
 
+/*
+Bit-mask storage type used by packed flag fields.
+*/
 Flags :: u64
 
-MAX_BIND_GROUPS                     :: 4
-MAX_BINDINGS_PER_BIND_GROUP         :: 1000
-MAX_VERTEX_ATTRIBUTES               :: 30
-MAX_VERTEX_BUFFERS                  :: 20
-MAX_VERTEX_BUFFER_ARRAY_STRIDE      :: 2048
+/*
+Maximum number of bind group slots in a pipeline layout.
+*/
+MAX_BIND_GROUPS :: 4
+
+/*
+Maximum number of binding entries allowed in one bind group layout.
+*/
+MAX_BINDINGS_PER_BIND_GROUP :: 1000
+
+/*
+Maximum number of vertex attributes in a vertex layout.
+*/
+MAX_VERTEX_ATTRIBUTES :: 30
+
+/*
+Maximum number of vertex buffers bound for a draw.
+*/
+MAX_VERTEX_BUFFERS :: 20
+
+/*
+Maximum stride in bytes for a vertex buffer array element.
+*/
+MAX_VERTEX_BUFFER_ARRAY_STRIDE :: 2048
+
+/*
+Combined maximum of bind group slots and vertex buffers.
+*/
 MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS :: 24
-NUM_STAGES                          :: 3
-TEXTURE_BYTES_PER_ROW_ALIGNMENT     :: 256
-QUERY_RESOLVE_ALIGNMENT             :: 256
-MAX_INTER_STAGE_SHADER_VARIABLES    :: 16
-ASSUMED_MAX_BUFFER_SIZE             :: 0x80000000 // 2 GB, used when the real limit is unavailable
+
+/*
+Number of shader stages tracked in pipeline layouts.
+*/
+NUM_STAGES :: 3
+
+/*
+Required alignment of texture row pitch in buffer-texture copies.
+*/
+TEXTURE_BYTES_PER_ROW_ALIGNMENT :: 256
+
+/*
+Required alignment of query resolve destination offsets.
+*/
+QUERY_RESOLVE_ALIGNMENT :: 256
+
+/*
+Maximum number of inter-stage shader variables.
+*/
+MAX_INTER_STAGE_SHADER_VARIABLES :: 16
+
+/*
+Assumed 2 GB buffer size used when the device limit is unavailable.
+*/
+ASSUMED_MAX_BUFFER_SIZE :: 0x80000000
 
 // All immediates are 32-bit.
 IMMEDIATE_ELEMENT_BYTE_SIZE :: size_of(u32)
@@ -83,22 +129,54 @@ MAX_EXTERNAL_IMMEDIATES_PER_PIPELINE :: MAX_IMMEDIATE_DATA_BYTES / IMMEDIATE_ELE
 
 // Default subgroup sizes.
 DEFAULT_SUBGROUP_MIN_SIZE :: 4
+
+/*
+Default upper bound for subgroup size selection.
+*/
 DEFAULT_SUBGROUP_MAX_SIZE :: 128
 
 // Per-stage maximum limits used to optimize internals.
 MAX_SAMPLED_TEXTURES_PER_SHADER_STAGE :: 48
-MAX_SAMPLERS_PER_SHADER_STAGE         :: 16
-MAX_STORAGE_BUFFERS_PER_SHADER_STAGE  :: 16
+
+/*
+Per-stage maximum number of samplers used internally.
+*/
+MAX_SAMPLERS_PER_SHADER_STAGE :: 16
+
+/*
+Per-stage maximum number of storage buffers used internally.
+*/
+MAX_STORAGE_BUFFERS_PER_SHADER_STAGE :: 16
+
+/*
+Per-stage maximum number of storage textures used internally.
+*/
 MAX_STORAGE_TEXTURES_PER_SHADER_STAGE :: 8
-MAX_UNIFORM_BUFFERS_PER_SHADER_STAGE  :: 12
+
+/*
+Per-stage maximum number of uniform buffers used internally.
+*/
+MAX_UNIFORM_BUFFERS_PER_SHADER_STAGE :: 12
 
 // Indirect command sizes.
-DISPATCH_INDIRECT_SIZE    : u64 : 3 * size_of(u32)
-DRAW_INDIRECT_SIZE        : u64 : 4 * size_of(u32)
-DRAW_INDEXED_INDIRECT_SIZE: u64 : 5 * size_of(u32)
+DISPATCH_INDIRECT_SIZE : u64 : 3 * size_of(u32)
+
+/*
+Byte size of a draw-indirect argument block.
+*/
+DRAW_INDIRECT_SIZE : u64 : 4 * size_of(u32)
+
+/*
+Byte size of an indexed draw-indirect argument block.
+*/
+DRAW_INDEXED_INDIRECT_SIZE : u64 : 5 * size_of(u32)
 
 // Non-spec-defined constants.
 LOD_MIN :: f32(0.0)
+
+/*
+Upper LOD clamp used for sampler defaults.
+*/
 LOD_MAX :: f32(1000.0)
 
 // Offset alignment for buffer-to-buffer copies. Strictly required only on
@@ -115,12 +193,31 @@ MAX_QUERY_COUNT :: 4096
 // An external texture occupies multiple binding slots; these are the
 // per-external-texture binding counts needed.
 SAMPLED_TEXTURES_PER_EXTERNAL_TEXTURE :: 4
-SAMPLERS_PER_EXTERNAL_TEXTURE         :: 1
-UNIFORMS_PER_EXTERNAL_TEXTURE         :: 1
 
-MAX_PLS_SLOTS      :: 4
+/*
+Number of sampler binding slots consumed by an external texture.
+*/
+SAMPLERS_PER_EXTERNAL_TEXTURE :: 1
+
+/*
+Number of uniform binding slots consumed by an external texture.
+*/
+UNIFORMS_PER_EXTERNAL_TEXTURE :: 1
+
+/*
+Maximum number of pixel-local storage slots.
+*/
+MAX_PLS_SLOTS :: 4
+
+/*
+Byte size of one pixel-local storage slot.
+*/
 PLS_SLOT_BYTE_SIZE :: 4
-MAX_PLS_SIZE       :: MAX_PLS_SLOTS * PLS_SLOT_BYTE_SIZE
+
+/*
+Total byte budget for pixel-local storage.
+*/
+MAX_PLS_SIZE :: MAX_PLS_SLOTS * PLS_SLOT_BYTE_SIZE
 
 // Wire buffer alignment.
 WIRE_BUFFER_ALIGNMENT :: 8
@@ -130,10 +227,18 @@ TIMESTAMP_QUANTIZATION_MASK: u32 : 0xFFFF0000
 
 // Max dynamic offset counts used to optimize internals.
 MAX_DYNAMIC_UNIFORM_BUFFERS_PER_PIPELINE_LAYOUT :: 16
+
+/*
+Maximum number of dynamic storage buffers per pipeline layout.
+*/
 MAX_DYNAMIC_STORAGE_BUFFERS_PER_PIPELINE_LAYOUT :: 16
 
 // Maximum resource table size.
-MAX_RESOURCE_TABLE_SIZE       :: 64 * 1024
+MAX_RESOURCE_TABLE_SIZE :: 64 * 1024
+
+/*
+Resource-table slots reserved for internal bindings.
+*/
 RESERVED_RESOURCE_TABLE_SLOTS :: 1000
 
 // Required D3D12 shared buffer memory file mapping handle size alignment.
@@ -141,18 +246,64 @@ RESERVED_RESOURCE_TABLE_SLOTS :: 1000
 // to hold a D3D12 buffer resource.
 D3D12_SHARED_BUFFER_MEMORY_FILE_MAPPING_HANDLE_SIZE_ALIGNMENT :: 65536
 
-VENDOR_AMD                  :: 0x1002
-VENDOR_APPLE                :: 0x106B
-VENDOR_ARM                  :: 0x13B5
-VENDOR_BROADCOM             :: 0x14E4
-VENDOR_IMGTEC               :: 0x1010
-VENDOR_INTEL                :: 0x8086
-VENDOR_MESA                 :: 0x10005
-VENDOR_NVIDIA               :: 0x10DE
-VENDOR_QUALCOMM             :: 0x5143
-INTEL_DEVICE_KABY_LAKE_MASK :: 0x5900
-INTEL_DEVICE_SKY_LAKE_MASK  :: 0x1900
+/*
+PCI vendor identifier for AMD adapters.
+*/
+VENDOR_AMD :: 0x1002
 
+/*
+PCI vendor identifier for Apple adapters.
+*/
+VENDOR_APPLE :: 0x106B
+
+/*
+PCI vendor identifier for ARM adapters.
+*/
+VENDOR_ARM :: 0x13B5
+
+/*
+PCI vendor identifier for Broadcom adapters.
+*/
+VENDOR_BROADCOM :: 0x14E4
+
+/*
+PCI vendor identifier for Imagination Technologies adapters.
+*/
+VENDOR_IMGTEC :: 0x1010
+
+/*
+PCI vendor identifier for Intel adapters.
+*/
+VENDOR_INTEL :: 0x8086
+
+/*
+PCI vendor identifier used by Mesa software adapters.
+*/
+VENDOR_MESA :: 0x10005
+
+/*
+PCI vendor identifier for NVIDIA adapters.
+*/
+VENDOR_NVIDIA :: 0x10DE
+
+/*
+PCI vendor identifier for Qualcomm adapters.
+*/
+VENDOR_QUALCOMM :: 0x5143
+
+/*
+Device identifier mask for Intel Kaby Lake adapters.
+*/
+INTEL_DEVICE_KABY_LAKE_MASK :: 0x5900
+
+/*
+Device identifier mask for Intel Sky Lake adapters.
+*/
+INTEL_DEVICE_SKY_LAKE_MASK :: 0x1900
+
+/*
+Returns the display name for a PCI `vendor_id`, or `"Unknown"`.
+*/
 vendor_name :: proc "contextless" (vendor_id: u32) -> string {
     switch vendor_id {
     case VENDOR_AMD:

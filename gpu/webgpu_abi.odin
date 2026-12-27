@@ -312,7 +312,15 @@ function that reads or writes it.
 
 #assert(size_of(Texture_Usages) == 8)
 #assert(size_of(Shader_Stages) == 8)
+// Public object handles stay 4-byte scalars; JS sees the wrapper's shim index,
+// while Odin sees a pointer to the core wrapper struct.
+#assert(size_of(Instance) == 4)
+#assert(size_of(Adapter) == 4)
 #assert(size_of(Device) == 4)
+#assert(size_of(Surface) == 4)
+#assert(offset_of(WebGPU_Adapter_Impl, base) == 0)
+#assert(offset_of(WebGPU_Device_Impl, base) == 0)
+#assert(offset_of(WebGPU_Surface_Impl, base) == 0)
 
 // -----------------------------------------------------------------------------
 // Surface

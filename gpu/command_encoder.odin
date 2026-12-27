@@ -158,65 +158,181 @@ Image_Subresource_Range :: struct {
     array_layer_count: u32,
 }
 
-// Creates a command encoder.
-//
-// Returns `{}` if the backend cannot create one.
-device_create_command_encoder: proc(
+/*
+Creates a command encoder.
+
+Inputs:
+
+- `device`: Device that will own the encoder.
+- `descriptor`: Optional descriptor supplying the encoder label.
+
+Returns:
+
+- The new `Command_Encoder`, or `{}` if the backend cannot create one.
+*/
+device_create_command_encoder :: proc(
     device: Device,
     descriptor: Command_Encoder_Descriptor = {},
     loc := #caller_location,
-) -> Command_Encoder
+) -> Command_Encoder {
+    api := _device_get_device_api_impl(device, loc)
+    // Backend allocation creates the native encoder and any parent reference.
+    return api.create_command_encoder(device, descriptor, loc)
+}
 
-// Clears every texel in `range` to zero.
-//
-// Unlike `command_encoder_clear_buffer`, the texture does not need the
-// `Copy_Dst` usage. The subresource range must be in bounds.
-command_encoder_clear_texture: proc(
+/*
+Clears every texel in `range` to zero.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the clear command.
+- `texture`: Texture whose subresource range is cleared.
+- `range`: Subresource range to clear.
+
+Note:
+
+- Unlike `command_encoder_clear_buffer`, the texture does not need the
+  `Copy_Dst` usage. The subresource range must be in bounds.
+*/
+command_encoder_clear_texture :: proc(
     command_encoder: Command_Encoder,
     texture: Texture,
     range: Image_Subresource_Range,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the clear command to the owning backend.
+    api.command_encoder_clear_texture(command_encoder, texture, range, loc)
+}
 
-// Begins a compute pass.
-//
-// Only one pass may be recording at a time; mutating the encoder while the
-// pass is active is invalid.
-command_encoder_begin_compute_pass: proc(
+/*
+Begins a compute pass.
+
+Only one pass may be recording at a time; mutating the encoder while the pass
+is active is invalid. Core validates timestamp writes before the backend builds
+native state.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the compute pass.
+- `descriptor`: Optional compute-pass label and timestamp writes.
+
+Returns:
+
+- The new `Compute_Pass`; a validation failure still returns an invalid native
+  tombstone pass whose commands record nothing.
+*/
+command_encoder_begin_compute_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Compute_Pass_Descriptor = {},
     loc := #caller_location,
-) -> Compute_Pass
+) -> Compute_Pass {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    device := command_encoder.device
 
-// Begins a render pass.
-//
-// Only one pass may be recording at a time; mutating the encoder while the
-// pass is active is invalid.
-command_encoder_begin_render_pass: proc(
+    // Timestamp writes must name a live timestamp query set with distinct,
+    // in-range slots.
+    valid := true
+    if descriptor.timestamp_writes != nil {
+        writes := descriptor.timestamp_writes^
+        set_impl := _query_set_lookup_internal_impl(writes.query_set, loc)
+        valid &= _query_set_timestamp_writes_validate(
+            device,
+            writes,
+            set_impl,
+            set_impl != nil,
+            set_impl != nil ? set_impl.count : 0,
+            loc,
+        )
+    }
+
+    resolved := _Compute_Pass_Descriptor_Impl {
+        valid = valid,
+    }
+    return api.command_encoder_begin_compute_pass(command_encoder, descriptor, resolved, loc)
+}
+
+/*
+Begins a render pass.
+
+Only one pass may be recording at a time; mutating the encoder while the pass
+is active is invalid. Core validates the pass attachments and query sets before
+the backend resolves attachment state and begins native recording.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the render pass.
+- `descriptor`: Attachments, optional depth/stencil attachment, query sets and
+  timestamp writes.
+
+Returns:
+
+- The new `Render_Pass`; a validation failure still returns an invalid native
+  tombstone pass whose commands record nothing.
+*/
+command_encoder_begin_render_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Render_Pass_Descriptor,
     loc := #caller_location,
-) -> Render_Pass
+) -> Render_Pass {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
 
-// Clears a buffer range to zero.
-//
-// The buffer must have the `Copy_Dst` usage. `offset` and `size` must be
-// multiples of 4 and the range must lie within the buffer; `WHOLE_SIZE` means
-// "from `offset` to the end".
-command_encoder_clear_buffer: proc(
+    // Validate shared pass attachment and query rules before the backend
+    // resolves attachments and begins native recording.
+    valid := _validate_render_pass_queries(command_encoder.device, descriptor, loc)
+    valid &= _validate_render_pass_descriptor(command_encoder.device, descriptor, loc)
+    resolved := _Render_Pass_Query_Validation {
+        valid = valid,
+    }
+    return api.command_encoder_begin_render_pass(command_encoder, descriptor, resolved, loc)
+}
+
+/*
+Clears a buffer range to zero.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the clear command.
+- `buffer`: Buffer to clear.
+- `offset`: Byte offset of the range start.
+- `size`: Byte length to clear, or `WHOLE_SIZE` for the rest of the buffer.
+
+Note:
+
+- The buffer must have the `Copy_Dst` usage. `offset` and `size` must be
+  multiples of 4 and the range must lie within the buffer.
+*/
+command_encoder_clear_buffer :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
     offset: u64,
     size: u64,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the clear command to the owning backend.
+    api.command_encoder_clear_buffer(command_encoder, buffer, offset, size, loc)
+}
 
-// Copies a buffer range into another buffer.
-//
-// Both offsets and `size` must be multiples of 4 and the ranges must stay in
-// bounds. Source needs `Copy_Src`, destination needs `Copy_Dst`; copying a
-// buffer onto itself is invalid.
-command_encoder_copy_buffer_to_buffer: proc(
+/*
+Copies a buffer range into another buffer.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy command.
+- `source`: Source buffer.
+- `source_offset`: Byte offset of the source range start.
+- `destination`: Destination buffer.
+- `destination_offset`: Byte offset of the destination range start.
+- `size`: Byte length to copy.
+
+Note:
+
+- Both offsets and `size` must be multiples of 4 and the ranges must stay in
+  bounds. Source needs `Copy_Src`, destination needs `Copy_Dst`; copying a buffer
+  onto itself is invalid.
+*/
+command_encoder_copy_buffer_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Buffer,
     source_offset: u64,
@@ -224,133 +340,357 @@ command_encoder_copy_buffer_to_buffer: proc(
     destination_offset: u64,
     size: u64,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the copy command to the owning backend.
+    api.command_encoder_copy_buffer_to_buffer(
+        command_encoder,
+        source,
+        source_offset,
+        destination,
+        destination_offset,
+        size,
+        loc,
+    )
+}
 
-// Copies a buffer region into a texture.
-//
-// `source.layout` describes the buffer rows; `bytes_per_row` must be a multiple
-// of 256 and the buffer range must contain the described data.
-command_encoder_copy_buffer_to_texture: proc(
+/*
+Copies a buffer region into a texture.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy command.
+- `source`: Source buffer and row layout.
+- `destination`: Destination texture subresource and origin.
+- `copy_size`: Extent of the copied texel region.
+
+Note:
+
+- `source.layout` describes the buffer rows; `bytes_per_row` must be a multiple
+  of 256 and the buffer range must contain the described data.
+*/
+command_encoder_copy_buffer_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Buffer_Info,
     destination: Texel_Copy_Texture_Info,
     copy_size: Extent_3D,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the upload copy to the owning backend.
+    api.command_encoder_copy_buffer_to_texture(
+        command_encoder,
+        source,
+        destination,
+        copy_size,
+        loc,
+    )
+}
 
-// Copies a texture region into a buffer.
-//
-// `destination.layout` describes the buffer rows; `bytes_per_row` must be a
-// multiple of 256 and the buffer range must fit the described data.
-command_encoder_copy_texture_to_buffer: proc(
+/*
+Copies a texture region into a buffer.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy command.
+- `source`: Source texture subresource and origin.
+- `destination`: Destination buffer and row layout.
+- `copy_size`: Extent of the copied texel region.
+
+Note:
+
+- `destination.layout` describes the buffer rows; `bytes_per_row` must be a
+  multiple of 256 and the buffer range must fit the described data.
+*/
+command_encoder_copy_texture_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
     destination: Texel_Copy_Buffer_Info,
     copy_size: Extent_3D,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the readback copy to the owning backend.
+    api.command_encoder_copy_texture_to_buffer(
+        command_encoder,
+        source,
+        destination,
+        copy_size,
+        loc,
+    )
+}
 
-// Copies one texture region into another.
-//
-// The textures must be copy-compatible; depth and multisampled textures must be
-// copied in full, and both ranges must stay in bounds.
-command_encoder_copy_texture_to_texture: proc(
+/*
+Copies one texture region into another.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy command.
+- `source`: Source texture subresource and origin.
+- `destination`: Destination texture subresource and origin.
+- `copy_size`: Extent of the copied texel region.
+
+Note:
+
+- The textures must be copy-compatible; depth and multisampled textures must be
+  copied in full, and both ranges must stay in bounds.
+*/
+command_encoder_copy_texture_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
     destination: Texel_Copy_Texture_Info,
     copy_size: Extent_3D,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the texture copy to the owning backend.
+    api.command_encoder_copy_texture_to_texture(
+        command_encoder,
+        source,
+        destination,
+        copy_size,
+        loc,
+    )
+}
 
-// Records bottom-level and top-level acceleration-structure builds.
-//
-// All BLAS builds are recorded before TLAS builds so a TLAS may reference
-// BLASes built in the same call. Invalid handles, missing buffer usages or
-// geometry mismatches are reported through the device's validation path and
-// the invalid entries are skipped. `Prefer_Update` structures are refit in
-// place when their inputs match the previous build and rebuilt otherwise.
-command_encoder_build_acceleration_structures: proc(
+/*
+Records bottom-level and top-level acceleration-structure builds.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the build commands.
+- `blas_builds`: BLAS build entries to record.
+- `tlas_builds`: TLAS build entries to record.
+
+Note:
+
+- All BLAS builds are recorded before TLAS builds so a TLAS may reference
+  BLASes built in the same call. Invalid handles, missing buffer usages or
+  geometry mismatches are reported through the device's validation path and the
+  invalid entries are skipped. `Prefer_Update` structures are refit in place
+  when their inputs match the previous build and rebuilt otherwise.
+*/
+command_encoder_build_acceleration_structures :: proc(
     command_encoder: Command_Encoder,
     blas_builds: []Blas_Build_Entry = {},
     tlas_builds: []Tlas_Build_Entry = {},
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the build batches to the owning backend.
+    api.command_encoder_build_acceleration_structures(
+        command_encoder,
+        blas_builds,
+        tlas_builds,
+        loc,
+    )
+}
 
-// Records incremental updates for previously built acceleration structures.
-// Every BLAS and TLAS named here must have been built earlier and created with
-// `Allow_Update`; geometry and instance layouts must match the previous build.
-// For a BLAS that means the same geometry count, vertex/index counts and
-// strides (or AABB primitive counts and strides); buffers and offsets may
-// differ. For a TLAS the instance count must match, while transforms and the
-// BLASes referenced by each instance may differ.
-command_encoder_update_acceleration_structures: proc(
+/*
+Records incremental updates for previously built acceleration structures.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the update commands.
+- `blas_updates`: BLAS update entries to record.
+- `tlas_updates`: TLAS update entries to record.
+
+Note:
+
+- Every BLAS and TLAS named here must have been built earlier and created with
+  `Allow_Update`; geometry and instance layouts must match the previous build.
+  For a BLAS that means the same geometry count, vertex/index counts and strides
+  (or AABB primitive counts and strides); buffers and offsets may differ. For a
+  TLAS the instance count must match, while transforms and the BLASes referenced
+  by each instance may differ.
+*/
+command_encoder_update_acceleration_structures :: proc(
     command_encoder: Command_Encoder,
     blas_updates: []Blas_Build_Entry = {},
     tlas_updates: []Tlas_Build_Entry = {},
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the update batches to the owning backend.
+    api.command_encoder_update_acceleration_structures(
+        command_encoder,
+        blas_updates,
+        tlas_updates,
+        loc,
+    )
+}
 
-// Copies `source` into `destination`; both must have the same kind (BLAS or
-// TLAS). `.Clone` duplicates the structure and requires a destination at least
-// as large as the source. `.Compact` requires a built source created with
-// `Allow_Compaction` and a destination created with
-// `device_create_blas_copy()`/`device_create_tlas_copy()` using the compacted
-// size from an `Acceleration_Structure_Compacted_Size` query.
-command_encoder_copy_acceleration_structure: proc(
+/*
+Copies an acceleration structure into another one.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the copy command.
+- `source`: Source BLAS or TLAS.
+- `destination`: Destination BLAS or TLAS of the same kind.
+- `mode`: `.Clone` to duplicate or `.Compact` to copy from a compactable structure.
+
+Note:
+
+- `.Clone` requires a destination at least as large as the source. `.Compact`
+  requires a built source created with `Allow_Compaction` and a destination
+  created with `device_create_blas_copy()`/`device_create_tlas_copy()` using the
+  compacted size from an `Acceleration_Structure_Compacted_Size` query.
+*/
+command_encoder_copy_acceleration_structure :: proc(
     command_encoder: Command_Encoder,
     source: Acceleration_Structure,
     destination: Acceleration_Structure,
     mode: Acceleration_Structure_Copy_Mode = .Clone,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the acceleration-structure copy to the owning backend.
+    api.command_encoder_copy_acceleration_structure(
+        command_encoder,
+        source,
+        destination,
+        mode,
+        loc,
+    )
+}
 
-// Records compacted-size property queries for `structures` into `query_set`.
-//
-// `query_set` must be an `Acceleration_Structure_Compacted_Size` query set and
-// receives one result per structure starting at `first_query`. The structures
-// must be live and built. Resolve the results with
-// `command_encoder_resolve_query_set()` to read one `u64` size per query.
-command_encoder_write_acceleration_structure_properties: proc(
+/*
+Records compacted-size property queries for `structures` into `query_set`.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the property queries.
+- `query_set`: `Acceleration_Structure_Compacted_Size` query set.
+- `first_query`: First query slot to write.
+- `structures`: Acceleration structures whose properties are queried.
+
+Note:
+
+- `query_set` receives one result per structure starting at `first_query`. The
+  structures must be live and built. Resolve the results with
+  `command_encoder_resolve_query_set()` to read one `u64` size per query.
+*/
+command_encoder_write_acceleration_structure_properties :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     first_query: u32,
     structures: []Acceleration_Structure,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the property-query recording to the owning backend.
+    api.command_encoder_write_acceleration_structure_properties(
+        command_encoder,
+        query_set,
+        first_query,
+        structures,
+        loc,
+    )
+}
 
-// Finishes recording and returns a command buffer ready for submission.
-//
-// The encoder is consumed; further recording calls are invalid.
-command_encoder_finish: proc(
+/*
+Finishes recording and returns a command buffer ready for submission.
+
+Inputs:
+
+- `command_encoder`: Encoder to finish.
+- `descriptor`: Optional descriptor supplying the command-buffer label.
+
+Returns:
+
+- The finished `Command_Buffer`.
+
+Note:
+
+- The encoder is consumed; further recording calls are invalid.
+*/
+command_encoder_finish :: proc(
     command_encoder: Command_Encoder,
     descriptor: Command_Buffer_Descriptor = {},
     loc := #caller_location,
-) -> Command_Buffer
+) -> Command_Buffer {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Let the backend seal recording and transfer commands to the buffer.
+    return api.command_encoder_finish(command_encoder, descriptor, loc)
+}
 
-// Inserts a debug marker at this point in the command stream.
-command_encoder_insert_debug_marker: proc(
+/*
+Inserts a debug marker at this point in the command stream.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the marker.
+- `marker_label`: Label attached to the marker.
+*/
+command_encoder_insert_debug_marker :: proc(
     command_encoder: Command_Encoder,
     marker_label: string,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the debug marker to the owning backend.
+    api.command_encoder_insert_debug_marker(command_encoder, marker_label, loc)
+}
 
-// Ends the most recent debug group started by
-// `command_encoder_push_debug_group`.
-command_encoder_pop_debug_group: proc(command_encoder: Command_Encoder, loc := #caller_location)
+/*
+Ends the most recent debug group started by
+`command_encoder_push_debug_group`.
 
-// Starts a debug group with `group_label`.
-command_encoder_push_debug_group: proc(
+Inputs:
+
+- `command_encoder`: Encoder whose debug group is closed.
+
+Note:
+
+- The debug group stack must have a matching push.
+*/
+command_encoder_pop_debug_group :: proc(
+    command_encoder: Command_Encoder,
+    loc := #caller_location,
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the debug-group pop to the owning backend.
+    api.command_encoder_pop_debug_group(command_encoder, loc)
+}
+
+/*
+Starts a debug group with `group_label`.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the debug group.
+- `group_label`: Label attached to the group.
+*/
+command_encoder_push_debug_group :: proc(
     command_encoder: Command_Encoder,
     group_label: string,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the debug-group push to the owning backend.
+    api.command_encoder_push_debug_group(command_encoder, group_label, loc)
+}
 
-// Copies `query_count` query results starting at `first_query` into
-// `destination`.
-//
-// `destination_offset` must be a multiple of 256 and the destination needs the
-// `Query_Resolve` usage. Each result occupies 8 bytes.
-command_encoder_resolve_query_set: proc(
+/*
+Copies `query_count` query results starting at `first_query` into
+`destination`.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the resolve command.
+- `query_set`: Query set to resolve.
+- `first_query`: First query slot to read.
+- `query_count`: Number of query results to copy.
+- `destination`: Buffer receiving the results.
+- `destination_offset`: Byte offset of the destination range start.
+
+Note:
+
+- `destination_offset` must be a multiple of 256 and the destination needs the
+  `Query_Resolve` usage. Each result occupies 8 bytes.
+*/
+command_encoder_resolve_query_set :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     first_query: u32,
@@ -358,84 +698,231 @@ command_encoder_resolve_query_set: proc(
     destination: Buffer,
     destination_offset: u64,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the query resolve to the owning backend.
+    api.command_encoder_resolve_query_set(
+        command_encoder,
+        query_set,
+        first_query,
+        query_count,
+        destination,
+        destination_offset,
+        loc,
+    )
+}
 
-// Writes a timestamp for `query_set` at `query_index`.
-//
-// Requires timestamp queries inside encoders on the device.
-command_encoder_write_timestamp: proc(
+/*
+Writes a timestamp for `query_set` at `query_index`.
+
+Inputs:
+
+- `command_encoder`: Encoder receiving the timestamp write.
+- `query_set`: Timestamp query set to write.
+- `query_index`: Slot within `query_set`.
+
+Note:
+
+- Requires timestamp queries inside encoders on the device.
+*/
+command_encoder_write_timestamp :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Forward the timestamp write to the owning backend.
+    api.command_encoder_write_timestamp(command_encoder, query_set, query_index, loc)
+}
 
-// Returns the `Command_Encoder`'s debug label.
-//
-// The string is owned by the `Command_Encoder` and stays valid until the next
-// `command_encoder_set_label()` or until the `Command_Encoder` is released.
-command_encoder_get_label: proc(
+/*
+Returns the `Command_Encoder`'s debug label.
+
+The string is owned by the encoder and stays valid until the next
+`command_encoder_set_label()` or until the encoder is released.
+
+Inputs:
+
+- `command_encoder`: Encoder whose label is queried.
+
+Returns:
+
+- The encoder's current debug label.
+*/
+command_encoder_get_label :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
-) -> string
+) -> string {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // The backend owns the label storage for the encoder.
+    return api.command_encoder_get_label(command_encoder, loc)
+}
 
-// Sets the `Command_Encoder`'s debug label.
-//
-// The `Command_Encoder` keeps its own copy of `label`, so the caller may
-// release its copy immediately after this call.
-command_encoder_set_label: proc(
+/*
+Sets the `Command_Encoder`'s debug label.
+
+The encoder keeps its own copy of `label`, so the caller may release its copy
+immediately after this call.
+
+Inputs:
+
+- `command_encoder`: Encoder whose label is updated.
+- `label`: New debug label.
+*/
+command_encoder_set_label :: proc(
     command_encoder: Command_Encoder,
     label: string,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Let the backend copy the label into encoder-owned storage.
+    api.command_encoder_set_label(command_encoder, label, loc)
+}
 
-// Increments the command encoder's reference count.
-command_encoder_add_ref: proc(command_encoder: Command_Encoder, loc := #caller_location)
+/*
+Increments the command encoder's reference count.
 
-// Decrements the command encoder's reference count, destroying it when it
-// reaches zero.
-command_encoder_release: proc(command_encoder: Command_Encoder, loc := #caller_location)
+Inputs:
+
+- `command_encoder`: Encoder receiving another reference.
+
+Note:
+
+- Every `command_encoder_add_ref()` must be paired with a release.
+*/
+command_encoder_add_ref :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Reference accounting lives in the backend implementation header.
+    api.command_encoder_add_ref(command_encoder, loc)
+}
+
+/*
+Decrements the command encoder's reference count, destroying it at zero.
+
+Inputs:
+
+- `command_encoder`: Encoder whose reference is released.
+
+Note:
+
+- Releasing `{}` is a no-op.
+*/
+command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
+    // Empty handles carry no backend state to release.
+    if command_encoder == {} {
+        return
+    }
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    // Let the backend drop its reference and free at zero.
+    api.command_encoder_release(command_encoder, loc)
+}
 
 // -----------------------------------------------------------------------------
 // @private - Not part of the public API
 // -----------------------------------------------------------------------------
 
+/*
+Shared command-encoder state embedded at the start of every native implementation.
+*/
 _Command_Encoder_Impl :: struct {
+    // Backend device that owns the encoder.
     device:         Device,
+    // Command buffer receiving recorded commands on finish.
     command_buffer: Command_Buffer,
     ref:            Ref_Count_Type,
+    // Encoder state: recording is open and no pass is active.
     is_encoding:    bool,
     is_computing:   bool,
     is_rendering:   bool,
     is_ray_tracing: bool,
 }
 
-_command_encoder_get_internal_impl: proc "contextless" (
+/*
+Returns the shared implementation header behind a command encoder handle.
+
+Inputs:
+
+- `command_encoder`: Non-empty command-encoder handle.
+
+Returns:
+
+- The backend-specific implementation header.
+*/
+_command_encoder_get_internal_impl :: proc "contextless" (
     command_encoder: Command_Encoder,
     loc := #caller_location,
-) -> ^_Command_Encoder_Impl
+) -> ^_Command_Encoder_Impl {
+    // The public entry guard ensures callers pass a non-empty handle.
+    assert_contextless(command_encoder != {}, "invalid command encoder", loc)
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    return api.command_encoder_get_internal_impl(command_encoder, loc)
+}
 
-// Temporary allocator used during the recording of this command encoder.
-//
-// The allocator is reset when the command buffer's completion fence signals.
-_command_encoder_arena_allocator: proc(
+/*
+Returns the temporary allocator used during this encoder's recording.
+
+The allocator is reset when the command buffer's completion fence signals.
+
+Inputs:
+
+- `command_encoder`: Non-empty command-encoder handle.
+
+Returns:
+
+- The encoder-lifetime arena allocator.
+*/
+_command_encoder_arena_allocator :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
-) -> runtime.Allocator
+) -> runtime.Allocator {
+    // The public entry guard ensures callers pass a non-empty handle.
+    assert_contextless(command_encoder != {}, "invalid command encoder", loc)
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    return api.command_encoder_arena_allocator(command_encoder, loc)
+}
 
-_command_encoder_transition_buffers: proc(
+/*
+Records explicit buffer state transitions on the active command encoder.
+
+Inputs:
+
+- `command_encoder`: Non-empty encoder receiving the barriers.
+- `barriers`: Buffer state transitions to record.
+*/
+_command_encoder_transition_buffers :: proc(
     command_encoder: Command_Encoder,
     barriers: []Buffer_State_Transition,
     loc := #caller_location,
-)
+) {
+    // The public entry guard ensures callers pass a non-empty handle.
+    assert_contextless(command_encoder != {}, "invalid command encoder", loc)
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    api.command_encoder_transition_buffers(command_encoder, barriers, loc)
+}
 
-// Internal zero-fill used for allocation padding. It records the clear without
-// the public range/usage validation; the caller owns tracker transitions and
-// initialization bookkeeping.
-_command_encoder_clear_buffer: proc(
+/*
+Internal zero-fill used for allocation padding.
+
+Records the clear without public range/usage validation; the caller owns tracker
+transitions and initialization bookkeeping.
+
+Inputs:
+
+- `command_encoder`: Non-empty encoder receiving the clear.
+- `buffer`: Buffer whose range is cleared.
+- `offset`: Byte offset of the range start.
+- `size`: Byte length to clear.
+*/
+_command_encoder_clear_buffer :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
     offset: u64,
     size: u64,
     loc := #caller_location,
-)
+) {
+    // The public entry guard ensures callers pass a non-empty handle.
+    assert_contextless(command_encoder != {}, "invalid command encoder", loc)
+    api := _device_get_device_api_impl(command_encoder.device, loc)
+    api.command_encoder_clear_buffer_internal(command_encoder, buffer, offset, size, loc)
+}

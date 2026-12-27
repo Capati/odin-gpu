@@ -14,50 +14,165 @@ import win32 "core:sys/windows"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
+/*
+D3D11 texture creation, subresource initialization and lifetime management.
+
+Textures wrap a native D3D11 resource with shared descriptor metadata, subresource
+init tracking, blit SRV/UAV caches and optional CPU-mappable copy paths. Creation
+chooses typeless resource formats, bind/misc flags and view formats; helpers
+zero/initialize subresources and read/write or destroy/release resources.
+*/
+
+/*
+Handle identifying a texture in the D3D11 device table.
+*/
 D3D11_Texture_Handle :: distinct hm.Handle64
 
+/*
+Handle-to-implementation table for D3D11 textures.
+*/
 D3D11_DHM_Textures :: DHM_Resource(D3D11_Texture_Impl, D3D11_Texture_Handle)
 
+/*
+State for one D3D11 texture.
+
+Wraps the shared texture header (device, descriptor, tracker index, refcount and
+destroyed state) plus the native resource, resource format, swapchain/copy flags,
+subresource init tracker and blit view caches.
+*/
 D3D11_Texture_Impl :: struct {
+    // Shared texture fields: device, descriptor, tracker index, refcount,
+    // destroyed state and full subresource range.
     using base: _Texture_Impl,
 
+    // Key of this texture in the device texture table.
     handle:           D3D11_Texture_Handle,
+    // Native D3D11 resource; nil after deferred destruction was enqueued.
     d3d_resource:     ^d3d11.IResource,
+    // DXGI resource format used at creation (typically typeless).
     resource_format:  dxgi.FORMAT,
+    // Whether the format has a depth and/or stencil aspect.
     is_depth_stencil: bool,
+    // Whether the texture is a swapchain back buffer owned by a surface.
     is_swapchain:     bool,
+    // Owning surface marker for swapchain textures.
     surface:          Surface,
+    // Swapchain buffer index for swapchain textures.
     swapchain_index:  u32,
+    // Whether all subresources were initialized/cleared on the GPU.
     gpu_initialized:  bool,
+    // Whether the native resource destruction was already deferred.
     destroy_enqueued: bool,
     // True when this DEFAULT texture was created CPU-accessible for the
     // D3D11.3 ReadFromSubresource/WriteToSubresource path.
     cpu_mappable:     bool,
+    // Per-mip/layer/aspect initialization tracker.
     init:             Texture_Init_Tracker,
+    // Cached blit SRV views keyed by blit view parameters.
     blit_srvs:        map[D3D11_Blit_Texture_View_Key]^d3d11.IShaderResourceView,
+    // Cached blit UAV views keyed by blit view parameters.
     blit_uavs:        map[D3D11_Blit_Texture_View_Key]^d3d11.IUnorderedAccessView,
 }
 
+/*
+Returns the shared `_Texture_Impl` portion of a texture.
+
+Inputs:
+
+- `texture`: Texture handle to resolve.
+
+Returns:
+
+- Pointer to the shared texture header.
+
+Note:
+
+- Panics through `d3d11_texture_get_impl` when invalid.
+*/
 @(require_results)
 d3d11_texture_get_internal_impl :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
 ) -> ^_Texture_Impl {
+    // The D3D11 implementation embeds the shared header as its base.
     return d3d11_texture_get_impl(texture, loc)
 }
 
+/*
+Returns shared texture metadata when the handle is live, or `nil` otherwise.
+
+Inputs:
+
+- `texture`: Texture handle to resolve.
+
+Returns:
+
+- The shared texture header, or `nil` for an empty, device-less or stale
+  handle.
+*/
+@(require_results)
+d3d11_texture_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    texture: Texture,
+    loc := #caller_location,
+) -> ^_Texture_Impl {
+    // Empty or device-less handles cannot name a live texture.
+    if texture == {} || texture.device == nil {
+        return nil
+    }
+    device_impl := d3d11_device_get_impl(texture.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.textures,
+        unpack_handle(D3D11_Texture_Handle, texture.handle),
+    )
+    // Stale handles resolve to nil.
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Resolves a texture handle to its D3D11 implementation.
+
+Inputs:
+
+- `texture`: Texture handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Texture_Impl`.
+
+Note:
+
+- Asserts the handle is non-empty and panics when the device or handle is
+  invalid or stale.
+*/
 @(require_results)
 d3d11_texture_get_impl :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
 ) -> ^D3D11_Texture_Impl {
+    // Reject empty handles, then resolve through the owning device table.
     assert_contextless(texture != {}, "invalid texture", loc)
     device_impl := d3d11_device_get_impl(texture.device, loc)
     return get_handle_impl(&device_impl.textures, texture.handle, loc)
 }
 
+/*
+Builds tracker metadata describing the texture's subresource extent.
+
+Inputs:
+
+- `texture`: Public texture handle.
+- `impl`: D3D11 texture implementation.
+
+Returns:
+
+- `Tracked_Texture` with tracker index, handle, mip count and array layer count.
+*/
 @(require_results)
 d3d11_texture_tracked :: proc(texture: Texture, impl: ^D3D11_Texture_Impl) -> Tracked_Texture {
+    // Build tracker metadata from the descriptor and tracker index.
     return tracked_texture(
         impl.tracker_index,
         texture,
@@ -660,20 +775,35 @@ d3d11_texture_create_default_resource :: proc(
     return
 }
 
+/*
+Creates a D3D11 texture from a resolved descriptor.
+
+Inputs:
+
+- `device`: Device that will own the texture.
+- `descriptor`: Resolved texture descriptor with descriptor metadata.
+
+Returns:
+
+- A new `Texture` handle, or `{}` on unsupported format or resource creation
+  failure.
+
+Note:
+
+- Copies owned view formats, chooses bind/misc/CPU flags, optionally retries
+  without CPU access, clones the label, initializes the init tracker and inserts
+  the texture into the device tracker as uninitialized.
+*/
 @(require_results)
 d3d11_create_texture :: proc(
     device: Device,
-    descriptor: Texture_Descriptor,
+    descriptor: _Texture_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture {
     device_impl := d3d11_device_get_impl(device, loc)
+    desc := descriptor
 
-    descriptor_copy := descriptor
-    desc, ok := _resolve_texture_descriptor(device, &descriptor_copy, loc)
-    if !ok {
-        return {}
-    }
-
+    // Own a copy of view formats; free it on any creation failure.
     if len(desc.view_formats) > 0 {
         owned := make([]Texture_Format, len(desc.view_formats), device_impl.allocator)
         copy(owned, desc.view_formats)

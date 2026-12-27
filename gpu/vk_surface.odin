@@ -132,21 +132,18 @@ vk_surface_failed_configure_status :: proc(
 }
 
 /*
-Concrete surface state behind a `Surface` handle.
+Vulkan surface payload inside a core `Surface`.
 
-The embedded `base` holds the instance, pinned device, refcount, stored
-configuration, and allocator shared with the other backends. The swapchain
-fields below it are owned by this surface and rebuilt when it is configured;
-the mutex serializes acquire, present, configure, and teardown, while the
-condition variable lets configure and unconfigure wait for an acquired frame to
-be presented or abandoned.
+The `base` pointer links to the core surface header that owns the instance,
+pinned device, configuration, label and reference count. The swapchain fields
+below belong to Vulkan and are rebuilt when the surface is configured; the
+mutex serializes acquire, present, configure, and teardown, while the condition
+variable lets configure and unconfigure wait for an acquired frame to be
+presented or abandoned.
 */
 VK_Surface_Impl :: struct {
-    // Shared surface fields: instance ref, pinned device, config, refcount.
-    using base:           _Surface_Impl,
-    // Debug label owned by the surface; mirrored to the device label store
-    // and debug-utils object name while configured.
-    label:                string,
+    // Core surface header: instance, pinned device, config, label, refcount.
+    using base:           ^_Surface_Impl,
     // Public texture wrappers for the current swapchain images.
     swapchain_textures:   [dynamic; VK_MAX_SWAPCHAIN_IMAGES]Texture,
     // Acquire semaphores and retirement handles, one per swapchain image.
@@ -502,32 +499,21 @@ vk_surface_acquired_slot :: #force_inline proc "contextless" (
 }
 
 /*
-Casts a public `Surface` handle back to its Vulkan implementation.
+Returns the Vulkan payload behind a core `Surface` handle.
 
-Panics when `surface` is nil so handle mix-ups are caught before they become
-Vulkan calls.
+Panics when `surface` is nil or has no Vulkan payload so handle mix-ups are
+caught before they become Vulkan calls.
 */
 @(require_results)
 vk_surface_get_impl :: #force_inline proc "contextless" (
     surface: Surface,
     loc := #caller_location,
 ) -> ^VK_Surface_Impl {
-    assert_contextless(surface != nil, "invalid surface", loc)
-    return cast(^VK_Surface_Impl)surface
-}
-
-/*
-Returns the shared `_Surface_Impl` base behind a Vulkan `Surface`.
-
-Used by the instance dispatch table for generic operations such as frame
-pacing.
-*/
-@(require_results)
-vk_surface_get_internal_impl :: #force_inline proc "contextless" (
-    surface: Surface,
-    loc := #caller_location,
-) -> ^_Surface_Impl {
-    return vk_surface_get_impl(surface, loc)
+    core := _surface_get_internal_impl(surface, loc)
+    backend := core.backends[.Vulkan]
+    native := backend.native
+    assert_contextless(native != nil, "invalid Vulkan surface", loc)
+    return cast(^VK_Surface_Impl)native
 }
 
 /*
@@ -1702,6 +1688,14 @@ vk_surface_present :: proc(surface: Surface, loc := #caller_location) -> Status 
 }
 
 /*
+Does nothing for Vulkan.
+
+Vulkan acquisition paces frames through its acquire path, so there is no
+separate frame-latency wait before rendering.
+*/
+vk_surface_wait_frame :: proc(surface: Surface, loc := #caller_location) {}
+
+/*
 Returns the surface's stored debug label, or `""` when none is set.
 
 The label is owned by the surface and returned as a borrowed string; it stays
@@ -1759,8 +1753,11 @@ vk_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_loc
     }
     impl.label = new_label
 
-    // Update the device-side label and debug name if a device is pinned.
-    vk_surface_apply_label_locked(impl, impl.label, loc)
+    // Mirror the label only while Vulkan is the configured backend; the core
+    // surface may currently be configured on another backend.
+    if impl.active_backend == .Vulkan {
+        vk_surface_apply_label_locked(impl, impl.label, loc)
+    }
 }
 
 /*
@@ -2021,47 +2018,34 @@ vk_surface_unconfigure_locked :: proc(impl: ^VK_Surface_Impl, loc := #caller_loc
 }
 
 /*
-Increments the surface's reference count.
-*/
-vk_surface_add_ref :: proc(surface: Surface, loc := #caller_location) {
-    impl := vk_surface_get_impl(surface, loc)
-    add_ref(impl, loc)
-}
-
-/*
-Drops a surface reference and destroys the surface on the last one.
+Destroys the Vulkan surface payload owned by a core surface.
 
 Waits briefly for an acquired frame to present or abandons it, unconfigures the
-surface (releasing its device reference and label copy), frees the owned label
-and submission history, destroys the native `VkSurfaceKHR`, and releases the
-instance reference.
+surface when Vulkan is active (releasing its device reference), frees the
+submission history, and destroys the native `VkSurfaceKHR`. The core surface
+owns the label, reference count and instance reference, so this does not touch
+them.
 */
 vk_surface_release :: proc(surface: Surface, loc := #caller_location) {
     impl := vk_surface_get_impl(surface, loc)
-    if release_ref(impl, loc) {
-        context.allocator = impl.allocator
-        instance_impl := vk_instance_get_impl(impl.instance, loc)
-        {
-            sync.guard(&impl.mtx)
-            // Let a live presenter finish, otherwise abandon after timeout.
-            if !vk_surface_wait_for_present_timeout_locked(impl) {
-                vk_surface_abandon_frame_locked(impl, loc)
-            }
-            // Unconfigure drops the device ref and any owned view formats.
-            if impl.vk_swapchain != {} || impl.device != {} {
-                vk_surface_unconfigure_locked(impl, loc)
-            }
-        }
-        if impl.label != "" {
-            delete(impl.label, impl.allocator)
-        }
-        vk.DestroySurfaceKHR(instance_impl.vk_instance, impl.vk_surface, nil)
-        vk_instance_release(impl.instance, loc)
+    instance_impl := vk_instance_get_impl(impl.instance, loc)
 
-        // Free submit history; other arrays are inline.
-        delete(impl.submit_history)
-        free(impl, impl.allocator)
+    sync.guard(&impl.mtx)
+    // Only the active Vulkan configuration owns a pinned device and swapchain.
+    if impl.active_backend == .Vulkan {
+        // Let a live presenter finish, otherwise abandon after timeout.
+        if !vk_surface_wait_for_present_timeout_locked(impl) {
+            vk_surface_abandon_frame_locked(impl, loc)
+        }
+        if impl.vk_swapchain != {} || impl.device != {} {
+            vk_surface_unconfigure_locked(impl, loc)
+        }
     }
+
+    vk.DestroySurfaceKHR(instance_impl.vk_instance, impl.vk_surface, nil)
+    // Free submit history; other arrays are inline.
+    delete(impl.submit_history)
+    free(impl, impl.allocator)
 }
 
 // -----------------------------------------------------------------------------

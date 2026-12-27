@@ -421,23 +421,59 @@ gles_queue_submit_for_index :: proc(
         // defaults to the last vertex.
         gl.provoking_vertex(gl.FIRST_VERTEX_CONVENTION)
     }
+    // Upload paths pass tightly packed rows with no row length or image height.
     gl.pixel_store_i32(gl.UNPACK_ALIGNMENT, 1)
     gl.pixel_store_i32(gl.PACK_ALIGNMENT, 1)
     gl.pixel_store_i32(gl.UNPACK_ROW_LENGTH, 0)
     gl.pixel_store_i32(gl.UNPACK_IMAGE_HEIGHT, 0)
     gl.pixel_store_i32(gl.PACK_ROW_LENGTH, 0)
 
+    // Replay each command buffer into the WebGL command stream.
     for cb_impl in cmd_impls {
         gles_replay_command_buffer(device_impl, cb_impl, loc)
     }
+    // Flush so the browser starts executing the recorded work promptly.
     gl.flush()
     return 0
 }
 
+/*
+Submits command buffers to the queue.
+
+Inputs:
+
+- `queue`: Queue receiving the submission.
+- `commands`: Command buffers to execute.
+
+Note:
+
+- Delegates to `gles_queue_submit_for_index` and discards the submission
+  index.
+*/
 gles_queue_submit :: proc(queue: Queue, commands: []Command_Buffer, loc := #caller_location) {
-    _ = gles_queue_submit_for_index(queue, commands, loc)
+    // The submission index is always zero on WebGL2; nothing to propagate.
+    #force_inline gles_queue_submit_for_index(queue, commands, loc)
 }
 
+/*
+Writes host bytes into a buffer through the queue.
+
+Inputs:
+
+- `queue`: Queue receiving the write.
+- `buffer`: Destination buffer with `Copy_Dst` usage.
+- `offset`: Destination byte offset; must be a multiple of four.
+- `data`: Source bytes.
+- `size`: Byte count; must be a multiple of four.
+- `loc`: Caller location reported by validation.
+
+Note:
+
+- Rejects buffers that are mapped or awaiting a mapping, unaligned
+  offset/size and out-of-range writes.
+- The write is applied immediately: the bytes are mirrored into the host
+  shadow and uploaded to the GL buffer when one still exists.
+*/
 gles_queue_write_buffer_raw :: proc(
     queue: Queue,
     buffer: Buffer,
@@ -572,12 +608,11 @@ gles_queue_write_texture :: proc(
     if write_size.width == 0 || write_size.height == 0 || write_size.depth_or_array_layers == 0 {
         return
     }
-    if !gles_copy_aspect_valid(tex_impl.desc.format, destination.aspect, loc) ||
-       !texture_format_depth_stencil_copy_supported(
-               tex_impl.desc.format,
-               destination.aspect,
-               true,
-           ) {
+    if !_texture_buffer_copy_aspect_valid(
+        tex_impl.desc.format,
+        destination.aspect,
+        true,
+    ) {
         gpu_report_validation_error(
             impl.device,
             "queue write texture aspect is not valid for the texture format",
@@ -593,9 +628,9 @@ gles_queue_write_texture :: proc(
         )
         return
     }
-    if !gles_texture_copy_region_validate(
+    if !_texture_copy_region_validate(
         impl.device,
-        tex_impl,
+        &tex_impl.base,
         destination.mip_level,
         destination.origin,
         write_size,

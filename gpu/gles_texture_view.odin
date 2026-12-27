@@ -5,34 +5,121 @@ package gpu
 // Core
 import "core:strings"
 
+/*
+WebGL2 texture-view handles, creation and lifetime management.
+
+WebGL2 views share the core texture-view header, retain the backing texture and
+own a debug label; cube-array views are rejected.
+*/
+
+/*
+State for one WebGL2 texture view.
+
+Wraps the shared texture-view header plus the table handle and owned label.
+*/
 Gles_Texture_View_Impl :: struct {
+    // Shared texture-view fields: texture, device, selector, format, dimension,
+    // usage, aspect, swizzle and public usage.
     using base: _Texture_View_Impl,
+    // Key of this view in the device texture-view table.
     handle:     Gles_Texture_View_Handle,
+    // Owned debug label text.
     label:      string,
 }
 
+/*
+Resolves a texture-view handle to its WebGL2 implementation.
+
+Inputs:
+
+- `texture_view`: Texture-view handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Texture_View_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_texture_view_get_impl :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> ^Gles_Texture_View_Impl {
+    // Resolve through the owning device's texture-view table.
     device_impl := gles_device_get_impl(texture_view.device, loc)
     return get_handle_impl(&device_impl.texture_views, texture_view.handle, loc)
 }
 
+/*
+Returns the shared `_Texture_View_Impl` portion of a texture view.
+
+Inputs:
+
+- `texture_view`: Texture-view handle to resolve.
+
+Returns:
+
+- Pointer to the shared texture-view header.
+*/
 @(require_results)
 gles_texture_view_get_internal_impl :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> ^_Texture_View_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_texture_view_get_impl(texture_view, loc).base
 }
 
+/*
+Returns shared texture-view metadata when `texture_view` is live, or nil.
+*/
+@(require_results)
+gles_texture_view_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    texture_view: Texture_View,
+    loc := #caller_location,
+) -> ^_Texture_View_Impl {
+    // Empty or device-less handles cannot name a live view.
+    if texture_view == {} || texture_view.device == nil {
+        return nil
+    }
+    device_impl := gles_device_get_impl(texture_view.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.texture_views,
+        unpack_handle(Gles_Texture_View_Handle, texture_view.handle),
+    )
+    // Stale handles resolve to nil.
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Creates a WebGL2 texture view from a resolved descriptor.
+
+Inputs:
+
+- `texture`: Backing texture handle.
+- `descriptor`: Resolved texture-view descriptor.
+
+Returns:
+
+- A new `Texture_View` handle, or `{}` when the texture is invalid or the view
+  dimension is cube-array (unsupported by WebGL2).
+
+Note:
+
+- Copies selector/format/usage/aspect/swizzle metadata, clones the label and
+  retains the backing texture.
+*/
 gles_texture_create_view :: proc(
     texture: Texture,
-    descriptor: Texture_View_Descriptor = {},
+    descriptor: _Texture_View_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture_View {
+    // Validate the backing texture and reject unsupported cube-array views.
     if texture == {} {
         return {}
     }
@@ -42,10 +129,7 @@ gles_texture_create_view :: proc(
     if !ok {
         return {}
     }
-    desc, desc_ok := _resolve_texture_view_descriptor(texture, device, descriptor, loc)
-    if !desc_ok {
-        return {}
-    }
+    desc := descriptor
     if desc.dimension == .Cube_Array {
         gpu_report_validation_error(
             device,
@@ -74,13 +158,14 @@ gles_texture_create_view :: proc(
                 usage = desc.usage,
                 aspect = desc.range.aspect,
                 swizzle = desc.swizzle,
-                public_usage = descriptor.usage == {} ? texture_impl.usage : descriptor.usage,
+                public_usage = desc.public_usage,
             },
             handle = {},
         })
     if view_impl == nil {
         return {}
     }
+    // Set the handle, clone label and retain the backing texture.
     view_impl.handle = handle
     if desc.label != "" {
         view_impl.label = strings.clone(desc.label, device_impl.allocator)

@@ -348,49 +348,197 @@ Bind_Group_Layout_Descriptor :: struct {
     entries: []Bind_Group_Layout_Entry,
 }
 
-// Creates a `Bind_Group_Layout` from `descriptor`.
-device_create_bind_group_layout: proc(
+/*
+Creates a `Bind_Group_Layout` from `descriptor`.
+
+The shared validator normalizes texture view defaults, resolves unbounded
+binding arrays and checks per-stage budgets plus backend capability gates before
+the selected backend allocates the native layout.
+
+Inputs:
+
+- `device`: Device that will own the layout.
+- `descriptor`: Public layout description to normalize and validate.
+
+Returns:
+
+- The new `Bind_Group_Layout`, or `{}` when validation or allocation fails.
+*/
+device_create_bind_group_layout :: proc(
     device: Device,
     descriptor: Bind_Group_Layout_Descriptor,
     loc := #caller_location,
-) -> Bind_Group_Layout
+) -> Bind_Group_Layout {
+    api := _device_get_device_api_impl(device, loc)
+    device_impl := _device_get_internal_impl(device, loc)
 
-// Returns the `Bind_Group_Layout`'s debug label.
-//
-// The string is owned by the `Bind_Group_Layout` and stays valid until the next
-// `bind_group_layout_set_label()` or until the `Bind_Group_Layout` is released.
-bind_group_layout_get_label: proc(
+    // Backend capability options for the shared layout-entry validator.
+    options: _Bind_Group_Layout_Validate_Options
+    #partial switch device_impl.backend {
+    case .Vulkan:
+        options = {
+            allow_unbounded_arrays             = true,
+            allow_acceleration_structures      = true,
+            unbounded_array_cap                = 4096,
+            external_texture_unsupported_message =
+                "external texture bindings are not supported by the Vulkan backend",
+        }
+    case .D3D11:
+        options = {
+            allow_unbounded_arrays             = false,
+            allow_external_textures            = true,
+            allow_acceleration_structures      = false,
+            unbounded_unsupported_message      =
+                "unbounded binding arrays are not supported by the Direct3D 11 backend",
+            acceleration_structure_unsupported_message =
+                "acceleration structure bindings are not supported by the Direct3D 11 backend",
+        }
+    case .OpenGLES:
+        options = {
+            allow_unbounded_arrays             = false,
+            allow_external_textures            = false,
+            allow_acceleration_structures      = false,
+            unbounded_unsupported_message      =
+                "binding arrays are not supported by the WebGL2 backend",
+            external_texture_unsupported_message =
+                "external textures are not supported by the WebGL2 backend",
+            acceleration_structure_unsupported_message =
+                "acceleration structures are not supported by the WebGL2 backend",
+        }
+    case .WebGPU:
+        options = {
+            allow_unbounded_arrays             = true,
+            allow_external_textures            = true,
+            allow_acceleration_structures      = true,
+            unbounded_array_cap                = 4096,
+        }
+    }
+
+    // Normalized entries live for this call only; backends copy what they keep.
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    entries, valid := _bind_group_layout_entries_validate(device, descriptor, ta, options, loc)
+    if !valid {
+        return {}
+    }
+    return api.create_bind_group_layout(device, descriptor, entries, loc)
+}
+
+/*
+Returns the `Bind_Group_Layout`'s debug label.
+
+The string is owned by the layout and stays valid until the next
+`bind_group_layout_set_label()` or until the layout is released.
+
+Inputs:
+
+- `bind_group_layout`: Layout whose label is queried.
+
+Returns:
+
+- The layout's current debug label.
+*/
+bind_group_layout_get_label :: proc(
     bind_group_layout: Bind_Group_Layout,
     loc := #caller_location,
-) -> string
+) -> string {
+    api := _device_get_device_api_impl(bind_group_layout.device, loc)
+    // The backend owns the label storage for the layout.
+    return api.bind_group_layout_get_label(bind_group_layout, loc)
+}
 
-// Sets the `Bind_Group_Layout`'s debug label.
-//
-// The `Bind_Group_Layout` keeps its own copy of `label`, so the caller may release its
-// copy immediately after this call.
-bind_group_layout_set_label: proc(
+/*
+Sets the `Bind_Group_Layout`'s debug label.
+
+The layout keeps its own copy of `label`, so the caller may release its copy
+immediately after this call.
+
+Inputs:
+
+- `bind_group_layout`: Layout whose label is updated.
+- `label`: New debug label.
+*/
+bind_group_layout_set_label :: proc(
     bind_group_layout: Bind_Group_Layout,
     label: string,
     loc := #caller_location,
-)
+) {
+    api := _device_get_device_api_impl(bind_group_layout.device, loc)
+    // Let the backend copy the label into layout-owned storage.
+    api.bind_group_layout_set_label(bind_group_layout, label, loc)
+}
 
-// Increments the reference count of `bind_group_layout`.
-bind_group_layout_add_ref: proc(bind_group_layout: Bind_Group_Layout, loc := #caller_location)
+/*
+Increments the reference count of `bind_group_layout`.
 
-// Releases `bind_group_layout`, destroying it when its reference count reaches zero.
-bind_group_layout_release: proc(bind_group_layout: Bind_Group_Layout, loc := #caller_location)
+Inputs:
+
+- `bind_group_layout`: Layout receiving another reference.
+
+Note:
+
+- Every `bind_group_layout_add_ref()` call must be balanced by a release.
+*/
+bind_group_layout_add_ref :: proc(bind_group_layout: Bind_Group_Layout, loc := #caller_location) {
+    api := _device_get_device_api_impl(bind_group_layout.device, loc)
+    // Reference accounting lives in the backend implementation header.
+    api.bind_group_layout_add_ref(bind_group_layout, loc)
+}
+
+/*
+Decrements `bind_group_layout`'s reference count, destroying it at zero.
+
+Inputs:
+
+- `bind_group_layout`: Layout whose reference is released.
+
+Note:
+
+- Releasing `{}` is a no-op.
+*/
+bind_group_layout_release :: proc(bind_group_layout: Bind_Group_Layout, loc := #caller_location) {
+    // Empty handles carry no backend state to release.
+    if bind_group_layout == {} {
+        return
+    }
+    api := _device_get_device_api_impl(bind_group_layout.device, loc)
+    // Let the backend drop its reference and free at zero.
+    api.bind_group_layout_release(bind_group_layout, loc)
+}
 
 // -----------------------------------------------------------------------------
 // @private - Not part of the public API
 // -----------------------------------------------------------------------------
 
+/*
+Shared bind-group-layout state embedded at the start of every native implementation.
+*/
 _Bind_Group_Layout_Impl :: struct {
+    // Backend device that owns the layout.
     device:  Device,
+    // Normalized layout entries keyed by binding index.
     entries: map[u32]Bind_Group_Layout_Entry,
 }
 
-// Returns the concrete implementation behind a `Bind_Group_Layout` handle.
-_bind_group_layout_get_impl: proc "contextless" (
+/*
+Returns the shared bind-group-layout state or `nil` when the handle is not live.
+
+Inputs:
+
+- `bind_group_layout`: Public layout handle to resolve.
+
+Returns:
+
+- The shared layout header, or `nil` when the handle is stale or foreign.
+*/
+_bind_group_layout_get_impl :: proc "contextless" (
     bind_group_layout: Bind_Group_Layout,
     loc := #caller_location,
-) -> ^_Bind_Group_Layout_Impl
+) -> ^_Bind_Group_Layout_Impl {
+    // Empty or device-less handles can never resolve to live metadata.
+    if bind_group_layout == {} || bind_group_layout.device == nil {
+        return nil
+    }
+    api := _device_get_device_api_impl(bind_group_layout.device, loc)
+    return api.bind_group_layout_get_impl(bind_group_layout, loc)
+}

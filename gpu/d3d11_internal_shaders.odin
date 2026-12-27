@@ -562,7 +562,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if key.srgb && ch < 3 {
                     fmt.sbprintf(
                         &bldr,
-                        "    let raw%d = u32(floor(clamp(srgb_comp_from_linear(v.%s), 0.0, 1.0) * %s + 0.5));\n",
+                        "    let raw%d = u32(floor(clamp(" +
+                        "srgb_comp_from_linear(v.%s), 0.0, 1.0) * %s + 0.5));\n",
                         ch,
                         cname,
                         max_value,

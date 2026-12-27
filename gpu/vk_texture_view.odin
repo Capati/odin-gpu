@@ -93,6 +93,25 @@ vk_texture_view_get_internal_impl :: #force_inline proc "contextless" (
 }
 
 /*
+Returns shared texture-view metadata when `texture_view` is live, or nil.
+*/
+@(require_results)
+vk_texture_view_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    texture_view: Texture_View,
+    loc := #caller_location,
+) -> ^_Texture_View_Impl {
+    if texture_view == {} || texture_view.device == nil {
+        return nil
+    }
+    device_impl := vk_device_get_impl(texture_view.device, loc)
+    impl := vk_texture_view_get_if_valid(device_impl, texture_view)
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
 Looks up a view only when its handle is currently live.
 
 Returns `nil` for a zero handle or an invalidated handle instead of panicking,
@@ -213,17 +232,17 @@ handed out as an ordinary owning view instead of growing the table.
 Inputs:
 
 - `texture`: Texture whose subresources the view exposes.
-- `descriptor`: View settings; zero fields inherit from `texture`.
-- `loc`: Caller location forwarded to validation and lookup helpers.
+- `descriptor`: Validated view descriptor from core validation.
+- `loc`: Caller location forwarded to lookup helpers.
 
 Returns:
 
-- The new or cached `Texture_View`, or an empty handle when validation fails.
+- The new or cached `Texture_View`, or an empty handle when lookup fails.
 */
 @(require_results)
 vk_texture_create_view :: proc(
     texture: Texture,
-    descriptor: Texture_View_Descriptor = {},
+    descriptor: _Texture_View_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture_View {
     // The handle map is the source of truth for liveness; one probe gives us
@@ -238,16 +257,8 @@ vk_texture_create_view :: proc(
         return {}
     }
 
-    // Resolve defaults and validate format, dimension, aspect and ranges before
-    // touching Vulkan or allocating a handle entry.
-    desc, ok := _resolve_texture_view_descriptor(texture, impl.device, descriptor, loc)
-    if !ok {
-        return {}
-    }
-
-    // The public usage is what later attachment and binding validation checks;
-    // an empty descriptor usage inherits the texture's full set.
-    public_usage := descriptor.usage == {} ? impl.public_usage : descriptor.usage
+    desc := descriptor
+    public_usage := desc.public_usage
 
     if impl.is_owning_vk_image {
         // Swapchain images belong to the surface. A small per-texture cache

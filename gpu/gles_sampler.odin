@@ -4,44 +4,145 @@ package gpu
 
 // Core
 import "core:strings"
+import intr "base:intrinsics"
+
+// Vendor
 import gl "lib/gl"
 
+/*
+WebGL2 sampler creation, state translation and lifetime management.
+
+Converts public sampler descriptors into GL sampler objects (filters, wrap modes,
+border color, LOD clamps, anisotropy and comparison mode), stores shared sampler
+metadata and owns label/refcount lifetime.
+*/
+
+/*
+State for one WebGL2 sampler.
+
+Wraps the shared sampler metadata with the device, table handle, label and GL
+sampler object.
+*/
 Gles_Sampler_Impl :: struct {
+    // Shared sampler metadata: comparison, filtering and resolved descriptor.
     using base: _Sampler_Impl,
+    // Key of this sampler in the device sampler table.
     handle:     Gles_Sampler_Handle,
+    // Device that owns the native sampler.
     device:     Device,
+    // Owned debug label text.
     label:      string,
+    // Native WebGL2 sampler object.
     gl_sampler: gl.Sampler,
 }
 
+/*
+Resolves a sampler handle to its WebGL2 implementation.
+
+Inputs:
+
+- `sampler`: Sampler handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Sampler_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_sampler_get_impl :: #force_inline proc "contextless" (
     sampler: Sampler,
     loc := #caller_location,
 ) -> ^Gles_Sampler_Impl {
+    // Resolve through the owning device's sampler table.
     device_impl := gles_device_get_impl(sampler.device, loc)
     return get_handle_impl(&device_impl.samplers, sampler.handle, loc)
 }
 
+/*
+Returns the shared `_Sampler_Impl` portion of a sampler.
+
+Inputs:
+
+- `sampler`: Sampler handle to resolve.
+
+Returns:
+
+- Pointer to the shared sampler header.
+*/
 @(require_results)
 gles_sampler_get_internal_impl :: #force_inline proc "contextless" (
     sampler: Sampler,
     loc := #caller_location,
 ) -> ^_Sampler_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_sampler_get_impl(sampler, loc).base
 }
 
+/*
+Returns shared sampler metadata when `sampler` is live, or `nil` for a stale,
+foreign or released handle.
+
+Inputs:
+
+- `sampler`: Public sampler handle to resolve.
+- `loc`: Caller location reported by lookup assertions.
+
+Returns:
+
+- The shared sampler header, or `nil` when the handle is not live.
+*/
+@(require_results)
+gles_sampler_get_internal_impl_if_valid :: proc "contextless" (
+    sampler: Sampler,
+    loc := #caller_location,
+) -> ^_Sampler_Impl {
+    // Empty or device-less handles cannot name a live sampler.
+    if sampler == {} || sampler.device == nil {
+        return nil
+    }
+    device_impl := gles_device_get_impl(sampler.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.samplers,
+        unpack_handle(Gles_Sampler_Handle, sampler.handle),
+    )
+    // Reject stale or reference-less handles.
+    if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Creates a WebGL2 sampler from a descriptor and resolved metadata.
+
+Inputs:
+
+- `device`: Device that will own the sampler.
+- `descriptor`: Public sampler descriptor.
+- `resolved`: Resolved anisotropy and LOD clamp values.
+
+Returns:
+
+- A new `Sampler` handle, or `{}` when GL sampler creation fails.
+
+Note:
+
+- Configures filters, wrap modes, optional border color/anisotropy, LOD clamps
+  and comparison state; clones the label and stores shared filtering/comparison
+  metadata.
+*/
 gles_create_sampler :: proc(
     device: Device,
-    descriptor: Sampler_Descriptor = DEFAULT_SAMPLER_DESCRIPTOR,
+    descriptor: Sampler_Descriptor,
+    resolved: _Sampler_Descriptor_Impl,
     loc := #caller_location,
 ) -> Sampler {
     device_impl := gles_device_get_impl(device, loc)
-    resolved, ok := _resolve_sampler_descriptor(device, descriptor, loc)
-    if !ok {
-        return {}
-    }
 
+    // Create the native sampler and configure filters/wrap modes.
     gl_sampler := gl.create_sampler()
     if gl_sampler == 0 {
         gpu_report_validation_error(device, "failed to create GL sampler", loc)
@@ -124,10 +225,12 @@ gles_create_sampler :: proc(
         descriptor.min_filter == .Linear ||
         descriptor.mipmap_filter == .Linear
 
+    // Publish the sampler and clean up the GL object if allocation fails.
     impl, handle := add_impl(&device_impl.samplers, Gles_Sampler_Impl {
         base = _Sampler_Impl {
             comparison = descriptor.compare != .Undefined,
             filtering  = is_filtering,
+            resolved   = resolved,
         },
         handle = {},
         device = device,

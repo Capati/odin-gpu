@@ -5,17 +5,40 @@ package gpu
 // Core
 import hm "core:container/handle_map"
 
+/*
+Vulkan render bundle encoders.
+
+An encoder records normalized draw, pipeline, bind group, vertex/index buffer
+and immediate commands into a compact replay stream while tracking the usage
+scope and retained resources. Finishing consumes the encoder state into an
+immutable render bundle; the finished command stream is validated once for
+draw state and replayed through the same interpreter as a render pass.
+*/
+
 // -----------------------------------------------------------------------------
 // Procedures of Render_Bundle_Encoder
 // -----------------------------------------------------------------------------
 
+/*
+Handle identifying a render bundle encoder in the device table.
+
+The handle is distinct from other handle-map keys so it cannot be confused with
+another Vulkan resource.
+*/
 VK_Render_Bundle_Encoder_Handle :: distinct hm.Handle64
 
+/*
+Recording state for one open Vulkan render bundle encoder.
+
+The encoder owns a compact replay stream, a usage scope tallied as commands are
+recorded, and retained resource arrays. Finishing transfers all of this state
+to the created bundle and clears the encoder fields.
+*/
 VK_Render_Bundle_Encoder_Impl :: struct {
+    // Shared encoder fields: device, allocator, flags, targets and refcount.
     using base:     _Render_Bundle_Encoder_Impl,
+    // Key of this encoder in the device's render bundle encoder table.
     handle:         VK_Render_Bundle_Encoder_Handle,
-    // Multiview mask declared by the encoder descriptor.
-    multiview_mask: u32,
 
     // The compact replay stream (see `vk_bundle_commands.odin`); transferred to
     // the bundle by `vk_render_bundle_encoder_finish`.
@@ -27,119 +50,53 @@ VK_Render_Bundle_Encoder_Impl :: struct {
     scope: Render_Bundle_Scope,
 }
 
+/*
+Creates a render bundle encoder for the given resolved render targets.
+
+Inputs:
+
+- `device`: Device that will own the encoder.
+- `descriptor`: Render bundle descriptor with color formats, depth/stencil and
+  label.
+- `resolved`: Resolved target validity and sample count from the core path.
+
+Returns:
+
+- A new `Render_Bundle_Encoder` handle with recording enabled.
+
+Note:
+
+- An invalid resolved target marks the encoder failed, so later recording calls
+  are no-ops and finishing returns `{}`.
+- Command storage, usage scope and retained resource arrays use the device
+  allocator; immediate storage grows on first use rather than reserving upfront.
+*/
 @(require_results)
 vk_create_render_bundle_encoder :: proc(
     device: Device,
     descriptor: Render_Bundle_Encoder_Descriptor,
+    resolved: _Render_Bundle_Encoder_Descriptor_Impl,
     loc := #caller_location,
 ) -> Render_Bundle_Encoder {
     device_impl := vk_device_get_impl(device, loc)
 
-    valid := true
-    limits := _device_get_internal_impl(device, loc).limits
-    valid &= gpu_validate(
-        device,
-        u32(len(descriptor.color_formats)) <= limits.max_color_attachments,
-        "bundle declares too many color attachments",
-        loc,
-    )
-    valid &= gpu_validate(
-        device,
-        len(descriptor.color_formats) > 0 || descriptor.depth_stencil != nil,
-        "bundle requires at least one attachment",
-        loc,
-    )
-    sample_count := max(u32(1), descriptor.sample_count)
-    valid &= gpu_validate(
-        device,
-        sample_count == 1 || sample_count == 4,
-        "bundle sample count must be 1 or 4",
-        loc,
-    )
     multiview_mask := descriptor.multiview
-    if multiview_mask != 0 {
-        valid &= gpu_validate(
-            device,
-            device_has_feature(device, .Multiview),
-            "multiview render bundles require the [Multiview] feature",
-            loc,
-        )
-        if (multiview_mask & (multiview_mask + 1)) != 0 {
-            valid &= gpu_validate(
-                device,
-                device_has_feature(device, .Selective_Multiview),
-                "sparse multiview bundle masks require the [Selective_Multiview] feature",
-                loc,
-            )
-        }
-        highest_bit: u32
-        for i in 0 ..< 32 {
-            if (multiview_mask & (u32(1) << u32(i))) != 0 {
-                highest_bit = u32(i)
-            }
-        }
-        valid &= gpu_validate(
-            device,
-            highest_bit < limits.max_multiview_view_count,
-            "multiview bundle mask exceeds max_multiview_view_count",
-            loc,
-        )
-    }
-
-    attachment_bytes: u32
-    for format in descriptor.color_formats {
-        features, ok := device_describe_format_features(device, format, loc)
-        valid &= gpu_validate(
-            device,
-            ok &&
-            .Render_Attachment in features.allowed_usages &&
-            !texture_format_is_depth_stencil_format(format),
-            "bundle color format cannot be used as a render attachment",
-            loc,
-        )
-        alignment := texture_format_target_component_alignment(format, loc)
-        cost := texture_format_target_pixel_byte_cost(format, loc)
-        if alignment > 0 {
-            attachment_bytes = (attachment_bytes + alignment - 1) / alignment * alignment + cost
-        }
-    }
-    valid &= gpu_validate(
-        device,
-        attachment_bytes <= limits.max_color_attachment_bytes_per_sample,
-        "bundle color attachments exceed the bytes-per-sample budget",
-        loc,
-    )
-
-    if descriptor.depth_stencil != nil {
-        format := descriptor.depth_stencil.depth_stencil_format
-        features, ok := device_describe_format_features(device, format, loc)
-        valid &= gpu_validate(
-            device,
-            ok &&
-            texture_format_is_depth_stencil_format(format) &&
-            .Render_Attachment in features.allowed_usages,
-            "bundle depth/stencil format is not renderable",
-            loc,
-        )
-    }
-
-    if !valid {
-        // The handle stays valid but records nothing, so recording verbs and
-        // finish behave as no-ops instead of reporting a second time.
-    }
 
     encoder_impl, encoder_handle := add_impl(
         &device_impl.render_bundle_encoders,
         VK_Render_Bundle_Encoder_Impl {
             device       = device,
             is_encoding  = true,
-            failed       = !valid,
-            sample_count = sample_count,
+            failed       = !resolved.valid,
+            sample_count = resolved.sample_count,
         },
     )
+    // Cap target state to the WebGPU attachment limit and record multiview.
     encoder_impl.color_count = min(u32(len(descriptor.color_formats)), u32(MAX_COLOR_ATTACHMENTS))
     encoder_impl.multiview_mask = multiview_mask
-    if valid {
+    // Invalid targets keep the encoder in the failed state; valid targets copy
+    // their formats and optional depth/stencil state for pipeline checks.
+    if resolved.valid {
         for format, i in descriptor.color_formats[:encoder_impl.color_count] {
             encoder_impl.color_formats[i] = format
         }
@@ -465,14 +422,16 @@ vk_render_bundle_encoder_draw_indexed :: proc(
     if !vk_bundle_strip_index_ok(impl, loc) {
         return
     }
+    // Validate the index range now when an index buffer is bound.
     if impl.has_index_buffer {
-        index_size := u64(impl.index_format == .Uint16 ? 2 : 4)
-        if u64(index_count) + u64(first_index) > impl.index_buffer_size / index_size {
-            gpu_report_validation_error(
-                impl.device,
-                "drawIndexed index range is out of bounds",
-                loc,
-            )
+        if !_render_pass_index_range_validate(
+            impl.device,
+            impl.index_format,
+            impl.index_buffer_size,
+            index_count,
+            first_index,
+            loc,
+        ) {
             return
         }
     }
@@ -485,28 +444,58 @@ vk_render_bundle_encoder_draw_indexed :: proc(
     cmd.first_instance = first_instance
 }
 
+/*
+Checks triangle-strip index state for the encoder's active pipeline.
+
+Inputs:
+
+- `impl`: Encoder whose active pipeline and index state are checked.
+
+Returns:
+
+- `true` when there is no active pipeline or index buffer, or when the strip
+  index state is valid.
+- `false` when index state is incompatible and a validation error was reported.
+
+Note:
+
+- Used before recording indexed indirect draws so invalid strip state is caught
+  during recording rather than at bundle finish.
+*/
 vk_bundle_strip_index_ok :: proc(
     impl: ^VK_Render_Bundle_Encoder_Impl,
     loc := #caller_location,
 ) -> bool {
+    // Nothing to validate until both a pipeline and index buffer exist.
     if impl.active_pipeline == {} || !impl.has_index_buffer {
         return true
     }
     pipeline_impl := vk_render_pipeline_get_impl(impl.active_pipeline, loc)
-    is_strip := pipeline_impl.topology == .Triangle_Strip || pipeline_impl.topology == .Line_Strip
-    if is_strip &&
-       (pipeline_impl.strip_index_format == .Undefined ||
-               pipeline_impl.strip_index_format != impl.index_format) {
-        gpu_report_validation_error(
-            impl.device,
-            "index format does not match the pipeline's strip index format",
-            loc,
-        )
-        return false
-    }
-    return true
+    return _render_pass_strip_index_validate(
+        impl.device,
+        &pipeline_impl.base,
+        impl.has_index_buffer,
+        impl.index_format,
+        loc,
+    )
 }
 
+/*
+Records an indexed indirect draw command in the bundle.
+
+Inputs:
+
+- `render_bundle_encoder`: Open encoder receiving the command.
+- `indirect_buffer`: Buffer holding a `DrawIndexedIndirect` argument block.
+- `indirect_offset`: Byte offset of the argument block in the buffer.
+
+Note:
+
+- Validates triangle-strip index state and the 20-byte indirect binding before
+  recording.
+- Retains the indirect buffer and adds `.Indirect` to the bundle usage scope.
+- The draw is replayed without re-validation of its pipeline state.
+*/
 vk_render_bundle_encoder_draw_indexed_indirect :: proc(
     render_bundle_encoder: Render_Bundle_Encoder,
     indirect_buffer: Buffer,
@@ -700,45 +689,48 @@ vk_render_bundle_draw_state_ready :: proc(
     ) {
         return false
     }
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(slot))) == 0 {
-            continue
-        }
-        if !vertex_bound[slot] {
-            gpu_report_validation_error(
-                device,
-                "draw requires every vertex slot the pipeline declares",
-                loc,
-            )
-            return false
-        }
-    }
-    if indexed {
-        if require_index && !has_index_buffer {
-            gpu_report_validation_error(device, "drawIndexed requires an index buffer", loc)
-            return false
-        }
-        if has_index_buffer {
-            is_strip :=
-                pipeline_impl.topology == .Triangle_Strip ||
-                pipeline_impl.topology == .Line_Strip
-            if is_strip &&
-               (pipeline_impl.strip_index_format == .Undefined ||
-                       pipeline_impl.strip_index_format != index_format) {
-                gpu_report_validation_error(
-                    device,
-                    "index format does not match the pipeline's strip index format",
-                    loc,
-                )
-                return false
-            }
-        }
+    // Verify required vertex slots and indexed state for this draw family.
+    if !_render_pass_draw_slots_validate(
+        device,
+        &pipeline_impl.base,
+        vertex_bound[:],
+        has_index_buffer,
+        index_format,
+        indexed,
+        require_index,
+        loc,
+    ) {
+        return false
     }
     return true
 }
 
-// Mirrors the render pass vertex-range check using the bundle's recorded
-// per-slot binding sizes.
+/*
+Checks vertex ranges against the bundle's recorded per-slot binding sizes.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `pipeline_impl`: Pipeline whose vertex bindings are checked.
+- `vertex_sizes`: Recorded byte sizes for each vertex buffer slot.
+- `first_vertex`: First vertex index or zero for indexed draws.
+- `vertex_count`: Vertex count or zero for indexed draws.
+- `first_instance`: First instance index.
+- `instance_count`: Instance count.
+- `check_vertex`: Whether to validate the vertex range as well as instances.
+- `loc`: Caller location forwarded to the shared validator.
+
+Returns:
+
+- `true` when every required vertex range fits its recording buffer size.
+- `false` after reporting a validation error.
+
+Note:
+
+- Forwards to `_render_pass_vertex_ranges_validate` so passes and bundles share
+  the same range rules.
+- Private file helper.
+*/
 @(private = "file")
 @(require_results)
 vk_render_bundle_vertex_ranges_ok :: proc(
@@ -749,39 +741,42 @@ vk_render_bundle_vertex_ranges_ok :: proc(
     check_vertex: bool,
     loc := #caller_location,
 ) -> bool {
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        if (pipeline_impl.vertex_mask & (u32(1) << u32(slot))) == 0 {
-            continue
-        }
-        count: u64
-        if pipeline_impl.vertex_step[slot] == .Vertex {
-            if !check_vertex {
-                continue
-            }
-            count = u64(first_vertex) + u64(vertex_count)
-        } else {
-            count = u64(first_instance) + u64(instance_count)
-        }
-        if !vk_vertex_range_fits(
-            pipeline_impl.vertex_stride[slot],
-            pipeline_impl.vertex_last[slot],
-            count,
-            vertex_sizes[slot],
-        ) {
-            gpu_report_validation_error(
-                device,
-                "draw reads past the bound vertex buffer",
-                loc,
-            )
-            return false
-        }
-    }
-    return true
+    // Share the pass range rules with the bundle path.
+    return _render_pass_vertex_ranges_validate(
+        device,
+        &pipeline_impl.base,
+        vertex_sizes[:],
+        first_vertex,
+        vertex_count,
+        first_instance,
+        instance_count,
+        check_vertex,
+        loc,
+    )
 }
 
-// Walks the finished command stream and validates every draw's state against
-// the bindings and pipeline active at that point. The iterator is rewound for
-// replay afterwards.
+/*
+Walks the finished command stream and validates every draw's state.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `commands`: Recorded command allocator to inspect.
+
+Returns:
+
+- `true` when every recorded draw has a valid pipeline, bind groups, vertex
+  buffers and index state.
+- `false` when any draw fails validation.
+
+Note:
+
+- Tracks the pipeline, bind group slots, vertex bindings and index buffer across
+  the stream, then calls `vk_render_bundle_draw_state_ready` and the range
+  validators for each draw command.
+- The iterator is rewound on entry and exit so replay sees the whole stream.
+- Private file helper.
+*/
 @(private = "file")
 @(require_results)
 vk_render_bundle_validate_draw_state :: proc(
@@ -897,14 +892,14 @@ vk_render_bundle_validate_draw_state :: proc(
                 valid = false
                 continue
             }
-            index_size := u64(index_format == .Uint16 ? 2 : 4)
-            if u64(cmd.index_count) + u64(cmd.first_index) >
-               index_buffer_size / index_size {
-                gpu_report_validation_error(
-                    device,
-                    "drawIndexed index range is out of bounds",
-                    cmd_loc,
-                )
+            if !_render_pass_index_range_validate(
+                device,
+                index_format,
+                index_buffer_size,
+                cmd.index_count,
+                cmd.first_index,
+                cmd_loc,
+            ) {
                 valid = false
             }
         case Bundle_Draw_Indirect_Cmd:

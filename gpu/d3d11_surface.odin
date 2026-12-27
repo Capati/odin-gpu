@@ -10,41 +10,119 @@ import win32 "core:sys/windows"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
+/*
+D3D11 surface payload, swapchain configuration and presentation.
+
+The D3D11 surface wraps a Windows HWND/HINSTANCE, owns a flip-model DXGI
+swapchain and a single tracked back-buffer texture, reports capabilities and
+present modes, handles frame-latency waits, and tears down swapchain resources
+and deferred device work on reconfigure, unconfigure and release.
+*/
+
+/*
+State for one D3D11 surface payload.
+
+Stores the core surface link, native window handles, current DXGI swapchain and
+format, tracked swapchain textures, present/sync flags, acquire state,
+frame-latency waitable and cached premultiplied-alpha probe result.
+*/
 D3D11_Surface_Impl :: struct {
-    using base:              _Surface_Impl,
-    label:                   string,
+    // Core surface header link (owned by the core surface).
+    using base:              ^_Surface_Impl,
+    // Native window handle target for the swapchain.
     hwnd:                    win32.HWND,
+    // Application instance used for the premultiplied-alpha probe window.
     hinstance:               win32.HINSTANCE,
+    // Active DXGI swapchain, or nil while unconfigured.
     swapchain:               ^dxgi.ISwapChain3,
+    // DXGI format used to create the swapchain back buffers.
     swapchain_format:        dxgi.FORMAT,
+    // Tracked back-buffer textures (flip-model exposes one).
     swapchain_textures:      []Texture,
+    // Number of swapchain buffers requested by the configuration.
     buffer_count:            u32,
+    // Present sync interval (1 for Fifo, 0 for immediate/mailbox).
     sync_interval:           u32,
+    // DXGI present flags including ALLOW_TEARING when enabled.
     present_flags:           dxgi.PRESENT,
+    // DXGI swapchain creation flags.
     swapchain_flags:         dxgi.SWAP_CHAIN,
+    // Whether tearing presentation was supported at configure time.
     tearing_supported:       bool,
+    // Whether a swapchain configuration is currently active.
     configured:              bool,
+    // Whether a frame has been acquired and not yet presented.
     acquired:                bool,
+    // Swapchain buffer index of the acquired frame.
     acquired_index:          u32,
+    // Frame-latency waitable object when the swapchain provides one.
     frame_latency_waitable:  win32.HANDLE,
+    // Whether the frame-latency waitable was already waited for this acquire.
     frame_waited:            bool,
+    // Whether premultiplied-alpha support was already probed.
     premultiplied_probed:    bool,
+    // Cached premultiplied-alpha probe result.
     premultiplied_supported: bool,
+    // Adapter for which the cached premultiplied probe result applies.
     premultiplied_adapter:   Adapter,
 }
 
+/*
+Returns the D3D11 payload behind a core `Surface` handle.
+
+Inputs:
+
+- `surface`: Public core surface handle.
+
+Returns:
+
+- Pointer to the live `D3D11_Surface_Impl`.
+
+Note:
+
+- Panics when the surface has no D3D11 payload.
+*/
 d3d11_surface_get_impl :: #force_inline proc "contextless" (
     surface: Surface,
+    loc := #caller_location,
 ) -> ^D3D11_Surface_Impl {
-    return cast(^D3D11_Surface_Impl)surface
+    // Resolve the D3D11 payload from the core surface's backend table.
+    core := _surface_get_internal_impl(surface, loc)
+    backend := core.backends[.D3D11]
+    native := backend.native
+    assert_contextless(native != nil, "invalid D3D11 surface", loc)
+    return cast(^D3D11_Surface_Impl)native
 }
 
+/*
+Creates a D3D11 surface payload for a core surface.
+
+Inputs:
+
+- `instance`: Instance associated with the surface.
+- `core`: Core surface header that owns the payload.
+- `descriptor`: Surface descriptor supplying the Windows HWND/HINSTANCE source.
+
+Returns:
+
+- `native`: Allocated `D3D11_Surface_Impl` payload.
+- `ok`: `true` on success, `false` for non-Windows sources or nil HWND.
+
+Note:
+
+- Allocates the payload with the core surface allocator and stores the core
+  header link; the core owns the label and instance reference.
+*/
 d3d11_create_surface :: proc(
     instance: Instance,
+    core: ^_Surface_Impl,
     descriptor: Surface_Descriptor,
     loc := #caller_location,
-) -> Surface {
-    inst_impl := d3d11_instance_get_impl(instance, loc)
+) -> (
+    native: rawptr,
+    ok: bool,
+) {
+    // Only Windows HWND sources are accepted by the D3D11 surface.
     hwnd: rawptr
     hinstance: rawptr
     #partial switch src in descriptor.source {
@@ -53,28 +131,41 @@ d3d11_create_surface :: proc(
         hinstance = src.hinstance
     case:
         log.error("Direct3D 11 surface source must be a Windows HWND")
-        return nil
+        return nil, false
     }
     if hwnd == nil {
         log.error("Direct3D 11 surface HWND is nil")
-        return nil
+        return nil, false
     }
-    impl := new(D3D11_Surface_Impl, inst_impl.allocator)
-    impl.base.instance = instance
-    impl.base.allocator = inst_impl.allocator
+
+    // Allocate and link the backend payload to the core surface header.
+    impl := new(D3D11_Surface_Impl, core.allocator)
+    if impl == nil {
+        return nil, false
+    }
+    impl.base = core
     impl.hwnd = win32.HWND(hwnd)
     impl.hinstance = win32.HINSTANCE(hinstance)
-    impl.label = strings.clone(descriptor.label, inst_impl.allocator)
-    impl.base.wait_frame = d3d11_surface_wait_frame
-    init_ref(impl)
-    d3d11_instance_add_ref(instance, loc)
-    return cast(Surface)impl
+    return rawptr(impl), true
 }
 
+/*
+Probes whether DXGI allows tearing presentation on the instance factory.
+
+Inputs:
+
+- `inst_impl`: D3D11 instance owning the DXGI factory.
+
+Returns:
+
+- `true` when `IDXGIFactory5::CheckFeatureSupport(PRESENT_ALLOW_TEARING)` allows
+  tearing; `false` otherwise.
+*/
 d3d11_surface_tearing_supported :: proc(
     inst_impl: ^D3D11_Instance_Impl,
     loc := #caller_location,
 ) -> bool {
+    // Tearing support is queried through the optional IFactory5 interface.
     factory5: ^dxgi.IFactory5
     if inst_impl.dxgi_factory->QueryInterface(dxgi.IFactory5_UUID, cast(^rawptr)&factory5) !=
        win32.S_OK {
@@ -124,19 +215,20 @@ d3d11_surface_premultiplied_supported :: proc(
         class_buf: [16]u16
         class_name := win32.utf8_to_utf16_buf(class_buf[:], "STATIC")
         probe_hwnd := win32.CreateWindowExW(
-            0,
-            cast(win32.LPCWSTR)raw_data(class_name),
-            nil,
-            win32.DWORD(win32.WS_POPUP),
-            0,
-            0,
-            1,
-            1,
-            nil,
-            nil,
-            impl.hinstance,
-            nil,
+            dwExStyle    = 0,
+            lpClassName  = cast(win32.LPCWSTR)raw_data(class_name),
+            lpWindowName = nil,
+            dwStyle      = win32.DWORD(win32.WS_POPUP),
+            X            = 0,
+            Y            = 0,
+            nWidth       = 1,
+            nHeight      = 1,
+            hWndParent   = nil,
+            hMenu        = nil,
+            hInstance    = impl.hinstance,
+            lpParam      = nil,
         )
+        // Probe with a tiny hidden window and premultiplied flip swapchain.
         if probe_hwnd != nil {
             desc := dxgi.SWAP_CHAIN_DESC1 {
                 Width = 1,
@@ -323,11 +415,17 @@ d3d11_surface_unconfigure_internal :: proc(impl: ^D3D11_Surface_Impl, loc := #ca
         win32.CloseHandle(impl.frame_latency_waitable)
         impl.frame_latency_waitable = nil
     }
+    // Free the owned config view-formats copy now that the swapchain is gone.
+    if impl.base.config.view_formats != nil {
+        delete(impl.base.config.view_formats, impl.base.allocator)
+        impl.base.config.view_formats = nil
+    }
 
     // Recreating a swapchain on the same HWND requires all back-buffer
     // references to be gone and in-flight GPU work finished first. Deferred
     // COM releases are retired by waiting on the queue, and the follow-up
     // Flush makes D3D11 finalize the old flip-model swapchain.
+    // Wait for in-flight queue work before releasing the flip-model swapchain.
     wait_device: Device = {}
     if impl.base.device != nil {
         device_impl := d3d11_device_get_impl(impl.base.device, loc)
@@ -712,15 +810,31 @@ d3d11_surface_configure :: proc(
     impl.configured = true
     impl.acquired = false
 
+    // Create the tracked back-buffer texture or roll back the configuration.
     if !d3d11_surface_create_swapchain_textures(impl, device, device_impl, loc) {
         d3d11_surface_unconfigure_internal(impl, loc)
         return
     }
 }
 
+/*
+Releases the D3D11 swapchain configuration and clears the stored config.
+
+Inputs:
+
+- `surface`: Surface to unconfigure.
+
+Note:
+
+- Frees owned view formats and clears the core config after the backend
+  swapchain teardown; existing `Surface_Texture` values become invalid.
+*/
 d3d11_surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
-    impl := d3d11_surface_get_impl(surface)
-    d3d11_surface_unconfigure_internal(impl, loc)
+    impl := d3d11_surface_get_impl(surface, loc)
+    // Tear down the active swapchain and clear the stored config.
+    if impl.configured {
+        d3d11_surface_unconfigure_internal(impl, loc)
+    }
     if impl.base.config.view_formats != nil {
         delete(impl.base.config.view_formats, impl.base.allocator)
         impl.base.config.view_formats = nil
@@ -901,27 +1015,49 @@ d3d11_surface_texture_present :: proc(
     return d3d11_surface_present_index(impl, loc)
 }
 
+/*
+Replaces the D3D11 surface payload's debug label.
+
+Inputs:
+
+- `surface`: Surface whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned with the core surface allocator before the old
+  label is freed.
+*/
 d3d11_surface_set_label :: proc(surface: Surface, label: string, loc := #caller_location) {
-    impl := d3d11_surface_get_impl(surface)
+    impl := d3d11_surface_get_impl(surface, loc)
+    // Clone the label before freeing the old copy.
     new_label := strings.clone(label, impl.base.allocator)
     delete(impl.label, impl.base.allocator)
     impl.label = new_label
 }
 
-d3d11_surface_add_ref :: proc(surface: Surface, loc := #caller_location) {
-    impl := d3d11_surface_get_impl(surface)
-    add_ref(impl, loc)
-}
+/*
+Destroys the D3D11 surface payload owned by a core surface.
 
+Inputs:
+
+- `surface`: Surface whose D3D11 payload is released.
+
+Note:
+
+- Unconfigures when configured, frees owned view formats and the payload; the
+  core surface owns the label, reference count and instance reference.
+*/
 d3d11_surface_release :: proc(surface: Surface, loc := #caller_location) {
-    impl := d3d11_surface_get_impl(surface)
-    if release_ref(impl, loc) {
+    impl := d3d11_surface_get_impl(surface, loc)
+    // Tear down swapchain state and free owned config/view formats.
+    if impl.configured {
         d3d11_surface_unconfigure_internal(impl, loc)
-        if impl.base.config.view_formats != nil {
-            delete(impl.base.config.view_formats, impl.base.allocator)
-        }
-        d3d11_instance_release(impl.base.instance, loc)
-        delete(impl.label, impl.base.allocator)
-        free(impl, impl.base.allocator)
     }
+    if impl.base.config.view_formats != nil {
+        delete(impl.base.config.view_formats, impl.base.allocator)
+        impl.base.config.view_formats = nil
+    }
+    impl.base.config = {}
+    free(impl, impl.base.allocator)
 }

@@ -179,23 +179,85 @@ d3d11_binding_layout_class :: proc "contextless" (
     return {}, false
 }
 
+/*
+Resolves a pipeline-layout handle to its D3D11 implementation.
+
+Inputs:
+
+- `pipeline_layout`: Pipeline-layout handle to look up.
+
+Returns:
+
+- Pointer to the live `D3D11_Pipeline_Layout_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 d3d11_pipeline_layout_get_impl :: #force_inline proc "contextless" (
     pipeline_layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> ^D3D11_Pipeline_Layout_Impl {
+    // Resolve through the owning device's pipeline-layout table.
     device_impl := d3d11_device_get_impl(pipeline_layout.device, loc)
     return get_handle_impl(&device_impl.pipeline_layouts, pipeline_layout.handle, loc)
 }
 
+/*
+Returns shared pipeline-layout state when the handle is live.
+
+Inputs:
+
+- `pipeline_layout`: Public pipeline-layout handle to resolve.
+
+Returns:
+
+- Pointer to the shared pipeline-layout header, or `nil` when the handle is
+  empty, stale, cross-device or publicly released.
+*/
 @(require_results)
 d3d11_pipeline_layout_get_internal_impl :: proc "contextless" (
     pipeline_layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> ^_Pipeline_Layout_Impl {
-    return &d3d11_pipeline_layout_get_impl(pipeline_layout, loc).base
+    // Empty or device-less handles cannot name a live layout.
+    if pipeline_layout == {} || pipeline_layout.device == nil {
+        return nil
+    }
+    device_impl := d3d11_device_get_impl(pipeline_layout.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.pipeline_layouts,
+        unpack_handle(D3D11_Pipeline_Layout_Handle, pipeline_layout.handle),
+    )
+    // Reject stale handles whose reference count reached zero.
+    if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
+        return nil
+    }
+    return &impl.base
 }
 
+/*
+Builds binding maps and enforces D3D11 register limits for a pipeline layout.
+
+Inputs:
+
+- `device`: Device used for adapter caps, validation and allocation.
+- `layout`: Pipeline-layout implementation to populate.
+- `descriptor`: Pipeline-layout descriptor with child layouts and immediate size.
+
+Returns:
+
+- `true` when the table is valid and populated; `false` after reporting a
+  register-limit error.
+
+Note:
+
+- Retains every non-empty child layout as it is stored so failure cleanup and
+  later release stay balanced.
+- External textures count as three SRVs and one CBV per visible stage.
+- Feature level 11.0 restricts UAVs to the PS/CS register window.
+*/
 @(require_results)
 d3d11_pipeline_layout_build_table :: proc(
     device: Device,
@@ -225,6 +287,8 @@ d3d11_pipeline_layout_build_table :: proc(
         if bgl == {} {
             continue
         }
+        // Retain each stored child so drop_children and release stay balanced.
+        d3d11_bind_group_layout_add_ref(bgl, loc)
         bgl_impl := d3d11_bind_group_layout_get_impl(bgl, loc)
         if layout.bindings[group] == nil {
             layout.bindings[group] = make(
@@ -277,174 +341,23 @@ d3d11_pipeline_layout_build_table :: proc(
     return true
 }
 
-@(require_results)
-d3d11_pipeline_layout_validate :: proc(
-    device: Device,
-    descriptor: Pipeline_Layout_Descriptor,
-    loc := #caller_location,
-) -> bool {
-    valid := true
-    limits := _device_get_internal_impl(device, loc).limits
-    valid &= gpu_validate(
-        device,
-        u32(len(descriptor.bind_group_layouts)) <= limits.max_bind_groups,
-        "pipeline layout exceeds max_bind_groups",
-        loc,
-    )
-    valid &= gpu_validate(
-        device,
-        descriptor.immediate_size % 4 == 0,
-        "pipeline layout immediate size must be 4-byte aligned",
-        loc,
-    )
-    valid &= gpu_validate(
-        device,
-        descriptor.immediate_size <= limits.max_immediate_size,
-        "pipeline layout immediate size exceeds max_immediate_size",
-        loc,
-    )
+/*
+Releases retained child layouts and frees per-group binding maps.
 
-    uniform_counts: [3]u32
-    storage_counts: [3]u32
-    sampled_counts: [3]u32
-    sampler_counts: [3]u32
-    storage_texture_counts: [3]u32
-    dynamic_uniform: u32
-    dynamic_storage: u32
+Inputs:
 
-    for bgl in descriptor.bind_group_layouts {
-        if bgl == {} {
-            continue
-        }
-        bgl_device := d3d11_device_get_impl(bgl.device, loc)
-        layout_impl := dhm_get_if_valid(
-            &bgl_device.bind_group_layouts,
-            unpack_handle(D3D11_Bind_Group_Layout_Handle, bgl.handle),
-        )
-        if layout_impl == nil {
-            gpu_report_validation_error(
-                device,
-                "pipeline layout names a non-live bind group layout",
-                loc,
-            )
-            valid = false
-            continue
-        }
-        if intr.atomic_load_explicit(&layout_impl.ref, .Relaxed) == 0 {
-            gpu_report_validation_error(
-                device,
-                "pipeline layout names a released bind group layout",
-                loc,
-            )
-            valid = false
-            continue
-        }
-        if layout_impl.device != device {
-            gpu_report_validation_error(device, "bind group layout belongs to another device", loc)
-            valid = false
-            continue
-        }
-        for _, entry in layout_impl.entries {
-            array_count := entry.count == 0 ? 1 : entry.count
-            #partial switch t in entry.type {
-            case Buffer_Binding_Layout:
-                if t.has_dynamic_offset {
-                    if t.type == .Uniform {
-                        dynamic_uniform += array_count
-                    } else {
-                        dynamic_storage += array_count
-                    }
-                }
-                for stage in 0 ..< 3 {
-                    if d3d11_stage_visible(entry.visibility, stage) {
-                        if t.type == .Uniform {
-                            uniform_counts[stage] += array_count
-                        } else {
-                            storage_counts[stage] += array_count
-                        }
-                    }
-                }
-            case Texture_Binding_Layout:
-                for stage in 0 ..< 3 {
-                    if d3d11_stage_visible(entry.visibility, stage) {
-                        sampled_counts[stage] += array_count
-                    }
-                }
-            case Sampler_Binding_Layout:
-                for stage in 0 ..< 3 {
-                    if d3d11_stage_visible(entry.visibility, stage) {
-                        sampler_counts[stage] += array_count
-                    }
-                }
-            case Storage_Texture_Binding_Layout:
-                for stage in 0 ..< 3 {
-                    if d3d11_stage_visible(entry.visibility, stage) {
-                        storage_texture_counts[stage] += array_count
-                    }
-                }
-            case External_Texture_Binding_Layout:
-                for stage in 0 ..< 3 {
-                    if d3d11_stage_visible(entry.visibility, stage) {
-                        sampled_counts[stage] += 3
-                        uniform_counts[stage] += 1
-                    }
-                }
-            case:
-            }
-        }
-    }
+- `layout`: Pipeline-layout implementation whose children are dropped.
 
-    for stage in 0 ..< 3 {
-        valid &= gpu_validate(
-            device,
-            uniform_counts[stage] <= limits.max_uniform_buffers_per_shader_stage,
-            "pipeline layout has too many uniform buffers for a stage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            storage_counts[stage] <= limits.max_storage_buffers_per_shader_stage,
-            "pipeline layout has too many storage buffers for a stage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            sampled_counts[stage] <= limits.max_sampled_textures_per_shader_stage,
-            "pipeline layout has too many sampled textures for a stage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            sampler_counts[stage] <= limits.max_samplers_per_shader_stage,
-            "pipeline layout has too many samplers for a stage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            storage_texture_counts[stage] <= limits.max_storage_textures_per_shader_stage,
-            "pipeline layout has too many storage textures for a stage",
-            loc,
-        )
-    }
-    valid &= gpu_validate(
-        device,
-        dynamic_uniform <= limits.max_dynamic_uniform_buffers_per_pipeline_layout,
-        "pipeline layout has too many dynamic uniform buffers",
-        loc,
-    )
-    valid &= gpu_validate(
-        device,
-        dynamic_storage <= limits.max_dynamic_storage_buffers_per_pipeline_layout,
-        "pipeline layout has too many dynamic storage buffers",
-        loc,
-    )
-    return valid
-}
+Note:
 
+- Releases each non-empty child layout stored in the table and deletes every
+  allocated per-group binding map.
+*/
 d3d11_pipeline_layout_drop_children :: proc(
     layout: ^D3D11_Pipeline_Layout_Impl,
     loc := #caller_location,
 ) {
+    // Release each retained child layout and free every binding map.
     for i in 0 ..< layout.bind_group_layout_count {
         bgl := layout.bind_group_layouts[i]
         if bgl != {} {
@@ -458,15 +371,30 @@ d3d11_pipeline_layout_drop_children :: proc(
     }
 }
 
+/*
+Creates a D3D11 pipeline layout from a descriptor.
+
+Inputs:
+
+- `device`: Device that will own the layout.
+- `descriptor`: Pipeline-layout descriptor.
+
+Returns:
+
+- A new `Pipeline_Layout` handle, or `{}` when register-limit validation fails.
+
+Note:
+
+- Child layouts are retained while the binding table is built.
+- On build failure, retained children/bindings and the label are released and
+  the table entry is removed before returning `{}`.
+*/
 d3d11_create_pipeline_layout :: proc(
     device: Device,
     descriptor: Pipeline_Layout_Descriptor,
     loc := #caller_location,
 ) -> Pipeline_Layout {
     device_impl := d3d11_device_get_impl(device, loc)
-    if !d3d11_pipeline_layout_validate(device, descriptor, loc) {
-        return {}
-    }
 
     layout_impl, layout_handle := add_impl(
         &device_impl.pipeline_layouts,
@@ -484,23 +412,40 @@ d3d11_create_pipeline_layout :: proc(
         return {}
     }
 
-    for i in 0 ..< layout_impl.bind_group_layout_count {
-        bgl := layout_impl.bind_group_layouts[i]
-        if bgl != {} {
-            d3d11_bind_group_layout_add_ref(bgl, loc)
-        }
-    }
-
     return new_handle(Pipeline_Layout, device, layout_handle)
 }
 
+/*
+Returns the pipeline layout's debug label.
+
+Inputs:
+
+- `pipeline_layout`: Layout whose label is queried.
+
+Returns:
+
+- The stored label string.
+*/
 d3d11_pipeline_layout_get_label :: proc(
     pipeline_layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> string {
+    // Return the owned label stored on the implementation.
     return d3d11_pipeline_layout_get_impl(pipeline_layout, loc).label
 }
 
+/*
+Replaces the pipeline layout's debug label.
+
+Inputs:
+
+- `pipeline_layout`: Layout whose label is replaced.
+- `label`: New label text.
+
+Note:
+
+- The replacement is cloned before the old label is freed.
+*/
 d3d11_pipeline_layout_set_label :: proc(
     pipeline_layout: Pipeline_Layout,
     label: string,

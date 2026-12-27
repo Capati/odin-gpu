@@ -1465,22 +1465,28 @@ d3d11_queue_on_submitted_work_done :: proc(
         return {}
     }
 
-    instance_impl := d3d11_device_instance_impl(device_impl, loc)
-    id := intr.atomic_add(&instance_impl.current_future_id, 1)
-    {
-        sync.guard(&instance_impl.future_mtx)
-        instance_impl.pending_futures[id] = {
+    // Register a pollable future for the latest issued submission value.
+    adapter_impl := d3d11_adapter_get_impl(device_impl.adapter, loc)
+    instance := adapter_impl.instance
+    id := _instance_alloc_future_id(instance, loc)
+    _instance_register_future_with_id(
+        instance,
+        id,
+        Future_Impl {
             resolve = d3d11_queue_work_done_resolve,
-            wait = d3d11_queue_work_done_wait,
+            wait    = d3d11_queue_work_done_wait,
             userdata = Future_Data_For_Work_Done {
                 device        = impl.device,
+                instance      = instance,
+                future_id     = id,
                 value         = target,
                 callback_info = callback_info,
             },
-            poll = true,
+            poll  = true,
             ready = false,
-        }
-    }
+        },
+        loc,
+    )
     {
         sync.guard(&state.mutex)
         append(&state.work_done, D3D11_Work_Done_Entry{value = target, future_id = id})
@@ -1519,7 +1525,7 @@ d3d11_execute_texture_write_locked :: proc(
     d3d11_texture_ensure_zero_initialized_locked(tex_impl, loc)
 
     desc := tex_impl.desc
-    block_w, _ := texture_format_block_dimensions(desc.format)
+    block_w, block_h := texture_format_block_dimensions(desc.format)
     block_bytes := d3d11_format_texel_byte_size(desc.format)
     row_bytes := ((write.size.width + block_w - 1) / block_w) * block_bytes
     pitch := write.layout.bytes_per_row
@@ -1528,7 +1534,7 @@ d3d11_execute_texture_write_locked :: proc(
     }
     rows_per_image := write.layout.rows_per_image
     if rows_per_image == 0 || rows_per_image == COPY_STRIDE_UNDEFINED {
-        rows_per_image = max(u32(1), (write.size.height + 7) / 8)
+        rows_per_image = max(u32(1), (write.size.height + block_h - 1) / block_h)
     }
     layer_pitch := rows_per_image * pitch
     origin := write.dst.origin
@@ -1658,12 +1664,11 @@ d3d11_queue_write_texture :: proc(
     if write_size.width == 0 || write_size.height == 0 || write_size.depth_or_array_layers == 0 {
         return
     }
-    if !d3d11_copy_aspect_valid(tex_impl.desc.format, destination.aspect, loc) ||
-       !texture_format_depth_stencil_copy_supported(
-               tex_impl.desc.format,
-               destination.aspect,
-               true,
-           ) {
+    if !_texture_buffer_copy_aspect_valid(
+        tex_impl.desc.format,
+        destination.aspect,
+        true,
+    ) {
         gpu_report_validation_error(
             impl.device,
             "queue write texture aspect is not valid for the texture format",
@@ -1679,9 +1684,9 @@ d3d11_queue_write_texture :: proc(
         )
         return
     }
-    if !d3d11_texture_copy_region_validate(
+    if !_texture_copy_region_validate(
         impl.device,
-        tex_impl,
+        &tex_impl.base,
         destination.mip_level,
         destination.origin,
         write_size,
@@ -1691,10 +1696,10 @@ d3d11_queue_write_texture :: proc(
         return
     }
 
-    block_w, _ := texture_format_block_dimensions(tex_impl.desc.format)
+    block_w, block_h := texture_format_block_dimensions(tex_impl.desc.format)
     block_bytes := d3d11_format_texel_byte_size(tex_impl.desc.format)
     row_bytes := ((write_size.width + block_w - 1) / block_w) * block_bytes
-    blocks_y := (write_size.height + 7) / 8
+    blocks_y := (write_size.height + block_h - 1) / block_h
     multiple_rows := write_size.height > 1 || write_size.depth_or_array_layers > 1
     pitch := data_layout.bytes_per_row
     if pitch == 0 || pitch == COPY_STRIDE_UNDEFINED {
@@ -1737,13 +1742,14 @@ d3d11_queue_write_texture :: proc(
     total :=
         u64(data_layout.offset) +
         u64(write_size.depth_or_array_layers - 1) * u64(rows_per_image) * u64(pitch) +
-        u64(write_size.height - 1) * u64(pitch) +
+        u64(blocks_y - 1) * u64(pitch) +
         u64(row_bytes)
     if total > u64(len(data)) {
         gpu_report_validation_error(impl.device, "queue write texture data is too small", loc)
         return
     }
 
+    // Copy the source bytes and queue the write while retaining the texture.
     owned := make([]u8, len(data), device_impl.allocator)
     copy(owned, data)
     pending := D3D11_Pending_Texture_Write {

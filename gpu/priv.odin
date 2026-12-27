@@ -160,19 +160,38 @@ map_buffer_usage :: #force_inline proc "contextless" (usage: Buffer_Usages) -> (
     return u
 }
 
+/*
+Memory preference flags used by backend allocations.
+*/
 Memory_Flags :: bit_set[Memory_Flag;u32]
-Memory_Flag  :: enum {
+
+/*
+Individual memory allocation preferences.
+*/
+Memory_Flag :: enum {
+    // Allocation is short-lived and may use transient memory.
     Transient,
+    // Prefer host-coherent memory where available.
     Prefer_Coherent,
 }
 
+/*
+One pending buffer mapping: the requested mode and optional completion callback.
+*/
 Buffer_Map_Operation :: struct {
+    // Map mode requested by the operation.
     mode:     Map_Mode,
+    // Callback invoked when the mapping completes, if any.
     callback: Maybe(Buffer_Map_Callback),
 }
 
+/*
+A buffer mapping waiting for GPU work before it can become active.
+*/
 Buffer_Pending_Mapping :: struct {
+    // Mapped byte range.
     range:         Range(u64),
+    // Requested mapping mode and callback.
     op:            Buffer_Map_Operation,
     // The future `map_async` registered, so unmap/release can cancel it.
     future_id:     u64,
@@ -234,8 +253,14 @@ Buffer_Map_State_Impl :: union #no_nil {
     Buffer_Map_State_Idle,
 }
 
-// Texture format capability flags.
-Texture_Format_Capabilities       :: bit_set[Texture_Format_Capabilities_Flags;u32]
+/*
+Texture format capability flags.
+*/
+Texture_Format_Capabilities :: bit_set[Texture_Format_Capabilities_Flags;u32]
+
+/*
+Individual texture-format capability bits.
+*/
 Texture_Format_Capabilities_Flags :: enum u32 {
     // Format can be sampled.
     Sampled,
@@ -278,17 +303,42 @@ Texture_Format_Capabilities_Flags :: enum u32 {
     Copy_Dst,
 }
 
-// Texture format capability flags.
-Format_Aspects        :: bit_set[Texture_Format_Aspect;u8]
+/*
+Texture format aspect flags.
+*/
+Format_Aspects :: bit_set[Texture_Format_Aspect;u8]
+
+/*
+Individual texture format aspects and planes.
+*/
 Texture_Format_Aspect :: enum {
+    // Color aspect.
     Color,
+    // Depth aspect.
     Depth,
+    // Stencil aspect.
     Stencil,
+    // First multi-planar plane.
     Plane0,
+    // Second multi-planar plane.
     Plane1,
+    // Third multi-planar plane.
     Plane2,
 }
 
+/*
+Translates public texture usage flags into internal tracker uses for one aspect.
+
+Inputs:
+
+- `usage`: Public texture usage flags.
+- `aspect`: Format aspects the texture covers.
+- `flags`: Format feature flags used for storage access checks.
+
+Returns:
+
+- Internal `Texture_Uses` set for the tracker.
+*/
 map_texture_usage :: proc(
     usage: Texture_Usages,
     aspect: Format_Aspects,

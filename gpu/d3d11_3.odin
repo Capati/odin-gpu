@@ -967,7 +967,7 @@ D3D11_FENCE_FLAG :: enum u32 {
 
 D3D11_FENCE_FLAGS_NONE :: D3D11_FENCE_FLAGS{}
 
-D3D11_IDeviceContext3_UUID_STIRNG :: "b4e3c01d-e79e-4637-91b2-510e9f4c9b8f"
+D3D11_IDeviceContext3_UUID_STRING :: "b4e3c01d-e79e-4637-91b2-510e9f4c9b8f"
 D3D11_IDeviceContext3_UUID := &win32.IID {
     0xb4e3c01d,
     0xe79e,

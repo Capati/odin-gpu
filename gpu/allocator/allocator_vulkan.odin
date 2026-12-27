@@ -484,10 +484,9 @@ vk_memory_type_allocate_locked :: proc(
             self.allocator,
         ) or_return
 
-        defer if err != .None {
-            vk_memory_block_destroy(&new_block, device, fp)
-        }
-
+        // Take the first empty slot left by a destroyed block, or grow the
+        // array when every slot is in use. Slots are never removed, so the
+        // indices held by live allocations stay valid.
         block_index := -1
         for i in 0 ..< len(self.memory_blocks) {
             if _, occupied := self.memory_blocks[i].?; !occupied {
@@ -500,6 +499,14 @@ vk_memory_type_allocate_locked :: proc(
             block_index = len(self.memory_blocks) - 1
         } else {
             self.memory_blocks[block_index] = new_block
+        }
+
+        // Any failure below has to undo the registration: the slot is cleared
+        // before the block is destroyed, so a later `vk_allocator_uninit` cannot
+        // free the same handle twice.
+        defer if err != .None {
+            self.memory_blocks[block_index] = nil
+            vk_memory_block_destroy(&new_block, device, fp)
         }
 
         mem_block := vk_memory_block_ptr(self.memory_blocks[:], block_index) or_return
@@ -606,7 +613,18 @@ vk_memory_type_allocate_locked :: proc(
         new_block_index = len(self.memory_blocks) - 1
     }
 
+    // The new block counts towards the size of the next shared block, so it is
+    // counted before anything else can fail.
     self.active_general_blocks += 1
+
+    // Roll the block back out again on any failure below: the slot is cleared,
+    // the count is restored and the memory released, leaving the memory type as
+    // it was before the call.
+    defer if err != .None {
+        self.memory_blocks[new_block_index] = nil
+        self.active_general_blocks -= 1
+        vk_memory_block_destroy(&new_block, device, fp)
+    }
 
     mem_block := vk_memory_block_ptr(self.memory_blocks[:], new_block_index) or_return
 
@@ -736,26 +754,48 @@ vk_memory_type_free_locked :: proc(
         vk_memory_block_destroy(&block_copy, device, fp)
     }
 
+    // The allocation no longer refers to any block.
     allocation^ = {}
 
     return .None
 }
 
-// -----------------------------------------------------------------------
-// VK_Allocator
-// -----------------------------------------------------------------------
+/*
+The Vulkan procedures the allocator calls.
 
+Collected once by `vk_allocator_init` and stored on the allocator, so the rest of
+the code never touches the global Vulkan table directly.
+*/
 VK_Functions :: struct {
+    // Reads the memory types and heaps of a physical device.
     GetPhysicalDeviceMemoryProperties: vk.ProcGetPhysicalDeviceMemoryProperties,
+    // Reads the device limits, including `bufferImageGranularity`.
     GetPhysicalDeviceProperties:       vk.ProcGetPhysicalDeviceProperties,
+    // Allocates the device memory of a block.
     AllocateMemory:                    vk.ProcAllocateMemory,
+    // Frees the device memory of a block.
     FreeMemory:                        vk.ProcFreeMemory,
+    // Maps a block for host access.
     MapMemory:                         vk.ProcMapMemory,
+    // Drops the mapping of a block.
     UnmapMemory:                       vk.ProcUnmapMemory,
 }
 
-// Bind Vulkan procedures to GPU allocator.
-create_vulkan_functions :: proc (loc := #caller_location) -> VK_Functions {
+/*
+Collects the allocator entry points from the global Vulkan table.
+
+Used where only the global procedures are loaded; the device-level procedures
+come from `create_device_vulkan_functions`.
+
+Inputs:
+
+- `loc`: Caller location reported by the nil assertions.
+
+Returns:
+
+- Entry points bound to the global Vulkan procedures.
+*/
+create_vulkan_functions :: proc(loc := #caller_location) -> VK_Functions {
     // Basic validation
     assert(vk.GetPhysicalDeviceMemoryProperties != nil,
         "VULKAN: invalid [VkGetPhysicalDeviceMemoryProperties] function", loc)
@@ -776,8 +816,23 @@ create_vulkan_functions :: proc (loc := #caller_location) -> VK_Functions {
     }
 }
 
-// Bind Vulkan procedures to GPU allocator.
-create_device_vulkan_functions :: proc (
+/*
+Collects the allocator entry points from a device dispatch table.
+
+The device-level procedures come from `fp`, so memory is allocated and freed
+through the device the allocator serves. The physical-device queries stay on the
+global table: Vulkan exposes them per instance, not per device.
+
+Inputs:
+
+- `fp`: Device dispatch table of the device the allocator serves.
+- `loc`: Caller location reported by the nil assertions.
+
+Returns:
+
+- Entry points bound to the device procedures and the global queries.
+*/
+create_device_vulkan_functions :: proc(
     fp: vk.Device_VTable,
     loc := #caller_location,
 ) -> VK_Functions {
@@ -1268,13 +1323,33 @@ vk_allocator_allocate :: proc(
     return err
 }
 
+/*
+Frees an allocation and drops the memory block behind it when it is now empty.
+
+Inputs:
+
+- `self`: Allocator the allocation came from.
+- `allocation`: Allocation to free; zeroed on success.
+
+Returns:
+
+- `.None` on success, or the error of the memory type's free. Freeing a null
+  allocation is a no-op that also returns `.None`.
+
+Note:
+
+- Nothing here waits for the GPU: the caller must have stopped using the memory
+  before freeing it.
+*/
 vk_allocator_free :: proc(self: ^VK_Allocator, allocation: ^VK_Allocation) -> Allocator_Error {
     if self.debug_settings.log_frees {
-        name := (
-            len(allocation.name) > 0
-            ? str_from_array(allocation.name[:])
-            : "<null>"
-        )
+        // A null or unnamed allocation has an empty name buffer, so the log
+        // gets a placeholder instead of an empty name.
+        name := "<null>"
+        if !vk_allocation_is_null(allocation) {
+            decoded := str_from_array(allocation.name[:])
+            name = len(decoded) > 0 ? decoded : "<Unnamed vk allocation>"
+        }
         log.debugf("Freeing `%s`.", name)
     }
 
@@ -1389,19 +1464,24 @@ vk_allocator_generate_report :: proc(
 
     for mt_i in 0 ..< len(self.memory_types) {
         mt := &self.memory_types[mt_i]
+        // A shared lock keeps the block state stable while it is read.
         sync.shared_guard(&mt.mtx)
         for block_i in 0 ..< len(mt.memory_blocks) {
             block, err := vk_memory_block_ptr(mt.memory_blocks[:], block_i)
+            // Empty slots hold no block, so they take no capacity either.
             if err != .None { continue }
 
             total_capacity_bytes += block.size
+            // The block's allocations are the ones appended from here on.
             first_allocation := len(allocations)
             block_reports := sub_allocator_report_allocations(&block.sub_allocator, allocator)
             for r in block_reports {
                 total_allocated_bytes += r.size
                 append(&allocations, r)
             }
-            delete(block_reports)
+            // The per-block slice was allocated with `allocator`, so it is freed
+            // with that same allocator rather than the context allocator.
+            delete(block_reports, allocator)
             append(&blocks, Memory_Block_Report{
                 size = block.size,
                 allocations = Allocation_Range{

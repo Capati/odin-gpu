@@ -4,49 +4,199 @@ package gpu
 
 // Core
 import "base:runtime"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import gl "lib/gl"
 
+/*
+WebGL2 buffer creation, host shadow mirroring and mapping.
+
+Every GLES buffer keeps a host shadow that mirrors the GL buffer contents, so
+mapped ranges are plain pointers into that shadow. Writes are uploaded to the GL
+buffer on unmap or on an explicit flush, and the map state machine follows the
+shared buffer-map states (idle, active, pending and creation-mapped).
+*/
+
+/*
+State for one WebGL2 buffer.
+
+Wraps the shared buffer metadata with the GL buffer name, its bind target, the
+host shadow mirror and the cached mapping bookkeeping.
+*/
 Gles_Buffer_Impl :: struct {
+    // Shared buffer fields: device, sizes, tracker slot, usage and map state.
     using base:      _Buffer_Impl,
+    // Key of this buffer in the device buffer table.
     handle:          Gles_Buffer_Handle,
+    // Owned debug label text.
     label:           string,
+    // Native WebGL2 buffer object; zero once destroyed.
     gl_buffer:       gl.Buffer,
+    // GL bind target (`ARRAY_BUFFER` or `ELEMENT_ARRAY_BUFFER`).
     target:          u32,
-    public_usage:    Buffer_Usages,
+    // Host mirror of the GL buffer contents.
     shadow:          []u8,
+    // Whether the host shadow is currently mapped for the application.
     mapped:          bool,
+    // Byte offset of the active mapping inside the shadow.
     mapped_start:    u64,
+    // Byte length of the active mapping.
     mapped_size:     u64,
+    // Direction of the active mapping.
     mapped_mode:     Map_Mode,
+    // Whether the active mapping accepts host writes and flushes.
     mapped_writable: bool,
-    destroyed:       bool,
 }
 
+/*
+Resolves a buffer handle to its WebGL2 implementation.
+
+Inputs:
+
+- `buffer`: Buffer handle to look up.
+
+Returns:
+
+- Pointer to the live `Gles_Buffer_Impl`.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_buffer_get_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
 ) -> ^Gles_Buffer_Impl {
+    // Resolve through the owning device's buffer table.
     device_impl := gles_device_get_impl(buffer.device, loc)
     return get_handle_impl(&device_impl.buffers, buffer.handle, loc)
 }
 
+/*
+Returns the shared `_Buffer_Impl` portion of a buffer.
+
+Inputs:
+
+- `buffer`: Buffer handle to resolve.
+
+Returns:
+
+- Pointer to the shared buffer header.
+
+Note:
+
+- Panics when the device or handle is invalid or stale.
+*/
 @(require_results)
 gles_buffer_get_internal_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
 ) -> ^_Buffer_Impl {
+    // The shared header is embedded in the GLES implementation.
     return &gles_buffer_get_impl(buffer, loc).base
 }
 
+/*
+Returns shared buffer metadata when `buffer` is live, or nil for a stale handle.
+
+Inputs:
+
+- `buffer`: Public buffer handle to resolve.
+
+Returns:
+
+- The shared buffer header, or `nil` when the handle is empty, device-less or
+  stale.
+
+Note:
+
+- Probes the device table without panicking.
+*/
+@(require_results)
+gles_buffer_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+    buffer: Buffer,
+    loc := #caller_location,
+) -> ^_Buffer_Impl {
+    // Empty or device-less handles cannot name a live buffer.
+    if buffer == {} || buffer.device == nil {
+        return nil
+    }
+    device_impl := gles_device_get_impl(buffer.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.buffers,
+        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+    )
+    // Stale handles resolve to nil.
+    if impl == nil {
+        return nil
+    }
+    return &impl.base
+}
+
+/*
+Zeroes an initialization range of a GLES buffer's host shadow and GPU copy.
+
+Inputs:
+
+- `buffer`: Buffer whose range is zeroed.
+- `offset`: Byte offset of the range start.
+- `size`: Byte length of the range.
+
+Returns:
+
+- `true` when the range was zeroed (or `size == 0`); `false` when the range
+  falls outside the host shadow.
+
+Note:
+
+- The shadow is zeroed first so later uploads of the same range stay consistent.
+- Panics when the handle is stale; core only calls this during buffer creation.
+*/
+gles_buffer_zero_initialization :: proc(
+    buffer: Buffer,
+    offset: u64,
+    size: u64,
+    loc := #caller_location,
+) -> bool {
+    impl := gles_buffer_get_impl(buffer, loc)
+    // Reject ranges outside the host shadow mirror.
+    start := int(offset)
+    end := start + int(size)
+    if start < 0 || end > len(impl.shadow) {
+        return false
+    }
+    if size > 0 {
+        // Zero the shadow slice, then push the same range to the GL buffer.
+        mem.zero(raw_data(impl.shadow[start:end]), int(size))
+        gles_buffer_upload_range(impl, offset, size)
+    }
+    return true
+}
+
+/*
+Uploads one byte range of the host shadow to the GL buffer.
+
+Inputs:
+
+- `impl`: Buffer whose shadow range is uploaded.
+- `offset`: Byte offset of the range start.
+- `size`: Byte length of the range.
+
+Note:
+
+- Ignores nil, destroyed or unallocated buffers and out-of-bounds ranges.
+- Leaves the buffer bound to `impl.target`; callers unbind when they are done.
+*/
 gles_buffer_upload_range :: proc(impl: ^Gles_Buffer_Impl, offset: u64, size: u64) {
+    // Destroyed buffers and empty ranges have nothing to upload.
     if impl == nil || impl.destroyed || impl.gl_buffer == 0 || size == 0 {
         return
     }
     start := int(offset)
     end := int(offset + size)
+    // Skip ranges that fall outside the host shadow mirror.
     if start < 0 || end > len(impl.shadow) || start >= end {
         return
     }
@@ -77,114 +227,62 @@ gles_buffer_upload_all :: proc(impl: ^Gles_Buffer_Impl) {
     gles_buffer_upload_range(impl, 0, size)
 }
 
+/*
+Uploads the whole host shadow and releases the GL buffer binding.
+
+Inputs:
+
+- `impl`: Buffer whose writes are flushed.
+
+Note:
+
+- Used when a write mapping ends so the GL copy matches the shadow again.
+*/
 gles_buffer_flush_write :: proc(impl: ^Gles_Buffer_Impl, loc := #caller_location) {
+    // Destroyed buffers have no GL object left to update.
     if impl == nil || impl.destroyed || impl.gl_buffer == 0 {
         return
     }
     gles_buffer_upload_all(impl)
+    // Do not leave the buffer bound to the shared bind point.
     gl.bind_buffer(impl.target, {})
 }
 
-@(private = "file")
-gles_buffer_descriptor_valid :: proc(
-    device: Device,
-    descriptor: Buffer_Descriptor,
-    loc := #caller_location,
-) -> bool {
-    valid := true
-    valid &= gpu_validate(device, descriptor.usage != {}, "buffer usage cannot be empty", loc)
-    valid &= gpu_validate(
-        device,
-        !(.Map_Read in descriptor.usage && .Map_Write in descriptor.usage),
-        "buffer cannot be both [Map_Read] and [Map_Write]",
-        loc,
-    )
+/*
+Creates a WebGL2 buffer and its host shadow mirror.
 
-    known: Buffer_Usages
-    for usage in Buffer_Usage {
-        known += {usage}
-    }
-    valid &= gpu_validate(
-        device,
-        descriptor.usage &~ known == {},
-        "buffer usage contains a bit the API does not define",
-        loc,
-    )
+Inputs:
 
-    device_impl := gles_device_get_impl(device, loc)
-    valid &= gpu_validate(
-        device,
-        descriptor.size <= device_impl.limits.max_buffer_size,
-        "buffer size exceeds the device limit",
-        loc,
-    )
+- `device`: Device that will own the buffer.
+- `descriptor`: Resolved buffer descriptor with alignment-padded size, visible
+  size, usage sets and optional label.
 
-    if buffer_usage_intersects(descriptor.usage, {.Blas_Input, .Tlas_Input}) {
-        valid &= gpu_validate(
-            device,
-            has_any_features(device_impl.features[:], {.Ray_Query, .Ray_Tracing_Pipelines}),
-            "ray tracing buffer usage requires the [Ray_Query] or [Ray_Tracing_Pipelines] feature",
-            loc,
-        )
-    }
+Returns:
 
-    if .Index in descriptor.usage &&
-       buffer_usage_intersects(descriptor.usage, {.Vertex, .Uniform, .Indirect, .Storage}) {
-        valid &= gpu_validate(
-            device,
-            .Unrestricted_Index_Buffer in device_impl.dl_features,
-            "index buffers with other usages require [Unrestricted_Index_Buffer]",
-            loc,
-        )
-    }
+- A new `Buffer` handle, or `{}` when GL buffer creation or allocation fails.
 
-    if !has_features(device_impl.features[:], {.Mappable_Primary_Buffers}) {
-        write_mismatch :=
-            .Map_Write in descriptor.usage && descriptor.usage &~ {.Map_Write, .Copy_Src} != {}
-        valid &= gpu_validate(
-            device,
-            !write_mismatch,
-            "[Map_Write] used with something other than [Copy_Src]",
-            loc,
-        )
-        read_mismatch :=
-            .Map_Read in descriptor.usage && descriptor.usage &~ {.Map_Read, .Copy_Dst} != {}
-        valid &= gpu_validate(
-            device,
-            !read_mismatch,
-            "[Map_Read] used with something other than [Copy_Dst]",
-            loc,
-        )
-    }
+Note:
 
-    if descriptor.mapped_at_creation {
-        valid &= gpu_validate(
-            device,
-            is_multiple_of(descriptor.size, COPY_BUFFER_ALIGNMENT),
-            "Unaligned size",
-            loc,
-        )
-    }
-    return valid
-}
-
+- Buffers with the `.Index` public usage bind to `ELEMENT_ARRAY_BUFFER`, all
+  others bind to `ARRAY_BUFFER`.
+- The GL buffer is allocated with `DYNAMIC_DRAW` and never left bound.
+- Core assigns the tracker index after this proc returns.
+*/
 @(require_results)
 gles_create_buffer :: proc(
     device: Device,
-    descriptor: Buffer_Descriptor,
+    descriptor: Buffer_Descriptor_Impl,
     loc := #caller_location,
 ) -> Buffer {
     device_impl := gles_device_get_impl(device, loc)
-    if !gles_buffer_descriptor_valid(device, descriptor, loc) {
-        return {}
-    }
-
-    actual_size := align_size(max(descriptor.size, u64(4)), COPY_BUFFER_ALIGNMENT)
+    actual_size := descriptor.size
+    // Index buffers need the element-array target, everything else uses arrays.
     target := u32(gl.ARRAY_BUFFER)
-    if .Index in descriptor.usage {
+    if .Index in descriptor.public_usage {
         target = gl.ELEMENT_ARRAY_BUFFER
     }
 
+    // Create and size the native GL buffer.
     gl_buffer := gl.create_buffer()
     if gl_buffer == 0 {
         gpu_report_validation_error(device, "failed to create GL buffer", loc)
@@ -194,26 +292,25 @@ gles_create_buffer :: proc(
     gl.buffer_data_size(target, i32(actual_size), gl.DYNAMIC_DRAW)
     gl.bind_buffer(target, {})
 
+    // Allocate the host shadow that mirrors the GL buffer contents.
     shadow := make([]u8, int(actual_size), device_impl.allocator)
-    tracker_index := shared_tracker_index_allocator_alloc(&device_impl.tracker_indices.buffers)
     impl, handle := add_impl(&device_impl.buffers, Gles_Buffer_Impl {
         base = _Buffer_Impl {
-            device        = device,
-            size          = actual_size,
-            visible_size  = descriptor.size,
-            tracker_index = tracker_index,
-            map_state     = Buffer_Map_State_Idle{},
-            usage         = map_buffer_usage(descriptor.usage),
-            is_coherent   = true,
+            device       = device,
+            size         = actual_size,
+            visible_size = descriptor.visible_size,
+            map_state    = Buffer_Map_State_Idle{},
+            usage        = descriptor.usage,
+            public_usage = descriptor.public_usage,
+            is_coherent  = true,
         },
         handle = {},
         gl_buffer = gl_buffer,
         target = target,
-        public_usage = descriptor.usage,
         shadow = shadow,
     })
+    // Roll back the GL object and shadow when the table insert fails.
     if impl == nil {
-        shared_tracker_index_allocator_free(&device_impl.tracker_indices.buffers, tracker_index)
         gl.delete_buffer(gl_buffer)
         delete(shadow, device_impl.allocator)
         return {}
@@ -222,26 +319,25 @@ gles_create_buffer :: proc(
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, device_impl.allocator)
     }
-
-    out := new_handle(Buffer, device, handle)
-    if descriptor.mapped_at_creation {
-        impl.mapped = true
-        impl.mapped_start = 0
-        impl.mapped_size = descriptor.size
-        impl.mapped_mode = .Write
-        impl.mapped_writable = true
-        impl.mapped_ptr = rawptr(raw_data(impl.shadow))
-        impl.map_state = Buffer_Map_State_Active {
-            ptr         = impl.mapped_ptr,
-            is_coherent = true,
-            range       = {0, descriptor.size},
-            mode        = .Write,
-        }
-    }
-    return out
+    return new_handle(Buffer, device, handle)
 }
 
+/*
+Releases the native GL buffer early while keeping the handle valid.
+
+Inputs:
+
+- `buffer`: Buffer whose native storage is destroyed.
+
+Note:
+
+- Empty, stale and already-destroyed handles are ignored without panicking.
+- A live or pending mapping is completed first so the shadow stays coherent.
+- The shadow, label, tracker index and table entry stay alive until the last
+  `gles_buffer_release`.
+*/
 gles_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
+    // Empty handles name no live buffer.
     if buffer == {} {
         return
     }
@@ -338,13 +434,17 @@ gles_buffer_mapped_range_checked :: proc(
         gpu_report_validation_error(buffer.device, "buffer is waiting on a pending mapping", loc)
         return nil, false
     case Buffer_Map_State_Init:
-        gpu_report_validation_error(buffer.device, "buffer is not mapped", loc)
-        return nil, false
+        // A creation mapping without Map_Write exposes the staging buffer over
+        // the application-visible range.
+        mapped_start = 0
+        mapped_end = impl.visible_size
+        base = state.staging_buffer.ptr
     case Buffer_Map_State_Idle:
         gpu_report_validation_error(buffer.device, "buffer is not mapped", loc)
         return nil, false
     }
 
+    // Validate alignment, WHOLE_MAP_SIZE resolution and mapped-region bounds.
     valid := true
     valid &= gpu_validate(
         buffer.device,
@@ -869,33 +969,65 @@ gles_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
         &device_impl.buffers,
         unpack_handle(Gles_Buffer_Handle, buffer.handle),
     )
+    // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     mapping := impl.map_state
+    // Reset the cached mapping bookkeeping before finishing the old mapping.
     impl.map_state = Buffer_Map_State_Idle{}
     impl.mapped = false
     impl.mapped_writable = false
     impl.mapped_ptr = nil
     impl.mapped_start = 0
     impl.mapped_size = 0
-    switch state in mapping {
+    switch &state in mapping {
     case Buffer_Map_State_Idle:
         return
     case Buffer_Map_State_Waiting:
+        // Cancel the pending future so the wait loop stops tracking it.
         if state.future_id != 0 {
             instance_impl := gles_device_instance_impl(device_impl, loc)
             sync.guard(&instance_impl.future_mtx)
             delete_key(&instance_impl.pending_futures, state.future_id)
         }
     case Buffer_Map_State_Init:
+        // Copy the staged creation contents into the host shadow and upload the
+        // whole buffer, then destroy the temporary staging buffer.
+        data := staging_buffer_get_data(&state.staging_buffer, loc)
+        n := min(len(impl.shadow), len(data))
+        if n > 0 {
+            copy(impl.shadow[:n], data[:n])
+        }
+        _ = staging_buffer_flush(&state.staging_buffer, loc)
+        staging_buffer_uninit(&state.staging_buffer, loc)
+        if !impl.destroyed {
+            gles_buffer_upload_all(impl)
+        }
     case Buffer_Map_State_Active:
+        // Publish host writes through the shadow mirror.
         if state.mode == .Write && !impl.destroyed {
             gles_buffer_flush_write(impl, loc)
         }
     }
 }
 
+/*
+Flushes host writes in a mapped range back to the GL buffer.
+
+Inputs:
+
+- `buffer`: Mapped buffer receiving the flush.
+- `offset`: Byte offset of the range start.
+- `size`: Byte length of the flush, or `0`/`WHOLE_MAP_SIZE` for the whole
+  mapping.
+
+Note:
+
+- No-op for unmapped, read-only-mapped, destroyed or stale buffers, because the
+  shadow is coherent for reads.
+- The flush end is clamped to the host shadow size.
+*/
 gles_buffer_flush_mapped_ranges :: proc(
     buffer: Buffer,
     offset: uint,
@@ -1089,6 +1221,7 @@ gles_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
         if impl.shadow != nil {
             delete(impl.shadow, device_impl.allocator)
         }
+        buffer_init_tracker_free(&impl.init)
         remove_handle_impl(&device_impl.buffers, impl.handle)
     }
 }

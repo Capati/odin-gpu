@@ -213,39 +213,46 @@ d3d11_pipeline_release_local_coms :: proc(
     if vs != nil {vs->Release()}
 }
 
+/*
+Creates a D3D11 render pipeline from a descriptor.
+
+Inputs:
+
+- `device`: Device that will own the pipeline.
+- `descriptor`: Render pipeline descriptor with shaders, vertex buffers,
+  primitive/depth-stencil/multisample state and optional layout.
+
+Returns:
+
+- A new `Render_Pipeline` handle, or `{}` on validation/creation failure.
+
+Note:
+
+- Rejects point polygon mode, missing/invalid compiled shaders, fragment UAV
+  slots overlapping color attachments and unsupported conservative rasterization.
+- Builds the input layout from vertex shader reflection, creates blend/
+  rasterizer/depth-stencil states, caches stage masks/UAV groups and retains the
+  shader modules and optional layout.
+*/
 d3d11_create_render_pipeline :: proc(
     device: Device,
     descriptor: Render_Pipeline_Descriptor,
     loc := #caller_location,
 ) -> Render_Pipeline {
+    // Use scratch storage for temporary input-layout descriptors and names.
     device_impl := d3d11_device_get_impl(device, loc)
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    if !_validate_render_pipeline_descriptor(device, descriptor, loc) {
-        return {}
-    }
 
-    sample_count := descriptor.multisample.count
-    if sample_count == 0 {
-        sample_count = 1
-    }
-    switch sample_count {
-    case 1, 2, 4, 8, 16:
-    case:
-        gpu_report_validation_error(device, "unsupported multisample count", loc)
-        return {}
-    }
+    // Normalize sample count and reject unsupported polygon mode.
+    sample_count := max(u32(1), descriptor.multisample.count)
 
     if descriptor.primitive.polygon_mode == .Point {
         gpu_report_validation_error(device, "polygon mode point is not supported", loc)
         return {}
     }
-    if descriptor.primitive.polygon_mode == .Line &&
-       !device_has_feature(device, .Polygon_Mode_Line) {
-        gpu_report_validation_error(device, "polygon mode line requires Polygon_Mode_Line", loc)
-        return {}
-    }
 
+    // Resolve the optional layout and compile the vertex shader variant.
     is_empty_layout := descriptor.layout == {}
     layout_impl: ^D3D11_Pipeline_Layout_Impl
     if !is_empty_layout {
@@ -281,6 +288,7 @@ d3d11_create_render_pipeline :: proc(
             gpu_report_validation_error(device, ps_msg, loc)
             return {}
         }
+        compiled_ps = ps
         if compiled_ps != nil {
             color_count := u32(len(fragment.targets))
             for binding in compiled_ps.bindings {
@@ -294,12 +302,12 @@ d3d11_create_render_pipeline :: proc(
                 }
             }
         }
-        compiled_ps = ps
     }
 
     // Build input layout from vertex shader reflection paired by shader_location.
     input_elements := make([dynamic]d3d11.INPUT_ELEMENT_DESC, 0, 16, ta)
 
+    // Match descriptor attributes to vertex inputs and track covered parameters.
     input_count := len(compiled_vs.inputs)
     covered := make([]bool, input_count, ta)
     for buffer, slot in descriptor.vertex.buffers {
@@ -452,13 +460,15 @@ d3d11_create_render_pipeline :: proc(
             rt.BlendOpAlpha = d3d11_conv_to_blend_op(blend.alpha.operation)
         }
     }
+    // Create the blend state; release the possibly-nil input layout on failure.
     blend_state: ^d3d11.IBlendState
     if device_impl.d3d_device->CreateBlendState(&blend_desc, &blend_state) != win32.S_OK {
-        input_layout->Release()
+        d3d11_pipeline_release_local_coms(nil, nil, input_layout, nil, nil, nil)
         gpu_report_validation_error(device, "failed to create blend state", loc)
         return {}
     }
 
+    // Translate primitive state, depth bias and rasterizer settings.
     primitive := descriptor.primitive
     bias: Depth_Bias_State
     if descriptor.depth_stencil != nil {
@@ -467,8 +477,14 @@ d3d11_create_render_pipeline :: proc(
     rasterizer_state: ^d3d11.IRasterizerState
     if primitive.conservative {
         if device_impl.d3d_device3 == nil {
-            blend_state->Release()
-            input_layout->Release()
+            d3d11_pipeline_release_local_coms(
+                nil,
+                nil,
+                input_layout,
+                blend_state,
+                nil,
+                nil,
+            )
             gpu_report_validation_error(
                 device,
                 "conservative rasterization is not available on this D3D11 device",
@@ -493,8 +509,14 @@ d3d11_create_render_pipeline :: proc(
         state2: ^D3D11_IRasterizerState2
         hr := device_impl.d3d_device3->CreateRasterizerState2(&rasterizer_desc2, &state2)
         if hr != win32.S_OK || state2 == nil {
-            blend_state->Release()
-            input_layout->Release()
+            d3d11_pipeline_release_local_coms(
+                nil,
+                nil,
+                input_layout,
+                blend_state,
+                nil,
+                nil,
+            )
             gpu_report_validation_error(
                 device,
                 "failed to create conservative rasterizer state",
@@ -518,13 +540,20 @@ d3d11_create_render_pipeline :: proc(
         }
         if device_impl.d3d_device->CreateRasterizerState(&rast_desc, &rasterizer_state) !=
            win32.S_OK {
-            blend_state->Release()
-            input_layout->Release()
+            d3d11_pipeline_release_local_coms(
+                nil,
+                nil,
+                input_layout,
+                blend_state,
+                nil,
+                nil,
+            )
             gpu_report_validation_error(device, "failed to create rasterizer state", loc)
             return {}
         }
     }
 
+    // Translate depth/stencil compare, write and stencil face state.
     ds_desc: d3d11.DEPTH_STENCIL_DESC
     if descriptor.depth_stencil != nil {
         ds := descriptor.depth_stencil
@@ -555,16 +584,23 @@ d3d11_create_render_pipeline :: proc(
             ds_desc.BackFace.StencilPassOp = d3d11_conv_to_stencil_op(ds.stencil.back.pass_op)
         }
     }
+    // Create the depth-stencil state, cleaning up earlier states on failure.
     depth_stencil_state: ^d3d11.IDepthStencilState
     if device_impl.d3d_device->CreateDepthStencilState(&ds_desc, &depth_stencil_state) !=
        win32.S_OK {
-        rasterizer_state->Release()
-        blend_state->Release()
-        input_layout->Release()
+        d3d11_pipeline_release_local_coms(
+            nil,
+            nil,
+            input_layout,
+            blend_state,
+            rasterizer_state,
+            nil,
+        )
         gpu_report_validation_error(device, "failed to create depth/stencil state", loc)
         return {}
     }
 
+    // Build per-group stage masks and fragment UAV group bits from bindings.
     group_stage_mask: [MAX_BIND_GROUPS]u8
     fragment_uav_groups: u32
     for binding in compiled_vs.bindings {
@@ -634,7 +670,10 @@ d3d11_create_render_pipeline :: proc(
         pipeline_impl.stencil_write_enabled =
             stencil_state_is_enabled_d3d11(descriptor.depth_stencil.stencil) &&
             descriptor.depth_stencil.stencil.write_mask != 0
+        pipeline_impl.depth_read_only = !pipeline_impl.depth_write_enabled
+        pipeline_impl.stencil_read_only = !pipeline_impl.stencil_write_enabled
     }
+    // Record sample/topology and vertex-buffer stride/step metadata.
     pipeline_impl.sample_count = sample_count
     pipeline_impl.topology = descriptor.primitive.topology
     pipeline_impl.strip_index_format = descriptor.primitive.strip_index_format

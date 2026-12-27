@@ -108,15 +108,18 @@ vk_subgroup_stage_options :: proc(
             return {}, false
         }
     } else if metadata, found := vk_shader_module_find_entry_point(module, entry_point); found {
+        // Raw SPIR-V modules carry subgroup options in entry-point metadata.
         option = metadata.subgroup_size
         workgroup_size_x = metadata.workgroup_size[0]
     }
 
+    // Reject options that do not apply to this shader stage.
     if !vk_subgroup_size_stage_supported(option, stage) {
         gpu_report_validation_error(
             device,
             fmt.tprintf(
-                "subgroup size configuration of entry point '%s' is not supported in this shader stage",
+                "subgroup size configuration of entry point '%s' is not " +
+                "supported in this shader stage",
                 entry_point,
             ),
             loc,
@@ -732,13 +735,15 @@ vk_layout_entry_accepts_binding :: proc(
         return false
     }
 
+    // Binding arrays must agree on fixed counts or declare a non-zero maximum.
     if binding.is_binding_array {
         if fixed, ok := binding.binding_array_size.?; ok {
             if layout_entry.count != fixed {
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "pipeline layout binding %d:%d array count %d does not match shader count %d",
+                        "pipeline layout binding %d:%d array count %d does not " +
+                        "match shader count %d",
                         binding.group,
                         binding.binding,
                         layout_entry.count,
@@ -755,7 +760,8 @@ vk_layout_entry_accepts_binding :: proc(
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "pipeline layout binding %d:%d must declare an array count for the unbounded shader binding array",
+                        "pipeline layout binding %d:%d must declare an array " +
+                        "count for the unbounded shader binding array",
                         binding.group,
                         binding.binding,
                     ),
@@ -804,7 +810,8 @@ vk_layout_entry_accepts_binding :: proc(
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "pipeline layout binding %d:%d storage buffer access is incompatible with the shader",
+                        "pipeline layout binding %d:%d storage buffer access is " +
+                        "incompatible with the shader",
                         binding.group,
                         binding.binding,
                     ),
@@ -824,12 +831,15 @@ vk_layout_entry_accepts_binding :: proc(
             )
             return false
         }
+        // A layout minimum of zero means no constraint; otherwise it must meet
+        // the shader minimum.
         if min_size, shader_has_min := binding.min_binding_size.?; shader_has_min {
             if entry_type.min_binding_size != 0 && entry_type.min_binding_size < u64(min_size) {
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "pipeline layout binding %d:%d min_binding_size %d is smaller than the shader minimum %d",
+                        "pipeline layout binding %d:%d min_binding_size %d is " +
+                        "smaller than the shader minimum %d",
                         binding.group,
                         binding.binding,
                         entry_type.min_binding_size,
@@ -842,13 +852,15 @@ vk_layout_entry_accepts_binding :: proc(
         }
         return true
     case Sampler_Binding_Layout:
+        // Filtering and comparison samplers are distinct binding types.
         #partial switch binding.kind {
         case .Sampler:
             if entry_type.type == .Comparison || entry_type.type == .Binding_Not_Used {
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "pipeline layout binding %d:%d sampler type is incompatible with the shader sampler",
+                        "pipeline layout binding %d:%d sampler type is " +
+                        "incompatible with the shader sampler",
                         binding.group,
                         binding.binding,
                     ),
@@ -906,7 +918,8 @@ vk_layout_entry_accepts_binding :: proc(
             gpu_report_validation_error(
                 device,
                 fmt.tprintf(
-                    "pipeline layout binding %d:%d texture view dimension does not match the shader",
+                    "pipeline layout binding %d:%d texture view dimension does " +
+                    "not match the shader",
                     binding.group,
                     binding.binding,
                 ),
@@ -954,11 +967,13 @@ vk_layout_entry_accepts_binding :: proc(
         }
         return true
     case Storage_Texture_Binding_Layout:
+        // Unspecified layout fields default to RGBA8 unorm and write-only.
         if binding.kind != .Storage_Texture {
             gpu_report_validation_error(
                 device,
                 fmt.tprintf(
-                    "pipeline layout binding %d:%d is a storage texture but the shader binding is not",
+                    "pipeline layout binding %d:%d is a storage texture but " +
+                    "the shader binding is not",
                     binding.group,
                     binding.binding,
                 ),
@@ -990,7 +1005,8 @@ vk_layout_entry_accepts_binding :: proc(
             gpu_report_validation_error(
                 device,
                 fmt.tprintf(
-                    "pipeline layout binding %d:%d storage texture format, access or dimension does not match the shader",
+                    "pipeline layout binding %d:%d storage texture format, " +
+                    "access or dimension does not match the shader",
                     binding.group,
                     binding.binding,
                 ),
@@ -1000,10 +1016,12 @@ vk_layout_entry_accepts_binding :: proc(
         }
         return true
     case External_Texture_Binding_Layout:
+        // Vulkan layouts cannot represent external textures here.
         gpu_report_validation_error(
             device,
             fmt.tprintf(
-                "pipeline layout binding %d:%d external textures are not supported by the Vulkan backend",
+                "pipeline layout binding %d:%d external textures are not " +
+                "supported by the Vulkan backend",
                 binding.group,
                 binding.binding,
             ),
@@ -1011,11 +1029,13 @@ vk_layout_entry_accepts_binding :: proc(
         )
         return false
     case Acceleration_Structure_Binding_Layout:
+        // Acceleration-structure layouts only match AS shader bindings.
         if binding.kind != .Acceleration_Structure {
             gpu_report_validation_error(
                 device,
                 fmt.tprintf(
-                    "pipeline layout binding %d:%d is an acceleration structure but the shader binding is not",
+                    "pipeline layout binding %d:%d is an acceleration " +
+                    "structure but the shader binding is not",
                     binding.group,
                     binding.binding,
                 ),
@@ -1086,11 +1106,13 @@ vk_pipeline_layout_validate_reflected :: proc(
                 continue
             }
             binding := reflection.bindings[int(binding_index)]
+            // Enforce both device limits and the layout's declared group count.
             if binding.group >= limits.max_bind_groups || binding.group >= MAX_BIND_GROUPS {
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "shader binding group %d exceeds the device's `max_bind_groups` limit of %d",
+                        "shader binding group %d exceeds the device's " +
+                        "`max_bind_groups` limit of %d",
                         binding.group,
                         limits.max_bind_groups,
                     ),
@@ -1244,11 +1266,13 @@ vk_pipeline_layout_infer :: proc(
                 continue
             }
             binding := reflection.bindings[int(binding_index)]
+            // Enforce the device's bind group limit before allocating a group.
             if binding.group >= limits.max_bind_groups || binding.group >= MAX_BIND_GROUPS {
                 gpu_report_validation_error(
                     device,
                     fmt.tprintf(
-                        "shader binding group %d exceeds the device's `max_bind_groups` limit of %d",
+                        "shader binding group %d exceeds the device's " +
+                        "`max_bind_groups` limit of %d",
                         binding.group,
                         limits.max_bind_groups,
                     ),
@@ -1287,7 +1311,8 @@ vk_pipeline_layout_infer :: proc(
                     gpu_report_validation_error(
                         device,
                         fmt.tprintf(
-                            "shader stages declare incompatible binding types for group %d binding %d",
+                            "shader stages declare incompatible binding types " +
+                            "for group %d binding %d",
                             binding.group,
                             binding.binding,
                         ),
@@ -1324,10 +1349,11 @@ vk_pipeline_layout_infer :: proc(
         slice.sort_by(entries, proc(a, b: Bind_Group_Layout_Entry) -> bool {
             return a.binding < b.binding
         })
-        group_layouts[group] = vk_create_bind_group_layout(device, {
+        group_layouts[group] = device_create_bind_group_layout(device, {
                 entries = entries,
             }, loc)
         if group_layouts[group] == {} {
+            // Release layouts created before this failure.
             for previous in 0 ..< group {
                 if group_layouts[previous] != {} {
                     vk_bind_group_layout_release(group_layouts[previous], loc)
@@ -1641,16 +1667,19 @@ vk_build_specialization_info :: proc(
         }
         matched[key] = true
 
+        // Vector overrides cannot be represented by scalar specialization values.
         if override.vector_size != 0 {
             gpu_report_validation_error(
                 device,
                 fmt.tprintf(
-                    "pipeline constant '%s' refers to a vector override, which cannot be specialized",
+                    "pipeline constant '%s' refers to a vector override, " +
+                    "which cannot be specialized",
                     key,
                 ),
             )
             return nil, false
         }
+        // Require a scalar kind and at least one specialization constant id.
         kind, has_kind := override.scalar_kind.?
         if !has_kind || len(override.spec_ids) == 0 {
             gpu_report_validation_error(

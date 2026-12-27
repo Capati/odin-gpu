@@ -18,6 +18,7 @@ python build.py <name> run
 - [Square](#square)
 - [Blend](#blend)
 - [Vertex Buffer](#vertex-buffer)
+- [Immediates](#immediates)
 - [Coordinate System](#coordinate-system)
 - [Colored Cube](#colored-cube)
 - [Rotating Cube](#rotating-cube)
@@ -77,6 +78,14 @@ This example shows blending in sRGB or linear space.
 
 Generates procedural triangle geometry with subdivision and renders it using
 a vertex buffer. Shows how to create and upload vertex data to the GPU.
+
+### Immediates
+
+Renders a ring of spheres, passing each sphere's color and position to the
+vertex shader as immediate data (`var<immediate>`) instead of a per-object
+uniform buffer or bind group. Vulkan implements immediates with push constants
+and Direct3D 12 with root constants; Direct3D 11 and OpenGL emulate them.
+Requires the `Immediates` feature; runs natively and on WebGPU/WebGL2.
 
 ### Coordinate System
 

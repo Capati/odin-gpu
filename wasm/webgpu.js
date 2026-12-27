@@ -2070,7 +2070,7 @@
                 const reason = this.odinEnumValue('DeviceLostReason', info.reason);
 
                 const devicePtr = this.mem.exports.js_alloc(4);
-                this.mem.storeI32(devicePtr, deviceIdx);
+                this.mem.storeI32(devicePtr, device.__odinHandle ?? 0);
 
                 const messageAddr = this.makeMessageArg(info.message);
                 this.callCallback(deviceLostCallbackInfo, [devicePtr, reason, messageAddr]);
@@ -2093,8 +2093,15 @@
                   status = this.odinEnumValue('ErrorType', 'unknown');
                 }
 
+                const devicePtr = this.mem.exports.js_alloc(4);
+                this.mem.storeI32(devicePtr, device.__odinHandle ?? 0);
                 const messageAddr = this.makeMessageArg(ev.error.message);
-                this.callCallback(uncapturedErrorCallbackInfo, [deviceIdx, status, messageAddr]);
+                this.callCallback(uncapturedErrorCallbackInfo, [
+                  devicePtr,
+                  status,
+                  messageAddr,
+                ]);
+                this.mem.exports.js_free(devicePtr);
                 this.mem.exports.js_free(messageAddr);
               };
             }
@@ -2257,7 +2264,7 @@
          */
         webgpuBufferGetUsage: (bufferIdx) => {
           const buffer = this.buffers.getPacked(bufferIdx);
-          return buffer.buffer.usage;
+          return BigInt(buffer.buffer.usage);
         },
 
         /**
@@ -3366,6 +3373,20 @@
         webgpuDevicePushErrorScope: (deviceIdx, filterInt) => {
           const device = this.devices.get(deviceIdx);
           device.pushErrorScope(ENUMS.ErrorFilter[filterInt]);
+        },
+
+        /**
+         * Stores the Odin wrapper pointer so device callbacks can hand the
+         * core handle back to Odin.
+         *
+         * @param {number} deviceIdx
+         * @param {number} handlePtr
+         */
+        webgpuDeviceSetOdinHandle: (deviceIdx, handlePtr) => {
+          const device = this.devices.get(deviceIdx);
+          if (device !== undefined) {
+            device.__odinHandle = handlePtr;
+          }
         },
 
         ...this.devices.interface(true),
@@ -4679,7 +4700,7 @@
          */
         webgpuTextureGetUsage: (textureIdx) => {
           const texture = this.textures.getPacked(textureIdx);
-          return texture.usage;
+          return BigInt(texture.usage);
         },
 
         /**

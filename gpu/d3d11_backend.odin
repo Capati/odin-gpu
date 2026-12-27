@@ -16,7 +16,7 @@ Instance operations for the D3D11 backend.
 Entries resolve the D3D11 instance payload through the core instance entry
 list.
 */
-_d3d11_instance_api :: Backend_Instance_Api {
+_D3D11_INSTANCE_API :: Backend_Instance_Api {
     process_events             = d3d11_instance_process_events,
     create_adapter             = d3d11_instance_create_adapter,
     enumerate_adapters         = d3d11_instance_enumerate_adapters,
@@ -30,7 +30,7 @@ _d3d11_instance_api :: Backend_Instance_Api {
 /*
 Adapter operations for the D3D11 backend.
 */
-_d3d11_adapter_api :: Backend_Adapter_Api {
+_D3D11_ADAPTER_API :: Backend_Adapter_Api {
     get_features               = d3d11_adapter_get_features,
     get_info                   = d3d11_adapter_get_info,
     info_free_members          = d3d11_adapter_info_free_members,
@@ -47,7 +47,7 @@ _d3d11_adapter_api :: Backend_Adapter_Api {
 /*
 Surface operations for the D3D11 backend.
 */
-_d3d11_surface_api :: Backend_Surface_Api {
+_D3D11_SURFACE_API :: Backend_Surface_Api {
     get_capabilities          = d3d11_surface_get_capabilities,
     configure                 = d3d11_surface_configure,
     get_configuration         = d3d11_surface_get_configuration,
@@ -66,7 +66,7 @@ Native device operations for the D3D11 backend.
 Covers device lifecycle, resources, pipelines, encoders, render/compute/ray
 tracing passes, render bundles, acceleration structures and external textures.
 */
-_d3d11_device_api :: Backend_Device_Api {
+_D3D11_DEVICE_API :: Backend_Device_Api {
     poll                                                    = d3d11_device_poll,
     get_native_metal_device                                 = d3d11_device_get_native_metal_device,
     get_adapter                                             = d3d11_device_get_adapter,
@@ -424,7 +424,7 @@ _d3d11_device_api :: Backend_Device_Api {
 /*
 Queue operations for the D3D11 backend.
 */
-_d3d11_queue_api :: Backend_Queue_Api {
+_D3D11_QUEUE_API :: Backend_Queue_Api {
     submit_for_index               = d3d11_queue_submit_for_index,
     get_timestamp_period           = d3d11_queue_get_timestamp_period,
     get_native_metal_command_queue = d3d11_queue_get_native_metal_command_queue,
@@ -445,13 +445,13 @@ The API bundle is embedded by value in the read-only `_d3d11_entry`; the core
 instance stores a pointer to `_d3d11_entry.api` so converted procedures reach
 the backend without touching mutable globals.
 */
-_d3d11_api :: Backend_Api {
+_D3D11_API :: Backend_Api {
     backend  = .D3D11,
-    instance = _d3d11_instance_api,
-    adapter  = _d3d11_adapter_api,
-    surface  = _d3d11_surface_api,
-    device   = _d3d11_device_api,
-    queue    = _d3d11_queue_api,
+    instance = _D3D11_INSTANCE_API,
+    adapter  = _D3D11_ADAPTER_API,
+    surface  = _D3D11_SURFACE_API,
+    device   = _D3D11_DEVICE_API,
+    queue    = _D3D11_QUEUE_API,
 }
 
 /*
@@ -460,7 +460,7 @@ Static registration record for the D3D11 backend.
 @rodata
 _d3d11_entry := Backend_Entry {
     backend         = .D3D11,
-    api             = _d3d11_api,
+    api             = _D3D11_API,
     is_embedded     = false,
     get_features    = d3d11_get_instance_features,
     get_limits      = d3d11_get_instance_limits,

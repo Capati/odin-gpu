@@ -13,7 +13,7 @@ WebGPU registration entry.
 /*
 Instance operations for the WebGPU backend.
 */
-_webgpu_instance_api :: Backend_Instance_Api {
+_WEBGPU_INSTANCE_API :: Backend_Instance_Api {
     process_events             = webgpu_instance_process_events,
     create_adapter             = webgpu_instance_create_adapter,
     enumerate_adapters         = webgpu_instance_enumerate_adapters,
@@ -28,7 +28,7 @@ _webgpu_instance_api :: Backend_Instance_Api {
 /*
 Adapter operations for the WebGPU backend.
 */
-_webgpu_adapter_api :: Backend_Adapter_Api {
+_WEBGPU_ADAPTER_API :: Backend_Adapter_Api {
     get_features                = webgpu_adapter_get_features,
     get_info                    = webgpu_adapter_get_info,
     info_free_members           = webgpu_adapter_info_free_members,
@@ -50,7 +50,7 @@ webgpu_surface_wait_frame :: proc(surface: Surface, loc := #caller_location) {}
 /*
 Surface operations for the WebGPU backend.
 */
-_webgpu_surface_api :: Backend_Surface_Api {
+_WEBGPU_SURFACE_API :: Backend_Surface_Api {
     get_capabilities          = webgpu_surface_get_capabilities,
     configure                 = webgpu_surface_configure,
     get_configuration         = webgpu_surface_get_configuration,
@@ -66,7 +66,7 @@ _webgpu_surface_api :: Backend_Surface_Api {
 /*
 Device operations for the WebGPU backend.
 */
-_webgpu_device_api :: Backend_Device_Api {
+_WEBGPU_DEVICE_API :: Backend_Device_Api {
     poll                                                    = webgpu_device_poll,
     get_native_metal_device                                 = webgpu_device_get_native_metal_device,
     get_adapter                                             = webgpu_device_get_adapter,
@@ -419,7 +419,7 @@ _webgpu_device_api :: Backend_Device_Api {
 /*
 Queue operations for the WebGPU backend.
 */
-_webgpu_queue_api :: Backend_Queue_Api {
+_WEBGPU_QUEUE_API :: Backend_Queue_Api {
     submit_for_index               = webgpu_queue_submit_for_index,
     get_timestamp_period           = webgpu_queue_get_timestamp_period,
     get_native_metal_command_queue = webgpu_queue_get_native_metal_command_queue,
@@ -436,13 +436,13 @@ _webgpu_queue_api :: Backend_Queue_Api {
 /*
 Entry table for the WebGPU backend.
 */
-_webgpu_api :: Backend_Api {
+_WEBGPU_API :: Backend_Api {
     backend  = .WebGPU,
-    instance = _webgpu_instance_api,
-    adapter  = _webgpu_adapter_api,
-    surface  = _webgpu_surface_api,
-    device   = _webgpu_device_api,
-    queue    = _webgpu_queue_api,
+    instance = _WEBGPU_INSTANCE_API,
+    adapter  = _WEBGPU_ADAPTER_API,
+    surface  = _WEBGPU_SURFACE_API,
+    device   = _WEBGPU_DEVICE_API,
+    queue    = _WEBGPU_QUEUE_API,
 }
 
 /*
@@ -451,7 +451,7 @@ Static registration record for the WebGPU backend.
 @rodata
 _webgpu_entry := Backend_Entry {
     backend         = .WebGPU,
-    api             = _webgpu_api,
+    api             = _WEBGPU_API,
     is_embedded     = false,
     get_features    = webgpu_get_instance_features,
     get_limits      = webgpu_get_instance_limits,

@@ -8,7 +8,7 @@ Instance operations for the GLES/WebGL backend.
 The JS build keeps a single active backend, so `_js_active_entry` points at
 this entry after `create_instance` selects GLES.
 */
-_gles_instance_api :: Backend_Instance_Api {
+_GLES_INSTANCE_API :: Backend_Instance_Api {
     process_events             = gles_instance_process_events,
     create_adapter             = gles_instance_create_adapter,
     enumerate_adapters         = gles_instance_enumerate_adapters,
@@ -23,7 +23,7 @@ _gles_instance_api :: Backend_Instance_Api {
 /*
 Adapter operations for the GLES/WebGL backend.
 */
-_gles_adapter_api :: Backend_Adapter_Api {
+_GLES_ADAPTER_API :: Backend_Adapter_Api {
     get_features               = gles_adapter_get_features,
     get_info                   = gles_adapter_get_info,
     info_free_members          = gles_adapter_info_free_members,
@@ -45,7 +45,7 @@ gles_surface_wait_frame :: proc(surface: Surface, loc := #caller_location) {}
 /*
 Surface operations for the GLES/WebGL backend.
 */
-_gles_surface_api :: Backend_Surface_Api {
+_GLES_SURFACE_API :: Backend_Surface_Api {
     get_capabilities          = gles_surface_get_capabilities,
     configure                 = gles_surface_configure,
     get_configuration         = gles_surface_get_configuration,
@@ -61,7 +61,7 @@ _gles_surface_api :: Backend_Surface_Api {
 /*
 Device operations for the GLES/WebGL backend.
 */
-_gles_device_api :: Backend_Device_Api {
+_GLES_DEVICE_API :: Backend_Device_Api {
     poll                                                    = gles_device_poll,
     get_native_metal_device                                 = gles_device_get_native_metal_device,
     get_adapter                                             = gles_device_get_adapter,
@@ -347,7 +347,7 @@ _gles_device_api :: Backend_Device_Api {
 /*
 Queue operations for the GLES/WebGL backend.
 */
-_gles_queue_api :: Backend_Queue_Api {
+_GLES_QUEUE_API :: Backend_Queue_Api {
     submit_for_index               = gles_queue_submit_for_index,
     get_timestamp_period           = gles_queue_get_timestamp_period,
     get_native_metal_command_queue = gles_queue_get_native_metal_command_queue,
@@ -364,13 +364,13 @@ _gles_queue_api :: Backend_Queue_Api {
 /*
 Entry table for the GLES/WebGL backend.
 */
-_gles_api :: Backend_Api {
+_GLES_API :: Backend_Api {
     backend  = .OpenGLES,
-    instance = _gles_instance_api,
-    adapter  = _gles_adapter_api,
-    surface  = _gles_surface_api,
-    device   = _gles_device_api,
-    queue    = _gles_queue_api,
+    instance = _GLES_INSTANCE_API,
+    adapter  = _GLES_ADAPTER_API,
+    surface  = _GLES_SURFACE_API,
+    device   = _GLES_DEVICE_API,
+    queue    = _GLES_QUEUE_API,
 }
 
 /*
@@ -379,7 +379,7 @@ Static registration record for the GLES/WebGL backend.
 @rodata
 _gles_entry := Backend_Entry {
     backend         = .OpenGLES,
-    api             = _gles_api,
+    api             = _GLES_API,
     is_embedded     = false,
     get_features    = gles_get_instance_features,
     get_limits      = gles_get_instance_limits,

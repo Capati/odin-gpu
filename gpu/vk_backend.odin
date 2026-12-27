@@ -8,7 +8,7 @@ Instance operations for the Vulkan backend.
 Entries resolve the Vulkan instance payload through the core instance entry
 list.
 */
-_vk_instance_api :: Backend_Instance_Api {
+_VK_INSTANCE_API :: Backend_Instance_Api {
     process_events             = vk_instance_process_events,
     create_adapter             = vk_instance_create_adapter,
     enumerate_adapters         = vk_instance_enumerate_adapters,
@@ -22,7 +22,7 @@ _vk_instance_api :: Backend_Instance_Api {
 /*
 Adapter operations for the Vulkan backend.
 */
-_vk_adapter_api :: Backend_Adapter_Api {
+_VK_ADAPTER_API :: Backend_Adapter_Api {
     get_features               = vk_adapter_get_features,
     get_info                   = vk_adapter_get_info,
     info_free_members          = vk_adapter_info_free_members,
@@ -39,7 +39,7 @@ _vk_adapter_api :: Backend_Adapter_Api {
 /*
 Surface operations for the Vulkan backend.
 */
-_vk_surface_api :: Backend_Surface_Api {
+_VK_SURFACE_API :: Backend_Surface_Api {
     get_capabilities          = vk_surface_get_capabilities,
     configure                 = vk_surface_configure,
     get_configuration         = vk_surface_get_configuration,
@@ -58,7 +58,7 @@ Native device operations for the Vulkan backend.
 Device operations resolve the active Vulkan device payload through the backend
 dispatch table.
 */
-_vk_device_api :: Backend_Device_Api {
+_VK_DEVICE_API :: Backend_Device_Api {
     poll                                                    = vk_device_poll,
     get_native_metal_device                                 = vk_device_get_native_metal_device,
     get_adapter                                             = vk_device_get_adapter,
@@ -348,7 +348,7 @@ _vk_device_api :: Backend_Device_Api {
 /*
 Queue operations for the Vulkan backend.
 */
-_vk_queue_api :: Backend_Queue_Api {
+_VK_QUEUE_API :: Backend_Queue_Api {
     submit_for_index               = vk_queue_submit_for_index,
     get_timestamp_period           = vk_queue_get_timestamp_period,
     get_native_metal_command_queue = vk_queue_get_native_metal_command_queue,
@@ -369,13 +369,13 @@ The API bundle is embedded by value in the read-only `_vk_entry`; the core
 instance stores a pointer to `_vk_entry.api` so converted procedures reach the
 backend without touching mutable globals.
 */
-_vk_api :: Backend_Api {
+_VK_API :: Backend_Api {
     backend  = .Vulkan,
-    instance = _vk_instance_api,
-    adapter  = _vk_adapter_api,
-    surface  = _vk_surface_api,
-    device   = _vk_device_api,
-    queue    = _vk_queue_api,
+    instance = _VK_INSTANCE_API,
+    adapter  = _VK_ADAPTER_API,
+    surface  = _VK_SURFACE_API,
+    device   = _VK_DEVICE_API,
+    queue    = _VK_QUEUE_API,
 }
 
 /*
@@ -384,7 +384,7 @@ Static registration record for the Vulkan backend.
 @rodata
 _vk_entry := Backend_Entry {
     backend         = .Vulkan,
-    api             = _vk_api,
+    api             = _VK_API,
     is_embedded     = false,
     get_features    = vk_get_instance_features,
     get_limits      = vk_get_instance_limits,

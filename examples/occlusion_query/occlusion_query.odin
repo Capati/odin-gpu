@@ -202,7 +202,11 @@ CUBE_INDICES := [36]u16 {
 
 init_query_resources :: proc(ctx: ^app.Application) {
     // Occlusion queries are core WebGPU, unlike timestamps: no feature gate.
-    state.supported = true
+    // WebGL2 cannot resolve query results synchronously, so skip them there.
+    state.supported = gpu.device_backend(ctx.device) != .OpenGLES
+    if !state.supported {
+        return
+    }
 
     state.query_set = gpu.device_create_query_set(ctx.device, {
         label = TITLE + " - Occlusion query set",
@@ -619,7 +623,10 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
 
         mu.checkbox(&state.mu_ctx, "Animate", &state.animation)
 
-        if visible_count > 0 {
+        if !state.supported {
+            mu.layout_row(&state.mu_ctx, {-1}, 0)
+            mu.label(&state.mu_ctx, "Occlusion queries unsupported")
+        } else if visible_count > 0 {
             widths: [CUBE_COUNT]i32
             for index in 0 ..< visible_count {
                 widths[index] = SWATCH_SIZE

@@ -13,7 +13,7 @@
 </p>
 
 A modern graphics API for [Odin][], inspired by the [WebGPU][] specification.
-One API over Vulkan, DirectX 11, WebGPU and WebGL2/GLES, with a built-in WGSL
+One API over Vulkan, DirectX 11, WebGPU and OpenGL/WebGL2, with a built-in WGSL
 compiler.
 
 [Website](https://capati.github.io/odin-gpu/) &middot;
@@ -35,13 +35,14 @@ Backend status by platform:
 | Vulkan | In Progress | In Progress | In Progress (MoltenVK) | |
 | DirectX 11 | In Progress (fallback) | | | |
 | WebGPU | | | | In Progress |
-| WebGL2 / GLES | | | | In Progress (subset) |
+| OpenGL / WebGL2 | In Progress | In Progress (EGL) | Planned (EGL/ANGLE) | In Progress (subset) |
 | DirectX 12 | Planned | | | |
 | Metal | | | Planned | |
-| OpenGL | Parked | Parked | Parked | |
 
 `In Progress` means the backend exists but spec coverage and validation are
-still being worked on. See the
+still being worked on. macOS OpenGL is planned through EGL/ANGLE; the current
+build includes the EGL backend on Linux only because `gpu/lib/egl` links
+`system:EGL` directly. See the
 [documentation](https://capati.github.io/odin-gpu/docs/#backends) for details.
 
 ## Getting started

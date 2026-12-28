@@ -133,7 +133,7 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
     </p>
     <p>
       The compiler is <strong>in-tree</strong>: its WGSL frontend, validator, reflection pass and
-      SPIR-V/HLSL/GLSL ES backends live in <code>gpu/shader/</code> as Odin code shipped with the
+      SPIR-V/HLSL/GLSL backends live in <code>gpu/shader/</code> as Odin code shipped with the
       package. Consuming projects do not need an external shader toolchain, and examples do not
       check in generated artifacts.
     </p>
@@ -155,8 +155,11 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
         features are reported by the browser.
       </li>
       <li>
-        <strong>WebGL2 / GLES:</strong> the in-tree backend translates WGSL to GLSL ES 3.00.
-        Unsupported stages, operations and resource types are rejected explicitly.
+        <strong>OpenGL / WebGL2 / GLES:</strong> the in-tree backend selects GLSL ES 3.00-3.20 or
+        desktop GLSL 3.30-4.50 core from the GL context version, emits extension/version gates for
+        cube arrays, packing, sample variables and texture queries, and attaches a v2 binding
+        sidecar describing sampler and storage shape for pipeline-layout validation. Unsupported
+        stages, operations and resource types are rejected explicitly.
       </li>
     </ul>
     <p>
@@ -178,8 +181,8 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
     <p>
       Native backends still accept other source/artifact formats where needed (SPIR-V, DXBC, GLSL,
       DXIL and MSL), but examples, tests and internal helpers are WGSL-only. For offline tools, the{" "}
-      <a href={WGSL_CLI_URL}><code>wgslc</code></a> command compiles WGSL to SPIR-V, HLSL or GLSL ES
-      together with the matching binding sidecar.
+      <a href={WGSL_CLI_URL}><code>wgslc</code></a> command compiles WGSL to SPIR-V, HLSL, GLSL ES
+      or desktop GLSL together with the matching binding sidecar.
     </p>
   </section>
 
@@ -195,7 +198,7 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
     <p>
       Vulkan is the primary native backend and carries the advanced features: ray tracing,
       mesh shaders, bindless resources, multiview and explicit validation. DirectX 11 and
-      WebGL2/GLES are downlevel fallbacks still in progress, and WebGPU/WASM is also in
+      OpenGL/WebGL2 are downlevel fallbacks still in progress, and WebGPU/WASM is also in
       progress. Unsupported native features are rejected explicitly rather than silently
       ignored.
     </p>
@@ -213,11 +216,14 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
         binding maps and optional scalar widths (DXC for i64/u64/f16).
       </li>
       <li>
-        <strong>WebGL2 / GLES:</strong> extension probing/gating for float32 blend/filter,
-        norm16/SNORM, BC/ETC2/ASTC compression, independent blend, depth clamp, polygon offset
-        clamp, <code>OVR_multiview2</code>, stencil texturing, sample variables/interpolation,
-        provoking vertex and limits; no compute, storage, indirect or 1D textures; MSAA 4x via
-        multisampled renderbuffers and <code>blitFramebuffer</code> resolves.
+        <strong>OpenGL / WebGL2:</strong> one GL/GLES backend on native WGL/EGL contexts (versioned
+        up to 4.6) and WebGL2: compute, storage buffers and images, indirect and multi-draw indirect,
+        1D and multisampled textures, cube arrays, immediates, occlusion and timestamp queries,
+        render bundles and limits derived from <code>GL_MAX_*</code> queries; WebGL2/GLES 3.0+
+        keep the downlevel subset. Extension probing covers float32 blend/filter, norm16/SNORM,
+        BC/ETC2/ASTC compression, independent blend, depth clamp, polygon offset clamp,{" "}
+        <code>OVR_multiview2</code>, stencil texturing, sample variables/interpolation and
+        provoking vertex; MSAA resolves use multisampled renderbuffers and <code>blitFramebuffer</code>.
       </li>
     </ul>
   </section>
@@ -241,7 +247,7 @@ const backendExample = `odin build . -define:GPU_DEFAULT_BACKEND=Vulkan`;
     <p>
       Reflection validation covers binding types, access, formats, visibility, array counts,
       dynamic offsets and immediates. Raw SPIR-V modules have no reflection metadata and require
-      explicit layouts. Direct3D 11 and WebGL2 also require explicit bind group layouts.
+      explicit layouts. Direct3D 11 and OpenGL/WebGL2 also require explicit bind group layouts.
     </p>
   </section>
 

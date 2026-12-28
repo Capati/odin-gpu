@@ -6,7 +6,7 @@ export const ASTRO_URL = "https://astro.build/";
 export const SITE_NAME = "odin-gpu";
 export const SITE_TAGLINE = "A modern graphics API for Odin";
 export const SITE_DESCRIPTION =
-  "A modern graphics API for Odin. One WebGPU-shaped API over Vulkan, DirectX 11, WebGPU and WebGL2/GLES, with a built-in WGSL compiler.";
+  "A modern graphics API for Odin. One WebGPU-shaped API over Vulkan, DirectX 11, WebGPU and OpenGL/WebGL2, with a built-in WGSL compiler.";
 export const SITE_ORIGIN = "https://capati.github.io";
 
 const BASE_URL = import.meta.env.BASE_URL || "/";
@@ -44,7 +44,7 @@ export const FEATURES: Feature[] = [
     tag: "BACKENDS",
     title: "One API, many backends",
     description:
-      "Vulkan, DirectX 11, WebGPU and WebGL2/GLES sit behind the same gpu package on desktop and in the browser.",
+      "Vulkan, DirectX 11, WebGPU and OpenGL/WebGL2 sit behind the same gpu package on desktop and in the browser.",
   },
   {
     tag: "TARGETS",
@@ -95,10 +95,10 @@ export const BACKENDS: BackendInfo[] = [
     note: "Browser WebGPU backend through WebAssembly, consuming WGSL directly.",
   },
   {
-    name: "WebGL2 / GLES",
+    name: "OpenGL / WebGL2",
     status: "progress",
     label: "In Progress",
-    note: "WebGL2 / GLSL ES 3.00 downlevel subset; no compute, storage, indirect or 1D textures. Spec coverage not yet audited.",
+    note: "Unified GL/GLES backend: desktop OpenGL 3.3+ through WGL/EGL (compute, storage, indirect draws, 1D textures, cube arrays, immediates) plus the WebGL2/GLES 3.0+ downlevel subset.",
   },
   {
     name: "DirectX 12",
@@ -111,12 +111,6 @@ export const BACKENDS: BackendInfo[] = [
     status: "planned",
     label: "Planned",
     note: "Apple platforms, possibly through MoltenVK first.",
-  },
-  {
-    name: "OpenGL",
-    status: "parked",
-    label: "Parked",
-    note: "Legacy desktop fallback, paused until Vulkan stabilizes.",
   },
 ];
 

@@ -1,5 +1,157 @@
 # Changelog
 
+## [27/12/2026]
+
+Unified OpenGL/GLES/WebGL2 backend: the former WebGL2-only gpu/gles_*.odin
+backend now serves native desktop OpenGL 3.3+ (WGL/EGL) and GLES alongside
+WebGL2, with a desktop-capable GLSL writer, v2 binding sidecars and full CTS
+parity.
+
+### Added
+
+- `tests/cts/helpers.odin`: `CTS_USE_GL` config runs the CTS against the GL
+  backend on native targets (all 437 tests pass on Windows/WGL, covering
+  immediate data, multi-draw indirect/count, occlusion, 1D texture, multisampled,
+  indirect, texture-view selector, depth/stencil copy, instance-index/
+  first-instance, cube-array sampling and GL sidecar validation suites).
+- `gpu/shader`: `Glsl_Target` now covers GLSL ES 3.00-3.20 and desktop GLSL
+  3.30-4.50 core; desktop targets emit 1D and `sampler2DMS` texture code, plus
+  desktop-target emitter tests.
+- `gpu/shader`: GLSL writer emits a `first_instance` uniform so
+  `@builtin(instance_index)` equals `uint(gl_InstanceID) + first_instance`;
+  gates desktop features by target version with the matching `ARB_*` extension
+  directives below core (`texture_cube_map_array`, `shading_language_packing`,
+  `sample_shading`/`gpu_shader5`, `shader_texture_image_samples`,
+  `texture_query_levels`); supports cube-array samplers on desktop and ES 3.10+;
+  emits `textureQueryLevels` on desktop; and bumps the binding sidecar to v2
+  with sampler dimension/sample/comparison, storage image dimension/format/
+  access and storage buffer access metadata.
+- Native GL backend: versioned WGL/EGL core contexts (up to 4.6), occlusion
+  query sets, 1D textures, sampleable multisampled textures, indirect draws,
+  multi-draw indirect and counted variants, base-vertex indexed draws, and
+  limits derived from `GL_MAX_*` queries.
+- GL backend: `Immediates` support (emulated with per-leaf GLSL uniform
+  variables) across render passes, compute passes and render bundles, including
+  partial updates and pipeline-layout immediate-size validation.
+- GL backend: sampled texture views apply `TEXTURE_BASE_LEVEL` /
+  `TEXTURE_MAX_LEVEL` and restore whole-texture mip state; non-zero layer
+  selectors are rejected at draw/dispatch. Framebuffer completeness is checked
+  for render passes, swapchains, resolves, copies and clear frames. Depth and
+  combined depth/stencil texture-to-texture copies use `glBlitFramebuffer`, and
+  GLES buffer readback falls back to `glMapBufferRange` when
+  `glGetBufferSubData` is unavailable.
+- WebGL2: `queue_copy_external_image_to_texture` uploads `ImageBitmap`,
+  `HTMLImageElement`, `HTMLVideoElement`, `HTMLCanvasElement` and
+  `OffscreenCanvas` sources with origin, Y-flip, premultiplied-alpha and
+  array-layer handling through the JS bridge.
+- GL/EGL: Xlib, XCB and Wayland window surfaces (Wayland EGL loaded lazily),
+  process-lifetime shared display initialization, and thread-safe display
+  lifecycle for concurrent contexts.
+- Native downlevel features: `Unrestricted_Index_Buffer` and `Base_Vertex`.
+- GL backend: cube-map-array textures, views and samplers gated on a new
+  context capability and the `.Cube_Array_Textures` downlevel feature; the
+  `first_instance` uniform is uploaded per direct draw (zero for indirect);
+  pipeline creation validates the v2 sidecar against the layout's texture view
+  dimension, sample type, multisampling, comparison sampler type, storage image
+  dimension/format/access and read-only storage blocks.
+- Render-pipeline validation: shared vertex/fragment inter-stage interface
+  checks (location matching, types, interpolation, sampling and per-primitive
+  mode, `max_inter_stage_shader_variables`) and blend-constant draw checks when
+  a pipeline blends with the constant color without calling
+  `render_pass_set_blend_constant`.
+- CPU indirect-argument validation: `gpu/indirect_validate.odin` validates
+  indirect draw and dispatch argument records (counts, ranges, alignment,
+  `first_instance` feature, vertex/index ranges and dispatch workgroup limits)
+  at record and replay time across Vulkan, D3D11 and GL, turning invalid
+  commands into validation errors/no-ops instead of driver faults; Vulkan keeps
+  a CPU shadow mirror of indirect buffers for the check.
+- `gpu/limits.odin`, render-pipeline and render-bundle validation:
+  `max_bind_groups_plus_vertex_buffers` is enforced with a 24 default in both
+  downlevel tables, at pipeline creation (`layout group count + vertex
+  buffers`) and at draw time (highest used bind-group slot plus highest used
+  vertex-buffer slot, counting gaps) on every backend; Vulkan caches the slot
+  mask state so the check stays O(1) per draw and does not regress render-bundle
+  replay.
+- `examples/immediates/`: sphere ring rendered with per-draw immediate data
+  (`var<immediate>`), `Pipeline_Layout.immediate_size` and
+  `render_pass_set_immediates`, plus an ImGui overlay. Native push constants on
+  Vulkan (D3D12: root constants), emulated with a constant buffer on D3D11 and
+  uniform variables on OpenGL; also available on WebGPU and WebGL2
+  (`Immediates` feature).
+- `examples/msaa/`: multisampling example (ported from SaschaWillems/Vulkan's
+  `multisampling`): renders the Voyager glTF model into 4x colour/depth targets
+  and resolves to the swapchain via `resolve_target`, with an ImGui toggle
+  between 4x MSAA and single-sampled rendering.
+- D3D11 backend: `Depth32_Float`/`Depth16_Unorm` texture views map to their
+  shader-accessible SRV formats (`R32_FLOAT`/`R16_UNORM`) instead of the depth
+  DSV formats, so sampling a depth texture created typeless works.
+- GL backend: texture creation, uploads, copies and the offscreen swapchain
+  bind on a scratch texture unit outside the 16 units shader bindings can
+  address, so they no longer disturb a comparison sampler paired with a depth
+  texture on unit 0 (fixes the sampler/texture mismatch debug warning). Bind
+  groups and the active program are resolved lazily before each draw/dispatch
+  with dirty-group tracking (full refresh on pipeline changes, program unbound
+  while bindings change), so every draw owns the GL state it depends on.
+- `examples/shadow_mapping/`: shadow mapping example (ported from
+  SaschaWillems/Vulkan's `shadowmapping`): renders scene depth from the light's
+  view into a depth-only `Depth32_Float` shadow map and samples it through a
+  comparison sampler with optional 3x3 PCF, plus a shadow map debug view and two
+  glTF scenes.
+- `examples/hdr_bloom/`: HDR bloom example (ported from SaschaWillems/Vulkan's
+  `hdr`): renders into two `RGBA16_Float` targets (scene and bright mask), runs a
+  separable Gaussian bloom filter and blends it over the scene, with four glTF
+  objects reflecting an HDR environment cubemap (`uffizi_cube.ktx`).
+
+### Changed
+
+- Moved the browser shell and JS runtimes from top-level `wasm/` into
+  `gpu/wasm/`, and moved the WebGL bridge to `gpu/wasm/webgl.js` next to
+  `odin.js`. `odin.js` no longer embeds `WebGLInterface`; it instantiates the
+  bridge when `webgl.js` is loaded and provides throwing stubs otherwise, so
+  WebGPU-only pages can omit `webgl.js`.
+- `gpu/shader`: cleaned up GLES-era naming (`GLSL_ES_SIDECAR_HEADER` ->
+  `GLSL_SIDECAR_HEADER`, `glsl-es-error`/`glsl-es-unsupported` ->
+  `glsl-error`/`glsl-unsupported`, `test_glsl_es_*` -> `test_glsl_*`) and
+  updated stale WebGL2/GLSL-ES-only wording for the unified GL target.
+- `examples/framework`: web wheel events are normalized to wheel notches
+  (`deltaMode` pixel/line/page handling) with GLFW's positive-up sign, matching
+  native scroll units and direction; the default camera `wheel_speed` is now
+  0.5 per notch so zoom feels the same natively and in the browser.
+- `examples/framework/imgui`: `Input_Queue` queues scene input from the event
+  callback and replays it to the camera after ImGui's `NewFrame` (mouse and
+  keyboard gated on `wants_mouse` / `wants_keyboard` separately), so the first
+  click-drag after leaving a focused ImGui window reaches the scene; used by
+  `examples/msaa/`.
+- Unified the former `gpu/gles_*.odin` WebGL2 backend into `gpu/gl_*.odin`:
+  the same backend serves WebGL2/GLES on JS and desktop OpenGL 3.3+ / GLES 3.0+
+  on native targets through `gpu/gl_wgl.odin` (WGL) and `gpu/gl_egl.odin`
+  (EGL), reporting `Backend_Type.OpenGL` natively and `.OpenGLES` on the web.
+- GL entry-point loading is reference-counted across instances, context guards
+  are reentrant, and WGL/EGL context creation/teardown is thread-safe.
+- `gpu/lib/gl`: desktop fallbacks for texture storage and `f32` depth range /
+  clear; native capability probing is core-version aware (compression formats,
+  timer queries, read-only depth/stencil).
+- GL submit-time validation now covers render-bundle resources; creation
+  mapping staging buffers are released.
+- `gpu/surface.odin`: surface acquire/present tracks the acquired texture so
+  presenting or discarding a stale/non-successful texture is rejected, clears
+  acquired state on present/unconfigure and failed reconfigure, and routes
+  discard to the backend discard hook when present.
+
+### Fixed
+
+- WebGL2 bridge: indexed draw-buffer state (`ColorMaski`, `Enablei`, `Disablei`,
+  `BlendFunci`, `BlendEquationi`, `BlendEquationSeparatei`,
+  `BlendFuncSeparatei`) falls back to `OES_draw_buffers_indexed`'s `*OES`
+  methods when the unsuffixed WebGL2 context methods are absent.
+- `utils/imgui/renderer`: binds the vertex buffer at each command's slice
+  instead of using a non-zero `base_vertex`, so ImGui works on WebGL2/GLES 3.0
+  when multiple draw lists exist (for example when a Combo popup opens).
+- D3D11 backend: depth/stencil and multisampled texture-to-texture copies use
+  whole-subresource `CopySubresourceRegion(..., nil)` calls, since D3D11
+  requires whole-subresource copies for those resources and silently dropped
+  the previous boxed copies.
+
 ## [23/12/2026]
 
 ### Added

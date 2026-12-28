@@ -98,7 +98,8 @@ The smallest complete program is
 │   └── tobj       # OBJ loader
 ├── tests          # Test suites (unit, Vulkan, D3D11, CTS, benchmarks)
 │   └── testdata   # Shader test corpora submodule
-├── tools          # Checks, doc coverage, VMA verification and guidelines
+├── docs           # Formatting guidelines and backend performance checklist
+├── tools          # Checks, doc coverage and VMA verification
 ├── resources      # Vendored WebGPU headers
 └── CHANGELOG.md   # Release notes
 ```

@@ -15,6 +15,11 @@
   on a lit depth-tested quad, and exposes an ImGui LOD-bias slider that feeds
   `textureSampleBias`.
 
+### Changed
+
+- Moved the backend performance checklist from `tools/PERFORMANCE.md` to
+  `docs/PERFORMANCE.md`, alongside the formatting guidelines.
+
 ## [27/12/2026]
 
 Unified OpenGL/GLES/WebGL2 backend: the former WebGL2-only gpu/gles_*.odin
@@ -280,7 +285,7 @@ parity.
 - `tests/cts/`: Conformance suite covering the public API rules.
 - `tests/bench/`: Headless benchmark suite, reporting draw and submit costs, plus
   the timing and allocation harnesses.
-- `tools/`: Backend performance checklist.
+- `docs/PERFORMANCE.md`: Backend performance checklist.
 - `tests/harness/`: Paced harness for running the examples and checking they keep advancing frames.
 
 ### Changed

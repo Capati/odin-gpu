@@ -174,6 +174,15 @@ parity.
   longer probe/reject premultiplied alpha via an invalid
   `CreateSwapChainForHwnd` call, removing the DXGI `CreateSwapChain` debug error
   and matching wgpu's DXGI HWND surface capabilities.
+- Web runtime: `gpu/wasm/utils.js` file loading now follows the renderlink
+  approach — async `fetch` wrapped in `WebAssembly.Suspending` (JSPI) when
+  available, with bytes allocated inside wasm via `js_alloc` and returned as
+  `{ptr, len}`; `examples/framework/file_loader_js.odin` copies into the
+  caller's allocator and releases the wasm block with `gpu.js_free`. Browsers
+  without JSPI keep a synchronous XHR fallback using the same allocation
+  channel, so the old fixed `LOAD_FILE_BUFFER_SIZE` staging buffer / 8 MiB
+  `File too large` limit is gone. `site/src/components/ExampleBoot.tsx` rewrites
+  example-relative `assets/...` paths for fetch as well as XHR.
 - `tests/tests.py`: focused non-CTS D3D11 test runs (`ODIN_TEST_NAMES` defined)
   are automatically built with `-debug` and run under `cdb.exe`, failing on any
   `D3D11`/`DXGI` `ERROR` or `WARNING` debug output; `--cdb` and `--cdb-timeout`

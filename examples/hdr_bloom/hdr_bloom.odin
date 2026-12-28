@@ -54,8 +54,8 @@ MODEL_PATHS :: [4]string{
 MODEL_NAMES :: [4]string{"Sphere", "Teapot", "Torusknot", "Venus"}
 
 // HDR environment cube map at 256x256 with 9 mip levels, stored as KTX 1.1
-// (`GL_RGBA16F`, six faces per mip level). The base level is kept below the
-// web loader's 8 MB file buffer limit.
+// (`GL_RGBA16F`, six faces per mip level). Kept compact (~4.2 MB) for web
+// loading.
 ENVIRONMENT_PATH :: "assets/textures/hdr/uffizi_cube.ktx"
 
 /*

@@ -69,7 +69,7 @@ Note:
 
 - Uses the captured context allocator and aborts if freeing fails.
 */
-@(private = "file", export)
+@(export)
 js_free :: proc "contextless" (ptr: rawptr) {
     // Restore the captured context before releasing the block.
     context = g_js_context

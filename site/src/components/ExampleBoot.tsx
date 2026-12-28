@@ -125,6 +125,16 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
     // fetch relative "assets/..." paths. Rewrite those to the shared location.
     // The "./assets/..." form is tolerated too (model-file derived paths).
     // Harmless otherwise.
+    const rewriteAssetPath = (target: string | URL): string | URL => {
+      if (typeof target !== "string") return target;
+      if (target.indexOf("assets/") === 0) {
+        return `../../assets/${target.slice(7)}`;
+      }
+      if (target.indexOf("./assets/") === 0) {
+        return `../../assets/${target.slice(9)}`;
+      }
+      return target;
+    };
     const origOpen = XMLHttpRequest.prototype.open as unknown as (
       this: XMLHttpRequest,
       ...args: unknown[]
@@ -135,16 +145,17 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
       url: string | URL,
       ...rest: unknown[]
     ) {
-      let target: string | URL = url;
-      if (typeof target === "string") {
-        if (target.indexOf("assets/") === 0) {
-          target = `../../assets/${target.slice(7)}`;
-        } else if (target.indexOf("./assets/") === 0) {
-          target = `../../assets/${target.slice(9)}`;
-        }
-      }
-      origOpen.apply(this, [method, target, ...rest]);
+      origOpen.apply(this, [method, rewriteAssetPath(url), ...rest]);
     };
+    // The wasm file loader uses fetch when JSPI is available; rewrite the
+    // same example-relative asset paths there too.
+    const origFetch = window.fetch.bind(window);
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (typeof input === "string") {
+        return origFetch(rewriteAssetPath(input), init);
+      }
+      return origFetch(input, init);
+    }) as typeof window.fetch;
     if (booted.current) return;
     booted.current = true;
     // Fallback so the spinner can never stick forever (e.g. RAF throttled

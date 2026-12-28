@@ -80,7 +80,8 @@ The smallest complete program is
 │   ├── allocator  # Backend memory allocators (Vulkan, D3D12, Metal)
 │   ├── lib        # Vendored library and bindings
 │   ├── shader     # WGSL shader compiler (see gpu/shader/README.md)
-│   └── small_vec  # Small-vector container
+│   ├── small_vec  # Small-vector container
+│   └── wasm       # Browser shell (index.html, webgl.js, webgpu.js, odin.js, utils.js)
 ├── examples       # Collection of examples to show usage
 │   └── build      # Examples output folder + assets submodule
 ├── site           # Landing page + showcase website (Astro)
@@ -96,7 +97,6 @@ The smallest complete program is
 ├── tests          # Test suites (unit, Vulkan, D3D11, CTS, benchmarks)
 │   └── testdata   # Shader test corpora submodule
 ├── tools          # Checks, doc coverage, VMA verification and guidelines
-├── wasm           # Browser shell (index.html, webgpu.js, odin.js, utils.js)
 ├── resources      # Vendored WebGPU headers
 └── CHANGELOG.md   # Release notes
 ```

@@ -41,10 +41,10 @@ def main():
     run_command("release", ["odin", "check", "gpu", *vet_flags])
     run_command("debug", ["odin", "check", "gpu", *vet_flags, "-debug"])
     run_command("js", ["odin", "check", "gpu", "-target:js_wasm32", "-no-entry-point"])
-    run_command("js-backend", ["node", "wasm/check_js_backend.mjs"])
+    run_command("js-backend", ["node", "gpu/wasm/check_js_backend.mjs"])
     run_command("webgl-backend", ["node", "gpu/lib/gl/tools/check_webgl_backend.mjs"])
 
-    for script in ("gpu/lib/gl/webgl/webgl.js", "wasm/odin.js", "wasm/webgpu.js"):
+    for script in ("gpu/wasm/webgl.js", "gpu/wasm/odin.js", "gpu/wasm/webgpu.js"):
         run_command(f"syntax:{script}", ["node", "--check", script])
 
     if failed:

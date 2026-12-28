@@ -12,8 +12,8 @@
 # How it works:
 #
 #   1. The latest successful "Examples web" artifact is downloaded into
-#      site/public/examples/<name>/. Run Examples web first if examples, gpu,
-#      wasm or web build tooling changed.
+#      site/public/examples/<name>/. Run Examples web first if examples, gpu
+#      (including gpu/wasm/) or web build tooling changed.
 #   2. node site/tools/prep_examples.mjs stages the Astro site content in site/
 #      (examples.json manifest from each README.md, screenshots, shared JS,
 #      assets submodule).

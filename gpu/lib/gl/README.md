@@ -4,7 +4,7 @@ This package exposes a single procedural API over:
 
 - OpenGL / OpenGL ES on native targets (`gl_native.odin`, backed by `vendor:OpenGL`)
 - WebGL 1 / WebGL 2 on `js_wasm32` (`gl_js.odin`, backed by `webgl/webgl.odin`,
-  `webgl/webgl2.odin` and `webgl/webgl.js`)
+  `webgl/webgl2.odin` and `gpu/wasm/webgl.js`)
 
 The API uses Odin types, handle wrappers and explicit output buffers where
 WebGL needs to copy strings/arrays out of JS.
@@ -63,9 +63,11 @@ drawing buffer; `is_context_lost` reports a lost context. Texture uploads copy
 unaligned WASM slices into aligned typed arrays when the source pointer is not
 aligned to the texel element size.
 
-`webgl/webgl.js` is the source of truth for the bridge. `wasm/odin.js` embeds a
-copy of the `WebGLInterface` class for the web runtime, so keep the two in sync
-when changing the bridge (`node gpu/lib/gl/tools/check_webgl_backend.mjs` verifies this).
+`gpu/wasm/webgl.js` is the source of truth for the bridge and lives next to the
+browser runtime in `gpu/wasm/odin.js`. Load `odin.js` then `webgl.js`; when
+`webgl.js` is loaded, `odinSetupDefaultImports` instantiates `WebGLInterface`
+and exposes the `webgl`/`webgl2` imports. `odin.js` supplies throwing stubs when
+`webgl.js` is omitted, so WebGPU-only pages do not need the GL bridge.
 
 ## API notes
 
@@ -96,7 +98,7 @@ odin check gpu/lib/gl
 odin check gpu/lib/gl -target:js_wasm32
 odin check gpu/lib/gl/webgl
 odin check gpu/lib/gl/webgl -target:js_wasm32
-node --check gpu/lib/gl/webgl/webgl.js
-node --check wasm/odin.js
+node --check gpu/wasm/webgl.js
+node --check gpu/wasm/odin.js
 odin test gpu/lib/gl
 ```

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Guards the `gpu/lib/gl` WebGL bridge and the WebGL2 backend against drift:
 //
-//   1. `WebGLInterface` in `wasm/odin.js` matches `gpu/lib/gl/webgl/webgl.js`
+//   1. the WebGL bridge lives in `gpu/wasm/webgl.js`, next to `odin.js`
 //   2. every procedure declared in `foreign webgl` / `foreign webgl2` has an
 //      implementation in the JS interface (using `@(link_name=...)` when set)
-//   3. every `gl.<proc>(...)` call made by the `gles_*` backend resolves to a
+//   3. every `gl.<proc>(...)` call made by the `gl_*` backend resolves to a
 //      wrapper in `gpu/lib/gl`
 //
 // Usage: node gpu/lib/gl/tools/check_webgl_backend.mjs
@@ -16,37 +16,20 @@ import process from 'node:process';
 const ROOT = path.resolve(import.meta.dirname, '..', '..', '..', '..');
 const GL_DIR = path.join(ROOT, 'gpu', 'lib', 'gl');
 const WEBGL_DIR = path.join(GL_DIR, 'webgl');
-const WEBGL_JS = path.join(WEBGL_DIR, 'webgl.js');
-const ODIN_JS = path.join(ROOT, 'wasm', 'odin.js');
-const GL_JS = path.join(GL_DIR, 'gl_js.odin');
+const WEBGL_JS = path.join(ROOT, 'gpu', 'wasm', 'webgl.js');
+const ODIN_JS = path.join(ROOT, 'gpu', 'wasm', 'odin.js');
 
 const failures = [];
 
-// 1. Embedded WebGLInterface copy is synchronized with the source of truth ---
+// 1. Bridge lives only in gpu/wasm/webgl.js ----------------------------------
 {
 	const source = fs.readFileSync(WEBGL_JS, 'utf8');
-	const embedded = fs.readFileSync(ODIN_JS, 'utf8');
-
-	const extractClass = (text) => {
-		const start = text.indexOf('class WebGLInterface {');
-		if (start < 0) return null;
-		let depth = 0;
-		for (let i = text.indexOf('{', start); i < text.length; i += 1) {
-			if (text[i] === '{') depth += 1;
-			else if (text[i] === '}') {
-				depth -= 1;
-				if (depth === 0) return text.slice(start, i + 1);
-			}
-		}
-		return null;
-	};
-
-	const a = extractClass(source);
-	const b = extractClass(embedded);
-	if (a === null) failures.push('webgl.js has no WebGLInterface class');
-	if (b === null) failures.push('wasm/odin.js has no WebGLInterface class');
-	if (a !== null && b !== null && a.replace(/\r\n/g, '\n') !== b.replace(/\r\n/g, '\n')) {
-		failures.push('wasm/odin.js WebGLInterface is out of sync with gpu/lib/gl/webgl/webgl.js');
+	const odin = fs.readFileSync(ODIN_JS, 'utf8');
+	if (!source.includes('class WebGLInterface {')) {
+		failures.push('gpu/wasm/webgl.js has no WebGLInterface class');
+	}
+	if (odin.includes('class WebGLInterface {')) {
+		failures.push('gpu/wasm/odin.js must not embed WebGLInterface (keep it in gpu/wasm/webgl.js)');
 	}
 }
 
@@ -106,7 +89,7 @@ const failures = [];
 		}
 	}
 	for (const file of fs.readdirSync(ROOT)) {
-		if (!/^gles_.*\.odin$/.test(file)) continue;
+		if (!/^gl_.*\.odin$/.test(file)) continue;
 		const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
 		const clean = text.replace(/\/\/[^\n]*/g, '');
 		for (const match of clean.matchAll(/\bgl\.([a-z][A-Za-z0-9_]*)\s*\(/g)) {
@@ -125,5 +108,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-	'webgl bridge ok: WebGLInterface is synchronized and every foreign declaration used by the backend has a JS implementation',
+	'webgl bridge ok: WebGLInterface lives in gpu/wasm/webgl.js and every foreign declaration used by the backend has a JS implementation',
 );

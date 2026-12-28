@@ -8,7 +8,7 @@
 //                              web and webgl flags)
 //   site/public/examples/<name>/*.png screenshots next to their page and
 //                              webgpu_<name>.wasm / webgl_<name>.wasm
-//   site/public/shared/        odin.js, webgpu.js, utils.js, third-party/, icons
+//   site/public/shared/        odin.js, webgl.js, webgpu.js, utils.js, third-party/, icons
 //   site/public/assets/        from examples/build/assets (needs the submodule)
 //
 // An example is native-only (web: false, no live demo) when it cannot compile
@@ -36,7 +36,7 @@ const SITE_DIR = path.join(ROOT, "site");
 const SITE_PUBLIC = path.join(SITE_DIR, "public");
 const SITE_DATA = path.join(SITE_DIR, "data");
 const EXAMPLES_DIR = path.join(ROOT, "examples");
-const WASM_DIR = path.join(ROOT, "wasm");
+const WASM_DIR = path.join(ROOT, "gpu", "wasm");
 const ASSETS_SRC = path.join(EXAMPLES_DIR, "build", "assets");
 const SUBLIME_PROJECT = path.join(ROOT, "odin-gpu.sublime-project");
 
@@ -55,7 +55,7 @@ const ORDER = [
   "microui", "imgui", "gltf_cube", "obj_model", "gltf_viewer",
 ];
 
-const SHARED_FILES = ["odin.js", "webgpu.js", "utils.js"];
+const SHARED_FILES = ["odin.js", "webgl.js", "webgpu.js", "utils.js"];
 const ICON_FILES = [
   "favicon.ico", "favicon-16x16.png", "favicon-32x32.png",
   "apple-touch-icon.png", "android-chrome-192x192.png", "android-chrome-512x512.png",
@@ -169,7 +169,7 @@ function copyShared() {
   for (const name of SHARED_FILES) {
     const src = path.join(WASM_DIR, name);
     if (existsSync(src)) cpSync(src, path.join(shared, name));
-    else console.log(`warn: wasm/${name} missing, not copied`);
+    else console.log(`warn: gpu/wasm/${name} missing, not copied`);
   }
   const tp = path.join(WASM_DIR, "third-party");
   if (existsSync(tp)) {

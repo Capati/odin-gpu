@@ -2,7 +2,7 @@
 # `examples-web` artifact for the "Examples site" workflow to consume.
 #
 # Manual only: run it from Actions -> Examples web -> Run workflow when
-# examples/, gpu/, wasm/ or the web build tooling changed. Site-only changes do
+# examples/, gpu/ or the web build tooling changed. Site-only changes do
 # not need this workflow; run only "Examples site".
 #
 # The site workflow downloads the latest successful `examples-web` artifact.

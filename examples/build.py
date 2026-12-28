@@ -158,7 +158,7 @@ def main():
             print(f"[BUILD] --- Error building '{target_name}' for web")
             error_occurred = True
         else:
-            wasm_src = examples_dir.parent / "wasm"
+            wasm_src = examples_dir.parent / "gpu" / "wasm"
             if wasm_src.exists():
                 try:
                     shutil.copytree(wasm_src, build_dir, dirs_exist_ok=True)

@@ -12,7 +12,7 @@ foreign import "webgpu"
 /*
 WebGPU backend implementation for the JS/wasm build.
 
-Binds the `wasm/webgpu.js` shim and implements the public WebGPU backend
+Binds the `gpu/wasm/webgpu.js` shim and implements the public WebGPU backend
 callbacks registered by `webgpu_backend.odin`: instance and adapter queries,
 device/resource creation, buffer mapping, command recording, render/compute
 passes, pipelines, bind groups, queries and canvas-surface configuration.

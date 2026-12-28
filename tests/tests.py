@@ -41,6 +41,7 @@ if hasattr(sys.stdout, "reconfigure"):
 DEFAULT_TARGETS = (
     "tests",
     "utils/gltf",
+    "utils/libktx",
     "utils/tiled",
     "utils/tobj",
 )

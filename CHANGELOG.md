@@ -1,5 +1,15 @@
 # Changelog
 
+## [28/12/2026]
+
+### Added
+
+- `utils/libktx`: pure-Odin read-only KTX1/KTX2 container reader with header
+  validation, DFD/KVD metadata, level/image layout accessors, zlib and
+  pure-Odin zstd supercompression decoding, `ktx info` text/JSON builders,
+  leak-tracked fixture tests and CTS `ktx info` golden comparisons (tracked via
+  the KTX-Software-CTS submodule); added to `tests/tests.py` default targets.
+
 ## [27/12/2026]
 
 Unified OpenGL/GLES/WebGL2 backend: the former WebGL2-only gpu/gles_*.odin

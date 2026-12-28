@@ -92,6 +92,7 @@ The smallest complete program is
 │   ├── glfw       # Surface creation helpers for GLFW
 │   ├── gltf       # glTF loader (+ tools/bench, tools/compare)
 │   ├── imgui      # ImGui renderer
+│   ├── libktx     # Read-only KTX1/KTX2 container reader
 │   ├── sdl2/sdl3  # Surface creation helpers for SDL
 │   ├── microui    # Micro UI renderer
 │   └── tobj       # OBJ loader
@@ -143,6 +144,10 @@ odin-gpu builds on the work of these specifications and open-source projects:
 - [cgltf](https://github.com/jkuhlmann/cgltf),
   [tinyobjloader](https://github.com/tinyobjloader/tinyobjloader) and
   [tobj](https://github.com/Twinklebear/tobj) — asset loaders
+- [KTX-Software](https://github.com/KhronosGroup/KTX-Software) — KTX container
+  behaviour, format tables and fixtures for the read-only `utils/libktx` port
+- [zstd](https://github.com/facebook/zstd) — reference decompression algorithms
+  for the pure-Odin zstd decoder
 - [Astro](https://astro.build/) and [Shiki](https://shiki.style/) — showcase
   site and syntax highlighting;
 

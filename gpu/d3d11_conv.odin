@@ -272,13 +272,16 @@ Inputs:
 
 Returns:
 
-- Aspect-specific DXGI format for combined depth/stencil formats, otherwise the
+- Aspect-specific DXGI format for combined depth/stencil formats, the
+  shader-accessible read format for single-aspect depth formats, otherwise the
   typed format.
 
 Note:
 
 - Stencil-only views use `X24_TYPELESS_G8_UINT`/`X32_TYPELESS_G8X24_UINT`;
-  depth views use the non-stencil depth read format.
+  depth views use the non-stencil depth read format. Single-aspect depth
+  textures are created typeless, so their SRVs must use `R16_UNORM`/`R32_FLOAT`
+  rather than the typed `D16_UNORM`/`D32_FLOAT` DSV formats.
 */
 d3d11_conv_format_for_view :: proc "contextless" (
     format: Texture_Format,
@@ -287,8 +290,12 @@ d3d11_conv_format_for_view :: proc "contextless" (
 ) -> dxgi.FORMAT {
     assert_contextless(format != .Undefined, "Invalid texture format", loc)
 
-    // Combined depth/stencil formats require aspect-specific view formats.
+    // Depth-based formats require shader-accessible view formats.
     #partial switch format {
+    case .Depth16_Unorm:
+        return .R16_UNORM
+    case .Depth32_Float:
+        return .R32_FLOAT
     case .Depth24Plus, .Stencil8:
         if aspect == .Stencil_Only {
             return .X24_TYPELESS_G8_UINT
@@ -352,16 +359,19 @@ Returns:
 
 Note:
 
-- Non-depth formats map directly.
+- Depth and stencil formats map to their shader-accessible read format rather
+  than the DSV format.
 */
 d3d11_conv_format_for_srv_uav :: proc "contextless" (
     format: Texture_Format,
     aspects: Format_Aspects,
     loc := #caller_location,
 ) -> dxgi.FORMAT {
-    // Only combined depth/stencil formats need aspect-specific SRV/UAV formats.
+    // Depth/stencil formats need shader-accessible SRV/UAV view formats.
     if texture_format_is_combined_depth_stencil_format(format, loc) ||
+       format == .Depth16_Unorm ||
        format == .Depth24Plus ||
+       format == .Depth32_Float ||
        format == .Stencil8 {
         if .Stencil in aspects && .Depth not_in aspects {
             return d3d11_conv_format_for_view(format, .Stencil_Only, loc)

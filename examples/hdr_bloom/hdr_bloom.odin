@@ -100,11 +100,7 @@ State :: struct {
     objects:            [4]Model,
 
     // HDR environment cube map and the shared linear/clamp sampler.
-    environment:        struct {
-        texture:    gpu.Texture,
-        view:       gpu.Texture_View,
-        mip_levels: u32,
-    },
+    environment:        app.Ktx_Texture,
     linear_sampler:     gpu.Sampler,
 
     // Frame uniform buffer and its bind group layout.
@@ -166,14 +162,6 @@ State :: struct {
 }
 
 state: State
-
-// Reads a little-endian 32-bit integer from `data` at `offset`.
-read_u32_le :: proc(data: []u8, offset: int) -> u32 {
-    return u32(data[offset]) |
-        u32(data[offset + 1]) << 8 |
-        u32(data[offset + 2]) << 16 |
-        u32(data[offset + 3]) << 24
-}
 
 /*
 Loads one self-contained glTF model and bakes its node transforms into
@@ -249,101 +237,39 @@ load_model :: proc(ctx: ^app.Application, path: string) -> (model: Model, ok: bo
 }
 
 /*
-Loads the KTX 1.1 RGBA16F cubemap and uploads every face of every mip level
-into an `RGBA16_Float` cube texture. Also creates the shared linear, clamp-to-
-edge sampler used by both the environment map and the post-processing passes.
+Loads the KTX 1.1 RGBA16F cubemap through the shared framework KTX loader,
+which uses `utils/libktx` to parse the header/metadata, map the source format,
+and stage every face of every mip level into an `RGBA16_Float` cube texture.
+The loader derives the `.Cube` view dimension from the six-face KTX shape.
+
+Also creates the shared linear, clamp-to-edge sampler used by both the
+environment map and the post-processing passes.
 */
 init_environment :: proc(ctx: ^app.Application) -> bool {
-    data, ok := app.load_file(ENVIRONMENT_PATH, context.temp_allocator)
-    assert(ok, "Failed to load HDR environment cubemap")
-
-    KTX_ID :: "\xABKTX 11\xBB\r\n\x1A\n"
-    assert(string(data[:12]) == KTX_ID, "Not a KTX 1.1 file")
-
-    endianness := read_u32_le(data, 12)
-    gl_type := read_u32_le(data, 16)
-    gl_type_size := read_u32_le(data, 20)
-    gl_format := read_u32_le(data, 24)
-    gl_internal_format := read_u32_le(data, 28)
-    gl_base_format := read_u32_le(data, 32)
-    width := read_u32_le(data, 36)
-    height := read_u32_le(data, 40)
-    depth := read_u32_le(data, 44)
-    array_elements := read_u32_le(data, 48)
-    faces := read_u32_le(data, 52)
-    mip_levels := read_u32_le(data, 56)
-    key_value_bytes := read_u32_le(data, 60)
-
-    assert(endianness == 0x04030201, "Expected little-endian KTX data")
-    assert(gl_type == 0x140B && gl_type_size == 2, "Expected GL_HALF_FLOAT KTX")
-    assert(gl_format == 0x1908 && gl_internal_format == 0x881A, "Expected GL_RGBA16F KTX")
-    assert(gl_base_format == 0x1908 && width == height && depth == 0)
-    assert(array_elements == 0 && faces == 6 && mip_levels >= 1)
-
-    state.environment.mip_levels = mip_levels
-    state.environment.texture = gpu.device_create_texture(
-        ctx.device,
-        {
+    load_err := app.ktx_texture_init_from_file(
+        result  = &state.environment,
+        device  = ctx.device,
+        queue   = ctx.queue,
+        path    = ENVIRONMENT_PATH,
+        options = {
             label = TITLE + " - environment cubemap",
-            size = {width, height, faces},
-            mip_level_count = mip_levels,
-            sample_count = 1,
-            dimension = .D2,
-            format = OFFSCREEN_FORMAT,
-            usage = {.Texture_Binding, .Copy_Dst},
         },
     )
-    state.environment.view = gpu.texture_create_view(
-        state.environment.texture,
-        {
-            label = TITLE + " - environment cubemap view",
-            format = OFFSCREEN_FORMAT,
-            dimension = .Cube,
-            base_mip_level = 0,
-            mip_level_count = mip_levels,
-            base_array_layer = 0,
-            array_layer_count = faces,
-            aspect = .All,
-        },
-    )
+    assert(load_err == .Success, "Failed to load HDR environment cubemap KTX")
+
+    assert(state.environment.format == OFFSCREEN_FORMAT, "Expected RGBA16_Float KTX source")
+    assert(state.environment.size.width == state.environment.size.height)
+    assert(state.environment.size.depth_or_array_layers == 6)
+    assert(state.environment.view_dimension == .Cube)
+    assert(state.environment.mip_level_count >= 1)
 
     sampler_desc := gpu.DEFAULT_SAMPLER_DESCRIPTOR
     sampler_desc.label = TITLE + " - linear sampler"
     sampler_desc.mag_filter = .Linear
     sampler_desc.min_filter = .Linear
     sampler_desc.mipmap_filter = .Linear
-    sampler_desc.lod_max_clamp = f32(mip_levels)
+    sampler_desc.lod_max_clamp = f32(state.environment.mip_level_count)
     state.linear_sampler = gpu.device_create_sampler(ctx.device, sampler_desc)
-
-    offset := 64 + int(key_value_bytes)
-    level_size := width
-    for level in 0 ..< mip_levels {
-        image_size := read_u32_le(data, offset)
-        offset += 4
-        expected := level_size * level_size * 8
-        assert(image_size == expected, "Unexpected KTX mip level size")
-        for face in 0 ..< faces {
-            face_bytes := data[offset:offset + int(image_size)]
-            gpu.queue_write_texture(
-                queue = ctx.queue,
-                destination = {
-                    texture   = state.environment.texture,
-                    mip_level = level,
-                    origin    = {0, 0, face},
-                    aspect    = .All,
-                },
-                data = face_bytes,
-                data_layout = {
-                    offset         = 0,
-                    bytes_per_row  = level_size * 8,
-                    rows_per_image = level_size,
-                },
-                write_size = {level_size, level_size, 1},
-            )
-            offset += int(image_size)
-        }
-        level_size >>= 1
-    }
     return true
 }
 
@@ -939,8 +865,7 @@ quit :: proc(ctx: ^app.Application) {
     gpu.buffer_release(state.frame_buffer)
 
     gpu.sampler_release(state.linear_sampler)
-    gpu.texture_view_release(state.environment.view)
-    gpu.texture_release(state.environment.texture)
+    app.ktx_texture_uninit(&state.environment)
 
     for &object in state.objects {
         gpu.buffer_release(object.index_buffer)

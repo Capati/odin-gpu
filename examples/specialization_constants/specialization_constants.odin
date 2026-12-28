@@ -104,8 +104,7 @@ State :: struct {
     shader_module:    gpu.Shader_Module,
 
     // Metal plate colormap and the sampler matching the reference texture.
-    colormap:         gpu.Texture,
-    colormap_view:    gpu.Texture_View,
+    colormap:         app.Ktx_Texture,
     colormap_sampler: gpu.Sampler,
 
     // Frame uniform buffer, bind group layout and bind group.
@@ -144,14 +143,6 @@ State :: struct {
 }
 
 state: State
-
-// Reads a little-endian 32-bit integer from `data` at `offset`.
-read_u32_le :: proc(data: []u8, offset: int) -> u32 {
-    return u32(data[offset]) |
-        u32(data[offset + 1]) << 8 |
-        u32(data[offset + 2]) << 16 |
-        u32(data[offset + 3]) << 24
-}
 
 /*
 Loads one self-contained glTF model and bakes its node transforms, material
@@ -239,81 +230,27 @@ load_model :: proc(ctx: ^app.Application, path: string) -> (model: Model, ok: bo
 }
 
 /*
-Loads the KTX 1.1 512x512 RGBA8 colormap and uploads it into an `RGBA8_Unorm`
-2D texture. The reference sampler uses linear min/mag/mipmap filtering with
-repeat addressing, so the sampler is configured the same way.
+Loads the KTX 1.1 512x512 RGBA8 colormap through the shared framework KTX
+loader, which uses `utils/libktx` to parse the header/key-value metadata and
+map the OpenGL internal format to `RGBA8_Unorm`. The reference sampler uses
+linear min/mag/mipmap filtering with repeat addressing, so the sampler is
+configured the same way.
 */
 init_colormap :: proc(ctx: ^app.Application) -> bool {
-    data, ok := app.load_file(TEXTURE_PATH, context.temp_allocator)
-    assert(ok, "Failed to load metal plate colormap")
-
-    KTX_ID :: "\xABKTX 11\xBB\r\n\x1A\n"
-    assert(string(data[:12]) == KTX_ID, "Not a KTX 1.1 file")
-
-    endianness := read_u32_le(data, 12)
-    gl_type := read_u32_le(data, 16)
-    gl_type_size := read_u32_le(data, 20)
-    gl_format := read_u32_le(data, 24)
-    gl_internal_format := read_u32_le(data, 28)
-    gl_base_format := read_u32_le(data, 32)
-    width := read_u32_le(data, 36)
-    height := read_u32_le(data, 40)
-    depth := read_u32_le(data, 44)
-    array_elements := read_u32_le(data, 48)
-    faces := read_u32_le(data, 52)
-    mip_levels := read_u32_le(data, 56)
-    key_value_bytes := read_u32_le(data, 60)
-
-    assert(endianness == 0x04030201, "Expected little-endian KTX data")
-    assert(gl_type == 0x1401 && gl_type_size == 1, "Expected GL_UNSIGNED_BYTE KTX")
-    assert(gl_format == 0x1908 && gl_internal_format == 0x8058, "Expected GL_RGBA8 KTX")
-    assert(gl_base_format == 0x1908 && width == 512 && height == 512 && depth == 0)
-    assert(array_elements == 0 && faces == 1 && mip_levels == 1)
-
-    offset := 64 + int(key_value_bytes)
-    image_size := read_u32_le(data, offset)
-    offset += 4
-    assert(image_size == width * height * 4, "Unexpected KTX image size")
-    pixels := data[offset:offset + int(image_size)]
-
-    state.colormap = gpu.device_create_texture(
+    load_err := app.ktx_texture_init_from_file(
+        &state.colormap,
         ctx.device,
-        {
-            label = TITLE + " - colormap",
-            size = {width, height, 1},
-            format = .RGBA8_Unorm,
-            usage = {.Texture_Binding, .Copy_Dst},
-        },
+        ctx.queue,
+        TEXTURE_PATH,
+        {label = TITLE + " - colormap"},
     )
-    state.colormap_view = gpu.texture_create_view(
-        state.colormap,
-        {
-            label = TITLE + " - colormap view",
-            format = .RGBA8_Unorm,
-            dimension = .D2,
-            aspect = .All,
-            base_mip_level = 0,
-            mip_level_count = 1,
-            base_array_layer = 0,
-            array_layer_count = 1,
-        },
-    )
-    gpu.queue_write_texture(
-        queue = ctx.queue,
-        destination = {
-            texture   = state.colormap,
-            mip_level = 0,
-            origin    = {0, 0, 0},
-            aspect    = .All,
-        },
-        data = pixels,
-        data_layout = {
-            offset         = 0,
-            bytes_per_row  = width * 4,
-            rows_per_image = height,
-        },
-        write_size = {width, height, 1},
-    )
+    assert(load_err == .Success, "Failed to load metal plate colormap KTX")
+
+    assert(state.colormap.format == .RGBA8_Unorm, "Expected RGBA8 KTX source")
+    assert(state.colormap.size.width == 512 && state.colormap.size.height == 512)
+    assert(state.colormap.size.depth_or_array_layers == 1)
+    assert(state.colormap.view_dimension == .D2)
+    assert(state.colormap.mip_level_count == 1)
 
     sampler_desc := gpu.DEFAULT_SAMPLER_DESCRIPTOR
     sampler_desc.label = TITLE + " - colormap sampler"
@@ -398,7 +335,7 @@ init_frame_resources :: proc(ctx: ^app.Application) {
                     },
                 },
                 {binding = 1, resource = state.colormap_sampler},
-                {binding = 2, resource = state.colormap_view},
+                {binding = 2, resource = state.colormap.view},
             },
         },
     )
@@ -723,8 +660,7 @@ quit :: proc(ctx: ^app.Application) {
     gpu.buffer_release(state.frame_buffer)
 
     gpu.sampler_release(state.colormap_sampler)
-    gpu.texture_view_release(state.colormap_view)
-    gpu.texture_release(state.colormap)
+    app.ktx_texture_uninit(&state.colormap)
 
     gpu.buffer_release(state.model.index_buffer)
     gpu.buffer_release(state.model.vertex_buffer)

@@ -6,7 +6,6 @@ import "core:mem"
 import win32 "core:sys/windows"
 
 import "vendor:directx/d3d11"
-import "vendor:directx/dxgi"
 
 /*
 D3D11 clear helpers.

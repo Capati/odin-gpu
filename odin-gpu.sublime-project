@@ -171,6 +171,38 @@
                 },
 
                 {
+                    "name": "Build Specialization Constants",
+                    "cmd": ["python", "build.py", "specialization_constants"]
+                },
+                {
+                    "name": "Build Specialization Constants [release]",
+                    "cmd": ["python", "build.py", "specialization_constants", "release"]
+                },
+                {
+                    "name": "Build Specialization Constants (WebGPU)",
+                    "cmd": ["python", "build.py", "specialization_constants", "web"]
+                },
+                {
+                    "name": "Build Specialization Constants (WebGL)",
+                    "cmd": ["python", "build.py", "specialization_constants", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Specialization Constants",
+                    "cmd": ["python", "build.py", "specialization_constants", "run"]
+                },
+                {
+                    "name": "Run Specialization Constants (GL)",
+                    "cmd": ["python", "build.py", "specialization_constants", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Specialization Constants (D3D11)",
+                    "cmd": ["python", "build.py", "specialization_constants", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

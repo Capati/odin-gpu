@@ -36,6 +36,7 @@ python build.py <name> run
 - [Multisampling](#multisampling)
 - [Shadow Mapping](#shadow-mapping)
 - [HDR Bloom](#hdr-bloom)
+- [Specialization Constants](#specialization-constants)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -222,6 +223,17 @@ in a single `RGBA16_Float` target, then composites the scene and blends the
 blurred bloom additively over it. Four glTF objects reflect an HDR environment
 cube map (`uffizi_cube.ktx`), which is also drawn as the skybox. The ImGui
 overlay selects the object, exposure, bloom and skybox toggles.
+
+### Specialization Constants
+
+Builds three render pipelines from one WGSL shader module and switches their
+lighting model and toon parameters with pipeline-overridable constants
+(`override` declarations supplied through `Pipeline_Compilation_Options.constants`
+at pipeline creation). The scene is drawn in three viewports (Phong, toon and
+textured); the ImGui overlay lets the toon desaturation constant be edited,
+recompiling only the toon pipeline. Model transforms/material colours are baked
+from `color_teapot_spheres.gltf` and the textured pass samples
+`metalplate_nomips_rgba.ktx`.
 
 ### Compute Shader
 

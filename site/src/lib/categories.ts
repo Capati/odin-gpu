@@ -35,6 +35,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   msaa: "Rendering",
   shadow_mapping: "Rendering",
   hdr_bloom: "Rendering",
+  specialization_constants: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

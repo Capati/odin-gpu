@@ -101,6 +101,12 @@ parity.
   `hdr`): renders into two `RGBA16_Float` targets (scene and bright mask), runs a
   separable Gaussian bloom filter and blends it over the scene, with four glTF
   objects reflecting an HDR environment cubemap (`uffizi_cube.ktx`).
+- `examples/specialization_constants/`: specialization constants example (ported
+  from SaschaWillems/Vulkan's `specializationconstants`): one WGSL shader module
+  specialized into Phong, toon and textured pipelines through
+  `Pipeline_Compilation_Options.constants`, rendered side by side with an ImGui
+  overlay that recreates the toon pipeline when its desaturation constant
+  changes.
 - `gpu/shader`: `apply_pipeline_constants` / `pipeline_constant_scalar_value`
   substitute requested pipeline-overridable constant values into a lowered IR
   module for back ends without native specialization constants, matching wgpu

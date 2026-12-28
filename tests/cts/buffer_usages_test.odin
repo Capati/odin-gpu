@@ -78,6 +78,11 @@ cts_ru_finish :: proc(f: CTS_Fixture, encoder: gpu.Command_Encoder) {
 
 @(test)
 cts_resource_buffer_compute_without_dispatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_buffer_setup(f)
@@ -97,6 +102,11 @@ cts_resource_buffer_compute_without_dispatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_compute_one_dispatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_buffer_setup(f)
@@ -129,6 +139,11 @@ cts_resource_buffer_compute_one_dispatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_compute_two_dispatches :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_buffer_setup(f)
@@ -150,6 +165,11 @@ cts_resource_buffer_compute_two_dispatches :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_reset_before_dispatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_buffer_setup(f)
@@ -171,6 +191,11 @@ cts_resource_buffer_reset_before_dispatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_copy_then_pass :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_buffer_setup(f)
@@ -304,6 +329,11 @@ cts_ru_rp_row :: proc(
 
 @(test)
 cts_resource_buffer_render_no_draw :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_rp_setup(f)
@@ -330,6 +360,11 @@ cts_resource_buffer_render_no_draw :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_render_one_draw :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_rp_setup(f)
@@ -345,6 +380,11 @@ cts_resource_buffer_render_one_draw :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_render_two_draws :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_rp_setup(f)
@@ -404,6 +444,11 @@ cts_resource_buffer_render_two_draws :: proc(t: ^testing.T) {
 
 @(test)
 cts_resource_buffer_bind_group_slots :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_ru_rp_setup(f)

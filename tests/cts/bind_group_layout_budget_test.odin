@@ -373,6 +373,11 @@ cts_pipeline_layout_device_mismatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_storage_dimension :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     entry: [1]gpu.Bind_Group_Layout_Entry
@@ -402,6 +407,11 @@ cts_bind_group_layout_storage_dimension :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_storage_formats :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     entry: [1]gpu.Bind_Group_Layout_Entry
@@ -433,6 +443,11 @@ cts_bind_group_layout_storage_formats :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_binding_type :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     entry: [1]gpu.Bind_Group_Layout_Entry

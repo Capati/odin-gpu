@@ -178,6 +178,8 @@ _WEBGPU_DEVICE_API :: Backend_Device_Api {
     shader_module_release                                   = webgpu_shader_module_release,
     shader_module_get_internal_impl =
         webgpu_shader_module_get_internal_impl,
+    shader_module_get_entry_point_io =
+        webgpu_shader_module_get_entry_point_io,
     create_pipeline_layout                                  = webgpu_device_create_pipeline_layout,
     pipeline_layout_get_label                               = webgpu_pipeline_layout_get_label,
     pipeline_layout_set_label                               = webgpu_pipeline_layout_set_label,

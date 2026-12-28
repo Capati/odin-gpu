@@ -29,3 +29,22 @@ test_limits_check_ordering :: proc(t: ^testing.T) {
     testing.expect(t, !gpu.limits_check(tighter_alignment, base),
         "a tighter minimum alignment than the adapter supports must not fit")
 }
+
+@(test)
+test_default_bind_groups_plus_vertex_buffers_limit :: proc(t: ^testing.T) {
+    testing.expect_value(
+        t,
+        gpu.DEFAULT_LIMITS.max_bind_groups_plus_vertex_buffers,
+        u32(gpu.MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS),
+    )
+    testing.expect_value(
+        t,
+        gpu.DEFAULT_DOWNLEVEL_LIMITS.max_bind_groups_plus_vertex_buffers,
+        u32(gpu.MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS),
+    )
+    testing.expect_value(
+        t,
+        gpu.DEFAULT_DOWNLEVEL_WEBGL2_LIMITS.max_bind_groups_plus_vertex_buffers,
+        u32(gpu.MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS),
+    )
+}

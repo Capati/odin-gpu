@@ -1,6 +1,7 @@
 package application
 
 // Core
+import "base:intrinsics"
 import "base:runtime"
 import "core:log"
 import "core:mem"
@@ -94,6 +95,8 @@ Application :: struct {
     initialized:         bool,
     is_minimized:        bool,
     quit_done:           bool,
+    // Uncaptured GPU errors reported by the device.
+    uncaptured_errors:   int,
 }
 
 @(private)
@@ -116,6 +119,7 @@ run :: proc(
     g_ctx.initialized = false
     g_ctx.quit_done = false
     g_ctx.debug_teardown_done = false
+    g_ctx.uncaptured_errors = 0
 
     g_ctx.allocator = allocator
 
@@ -164,6 +168,8 @@ run :: proc(
         instance_descriptor.display = gpu.HTML_Canvas_Handle {
             selector = DEFAULT_CANVAS_ID,
         }
+    } else when ODIN_OS == .Linux {
+        instance_descriptor.display = window_get_instance_display()
     }
 
     g_ctx.instance = gpu.create_instance(g_ctx.allocator, instance_descriptor)
@@ -225,9 +231,14 @@ run :: proc(
             required_limits = gpu.adapter_get_limits(g_ctx.adapter)
         } else {
             required_limits = gpu.DEFAULT_DOWNLEVEL_LIMITS
-            when ODIN_OS == .JS {
-                if gpu.instance_backend(g_ctx.instance) == .OpenGLES {
+            #partial switch gpu.instance_backend(g_ctx.instance) {
+            case .OpenGL, .OpenGLES:
+                // WebGL2 stays on the portable downlevel limit set; native GL
+                // exposes its probed limits, including compute/storage.
+                when ODIN_OS == .JS {
                     required_limits = gpu.DEFAULT_DOWNLEVEL_WEBGL2_LIMITS
+                } else {
+                    required_limits = gpu.adapter_get_limits(g_ctx.adapter)
                 }
             }
         }
@@ -306,8 +317,21 @@ run :: proc(
         log.info("Slang enabled")
     }
 
+    startup_errors_before := intrinsics.atomic_load(&g_ctx.uncaptured_errors)
     if g_ctx.desc.init_cb != nil && !g_ctx.desc.init_cb(&g_ctx) {
         log.fatal("[init_proc]: Failed to initialize")
+        return
+    }
+    startup_errors :=
+        intrinsics.atomic_load(&g_ctx.uncaptured_errors) - startup_errors_before
+    if startup_errors > 0 {
+        log.errorf(
+            "[init_proc]: Initialization reported %d uncaptured GPU error(s); aborting",
+            startup_errors,
+        )
+        if g_ctx.desc.quit_cb != nil {
+            g_ctx.desc.quit_cb(&g_ctx)
+        }
         return
     }
 
@@ -375,7 +399,19 @@ uncaptured_error_callback :: proc "contextless" (
     userdata2: rawptr,
 ) {
     context = g_ctx.custom_ctx
-    log.error(message)
+    intrinsics.atomic_add(&g_ctx.uncaptured_errors, 1)
+    type_name := "unknown"
+    #partial switch type {
+    case .Validation:
+        type_name = "validation"
+    case .Out_Of_Memory:
+        type_name = "out-of-memory"
+    case .Internal:
+        type_name = "internal"
+    case .No_Error:
+        type_name = "no-error"
+    }
+    log.errorf("GPU %s error: %s", type_name, message)
 }
 
 // Tears down the debug-only logger and tracking allocator. `run` owns them on
@@ -485,12 +521,23 @@ get_current_frame :: proc(loc := #caller_location) -> (frame: Frame_Texture) {
     case .Success:
     // All good
 
-    case .Suboptimal, .Timeout, .Outdated, .Lost:
+    case .Suboptimal, .Outdated, .Lost:
+        // A suboptimal acquire still owns an image; retire it before
+        // rebuilding the swapchain so configure does not wait on it.
+        if frame.texture != {} {
+            _ = gpu.surface_texture_discard(frame.base)
+        }
         // Skip this frame, and re-configure surface.
         release_current_frame(&frame)
         w, h := get_framebuffer_size()
         log.warnf("Swapchain [%v]: resizing to %d×%d...", frame.status, w, h)
         resize_surface(w, h)
+        frame.skip = true
+        return
+
+    case .Timeout:
+        // No image was acquired; retry on the next frame without rebuilding.
+        release_current_frame(&frame)
         frame.skip = true
         return
 

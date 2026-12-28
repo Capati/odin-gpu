@@ -43,9 +43,9 @@ Backend_Type :: enum i32 {
     // Vulkan API (Windows, Linux, Android, MacOS via
     // vulkan-portability/MoltenVK).
     Vulkan,
-    // OpenGL 3.3+ (Windows).
+    // Desktop OpenGL 3.3+ contexts (native).
     OpenGL,
-    // OpenGL ES 3.0+ (Linux, Android, MacOS via Angle), and WebGL2.
+    // OpenGL ES 3.0+ and WebGL2 contexts.
     OpenGLES,
 }
 
@@ -1265,7 +1265,7 @@ WGSL_LANGUAGE_FEATURES_D3D11 :: []WGSL_Language_Feature_Name {
 /*
 WGSL language features supported by the GLSL ES / WebGL2 backend.
 */
-WGSL_LANGUAGE_FEATURES_GLES :: []WGSL_Language_Feature_Name {
+WGSL_LANGUAGE_FEATURES_GL :: []WGSL_Language_Feature_Name {
     .Packed4X8_Integer_Dot_Product,
     .Unrestricted_Pointer_Parameters,
     .Pointer_Composite_Access,
@@ -1492,6 +1492,14 @@ Status :: enum i32 {
     // out-of-struct-chain error, or other validation / internal failure).
     Error,
 }
+
+/*
+Two-dimensional origin of an external image copy.
+
+Corresponds to [WebGPU `GPUOrigin2D`](
+https://gpuweb.github.io/gpuweb/#dictdef-gpuorigin2ddict).
+*/
+Origin_2D :: [2]u32
 
 /*
 Origin of a copy to/from a texture.

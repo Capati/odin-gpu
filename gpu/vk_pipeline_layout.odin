@@ -52,8 +52,6 @@ VK_Pipeline_Layout_Impl :: struct {
     raw:                     vk.PipelineLayout,
     // Creation-time child layouts; null slots stay zero.
     bind_group_layouts:      [MAX_BIND_GROUPS]Bind_Group_Layout,
-    // Number of declared group slots in `bind_group_layouts`.
-    bind_group_layout_count: u32,
     // Push-constant bytes exposed by this layout.
     immediate_size:          u32,
     // True for pipeline layouts inferred from shader reflection: the layout

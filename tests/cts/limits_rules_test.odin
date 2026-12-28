@@ -25,6 +25,11 @@ cts_limits_base :: proc() -> gpu.Limits {
 
 @(test)
 cts_limit_max_resources_per_stage :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     limits := cts_limits_base()
@@ -78,6 +83,11 @@ cts_limit_max_resources_per_stage :: proc(t: ^testing.T) {
 
 @(test)
 cts_limit_max_dynamic_buffers :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     limits := cts_limits_base()
@@ -194,6 +204,11 @@ cts_limit_color_attachment_bytes :: proc(t: ^testing.T) {
 
 @(test)
 cts_limit_compute_workgroups :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     limits := cts_limits_base()
@@ -233,6 +248,11 @@ cts_limit_compute_workgroups :: proc(t: ^testing.T) {
 
 @(test)
 cts_limit_uniform_binding_size :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     limits := cts_limits_base()
@@ -284,6 +304,11 @@ cts_limit_uniform_binding_size :: proc(t: ^testing.T) {
 
 @(test)
 cts_limit_storage_binding_size :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     limits := cts_limits_base()
@@ -335,6 +360,11 @@ cts_limit_storage_binding_size :: proc(t: ^testing.T) {
 
 @(test)
 cts_limit_dynamic_offset_range :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry {
@@ -371,6 +401,11 @@ cts_limit_dynamic_offset_range :: proc(t: ^testing.T) {
 
 @(test)
 cts_limit_buffer_offset_alignments :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     limits := cts_limits_base()

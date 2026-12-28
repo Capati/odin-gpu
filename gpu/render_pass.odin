@@ -960,6 +960,8 @@ _Render_Pass_Impl :: struct {
     sample_count:      u32,
     // Effective multiview mask of the pass, or `0` when multiview is unused.
     multiview_mask:    u32,
+    // Set once the blend constant has been supplied in this pass.
+    blend_constant_set: bool,
     is_rendering:      bool,
 }
 

@@ -1,16 +1,15 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
 // Core
 import "base:runtime"
 import "core:strings"
-import gl "lib/gl"
 
 /*
 GLES/WebGL2 command encoders and recorded transfer commands.
 
-An encoder records command-buffer work into a backing `Gles_Command_Buffer_Impl`
+An encoder records command-buffer work into a backing `GL_Command_Buffer_Impl`
 through the typed command allocator. This file validates and records render-pass
 boundaries, debug markers, buffer and texture clears, buffer/texel copies, query
 resolves and timestamp writes, retaining a reference to every resource a recorded
@@ -25,13 +24,13 @@ The shared base carries the device, command buffer, encoding/pass flags and the
 reference count; the GLES encoder caches its command-buffer implementation and
 tracks debug-group depth and invalidation state.
 */
-Gles_Command_Encoder_Impl :: struct {
+GL_Command_Encoder_Impl :: struct {
     // Shared encoder fields: device, command buffer and encoding/pass flags.
     using base:        _Command_Encoder_Impl,
     // Key of this encoder in the device command-encoder table.
-    handle:            Gles_Command_Encoder_Handle,
+    handle:            GL_Command_Encoder_Handle,
     // Backing command buffer that stores the recorded commands.
-    cmdbuf:            ^Gles_Command_Buffer_Impl,
+    cmdbuf:            ^GL_Command_Buffer_Impl,
     // Owned debug label text.
     label:             string,
     // Current debug-group nesting depth; finish reports it when non-zero.
@@ -49,19 +48,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Command_Encoder_Impl`.
+- Pointer to the live `GL_Command_Encoder_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_command_encoder_get_impl :: #force_inline proc "contextless" (
+gl_command_encoder_get_impl :: #force_inline proc "contextless" (
     command_encoder: Command_Encoder,
     loc := #caller_location,
-) -> ^Gles_Command_Encoder_Impl {
+) -> ^GL_Command_Encoder_Impl {
     // Resolve through the owning device's command-encoder table.
-    device_impl := gles_device_get_impl(command_encoder.device, loc)
+    device_impl := gl_device_get_impl(command_encoder.device, loc)
     return get_handle_impl(&device_impl.command_encoders, command_encoder.handle, loc)
 }
 
@@ -77,12 +76,12 @@ Returns:
 - Pointer to the shared encoder header.
 */
 @(require_results)
-gles_command_encoder_get_internal_impl :: proc "contextless" (
+gl_command_encoder_get_internal_impl :: proc "contextless" (
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> ^_Command_Encoder_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_command_encoder_get_impl(command_encoder, loc).base
+    return &gl_command_encoder_get_impl(command_encoder, loc).base
 }
 
 /*
@@ -101,13 +100,13 @@ Note:
 - Recording code uses it for payloads that live as long as the command buffer.
 */
 @(require_results)
-gles_command_encoder_arena_allocator :: proc(
+gl_command_encoder_arena_allocator :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> runtime.Allocator {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     // The arena is owned by the command buffer the encoder records into.
-    return gles_command_buffer_arena_allocator(impl.command_buffer, loc)
+    return gl_command_buffer_arena_allocator(impl.command_buffer, loc)
 }
 
 /*
@@ -123,7 +122,7 @@ Note:
 - WebGL2 has no explicit buffer barriers: replay uploads shadow copies and
   binds state on demand, so effective transitions are a no-op here.
 */
-gles_command_encoder_transition_buffers :: proc(
+gl_command_encoder_transition_buffers :: proc(
     command_encoder: Command_Encoder,
     barriers: []Buffer_State_Transition,
     loc := #caller_location,
@@ -136,10 +135,10 @@ gles_command_encoder_transition_buffers :: proc(
 /*
 Pass state an encoder operation requires before it may be recorded.
 
-Used by `gles_encoder_check` to reject recording that would conflict with an
+Used by `gl_encoder_check` to reject recording that would conflict with an
 active pass.
 */
-Gles_Encoder_Mode :: enum u8 {
+GL_Encoder_Mode :: enum u8 {
     // No pass may be active.
     None,
     // A compute pass may be started; one may not already be active.
@@ -166,9 +165,9 @@ Note:
 - Reports a validation error describing the first conflict found.
 */
 @(require_results)
-gles_encoder_check :: proc(
-    impl: ^Gles_Command_Encoder_Impl,
-    mode: Gles_Encoder_Mode,
+gl_encoder_check :: proc(
+    impl: ^GL_Command_Encoder_Impl,
+    mode: GL_Encoder_Mode,
     loc := #caller_location,
 ) -> bool {
     // A finished encoder accepts no further recording.
@@ -229,28 +228,28 @@ Note:
 - The encoder owns the command buffer's initial reference; finishing hands a new
   reference to the caller and releasing the encoder drops the owned one.
 */
-gles_create_command_encoder :: proc(
+gl_create_command_encoder :: proc(
     device: Device,
     descriptor: Command_Encoder_Descriptor,
     loc := #caller_location,
 ) -> Command_Encoder {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
 
     // Publish and initialize the command buffer that stores recorded commands.
-    cb_impl, cb_handle := add_impl(&device_impl.command_buffers, Gles_Command_Buffer_Impl {
+    cb_impl, cb_handle := add_impl(&device_impl.command_buffers, GL_Command_Buffer_Impl {
         base = _Command_Buffer_Impl{device = device},
     })
     if cb_impl == nil {
         return {}
     }
     cb_impl.handle = cb_handle
-    gles_command_buffer_init(cb_impl, device, device_impl.allocator, loc)
+    gl_command_buffer_init(cb_impl, device, device_impl.allocator, loc)
     command_buffer := new_handle(Command_Buffer, device, cb_handle)
 
     // Publish the encoder with its shared header and backing command buffer.
     encoder_impl, encoder_handle := add_impl(
         &device_impl.command_encoders,
-        Gles_Command_Encoder_Impl {
+        GL_Command_Encoder_Impl {
             base = _Command_Encoder_Impl {
                 device         = device,
                 command_buffer = command_buffer,
@@ -261,7 +260,7 @@ gles_create_command_encoder :: proc(
     )
     if encoder_impl == nil {
         // Drop the command buffer again so the failed creation retains nothing.
-        gles_command_buffer_release(command_buffer, loc)
+        gl_command_buffer_release(command_buffer, loc)
         return {}
     }
     // Attach the table key and clone the optional label.
@@ -273,37 +272,60 @@ gles_create_command_encoder :: proc(
 }
 
 /*
-Reports that compute passes are unsupported by the WebGL2 backend.
+Records the start of a compute pass and opens a compute-pass handle.
 
 Inputs:
 
-- `command_encoder`: Encoder used to report the error.
-- `descriptor`: Compute-pass descriptor (ignored).
-- `resolved`: Resolved core validation state (ignored).
+- `command_encoder`: Encoder receiving the pass.
+- `descriptor`: Compute-pass descriptor with optional timestamp writes and label.
+- `resolved`: Resolved core validation state.
 
 Returns:
 
-- An empty `Compute_Pass` handle.
+- A new `Compute_Pass` handle, or a failed-pass tombstone when encoder state,
+  descriptor validation or context capability fails.
 
 Note:
 
-- WebGL2 has no compute shaders, so no compute-pass command is recorded.
+- Records `Begin_Compute_Pass_Cmd` and the beginning-of-pass timestamp write
+  before opening the pass handle.
 */
-gles_command_encoder_begin_compute_pass :: proc(
+gl_command_encoder_begin_compute_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Compute_Pass_Descriptor = {},
     resolved: _Compute_Pass_Descriptor_Impl,
     loc := #caller_location,
 ) -> Compute_Pass {
-    _ = descriptor
-    _ = resolved
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    gpu_report_validation_error(
-        impl.device,
-        "compute passes are not supported by the WebGL2 backend",
-        loc,
-    )
-    return {}
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .Compute, loc) {
+        return gl_command_encoder_fail_compute_pass(impl, command_encoder, loc)
+    }
+    device_impl := gl_device_get_impl(impl.device, loc)
+    if !gl_caps_supports_compute(&device_impl.caps) {
+        gpu_report_validation_error(
+            impl.device,
+            "compute passes are not supported by this GL context",
+            loc,
+        )
+        return gl_command_encoder_fail_compute_pass(impl, command_encoder, loc)
+    }
+    if !resolved.valid {
+        return gl_command_encoder_fail_compute_pass(impl, command_encoder, loc)
+    }
+    timestamp_writes: Render_Pass_Timestamp_Writes
+    if descriptor.timestamp_writes != nil {
+        timestamp_writes = descriptor.timestamp_writes^
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Begin_Compute_Pass_Cmd, loc)
+    cmd.timestamp_writes = timestamp_writes
+    if timestamp_writes.query_set != {} &&
+       timestamp_writes.beginning_of_pass_write_index != QUERY_SET_INDEX_UNDEFINED {
+        ts := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
+        ts.query_set = timestamp_writes.query_set
+        ts.query_index = timestamp_writes.beginning_of_pass_write_index
+        gl_query_set_add_ref(timestamp_writes.query_set, loc)
+    }
+    return gl_compute_pass_begin_impl(impl, command_encoder, descriptor, loc)
 }
 
 /*
@@ -327,28 +349,28 @@ Note:
   begin implementation.
 - A rejected pass marks the encoder invalid through the failed-pass tombstone.
 */
-gles_command_encoder_begin_render_pass :: proc(
+gl_command_encoder_begin_render_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Render_Pass_Descriptor,
     resolved: _Render_Pass_Query_Validation,
     loc := #caller_location,
 ) -> Render_Pass {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     // Reject encoders that are finished or already inside a pass.
-    if !gles_encoder_check(impl, .Render, loc) {
-        return gles_command_encoder_fail_render_pass(impl, command_encoder, loc)
+    if !gl_encoder_check(impl, .Render, loc) {
+        return gl_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
     if !resolved.valid {
-        return gles_command_encoder_fail_render_pass(impl, command_encoder, loc)
+        return gl_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
     // Backends with extra attachment restrictions validate them before recording.
-    if !gles_render_pass_descriptor_validate_backend(impl.device, descriptor, loc) {
-        return gles_command_encoder_fail_render_pass(impl, command_encoder, loc)
+    if !gl_render_pass_descriptor_validate_backend(impl.device, descriptor, loc) {
+        return gl_command_encoder_fail_render_pass(impl, command_encoder, loc)
     }
 
     // Resolve attachment, query and timestamp state into the recorded form.
     desc := _resolve_render_pass_descriptor(impl.device, descriptor, loc)
-    if effective_multiview := gles_render_pass_effective_multiview_mask(desc, loc);
+    if effective_multiview := gl_render_pass_effective_multiview_mask(desc, loc);
        effective_multiview != 0 {
         desc.multiview_mask = effective_multiview
     }
@@ -370,11 +392,11 @@ gles_command_encoder_begin_render_pass :: proc(
             ts := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
             ts.query_set = tw.query_set
             ts.query_index = tw.beginning_of_pass_write_index
-            gles_query_set_add_ref(tw.query_set, loc)
+            gl_query_set_add_ref(tw.query_set, loc)
         }
     }
 
-    return gles_render_pass_begin_impl(impl, command_encoder, desc, descriptor.label, loc)
+    return gl_render_pass_begin_impl(impl, command_encoder, desc, descriptor.label, loc)
 }
 
 /*
@@ -393,19 +415,19 @@ Note:
   within the visible buffer range.
 - Records a `Clear_Buffer_Cmd` and retains the destination buffer.
 */
-gles_command_encoder_clear_buffer :: proc(
+gl_command_encoder_clear_buffer :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
     offset: u64,
     size: u64,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Resolve the destination and require clear usage.
-    buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
+    buffer_impl, ok := gl_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
@@ -464,7 +486,7 @@ gles_command_encoder_clear_buffer :: proc(
     cmd.dst = buffer
     cmd.offset = offset
     cmd.size = resolved_size
-    gles_buffer_add_ref(buffer, loc)
+    gl_buffer_add_ref(buffer, loc)
 }
 
 /*
@@ -484,14 +506,14 @@ Note:
 - The buffer reference is retained only for a non-empty handle, matching the
   release performed by the retained-command sweep.
 */
-gles_command_encoder_clear_buffer_internal :: proc(
+gl_command_encoder_clear_buffer_internal :: proc(
     command_encoder: Command_Encoder,
     buffer: Buffer,
     offset: u64,
     size: u64,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     // A finished encoder records nothing.
     if !impl.is_encoding {
         return
@@ -502,7 +524,7 @@ gles_command_encoder_clear_buffer_internal :: proc(
     cmd.offset = offset
     cmd.size = size
     if buffer != {} {
-        gles_buffer_add_ref(buffer, loc)
+        gl_buffer_add_ref(buffer, loc)
     }
 }
 
@@ -522,18 +544,18 @@ Note:
 - Resolves zero mip/layer counts to the remaining range, records a
   `Clear_Texture_Cmd` and retains the destination texture.
 */
-gles_command_encoder_clear_texture :: proc(
+gl_command_encoder_clear_texture :: proc(
     command_encoder: Command_Encoder,
     texture: Texture,
     range: Image_Subresource_Range,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Resolve the destination texture and its descriptor.
-    tex_impl, ok := gles_lookup_texture(impl.device, texture, loc)
+    tex_impl, ok := gl_lookup_texture(impl.device, texture, loc)
     if !ok {
         return
     }
@@ -558,7 +580,7 @@ gles_command_encoder_clear_texture :: proc(
     } else {
         cmd.subresource_range.array_layer_count = layer_count
     }
-    gles_texture_add_ref(texture, loc)
+    gl_texture_add_ref(texture, loc)
 }
 
 /*
@@ -579,7 +601,7 @@ Note:
   out-of-bounds source/destination ranges.
 - Records `Copy_Buffer_To_Buffer_Cmd` and retains both buffers.
 */
-gles_command_encoder_copy_buffer_to_buffer :: proc(
+gl_command_encoder_copy_buffer_to_buffer :: proc(
     command_encoder: Command_Encoder,
     src: Buffer,
     src_offset: u64,
@@ -588,16 +610,16 @@ gles_command_encoder_copy_buffer_to_buffer :: proc(
     size: u64,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Resolve both buffers so their usages and ranges can be validated.
-    src_impl, ok := gles_lookup_buffer(impl.device, src, loc)
+    src_impl, ok := gl_lookup_buffer(impl.device, src, loc)
     if !ok {
         return
     }
-    dst_impl, dst_ok := gles_lookup_buffer(impl.device, dst, loc)
+    dst_impl, dst_ok := gl_lookup_buffer(impl.device, dst, loc)
     if !dst_ok {
         return
     }
@@ -667,8 +689,8 @@ gles_command_encoder_copy_buffer_to_buffer :: proc(
     cmd.dst = dst
     cmd.dst_offset = dst_offset
     cmd.size = size
-    gles_buffer_add_ref(src, loc)
-    gles_buffer_add_ref(dst, loc)
+    gl_buffer_add_ref(src, loc)
+    gl_buffer_add_ref(dst, loc)
 }
 
 /*
@@ -690,17 +712,17 @@ Note:
 - Missing usage reports a validation error.
 */
 @(require_results)
-gles_validate_texel_buffer_info :: proc(
+gl_validate_texel_buffer_info :: proc(
     device: Device,
     info: Texel_Copy_Buffer_Info,
     required_use: Buffer_Usages,
     loc := #caller_location,
 ) -> (
-    impl: ^Gles_Buffer_Impl,
+    impl: ^GL_Buffer_Impl,
     ok: bool,
 ) {
     // Resolve the buffer and require every bit of the requested usage.
-    buffer_impl, buffer_ok := gles_lookup_buffer(device, info.buffer, loc)
+    buffer_impl, buffer_ok := gl_lookup_buffer(device, info.buffer, loc)
     if !buffer_ok {
         return nil, false
     }
@@ -726,23 +748,23 @@ Note:
 - Validates handle liveness and layout through shared core validation,
   records `Copy_Buffer_To_Texture_Cmd` and retains the buffer and texture.
 */
-gles_command_encoder_copy_buffer_to_texture :: proc(
+gl_command_encoder_copy_buffer_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Buffer_Info,
     destination: Texel_Copy_Texture_Info,
     copy_size: Extent_3D,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Resolve the source buffer and destination texture with usage checks.
-    buffer_impl, buf_ok := gles_validate_texel_buffer_info(impl.device, source, {.Copy_Src}, loc)
+    buffer_impl, buf_ok := gl_validate_texel_buffer_info(impl.device, source, {.Copy_Src}, loc)
     if !buf_ok {
         return
     }
-    tex_impl, tex_ok := gles_lookup_texture(impl.device, destination.texture, loc)
+    tex_impl, tex_ok := gl_lookup_texture(impl.device, destination.texture, loc)
     if !tex_ok {
         return
     }
@@ -765,8 +787,8 @@ gles_command_encoder_copy_buffer_to_texture :: proc(
     cmd.src = source
     cmd.dst = destination
     cmd.size = copy_size
-    gles_buffer_add_ref(source.buffer, loc)
-    gles_texture_add_ref(destination.texture, loc)
+    gl_buffer_add_ref(source.buffer, loc)
+    gl_texture_add_ref(destination.texture, loc)
 }
 
 /*
@@ -784,23 +806,23 @@ Note:
 - Validates handle liveness and layout through shared core validation,
   records `Copy_Texture_To_Buffer_Cmd` and retains the texture and buffer.
 */
-gles_command_encoder_copy_texture_to_buffer :: proc(
+gl_command_encoder_copy_texture_to_buffer :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
     destination: Texel_Copy_Buffer_Info,
     copy_size: Extent_3D,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Resolve the source texture and destination buffer with usage checks.
-    tex_impl, tex_ok := gles_lookup_texture(impl.device, source.texture, loc)
+    tex_impl, tex_ok := gl_lookup_texture(impl.device, source.texture, loc)
     if !tex_ok {
         return
     }
-    buffer_impl, buf_ok := gles_validate_texel_buffer_info(
+    buffer_impl, buf_ok := gl_validate_texel_buffer_info(
         impl.device,
         destination,
         {.Copy_Dst},
@@ -828,8 +850,8 @@ gles_command_encoder_copy_texture_to_buffer :: proc(
     cmd.src = source
     cmd.dst = destination
     cmd.size = copy_size
-    gles_texture_add_ref(source.texture, loc)
-    gles_buffer_add_ref(destination.buffer, loc)
+    gl_texture_add_ref(source.texture, loc)
+    gl_buffer_add_ref(destination.buffer, loc)
 }
 
 /*
@@ -848,24 +870,24 @@ Note:
   bounds, compressed block alignment and subresource coverage rules.
 - Records `Copy_Texture_To_Texture_Cmd` and retains both textures.
 */
-gles_command_encoder_copy_texture_to_texture :: proc(
+gl_command_encoder_copy_texture_to_texture :: proc(
     command_encoder: Command_Encoder,
     source: Texel_Copy_Texture_Info,
     destination: Texel_Copy_Texture_Info,
     copy_size: Extent_3D,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Resolve both textures; every compatibility check below uses their
     // descriptors.
-    src_impl, src_ok := gles_lookup_texture(impl.device, source.texture, loc)
+    src_impl, src_ok := gl_lookup_texture(impl.device, source.texture, loc)
     if !src_ok {
         return
     }
-    dst_impl, dst_ok := gles_lookup_texture(impl.device, destination.texture, loc)
+    dst_impl, dst_ok := gl_lookup_texture(impl.device, destination.texture, loc)
     if !dst_ok {
         return
     }
@@ -887,8 +909,8 @@ gles_command_encoder_copy_texture_to_texture :: proc(
     cmd.src = source
     cmd.dst = destination
     cmd.size = copy_size
-    gles_texture_add_ref(source.texture, loc)
-    gles_texture_add_ref(destination.texture, loc)
+    gl_texture_add_ref(source.texture, loc)
+    gl_texture_add_ref(destination.texture, loc)
 }
 
 /*
@@ -909,7 +931,7 @@ Note:
   alignment and buffer bounds before recording `Resolve_Query_Set_Cmd`.
 - Retains the query set and destination buffer for replay.
 */
-gles_command_encoder_resolve_query_set :: proc(
+gl_command_encoder_resolve_query_set :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     first_query: u32,
@@ -918,12 +940,12 @@ gles_command_encoder_resolve_query_set :: proc(
     destination_offset: u64,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // WebGL2 resolves occlusion and timestamp results only.
-    set_impl, set_ok := gles_lookup_query_set(impl.device, query_set, loc)
+    set_impl, set_ok := gl_lookup_query_set(impl.device, query_set, loc)
     if !set_ok {
         return
     }
@@ -948,7 +970,7 @@ gles_command_encoder_resolve_query_set :: proc(
         gpu_report_validation_error(impl.device, "query resolve range is out of range", loc)
         return
     }
-    buffer_impl, buf_ok := gles_lookup_buffer(impl.device, destination, loc)
+    buffer_impl, buf_ok := gl_lookup_buffer(impl.device, destination, loc)
     if !buf_ok {
         return
     }
@@ -986,8 +1008,8 @@ gles_command_encoder_resolve_query_set :: proc(
     cmd.query_count = query_count
     cmd.destination = destination
     cmd.destination_offset = destination_offset
-    gles_query_set_add_ref(query_set, loc)
-    gles_buffer_add_ref(destination, loc)
+    gl_query_set_add_ref(query_set, loc)
+    gl_buffer_add_ref(destination, loc)
 }
 
 /*
@@ -1005,14 +1027,14 @@ Note:
   timestamp query set and a valid query index.
 - Retains the query set for replay.
 */
-gles_command_encoder_write_timestamp :: proc(
+gl_command_encoder_write_timestamp :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    if !gles_encoder_check(impl, .None, loc) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    if !gl_encoder_check(impl, .None, loc) {
         return
     }
     // Timestamp writes outside a pass are an optional encoder capability.
@@ -1025,7 +1047,7 @@ gles_command_encoder_write_timestamp :: proc(
         )
         return
     }
-    set_impl, ok := gles_lookup_query_set(impl.device, query_set, loc)
+    set_impl, ok := gl_lookup_query_set(impl.device, query_set, loc)
     if !ok {
         return
     }
@@ -1044,7 +1066,7 @@ gles_command_encoder_write_timestamp :: proc(
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
     cmd.query_set = query_set
     cmd.query_index = query_index
-    gles_query_set_add_ref(query_set, loc)
+    gl_query_set_add_ref(query_set, loc)
 }
 
 /*
@@ -1059,19 +1081,19 @@ Note:
 
 - A finished encoder reports a validation error.
 */
-gles_command_encoder_insert_debug_marker :: proc(
+gl_command_encoder_insert_debug_marker :: proc(
     command_encoder: Command_Encoder,
     marker_label: string,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
     }
     // Copy the marker label into the command buffer's arena and record it.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Insert_Debug_Marker_Cmd, loc)
-    cmd.label = gles_cmdbuf_dup_string(impl.cmdbuf, marker_label)
+    cmd.label = gl_cmdbuf_dup_string(impl.cmdbuf, marker_label)
 }
 
 /*
@@ -1087,11 +1109,11 @@ Note:
 - Popping an empty stack reports a validation error and marks the encoder
   invalid.
 */
-gles_command_encoder_pop_debug_group :: proc(
+gl_command_encoder_pop_debug_group :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
@@ -1119,12 +1141,12 @@ Note:
 - A finished encoder reports a validation error; nesting depth is tracked for
   finish-time validation.
 */
-gles_command_encoder_push_debug_group :: proc(
+gl_command_encoder_push_debug_group :: proc(
     command_encoder: Command_Encoder,
     group_label: string,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "command encoder has finished", loc)
         return
@@ -1132,7 +1154,7 @@ gles_command_encoder_push_debug_group :: proc(
     // Track nesting and record the group label in command-buffer arena storage.
     impl.debug_group_depth += 1
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
-    cmd.label = gles_cmdbuf_dup_string(impl.cmdbuf, group_label)
+    cmd.label = gl_cmdbuf_dup_string(impl.cmdbuf, group_label)
 }
 
 /*
@@ -1154,12 +1176,12 @@ Note:
 - Retains a command-buffer reference for the caller and marks the encoder
   finished; the encoder keeps its own reference until it is released.
 */
-gles_command_encoder_finish :: proc(
+gl_command_encoder_finish :: proc(
     command_encoder: Command_Encoder,
     descriptor: Command_Buffer_Descriptor = {},
     loc := #caller_location,
 ) -> Command_Buffer {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     _ = descriptor
     // Reject finished encoders and encoders with active passes.
     if !impl.is_encoding {
@@ -1187,7 +1209,7 @@ gles_command_encoder_finish :: proc(
     }
     // Close recording and hand the caller its own command-buffer reference.
     impl.is_encoding = false
-    gles_command_buffer_add_ref(impl.command_buffer, loc)
+    gl_command_buffer_add_ref(impl.command_buffer, loc)
     return impl.command_buffer
 }
 
@@ -1202,12 +1224,12 @@ Returns:
 
 - The stored label string.
 */
-gles_command_encoder_get_label :: proc(
+gl_command_encoder_get_label :: proc(
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> string {
     // Return the owned label stored on the encoder implementation.
-    return gles_command_encoder_get_impl(command_encoder, loc).label
+    return gl_command_encoder_get_impl(command_encoder, loc).label
 }
 
 /*
@@ -1223,15 +1245,15 @@ Note:
 - The replacement is cloned before the old label is freed, so passing the
   current label back in is safe.
 */
-gles_command_encoder_set_label :: proc(
+gl_command_encoder_set_label :: proc(
     command_encoder: Command_Encoder,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -1243,10 +1265,10 @@ Inputs:
 
 Note:
 
-- Balance with `gles_command_encoder_release`.
+- Balance with `gl_command_encoder_release`.
 */
-gles_command_encoder_add_ref :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
-    impl := gles_command_encoder_get_impl(command_encoder, loc)
+gl_command_encoder_add_ref :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
+    impl := gl_command_encoder_get_impl(command_encoder, loc)
     // Retain the encoder implementation.
     add_ref(impl, loc)
 }
@@ -1264,15 +1286,15 @@ Note:
 - The last reference stops recording, releases the owned command buffer, frees
   the label and retires the device table entry.
 */
-gles_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
+gl_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #caller_location) {
     // Empty handles name no live encoder.
     if command_encoder == {} {
         return
     }
-    device_impl := gles_device_get_impl(command_encoder.device, loc)
+    device_impl := gl_device_get_impl(command_encoder.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.command_encoders,
-        unpack_handle(Gles_Command_Encoder_Handle, command_encoder.handle),
+        unpack_handle(GL_Command_Encoder_Handle, command_encoder.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -1283,7 +1305,7 @@ gles_command_encoder_release :: proc(command_encoder: Command_Encoder, loc := #c
         context.allocator = device_impl.allocator
         impl.is_encoding = false
         if impl.command_buffer != {} {
-            gles_command_buffer_release(impl.command_buffer, loc)
+            gl_command_buffer_release(impl.command_buffer, loc)
         }
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)

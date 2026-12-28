@@ -166,6 +166,9 @@ Backend_Surface_Api :: struct {
     ) -> Surface_Texture,
     // Presents the acquired surface texture.
     present: proc(surface: Surface, loc: runtime.Source_Code_Location) -> Status,
+    // Retires an acquired surface texture without presenting it, when the
+    // backend can do so without an implicit present. Nil falls back to present.
+    discard: proc(surface: Surface, loc: runtime.Source_Code_Location) -> Status,
     // Blocks until the surface can provide the next frame.
     wait_frame: proc(surface: Surface, loc: runtime.Source_Code_Location),
     // Writes the object's debug label.
@@ -698,6 +701,25 @@ Backend_Device_Api :: struct {
         shader_module: Shader_Module,
         loc: runtime.Source_Code_Location,
     ) -> ^_Shader_Module_Impl,
+    // Copies the reflected stage interface of one entry point for validation.
+    shader_module_get_entry_point_io: proc(
+        shader_module: Shader_Module,
+        stage: Shader_Stage,
+        entry_point: string,
+        inputs: ^[dynamic]Shader_Io_Var,
+        outputs: ^[dynamic]Shader_Io_Var,
+        allocator: runtime.Allocator,
+        loc: runtime.Source_Code_Location,
+    ) -> Shader_Io_Query_Result,
+    // Returns the number of bind group slots used by an entry point, counting
+    // up to the highest used group index, or `false` when reflection is
+    // unavailable.
+    shader_module_get_bind_group_count: proc(
+        shader_module: Shader_Module,
+        stage: Shader_Stage,
+        entry_point: string,
+        loc: runtime.Source_Code_Location,
+    ) -> (u32, bool),
 
     // Pipeline_Layout operations.
     create_pipeline_layout:         proc(
@@ -1931,11 +1953,20 @@ Backend_Entry :: struct {
         loc: runtime.Source_Code_Location,
     ) -> bool,
     // Creates the backend's native instance payload; nil means failure.
-    create_instance: proc(
+    create_instance:      proc(
         allocator: runtime.Allocator,
         descriptor: Instance_Descriptor,
         loc: runtime.Source_Code_Location,
     ) -> rawptr,
+    // Reports the concrete backend type of a created instance payload.
+    //
+    // Nil falls back to `backend`. Backends whose public flag maps to more
+    // than one concrete type (desktop OpenGL vs OpenGL ES) report the actual
+    // context type here after creation.
+    resolve_backend_type: proc(
+        native: rawptr,
+        loc: runtime.Source_Code_Location,
+    ) -> Backend_Type,
 }
 
 /*
@@ -1953,7 +1984,12 @@ _backend_to_type :: proc(backend: Backend) -> Backend_Type {
     // Translate each public flag to the internal tag.
     #partial switch backend {
     case .Vulkan:        return .Vulkan
-    case .GL:            return .OpenGLES
+    case .GL:
+        when ODIN_OS == .JS {
+            return .OpenGLES
+        } else {
+            return .OpenGL
+        }
     case .Metal:         return .Metal
     case .DX11:          return .D3D11
     case .DX12:          return .D3D12
@@ -1980,6 +2016,7 @@ _backend_type_to_backends :: proc(backend: Backend_Type) -> Backends {
     case .D3D11:    return {.DX11}
     case .D3D12:    return {.DX12}
     case .Metal:    return {.Metal}
+    case .OpenGL:   return {.GL}
     case .OpenGLES: return {.GL}
     case .WebGPU:   return {.BrowserWebGPU}
     }

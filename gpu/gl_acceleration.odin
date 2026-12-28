@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -24,7 +24,7 @@ Returns:
 
 - An empty `Blas` handle; the call always reports a validation error.
 */
-gles_create_blas :: proc(
+gl_create_blas :: proc(
     device: Device,
     descriptor: Blas_Descriptor,
     loc := #caller_location,
@@ -52,7 +52,7 @@ Returns:
 
 - An empty `Blas` handle; the call always reports a validation error.
 */
-gles_create_blas_copy :: proc(
+gl_create_blas_copy :: proc(
     device: Device,
     source: Blas,
     descriptor: Blas_Copy_Descriptor = {},
@@ -80,7 +80,7 @@ Returns:
 
 - Always `0`, because no acceleration structure can be created on WebGL2.
 */
-gles_blas_get_storage_size :: proc(blas: Blas, loc := #caller_location) -> u64 {
+gl_blas_get_storage_size :: proc(blas: Blas, loc := #caller_location) -> u64 {
     // No acceleration structure exists to measure.
     _ = blas
     _ = loc
@@ -98,7 +98,7 @@ Returns:
 
 - Always the empty string, because BLAS handles are always empty on WebGL2.
 */
-gles_blas_get_label :: proc(blas: Blas, loc := #caller_location) -> string {
+gl_blas_get_label :: proc(blas: Blas, loc := #caller_location) -> string {
     // BLAS handles are always empty, so there is no label to read.
     _ = blas
     _ = loc
@@ -117,7 +117,7 @@ Note:
 
 - An empty handle reports through the logger instead of a device callback.
 */
-gles_blas_set_label :: proc(blas: Blas, label: string, loc := #caller_location) {
+gl_blas_set_label :: proc(blas: Blas, label: string, loc := #caller_location) {
     // WebGL2 has no ray-tracing objects; report the unsupported path.
     _ = label
     gpu_report_validation_error(
@@ -138,7 +138,7 @@ Note:
 
 - BLAS handles never own state on WebGL2, so nothing is retained.
 */
-gles_blas_add_ref :: proc(blas: Blas, loc := #caller_location) {
+gl_blas_add_ref :: proc(blas: Blas, loc := #caller_location) {
     // Empty handles own nothing to retain.
     _ = blas
     _ = loc
@@ -155,7 +155,7 @@ Note:
 
 - BLAS handles never own state on WebGL2, so nothing is freed.
 */
-gles_blas_release :: proc(blas: Blas, loc := #caller_location) {
+gl_blas_release :: proc(blas: Blas, loc := #caller_location) {
     // Empty handles own nothing to free.
     _ = blas
     _ = loc
@@ -173,7 +173,7 @@ Returns:
 
 - An empty `Tlas` handle; the call always reports a validation error.
 */
-gles_create_tlas :: proc(
+gl_create_tlas :: proc(
     device: Device,
     descriptor: Tlas_Descriptor,
     loc := #caller_location,
@@ -201,7 +201,7 @@ Returns:
 
 - An empty `Tlas` handle; the call always reports a validation error.
 */
-gles_create_tlas_copy :: proc(
+gl_create_tlas_copy :: proc(
     device: Device,
     source: Tlas,
     descriptor: Tlas_Copy_Descriptor = {},
@@ -229,7 +229,7 @@ Returns:
 
 - Always `0`, because no acceleration structure can be created on WebGL2.
 */
-gles_tlas_get_storage_size :: proc(tlas: Tlas, loc := #caller_location) -> u64 {
+gl_tlas_get_storage_size :: proc(tlas: Tlas, loc := #caller_location) -> u64 {
     // No acceleration structure exists to measure.
     _ = tlas
     _ = loc
@@ -247,7 +247,7 @@ Returns:
 
 - Always the empty string, because TLAS handles are always empty on WebGL2.
 */
-gles_tlas_get_label :: proc(tlas: Tlas, loc := #caller_location) -> string {
+gl_tlas_get_label :: proc(tlas: Tlas, loc := #caller_location) -> string {
     // TLAS handles are always empty, so there is no label to read.
     _ = tlas
     _ = loc
@@ -266,7 +266,7 @@ Note:
 
 - An empty handle reports through the logger instead of a device callback.
 */
-gles_tlas_set_label :: proc(tlas: Tlas, label: string, loc := #caller_location) {
+gl_tlas_set_label :: proc(tlas: Tlas, label: string, loc := #caller_location) {
     // WebGL2 has no ray-tracing objects; report the unsupported path.
     _ = label
     gpu_report_validation_error(
@@ -287,7 +287,7 @@ Note:
 
 - TLAS handles never own state on WebGL2, so nothing is retained.
 */
-gles_tlas_add_ref :: proc(tlas: Tlas, loc := #caller_location) {
+gl_tlas_add_ref :: proc(tlas: Tlas, loc := #caller_location) {
     // Empty handles own nothing to retain.
     _ = tlas
     _ = loc
@@ -304,7 +304,7 @@ Note:
 
 - TLAS handles never own state on WebGL2, so nothing is freed.
 */
-gles_tlas_release :: proc(tlas: Tlas, loc := #caller_location) {
+gl_tlas_release :: proc(tlas: Tlas, loc := #caller_location) {
     // Empty handles own nothing to free.
     _ = tlas
     _ = loc
@@ -319,7 +319,7 @@ Inputs:
 - `blas_builds`: Ignored BLAS build entries.
 - `tlas_builds`: Ignored TLAS build entries.
 */
-gles_command_encoder_build_acceleration_structures :: proc(
+gl_command_encoder_build_acceleration_structures :: proc(
     command_encoder: Command_Encoder,
     blas_builds: []Blas_Build_Entry = {},
     tlas_builds: []Tlas_Build_Entry = {},
@@ -344,7 +344,7 @@ Inputs:
 - `blas_updates`: Ignored BLAS update entries.
 - `tlas_updates`: Ignored TLAS update entries.
 */
-gles_command_encoder_update_acceleration_structures :: proc(
+gl_command_encoder_update_acceleration_structures :: proc(
     command_encoder: Command_Encoder,
     blas_updates: []Blas_Build_Entry = {},
     tlas_updates: []Tlas_Build_Entry = {},
@@ -369,7 +369,7 @@ Inputs:
 - `source`/`destination`: Ignored copy endpoints.
 - `mode`: Ignored copy mode.
 */
-gles_command_encoder_copy_acceleration_structure :: proc(
+gl_command_encoder_copy_acceleration_structure :: proc(
     command_encoder: Command_Encoder,
     source: Acceleration_Structure,
     destination: Acceleration_Structure,
@@ -397,7 +397,7 @@ Inputs:
 - `first_query`: Ignored first query index.
 - `structures`: Ignored acceleration structures to query.
 */
-gles_command_encoder_write_acceleration_structure_properties :: proc(
+gl_command_encoder_write_acceleration_structure_properties :: proc(
     command_encoder: Command_Encoder,
     query_set: Query_Set,
     first_query: u32,
@@ -429,7 +429,7 @@ Returns:
 
 - An empty `Ray_Tracing_Pipeline` handle after reporting a validation error.
 */
-gles_create_ray_tracing_pipeline :: proc(
+gl_create_ray_tracing_pipeline :: proc(
     device: Device,
     descriptor: Ray_Tracing_Pipeline_Descriptor,
     loc := #caller_location,
@@ -456,7 +456,7 @@ Returns:
 
 - Always `{}`, because ray tracing pipelines cannot be created on WebGL2.
 */
-gles_ray_tracing_pipeline_get_bind_group_layout :: proc(
+gl_ray_tracing_pipeline_get_bind_group_layout :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     group_index: u32,
     loc := #caller_location,
@@ -479,7 +479,7 @@ Returns:
 
 - Always the empty string.
 */
-gles_ray_tracing_pipeline_get_label :: proc(
+gl_ray_tracing_pipeline_get_label :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) -> string {
@@ -501,7 +501,7 @@ Note:
 
 - Pipeline handles are always empty on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pipeline_set_label :: proc(
+gl_ray_tracing_pipeline_set_label :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     label: string,
     loc := #caller_location,
@@ -523,7 +523,7 @@ Note:
 
 - Pipeline handles never own state on WebGL2, so nothing is retained.
 */
-gles_ray_tracing_pipeline_add_ref :: proc(
+gl_ray_tracing_pipeline_add_ref :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) {
@@ -543,7 +543,7 @@ Note:
 
 - Pipeline handles never own state on WebGL2, so nothing is freed.
 */
-gles_ray_tracing_pipeline_release :: proc(
+gl_ray_tracing_pipeline_release :: proc(
     ray_tracing_pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
 ) {
@@ -564,7 +564,7 @@ Returns:
 
 - An empty `Ray_Tracing_Pass` handle after reporting a validation error.
 */
-gles_command_encoder_begin_ray_tracing_pass :: proc(
+gl_command_encoder_begin_ray_tracing_pass :: proc(
     command_encoder: Command_Encoder,
     descriptor: Ray_Tracing_Pass_Descriptor = {},
     loc := #caller_location,
@@ -591,7 +591,7 @@ Note:
 
 - Ray tracing passes cannot be created on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_set_pipeline :: proc(
+gl_ray_tracing_pass_set_pipeline :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     pipeline: Ray_Tracing_Pipeline,
     loc := #caller_location,
@@ -616,7 +616,7 @@ Note:
 
 - Ray tracing passes cannot be created on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_set_bind_group :: proc(
+gl_ray_tracing_pass_set_bind_group :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     group_index: u32,
     group: Bind_Group,
@@ -644,7 +644,7 @@ Note:
 
 - Ray tracing passes cannot be created on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_set_immediates :: proc(
+gl_ray_tracing_pass_set_immediates :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     offset: u32,
     data: rawptr,
@@ -671,7 +671,7 @@ Note:
 
 - Ray tracing passes cannot be created on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_trace_rays :: proc(
+gl_ray_tracing_pass_trace_rays :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     count_x: u32,
     count_y: u32,
@@ -699,7 +699,7 @@ Note:
 
 - Ray tracing passes cannot be created on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_trace_rays_indirect :: proc(
+gl_ray_tracing_pass_trace_rays_indirect :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,
@@ -723,7 +723,7 @@ Note:
 
 - Ray tracing passes cannot be created on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_end :: proc(ray_tracing_pass: Ray_Tracing_Pass, loc := #caller_location) {
+gl_ray_tracing_pass_end :: proc(ray_tracing_pass: Ray_Tracing_Pass, loc := #caller_location) {
     // Pass handles are always empty, so there is no open pass to close.
     _ = ray_tracing_pass
     _ = loc
@@ -741,7 +741,7 @@ Note:
 
 - WebGL2 has no debug marker support and no ray tracing passes.
 */
-gles_ray_tracing_pass_insert_debug_marker :: proc(
+gl_ray_tracing_pass_insert_debug_marker :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     marker_label: string,
     loc := #caller_location,
@@ -764,7 +764,7 @@ Note:
 
 - WebGL2 has no debug marker support and no ray tracing passes.
 */
-gles_ray_tracing_pass_push_debug_group :: proc(
+gl_ray_tracing_pass_push_debug_group :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     group_label: string,
     loc := #caller_location,
@@ -786,7 +786,7 @@ Note:
 
 - WebGL2 has no debug marker support and no ray tracing passes.
 */
-gles_ray_tracing_pass_pop_debug_group :: proc(
+gl_ray_tracing_pass_pop_debug_group :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     loc := #caller_location,
 ) {
@@ -806,7 +806,7 @@ Returns:
 
 - Always the empty string.
 */
-gles_ray_tracing_pass_get_label :: proc(
+gl_ray_tracing_pass_get_label :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     loc := #caller_location,
 ) -> string {
@@ -828,7 +828,7 @@ Note:
 
 - Pass handles are always empty on WebGL2, so the call is a no-op.
 */
-gles_ray_tracing_pass_set_label :: proc(
+gl_ray_tracing_pass_set_label :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     label: string,
     loc := #caller_location,
@@ -850,7 +850,7 @@ Note:
 
 - Pass handles never own state on WebGL2, so nothing is retained.
 */
-gles_ray_tracing_pass_add_ref :: proc(
+gl_ray_tracing_pass_add_ref :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     loc := #caller_location,
 ) {
@@ -870,7 +870,7 @@ Note:
 
 - Pass handles never own state on WebGL2, so nothing is freed.
 */
-gles_ray_tracing_pass_release :: proc(
+gl_ray_tracing_pass_release :: proc(
     ray_tracing_pass: Ray_Tracing_Pass,
     loc := #caller_location,
 ) {
@@ -887,7 +887,7 @@ Inputs:
 - `render_pass`: Pass whose device reports the validation error.
 - `group_count_x`/`group_count_y`/`group_count_z`: Ignored workgroup counts.
 */
-gles_render_pass_draw_mesh_tasks :: proc(
+gl_render_pass_draw_mesh_tasks :: proc(
     render_pass: Render_Pass,
     group_count_x: u32,
     group_count_y: u32,
@@ -914,7 +914,7 @@ Inputs:
 - `indirect_buffer`: Ignored argument buffer.
 - `indirect_offset`: Ignored byte offset into the argument buffer.
 */
-gles_render_pass_draw_mesh_tasks_indirect :: proc(
+gl_render_pass_draw_mesh_tasks_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,

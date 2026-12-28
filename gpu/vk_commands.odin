@@ -558,6 +558,26 @@ vk_record_commands_run :: proc(
                 cmd.loc,
             )
             buffer_impl := vk_buffer_get_impl(cmd.indirect_buffer, cmd.loc)
+            if _device_validation_indirect_call_enabled(device) {
+                args_bytes, known := vk_buffer_indirect_shadow_read(
+                    buffer_impl,
+                    cmd.indirect_offset,
+                    size_of(vk.DispatchIndirectCommand),
+                )
+                if known {
+                    args: [3]u32
+                    if !_indirect_decode_args(args_bytes, args[:]) {
+                        continue
+                    }
+                    limits := _device_get_internal_impl(device, loc).limits
+                    if !_indirect_dispatch_args_valid(
+                        args[:],
+                        limits.max_compute_workgroups_per_dimension,
+                    ) {
+                        continue
+                    }
+                }
+            }
             device_impl.fp.CmdDispatchIndirect(
                 cmdbuf.current_cmdbuf,
                 buffer_impl.vk_buffer,

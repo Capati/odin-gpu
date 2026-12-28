@@ -54,6 +54,7 @@ _D3D11_SURFACE_API :: Backend_Surface_Api {
     unconfigure               = d3d11_surface_unconfigure,
     get_current_texture       = d3d11_surface_get_current_texture,
     present                   = d3d11_surface_present,
+    discard                   = d3d11_surface_discard,
     wait_frame                = d3d11_surface_wait_frame,
     set_label                 = d3d11_surface_set_label,
     release                   = d3d11_surface_release,
@@ -177,6 +178,9 @@ _D3D11_DEVICE_API :: Backend_Device_Api {
     shader_module_add_ref                                   = d3d11_shader_module_add_ref,
     shader_module_release                                   = d3d11_shader_module_release,
     shader_module_get_internal_impl                         = d3d11_shader_module_get_internal_impl,
+    shader_module_get_entry_point_io                        = d3d11_shader_module_get_entry_point_io,
+    shader_module_get_bind_group_count                      =
+        d3d11_shader_module_get_bind_group_count,
     create_pipeline_layout                                  = d3d11_create_pipeline_layout,
     pipeline_layout_get_label                               = d3d11_pipeline_layout_get_label,
     pipeline_layout_set_label                               = d3d11_pipeline_layout_set_label,

@@ -61,6 +61,160 @@ VK_Buffer_Impl :: struct {
     // while the internal allocator keeps the buffer and memory separate.
     vma_allocation:          vma.Allocation,
     gpu_allocation:          gpua.VK_Allocation,
+    // CPU mirror of indirect draw/dispatch arguments used by CPU indirect call
+    // validation. Allocated only for `.Indirect` buffers when the instance
+    // enables `Validation_Indirect_Call`; `indirect_shadow_valid` tracks
+    // whether GPU writes may have made it stale.
+    indirect_shadow:         []u8,
+    indirect_shadow_valid:   bool,
+}
+
+/*
+Writes bytes into an indirect-validation shadow mirror.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the shadow.
+- `offset`: Destination byte offset in the buffer.
+- `data`: Source bytes.
+
+Note:
+
+- Writes outside the application-visible size are ignored.
+- A full-buffer overwrite restores validity after GPU writes made it stale.
+*/
+vk_buffer_indirect_shadow_write :: proc(
+    impl: ^VK_Buffer_Impl,
+    offset: u64,
+    data: []u8,
+) {
+    if impl == nil || len(impl.indirect_shadow) == 0 || len(data) == 0 {
+        return
+    }
+    total := u64(len(impl.indirect_shadow))
+    if offset >= total {
+        return
+    }
+    n := min(u64(len(data)), total - offset)
+    if !impl.indirect_shadow_valid && (offset != 0 || n < total) {
+        return
+    }
+    copy(impl.indirect_shadow[int(offset):int(offset + n)], data[:int(n)])
+    if offset == 0 && n >= total {
+        impl.indirect_shadow_valid = true
+    }
+}
+
+/*
+Zeroes a range of an indirect-validation shadow mirror.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the shadow.
+- `offset`: First byte to zero.
+- `size`: Number of bytes to zero.
+*/
+vk_buffer_indirect_shadow_zero :: proc(impl: ^VK_Buffer_Impl, offset: u64, size: u64) {
+    if impl == nil || len(impl.indirect_shadow) == 0 || size == 0 {
+        return
+    }
+    total := u64(len(impl.indirect_shadow))
+    if offset >= total {
+        return
+    }
+    n := min(size, total - offset)
+    if !impl.indirect_shadow_valid && (offset != 0 || n < total) {
+        return
+    }
+    mem.zero(rawptr(&impl.indirect_shadow[int(offset)]), int(n))
+    if offset == 0 && n >= total {
+        impl.indirect_shadow_valid = true
+    }
+}
+
+/*
+Copies one indirect-validation shadow mirror into another.
+
+Inputs:
+
+- `dst`: Destination buffer implementation.
+- `dst_offset`: Destination byte offset.
+- `src`: Source buffer implementation.
+- `src_offset`: Source byte offset.
+- `size`: Number of bytes to copy.
+*/
+vk_buffer_indirect_shadow_copy :: proc(
+    dst: ^VK_Buffer_Impl,
+    dst_offset: u64,
+    src: ^VK_Buffer_Impl,
+    src_offset: u64,
+    size: u64,
+) {
+    if dst == nil || len(dst.indirect_shadow) == 0 || size == 0 {
+        return
+    }
+    total := u64(len(dst.indirect_shadow))
+    if dst_offset > total || size > total - dst_offset {
+        dst.indirect_shadow_valid = false
+        return
+    }
+    if src == nil || len(src.indirect_shadow) == 0 || !src.indirect_shadow_valid {
+        dst.indirect_shadow_valid = false
+        return
+    }
+    src_total := u64(len(src.indirect_shadow))
+    if src_offset > src_total || size > src_total - src_offset {
+        dst.indirect_shadow_valid = false
+        return
+    }
+    copy(
+        dst.indirect_shadow[int(dst_offset):int(dst_offset + size)],
+        src.indirect_shadow[int(src_offset):int(src_offset + size)],
+    )
+    if dst_offset == 0 && size >= total {
+        dst.indirect_shadow_valid = true
+    }
+}
+
+/*
+Marks an indirect-validation shadow mirror stale.
+*/
+vk_buffer_indirect_shadow_invalidate :: proc(impl: ^VK_Buffer_Impl) {
+    if impl != nil && len(impl.indirect_shadow) > 0 {
+        impl.indirect_shadow_valid = false
+    }
+}
+
+/*
+Reads a range from an indirect-validation shadow mirror.
+
+Inputs:
+
+- `impl`: Buffer implementation owning the shadow.
+- `offset`: First byte to read.
+- `size`: Number of bytes to read.
+
+Returns:
+
+- `known`: `true` when the shadow is valid and covers the range.
+*/
+@(require_results)
+vk_buffer_indirect_shadow_read :: proc(
+    impl: ^VK_Buffer_Impl,
+    offset: u64,
+    size: u64,
+) -> (
+    data: []u8,
+    known: bool,
+) {
+    if impl == nil || len(impl.indirect_shadow) == 0 || !impl.indirect_shadow_valid {
+        return nil, false
+    }
+    total := u64(len(impl.indirect_shadow))
+    if offset > total || size > total - offset {
+        return nil, false
+    }
+    return impl.indirect_shadow[int(offset):int(offset + size)], true
 }
 
 /*
@@ -310,6 +464,17 @@ vk_create_buffer :: proc(
     } else {
         buffer_impl.gpu_allocation = gpu_allocation
     }
+    if _device_validation_indirect_call_enabled(device) &&
+       .Indirect in descriptor.public_usage &&
+       .Storage not_in descriptor.public_usage &&
+       descriptor.visible_size > 0 {
+        shadow := make([]u8, int(descriptor.visible_size), impl.allocator)
+        if shadow != nil {
+            mem.zero(rawptr(raw_data(shadow)), len(shadow))
+            buffer_impl.indirect_shadow = shadow
+            buffer_impl.indirect_shadow_valid = true
+        }
+    }
 
     out := new_handle(Buffer, device, buffer_handle)
     vk_label_set(&impl.labels, .Buffer, pack_handle(buffer_handle), descriptor.label)
@@ -369,6 +534,7 @@ vk_buffer_zero_initialization :: proc(
         return false
     }
     mem.zero(ptr, int(size))
+    vk_buffer_indirect_shadow_zero(vk_buffer_get_impl(buffer, loc), offset, size)
     vk_buffer_unmap(buffer, loc)
     return true
 }
@@ -385,6 +551,7 @@ vk_buffer_clear_initialization_range :: proc(
     if size == 0 {
         return
     }
+    vk_buffer_indirect_shadow_zero(vk_buffer_get_impl(buffer, loc), offset, size)
     queue := device_get_queue(buffer.device, loc)
     defer queue_release(queue)
     queue_impl := vk_queue_get_impl(queue, loc)
@@ -1332,6 +1499,7 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
     }
 
     mapping := impl.map_state
+    mapped_ptr := impl.mapped_ptr
     impl.map_state = Buffer_Map_State_Idle{}
     impl.mapped_ptr = nil
 
@@ -1353,6 +1521,15 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
     case Buffer_Map_State_Idle:
         return
     case Buffer_Map_State_Init:
+        if len(impl.indirect_shadow) > 0 &&
+           state.staging_buffer.ptr != nil &&
+           state.staging_buffer.size >= u64(len(impl.indirect_shadow)) {
+            copy(
+                impl.indirect_shadow,
+                (cast([^]u8)state.staging_buffer.ptr)[:len(impl.indirect_shadow)],
+            )
+            impl.indirect_shadow_valid = true
+        }
         staging_buffer := staging_buffer_flush(&state.staging_buffer, loc)
 
         transition_src := Buffer_State_Transition {
@@ -1419,6 +1596,22 @@ vk_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
         return
 
     case Buffer_Map_State_Active:
+        if state.mode == .Write && mapped_ptr != nil && len(impl.indirect_shadow) > 0 {
+            total := u64(len(impl.indirect_shadow))
+            start := state.range.start
+            end := state.range.end
+            if start <= total && end >= start && end - start <= total - start {
+                copy(
+                    impl.indirect_shadow[int(start):int(end)],
+                    (cast([^]u8)mapped_ptr)[:int(end - start)],
+                )
+                if start == 0 && end >= total {
+                    impl.indirect_shadow_valid = true
+                }
+            } else {
+                impl.indirect_shadow_valid = false
+            }
+        }
         vk_buffer_flush_mapped_ranges(buffer, 0, uint(impl.size))
         when USE_VMA {
             vma.UnmapMemory(device_impl.vma_allocator, impl.vma_allocation)
@@ -1472,6 +1665,11 @@ vk_buffer_write_mapped_range :: proc(
         return .Error
     }
     copy(([^]u8)(dst)[:size], ([^]u8)(data)[:size])
+    vk_buffer_indirect_shadow_write(
+        vk_buffer_get_impl(buffer, loc),
+        u64(offset),
+        ([^]u8)(data)[:size],
+    )
     vk_buffer_flush_mapped_ranges(buffer, offset, size, loc)
     return .Success
 }
@@ -1660,6 +1858,10 @@ vk_buffer_release_impl :: proc(
             impl.destroy_enqueued = true
         }
 
+        if impl.indirect_shadow != nil {
+            delete(impl.indirect_shadow, device_impl.allocator)
+            impl.indirect_shadow = nil
+        }
         vk_label_remove(&device_impl.labels, .Buffer, pack_handle(impl.handle))
         remove_handle_impl(&device_impl.buffers, impl.handle)
     }

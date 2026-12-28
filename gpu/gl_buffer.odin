@@ -1,12 +1,11 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
 // Core
-import "base:runtime"
+import "core:log"
 import "core:mem"
 import "core:strings"
-import "core:sync"
 import gl "lib/gl"
 
 /*
@@ -24,11 +23,11 @@ State for one WebGL2 buffer.
 Wraps the shared buffer metadata with the GL buffer name, its bind target, the
 host shadow mirror and the cached mapping bookkeeping.
 */
-Gles_Buffer_Impl :: struct {
+GL_Buffer_Impl :: struct {
     // Shared buffer fields: device, sizes, tracker slot, usage and map state.
     using base:      _Buffer_Impl,
     // Key of this buffer in the device buffer table.
-    handle:          Gles_Buffer_Handle,
+    handle:          GL_Buffer_Handle,
     // Owned debug label text.
     label:           string,
     // Native WebGL2 buffer object; zero once destroyed.
@@ -47,6 +46,8 @@ Gles_Buffer_Impl :: struct {
     mapped_mode:     Map_Mode,
     // Whether the active mapping accepts host writes and flushes.
     mapped_writable: bool,
+    // Whether GPU writes may have left the host shadow stale.
+    gpu_written:     bool,
 }
 
 /*
@@ -58,19 +59,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Buffer_Impl`.
+- Pointer to the live `GL_Buffer_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_buffer_get_impl :: #force_inline proc "contextless" (
+gl_buffer_get_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
-) -> ^Gles_Buffer_Impl {
+) -> ^GL_Buffer_Impl {
     // Resolve through the owning device's buffer table.
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     return get_handle_impl(&device_impl.buffers, buffer.handle, loc)
 }
 
@@ -90,12 +91,12 @@ Note:
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_buffer_get_internal_impl :: #force_inline proc "contextless" (
+gl_buffer_get_internal_impl :: #force_inline proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
 ) -> ^_Buffer_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_buffer_get_impl(buffer, loc).base
+    return &gl_buffer_get_impl(buffer, loc).base
 }
 
 /*
@@ -115,7 +116,7 @@ Note:
 - Probes the device table without panicking.
 */
 @(require_results)
-gles_buffer_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+gl_buffer_get_internal_impl_if_valid :: #force_inline proc "contextless" (
     buffer: Buffer,
     loc := #caller_location,
 ) -> ^_Buffer_Impl {
@@ -123,10 +124,10 @@ gles_buffer_get_internal_impl_if_valid :: #force_inline proc "contextless" (
     if buffer == {} || buffer.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Stale handles resolve to nil.
     if impl == nil {
@@ -154,13 +155,16 @@ Note:
 - The shadow is zeroed first so later uploads of the same range stay consistent.
 - Panics when the handle is stale; core only calls this during buffer creation.
 */
-gles_buffer_zero_initialization :: proc(
+gl_buffer_zero_initialization :: proc(
     buffer: Buffer,
     offset: u64,
     size: u64,
     loc := #caller_location,
 ) -> bool {
-    impl := gles_buffer_get_impl(buffer, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    impl := gl_buffer_get_impl(buffer, loc)
     // Reject ranges outside the host shadow mirror.
     start := int(offset)
     end := start + int(size)
@@ -170,7 +174,7 @@ gles_buffer_zero_initialization :: proc(
     if size > 0 {
         // Zero the shadow slice, then push the same range to the GL buffer.
         mem.zero(raw_data(impl.shadow[start:end]), int(size))
-        gles_buffer_upload_range(impl, offset, size)
+        gl_buffer_upload_range(impl, offset, size)
     }
     return true
 }
@@ -189,7 +193,7 @@ Note:
 - Ignores nil, destroyed or unallocated buffers and out-of-bounds ranges.
 - Leaves the buffer bound to `impl.target`; callers unbind when they are done.
 */
-gles_buffer_upload_range :: proc(impl: ^Gles_Buffer_Impl, offset: u64, size: u64) {
+gl_buffer_upload_range :: proc(impl: ^GL_Buffer_Impl, offset: u64, size: u64) {
     // Destroyed buffers and empty ranges have nothing to upload.
     if impl == nil || impl.destroyed || impl.gl_buffer == 0 || size == 0 {
         return
@@ -205,6 +209,116 @@ gles_buffer_upload_range :: proc(impl: ^Gles_Buffer_Impl, offset: u64, size: u64
 }
 
 /*
+Reads a GL buffer range through `glMapBufferRange`.
+
+Inputs:
+
+- `impl`: Buffer implementation whose GL range is read.
+- `dst`: Destination slice receiving the bytes.
+
+Returns:
+
+- `true` when the range was mapped and copied; `false` when mapping failed or
+  the buffer has no GL storage.
+
+Note:
+
+- `glMapBufferRange` needs a non-zero length and a bound buffer; the previous
+  binding is restored on both success and failure.
+- Used when `glGetBufferSubData` is unavailable, such as GLES 3.0/3.1.
+*/
+@(require_results)
+gl_buffer_readback_via_map_impl :: proc(
+    impl: ^GL_Buffer_Impl,
+    dst: []u8,
+    loc := #caller_location,
+) -> bool {
+    if impl == nil || impl.destroyed || impl.gl_buffer == 0 {
+        return false
+    }
+    if len(dst) == 0 {
+        return true
+    }
+    if len(dst) > int(max(i32)) {
+        log.errorf("GLES: mapped buffer readback exceeds the i32 map length", location = loc)
+        return false
+    }
+    target := impl.target
+    if target == u32(gl.ELEMENT_ARRAY_BUFFER) {
+        target = gl.ARRAY_BUFFER
+    }
+    previous := gl.get_buffer_binding(target)
+    gl.bind_buffer(target, impl.gl_buffer)
+    ptr := gl.map_buffer_range(target, 0, i32(len(dst)), gl.MAP_READ_BIT)
+    if ptr == nil {
+        gl.bind_buffer(target, previous)
+        log.errorf(
+            "GLES: glMapBufferRange readback failed for %d bytes",
+            len(dst),
+            location = loc,
+        )
+        return false
+    }
+    copy(dst, (cast([^]u8)ptr)[:len(dst)])
+    gl.unmap_buffer(target)
+    gl.bind_buffer(target, previous)
+    return true
+}
+
+/*
+Reads bytes from a buffer through the `glMapBufferRange` fallback path.
+
+Inputs:
+
+- `buffer`: Public buffer handle to read.
+- `dst`: Destination slice receiving the GL buffer contents starting at offset 0.
+
+Returns:
+
+- `true` when the GL buffer was mapped and read into `dst`.
+*/
+@(require_results)
+gl_buffer_readback_via_map :: proc(
+    buffer: Buffer,
+    dst: []u8,
+    loc := #caller_location,
+) -> bool {
+    device_impl := gl_device_get_impl(buffer.device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    impl := gl_buffer_get_impl(buffer, loc)
+    return gl_buffer_readback_via_map_impl(impl, dst, loc)
+}
+
+/*
+Refreshes the host shadow from the GL buffer after GPU-side writes.
+*/
+gl_buffer_sync_from_gpu :: proc(impl: ^GL_Buffer_Impl, loc := #caller_location) {
+    if impl == nil || impl.destroyed || impl.gl_buffer == 0 || !impl.gpu_written {
+        return
+    }
+    if len(impl.shadow) == 0 || impl.mapped {
+        impl.gpu_written = false
+        return
+    }
+    device_impl := gl_device_get_impl(impl.device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    if gl.has_get_buffer_sub_data() {
+        target := impl.target
+        if target == u32(gl.ELEMENT_ARRAY_BUFFER) {
+            target = gl.ARRAY_BUFFER
+        }
+        gl.bind_buffer(target, impl.gl_buffer)
+        gl.get_buffer_sub_data(target, 0, impl.shadow)
+        gl.bind_buffer(target, {})
+        impl.gpu_written = false
+    } else if gl_buffer_readback_via_map_impl(impl, impl.shadow, loc) {
+        impl.gpu_written = false
+    }
+}
+
+/*
 Uploads the whole host shadow to the GL buffer.
 
 Inputs:
@@ -215,7 +329,7 @@ Note:
 
 - Ignores nil, destroyed, unallocated or empty buffers.
 */
-gles_buffer_upload_all :: proc(impl: ^Gles_Buffer_Impl) {
+gl_buffer_upload_all :: proc(impl: ^GL_Buffer_Impl) {
     // Destroyed buffers and empty shadows have nothing to upload.
     if impl == nil || impl.destroyed || impl.gl_buffer == 0 {
         return
@@ -224,7 +338,7 @@ gles_buffer_upload_all :: proc(impl: ^Gles_Buffer_Impl) {
     if size == 0 {
         return
     }
-    gles_buffer_upload_range(impl, 0, size)
+    gl_buffer_upload_range(impl, 0, size)
 }
 
 /*
@@ -238,12 +352,12 @@ Note:
 
 - Used when a write mapping ends so the GL copy matches the shadow again.
 */
-gles_buffer_flush_write :: proc(impl: ^Gles_Buffer_Impl, loc := #caller_location) {
+gl_buffer_flush_write :: proc(impl: ^GL_Buffer_Impl, loc := #caller_location) {
     // Destroyed buffers have no GL object left to update.
     if impl == nil || impl.destroyed || impl.gl_buffer == 0 {
         return
     }
-    gles_buffer_upload_all(impl)
+    gl_buffer_upload_all(impl)
     // Do not leave the buffer bound to the shared bind point.
     gl.bind_buffer(impl.target, {})
 }
@@ -269,12 +383,14 @@ Note:
 - Core assigns the tracker index after this proc returns.
 */
 @(require_results)
-gles_create_buffer :: proc(
+gl_create_buffer :: proc(
     device: Device,
     descriptor: Buffer_Descriptor_Impl,
     loc := #caller_location,
 ) -> Buffer {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     actual_size := descriptor.size
     // Index buffers need the element-array target, everything else uses arrays.
     target := u32(gl.ARRAY_BUFFER)
@@ -294,7 +410,7 @@ gles_create_buffer :: proc(
 
     // Allocate the host shadow that mirrors the GL buffer contents.
     shadow := make([]u8, int(actual_size), device_impl.allocator)
-    impl, handle := add_impl(&device_impl.buffers, Gles_Buffer_Impl {
+    impl, handle := add_impl(&device_impl.buffers, GL_Buffer_Impl {
         base = _Buffer_Impl {
             device       = device,
             size         = actual_size,
@@ -334,27 +450,29 @@ Note:
 - Empty, stale and already-destroyed handles are ignored without panicking.
 - A live or pending mapping is completed first so the shadow stays coherent.
 - The shadow, label, tracker index and table entry stay alive until the last
-  `gles_buffer_release`.
+  `gl_buffer_release`.
 */
-gles_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
+gl_buffer_destroy :: proc(buffer: Buffer, loc := #caller_location) {
     // Empty handles name no live buffer.
     if buffer == {} {
         return
     }
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Probe without panicking; repeated destroys are harmless.
     if impl == nil || impl.destroyed {
         return
     }
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Finish any live or pending mapping before dropping the GL object.
     #partial switch _ in impl.map_state {
     case Buffer_Map_State_Idle:
     case:
-        gles_buffer_unmap(buffer, loc)
+        gl_buffer_unmap_internal(buffer, loc)
     }
     impl.mapped = false
     impl.mapped_ptr = nil
@@ -388,7 +506,7 @@ Note:
 - Offsets must be a multiple of 8 and sizes a multiple of 4.
 */
 @(private = "file")
-gles_buffer_mapped_range_checked :: proc(
+gl_buffer_mapped_range_checked :: proc(
     buffer: Buffer,
     offset: uint,
     size: uint,
@@ -398,10 +516,10 @@ gles_buffer_mapped_range_checked :: proc(
     rawptr,
     bool,
 ) {
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Stale and destroyed handles cannot serve a mapped range.
     if impl == nil {
@@ -494,14 +612,14 @@ Returns:
 
 - Pointer into the mapped range, or `nil` when unavailable.
 */
-gles_buffer_get_const_mapped_range :: proc(
+gl_buffer_get_const_mapped_range :: proc(
     buffer: Buffer,
     offset: uint = 0,
     size: uint = WHOLE_MAP_SIZE,
     loc := #caller_location,
 ) -> rawptr {
     // Read-only access is legal for both read and write mappings.
-    ptr, ok := gles_buffer_mapped_range_checked(buffer, offset, size, false, loc)
+    ptr, ok := gl_buffer_mapped_range_checked(buffer, offset, size, false, loc)
     if !ok {
         return nil
     }
@@ -521,14 +639,14 @@ Returns:
 
 - Pointer into the mapped range, or `nil` when unavailable.
 */
-gles_buffer_get_mapped_range :: proc(
+gl_buffer_get_mapped_range :: proc(
     buffer: Buffer,
     offset: uint = 0,
     size: uint = WHOLE_MAP_SIZE,
     loc := #caller_location,
 ) -> rawptr {
     // Writable access requires a write mapping or a creation mapping.
-    ptr, ok := gles_buffer_mapped_range_checked(buffer, offset, size, true, loc)
+    ptr, ok := gl_buffer_mapped_range_checked(buffer, offset, size, true, loc)
     if !ok {
         return nil
     }
@@ -551,11 +669,11 @@ Note:
 
 - Stale and destroyed handles read as unmapped without panicking.
 */
-gles_buffer_get_map_state :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Map_State {
-    device_impl := gles_device_get_impl(buffer.device, loc)
+gl_buffer_get_map_state :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Map_State {
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Stale or destroyed buffers report as unmapped.
     if impl == nil || impl.destroyed {
@@ -584,9 +702,9 @@ Returns:
 
 - Size requested when the buffer was created.
 */
-gles_buffer_get_size :: proc(buffer: Buffer, loc := #caller_location) -> u64 {
+gl_buffer_get_size :: proc(buffer: Buffer, loc := #caller_location) -> u64 {
     // The visible size excludes allocation padding and the vertex tail byte.
-    impl := gles_buffer_get_impl(buffer, loc)
+    impl := gl_buffer_get_impl(buffer, loc)
     return impl.visible_size
 }
 
@@ -601,9 +719,9 @@ Returns:
 
 - The public `Buffer_Usages`.
 */
-gles_buffer_get_usage :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Usages {
+gl_buffer_get_usage :: proc(buffer: Buffer, loc := #caller_location) -> Buffer_Usages {
     // Report the application-requested usage, not the internal usage set.
-    impl := gles_buffer_get_impl(buffer, loc)
+    impl := gl_buffer_get_impl(buffer, loc)
     return impl.public_usage
 }
 
@@ -628,8 +746,8 @@ Note:
 - Callers must have validated the range against the buffer size first.
 */
 @(private = "file")
-gles_buffer_begin_map :: proc(
-    impl: ^Gles_Buffer_Impl,
+gl_buffer_begin_map :: proc(
+    impl: ^GL_Buffer_Impl,
     mode: Map_Mode,
     offset: uint,
     size: uint,
@@ -670,20 +788,14 @@ Note:
 - The future stays in the pending map until the wait loop resolves it.
 */
 @(private = "file")
-gles_buffer_map_async_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
+gl_buffer_map_async_wait :: proc(userdata: Future_Data, timeout_ns: u64) -> bool {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
         // WebGL2 submissions are synchronous, so earlier work has already
         // finished when the future is polled.
-        device_impl := gles_device_get_impl(data.buffer.device)
-        instance_impl := gles_device_instance_impl(device_impl)
-        sync.mutex_lock(&instance_impl.future_mtx)
+        device_impl := gl_device_get_impl(data.buffer.device)
         // Publish readiness for the wait loop; unknown ids are left alone.
-        if pending, ok := instance_impl.pending_futures[data.future_id]; ok {
-            pending.ready = true
-            instance_impl.pending_futures[data.future_id] = pending
-        }
-        sync.mutex_unlock(&instance_impl.future_mtx)
+        _ = gl_instance_future_mark_ready(device_impl.instance, data.future_id)
         _ = timeout_ns
         return true
     }
@@ -704,13 +816,13 @@ Note:
 - Maps the stored range and invokes the user callback with `.Success`.
 */
 @(private = "file")
-gles_buffer_map_async_resolve :: proc(userdata: Future_Data) {
+gl_buffer_map_async_resolve :: proc(userdata: Future_Data) {
     #partial switch data in userdata {
     case Future_Data_For_Map_Buffer_Async:
-        device_impl := gles_device_get_impl(data.buffer.device)
+        device_impl := gl_device_get_impl(data.buffer.device)
         impl := dhm_get_if_valid(
             &device_impl.buffers,
-            unpack_handle(Gles_Buffer_Handle, data.buffer.handle),
+            unpack_handle(GL_Buffer_Handle, data.buffer.handle),
         )
         // A stale or destroyed buffer has no mapping left to complete.
         if impl == nil || impl.destroyed {
@@ -721,7 +833,8 @@ gles_buffer_map_async_resolve :: proc(userdata: Future_Data) {
         if !is_waiting || state.future_id != data.future_id {
             return
         }
-        gles_buffer_begin_map(impl, data.mode, data.offset, data.size, data.mode == .Write)
+        gl_buffer_sync_from_gpu(impl, data.loc)
+        gl_buffer_begin_map(impl, data.mode, data.offset, data.size, data.mode == .Write)
         if data.callback_info.callback != nil {
             data.callback_info.callback(
                 .Success,
@@ -756,7 +869,7 @@ Note:
   offsets/sizes and out-of-bounds ranges.
 - The buffer is marked pending immediately; no callback runs on failure.
 */
-gles_buffer_map_async :: proc(
+gl_buffer_map_async :: proc(
     buffer: Buffer,
     mode: Map_Mode,
     offset: uint,
@@ -764,10 +877,10 @@ gles_buffer_map_async :: proc(
     callback_info: Buffer_Map_Callback_Info,
     loc := #caller_location,
 ) -> Future {
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Stale and destroyed handles cannot be mapped.
     if impl == nil {
@@ -834,7 +947,7 @@ gles_buffer_map_async :: proc(
     }
     // Mark the buffer pending and register the future that will resolve it.
     instance := device_impl.instance
-    future_id := gles_instance_alloc_future_id(instance)
+    future_id := gl_instance_alloc_future_id(instance)
     impl.map_state = Buffer_Map_State_Waiting {
         range = {u64(offset), u64(offset) + resolved_size},
         op = {mode = mode},
@@ -843,9 +956,9 @@ gles_buffer_map_async :: proc(
     }
     impl.mapped = false
     impl.mapped_ptr = nil
-    gles_instance_register_future_with_id(instance, future_id, Future_Impl {
-        resolve = gles_buffer_map_async_resolve,
-        wait = gles_buffer_map_async_wait,
+    gl_instance_register_future_with_id(instance, future_id, Future_Impl {
+        resolve = gl_buffer_map_async_resolve,
+        wait = gl_buffer_map_async_wait,
         userdata = Future_Data_For_Map_Buffer_Async {
             buffer        = buffer,
             mode          = mode,
@@ -882,17 +995,17 @@ Note:
 - A pending async mapping is reported as a validation error.
 - The shadow is host memory, so no queue wait precedes the pointer being usable.
 */
-gles_buffer_map_sync :: proc(
+gl_buffer_map_sync :: proc(
     buffer: Buffer,
     mode: Map_Mode,
     offset: uint,
     size: uint,
     loc := #caller_location,
 ) -> rawptr {
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Stale and destroyed handles cannot be mapped.
     if impl == nil {
@@ -940,7 +1053,8 @@ gles_buffer_map_sync :: proc(
     if !valid {
         return nil
     }
-    gles_buffer_begin_map(impl, mode, offset, uint(resolved_size), mode == .Write)
+    gl_buffer_sync_from_gpu(impl, loc)
+    gl_buffer_begin_map(impl, mode, offset, uint(resolved_size), mode == .Write)
     return impl.mapped_ptr
 }
 
@@ -959,15 +1073,34 @@ Note:
   the whole buffer.
 - A write mapping flushes the shadow back to the GL buffer.
 */
-gles_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
+gl_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
     // Empty handles carry no mapping state.
     if buffer == {} {
         return
     }
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    gl_buffer_unmap_internal(buffer, loc)
+}
+
+/*
+Ends the current mapping of a buffer without locking the GL context.
+
+Note:
+
+- Callers must already hold the instance's context guard.
+*/
+@(private = "file")
+gl_buffer_unmap_internal :: proc(buffer: Buffer, loc := #caller_location) {
+    // Empty handles carry no mapping state.
+    if buffer == {} {
+        return
+    }
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -987,9 +1120,7 @@ gles_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
     case Buffer_Map_State_Waiting:
         // Cancel the pending future so the wait loop stops tracking it.
         if state.future_id != 0 {
-            instance_impl := gles_device_instance_impl(device_impl, loc)
-            sync.guard(&instance_impl.future_mtx)
-            delete_key(&instance_impl.pending_futures, state.future_id)
+            gl_instance_remove_future(device_impl.instance, state.future_id)
         }
     case Buffer_Map_State_Init:
         // Copy the staged creation contents into the host shadow and upload the
@@ -999,15 +1130,21 @@ gles_buffer_unmap :: proc(buffer: Buffer, loc := #caller_location) {
         if n > 0 {
             copy(impl.shadow[:n], data[:n])
         }
+        staging := state.staging_buffer.buffer
         _ = staging_buffer_flush(&state.staging_buffer, loc)
         staging_buffer_uninit(&state.staging_buffer, loc)
+        // Uninit only destroys the staging buffer's native storage; drop its
+        // handle reference so its shadow, label and table slot are freed too.
+        if staging != {} {
+            gl_buffer_release(staging, loc)
+        }
         if !impl.destroyed {
-            gles_buffer_upload_all(impl)
+            gl_buffer_upload_all(impl)
         }
     case Buffer_Map_State_Active:
         // Publish host writes through the shadow mirror.
         if state.mode == .Write && !impl.destroyed {
-            gles_buffer_flush_write(impl, loc)
+            gl_buffer_flush_write(impl, loc)
         }
     }
 }
@@ -1028,21 +1165,23 @@ Note:
   shadow is coherent for reads.
 - The flush end is clamped to the host shadow size.
 */
-gles_buffer_flush_mapped_ranges :: proc(
+gl_buffer_flush_mapped_ranges :: proc(
     buffer: Buffer,
     offset: uint,
     size: uint,
     loc := #caller_location,
 ) {
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Only writable mappings have host writes worth flushing.
     if impl == nil || impl.destroyed || !impl.mapped || !impl.mapped_writable {
         return
     }
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     start := u64(offset)
     end := u64(offset) + u64(size)
     // A whole-mapping flush ends at the recorded mapping window.
@@ -1055,7 +1194,7 @@ gles_buffer_flush_mapped_ranges :: proc(
     if start >= end {
         return
     }
-    gles_buffer_upload_range(impl, start, end - start)
+    gl_buffer_upload_range(impl, start, end - start)
     // Do not leave the buffer bound to the shared bind point.
     gl.bind_buffer(impl.target, {})
 }
@@ -1074,7 +1213,7 @@ Returns:
 
 - `.Success` when the bytes were copied, `.Error` when the range is invalid.
 */
-gles_buffer_read_mapped_range :: proc(
+gl_buffer_read_mapped_range :: proc(
     buffer: Buffer,
     offset: uint,
     data: rawptr,
@@ -1082,7 +1221,7 @@ gles_buffer_read_mapped_range :: proc(
     loc := #caller_location,
 ) -> Status {
     // Resolve and validate the source range inside the current mapping.
-    src, ok := gles_buffer_mapped_range_checked(buffer, offset, size, false, loc)
+    src, ok := gl_buffer_mapped_range_checked(buffer, offset, size, false, loc)
     if !ok {
         return .Error
     }
@@ -1107,7 +1246,7 @@ Returns:
 - `.Success` when the bytes were copied, `.Error` when the range is invalid or
   the mapping is read-only.
 */
-gles_buffer_write_mapped_range :: proc(
+gl_buffer_write_mapped_range :: proc(
     buffer: Buffer,
     offset: uint,
     data: rawptr,
@@ -1115,7 +1254,7 @@ gles_buffer_write_mapped_range :: proc(
     loc := #caller_location,
 ) -> Status {
     // Resolve and validate the destination range inside the current mapping.
-    dst, ok := gles_buffer_mapped_range_checked(buffer, offset, size, true, loc)
+    dst, ok := gl_buffer_mapped_range_checked(buffer, offset, size, true, loc)
     if !ok {
         return .Error
     }
@@ -1136,9 +1275,9 @@ Returns:
 
 - The stored label string.
 */
-gles_buffer_get_label :: proc(buffer: Buffer, loc := #caller_location) -> string {
+gl_buffer_get_label :: proc(buffer: Buffer, loc := #caller_location) -> string {
     // Return the owned label text stored on the implementation.
-    return gles_buffer_get_impl(buffer, loc).label
+    return gl_buffer_get_impl(buffer, loc).label
 }
 
 /*
@@ -1149,11 +1288,11 @@ Inputs:
 - `buffer`: Buffer whose label is replaced.
 - `label`: New label text.
 */
-gles_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_location) {
-    impl := gles_buffer_get_impl(buffer, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+gl_buffer_set_label :: proc(buffer: Buffer, label: string, loc := #caller_location) {
+    impl := gl_buffer_get_impl(buffer, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -1163,8 +1302,8 @@ Inputs:
 
 - `buffer`: Buffer to retain.
 */
-gles_buffer_add_ref :: proc(buffer: Buffer, loc := #caller_location) {
-    impl := gles_buffer_get_impl(buffer, loc)
+gl_buffer_add_ref :: proc(buffer: Buffer, loc := #caller_location) {
+    impl := gl_buffer_get_impl(buffer, loc)
     // Retain the buffer implementation.
     add_ref(impl, loc)
 }
@@ -1183,26 +1322,28 @@ Note:
 - The last reference frees the tracker index, deletes the GL buffer, frees the
   label, shadow and initialization tracker and retires the table entry.
 */
-gles_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
+gl_buffer_release :: proc(buffer: Buffer, loc := #caller_location) {
     // Empty handles name no live buffer.
     if buffer == {} {
         return
     }
-    device_impl := gles_device_get_impl(buffer.device, loc)
+    device_impl := gl_device_get_impl(buffer.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.buffers,
-        unpack_handle(Gles_Buffer_Handle, buffer.handle),
+        unpack_handle(GL_Buffer_Handle, buffer.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Finish any live mapping while the handle can still resolve.
     if !impl.destroyed {
         #partial switch _ in impl.map_state {
         case Buffer_Map_State_Idle:
         case Buffer_Map_State_Init, Buffer_Map_State_Active, Buffer_Map_State_Waiting:
-            gles_buffer_unmap(buffer, loc)
+            gl_buffer_unmap_internal(buffer, loc)
         }
     }
     if release_ref(impl, loc) {

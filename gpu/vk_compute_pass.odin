@@ -406,6 +406,27 @@ vk_compute_pass_dispatch_workgroups_indirect :: proc(
     ) {
         return
     }
+    if _device_validation_indirect_call_enabled(impl.device) {
+        buffer_impl := vk_buffer_get_impl(indirect_buffer, loc)
+        args_bytes, known := vk_buffer_indirect_shadow_read(
+            buffer_impl,
+            indirect_offset,
+            size_of(vk.DispatchIndirectCommand),
+        )
+        if known {
+            args: [3]u32
+            if !_indirect_decode_args(args_bytes, args[:]) {
+                return
+            }
+            limits := _device_get_internal_impl(impl.device, loc).limits
+            if !_indirect_dispatch_args_valid(
+                args[:],
+                limits.max_compute_workgroups_per_dimension,
+            ) {
+                return
+            }
+        }
+    }
     // Fold bind-group and dispatch usage, then flush before recording.
     if !vk_compute_pass_merge_usage(
         impl,

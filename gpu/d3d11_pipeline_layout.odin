@@ -106,8 +106,6 @@ D3D11_Pipeline_Layout_Impl :: struct {
     using base:              _Pipeline_Layout_Impl,
     // Retained child bind-group layout handles by group index.
     bind_group_layouts:      [MAX_BIND_GROUPS]Bind_Group_Layout,
-    // Number of populated child layout slots.
-    bind_group_layout_count: u32,
     // Per-group binding classification maps keyed by binding index.
     bindings:                [MAX_BIND_GROUPS]map[u32]D3D11_Layout_Binding_Info,
     // Push-constant/immediate data size in bytes.

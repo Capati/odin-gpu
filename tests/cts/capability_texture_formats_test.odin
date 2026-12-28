@@ -219,6 +219,11 @@ cts_capability_sliced_3d :: proc(t: ^testing.T) {
 
 @(test)
 cts_capability_storage_layout :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
 

@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -23,11 +23,11 @@ State for one WebGL2 sampler.
 Wraps the shared sampler metadata with the device, table handle, label and GL
 sampler object.
 */
-Gles_Sampler_Impl :: struct {
+GL_Sampler_Impl :: struct {
     // Shared sampler metadata: comparison, filtering and resolved descriptor.
     using base: _Sampler_Impl,
     // Key of this sampler in the device sampler table.
-    handle:     Gles_Sampler_Handle,
+    handle:     GL_Sampler_Handle,
     // Device that owns the native sampler.
     device:     Device,
     // Owned debug label text.
@@ -45,19 +45,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Sampler_Impl`.
+- Pointer to the live `GL_Sampler_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_sampler_get_impl :: #force_inline proc "contextless" (
+gl_sampler_get_impl :: #force_inline proc "contextless" (
     sampler: Sampler,
     loc := #caller_location,
-) -> ^Gles_Sampler_Impl {
+) -> ^GL_Sampler_Impl {
     // Resolve through the owning device's sampler table.
-    device_impl := gles_device_get_impl(sampler.device, loc)
+    device_impl := gl_device_get_impl(sampler.device, loc)
     return get_handle_impl(&device_impl.samplers, sampler.handle, loc)
 }
 
@@ -73,12 +73,12 @@ Returns:
 - Pointer to the shared sampler header.
 */
 @(require_results)
-gles_sampler_get_internal_impl :: #force_inline proc "contextless" (
+gl_sampler_get_internal_impl :: #force_inline proc "contextless" (
     sampler: Sampler,
     loc := #caller_location,
 ) -> ^_Sampler_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_sampler_get_impl(sampler, loc).base
+    return &gl_sampler_get_impl(sampler, loc).base
 }
 
 /*
@@ -95,7 +95,7 @@ Returns:
 - The shared sampler header, or `nil` when the handle is not live.
 */
 @(require_results)
-gles_sampler_get_internal_impl_if_valid :: proc "contextless" (
+gl_sampler_get_internal_impl_if_valid :: proc "contextless" (
     sampler: Sampler,
     loc := #caller_location,
 ) -> ^_Sampler_Impl {
@@ -103,10 +103,10 @@ gles_sampler_get_internal_impl_if_valid :: proc "contextless" (
     if sampler == {} || sampler.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(sampler.device, loc)
+    device_impl := gl_device_get_impl(sampler.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.samplers,
-        unpack_handle(Gles_Sampler_Handle, sampler.handle),
+        unpack_handle(GL_Sampler_Handle, sampler.handle),
     )
     // Reject stale or reference-less handles.
     if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
@@ -134,13 +134,15 @@ Note:
   and comparison state; clones the label and stores shared filtering/comparison
   metadata.
 */
-gles_create_sampler :: proc(
+gl_create_sampler :: proc(
     device: Device,
     descriptor: Sampler_Descriptor,
     resolved: _Sampler_Descriptor_Impl,
     loc := #caller_location,
 ) -> Sampler {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
 
     // Create the native sampler and configure filters/wrap modes.
     gl_sampler := gl.create_sampler()
@@ -149,7 +151,7 @@ gles_create_sampler :: proc(
         return {}
     }
 
-    min_filter, mag_filter := gles_conv_to_filter_modes(
+    min_filter, mag_filter := gl_conv_to_filter_modes(
         descriptor.min_filter,
         descriptor.mag_filter,
         descriptor.mipmap_filter,
@@ -159,17 +161,17 @@ gles_create_sampler :: proc(
     gl.sampler_parameter_i32(
         gl_sampler,
         gl.TEXTURE_WRAP_S,
-        i32(gles_conv_to_address_mode(descriptor.address_mode_u)),
+        i32(gl_conv_to_address_mode(descriptor.address_mode_u)),
     )
     gl.sampler_parameter_i32(
         gl_sampler,
         gl.TEXTURE_WRAP_T,
-        i32(gles_conv_to_address_mode(descriptor.address_mode_v)),
+        i32(gl_conv_to_address_mode(descriptor.address_mode_v)),
     )
     gl.sampler_parameter_i32(
         gl_sampler,
         gl.TEXTURE_WRAP_R,
-        i32(gles_conv_to_address_mode(descriptor.address_mode_w)),
+        i32(gl_conv_to_address_mode(descriptor.address_mode_w)),
     )
 
     // Configure border color and LOD clamps when supported.
@@ -214,7 +216,7 @@ gles_create_sampler :: proc(
         gl.sampler_parameter_i32(
             gl_sampler,
             gl.TEXTURE_COMPARE_FUNC,
-            i32(gles_conv_to_compare_func(descriptor.compare)),
+            i32(gl_conv_to_compare_func(descriptor.compare)),
         )
     } else {
         gl.sampler_parameter_i32(gl_sampler, gl.TEXTURE_COMPARE_MODE, i32(gl.NONE))
@@ -226,7 +228,7 @@ gles_create_sampler :: proc(
         descriptor.mipmap_filter == .Linear
 
     // Publish the sampler and clean up the GL object if allocation fails.
-    impl, handle := add_impl(&device_impl.samplers, Gles_Sampler_Impl {
+    impl, handle := add_impl(&device_impl.samplers, GL_Sampler_Impl {
         base = _Sampler_Impl {
             comparison = descriptor.compare != .Undefined,
             filtering  = is_filtering,
@@ -255,9 +257,9 @@ Inputs:
 
 - `sampler`: Sampler to query.
 */
-gles_sampler_get_label :: proc(sampler: Sampler, loc := #caller_location) -> string {
+gl_sampler_get_label :: proc(sampler: Sampler, loc := #caller_location) -> string {
     // Return the owned label stored on the implementation.
-    return gles_sampler_get_impl(sampler, loc).label
+    return gl_sampler_get_impl(sampler, loc).label
 }
 
 /*
@@ -268,10 +270,10 @@ Inputs:
 - `sampler`: Sampler whose label is replaced.
 - `label`: New label text.
 */
-gles_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_location) {
-    impl := gles_sampler_get_impl(sampler, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+gl_sampler_set_label :: proc(sampler: Sampler, label: string, loc := #caller_location) {
+    impl := gl_sampler_get_impl(sampler, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -281,8 +283,8 @@ Inputs:
 
 - `sampler`: Sampler to retain.
 */
-gles_sampler_add_ref :: proc(sampler: Sampler, loc := #caller_location) {
-    impl := gles_sampler_get_impl(sampler, loc)
+gl_sampler_add_ref :: proc(sampler: Sampler, loc := #caller_location) {
+    impl := gl_sampler_get_impl(sampler, loc)
     // Retain the sampler implementation.
     add_ref(impl, loc)
 }
@@ -299,21 +301,24 @@ Note:
 - Empty/stale handles are ignored; the last reference deletes the GL sampler,
   frees the label and retires the table entry.
 */
-gles_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
+gl_sampler_release :: proc(sampler: Sampler, loc := #caller_location) {
     // Empty handles name no live sampler.
     if sampler == {} {
         return
     }
-    device_impl := gles_device_get_impl(sampler.device, loc)
+    device_impl := gl_device_get_impl(sampler.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.samplers,
-        unpack_handle(Gles_Sampler_Handle, sampler.handle),
+        unpack_handle(GL_Sampler_Handle, sampler.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Make the context current before deleting the GL sampler.
+        inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+        gl_platform_context_guard(&inst_impl.gl_context, loc)
         // Delete native sampler, free label and retire the table entry.
         context.allocator = device_impl.allocator
         if impl.gl_sampler != 0 {

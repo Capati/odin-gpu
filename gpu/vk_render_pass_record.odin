@@ -523,6 +523,18 @@ vk_vertex_binding_validate :: proc(
 }
 
 /*
+Refreshes the cached combined slot-limit verdict after a mask change.
+*/
+@(private = "file")
+vk_render_pass_refresh_slot_limit :: #force_inline proc(impl: ^VK_Render_Pass_Impl) {
+    impl.slot_limit_exceeded = _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+        impl.device,
+        _render_pass_slot_mask_space_used(impl.bind_group_assigned_mask),
+        _render_pass_slot_mask_space_used(impl.vertex_bound_mask),
+    )
+}
+
+/*
 Checks the state every non-mesh draw shares: the pipeline's bind groups are
 valid, each vertex slot it declares is bound, and indexed draws have a
 compatible strip index format. Direct indexed draws also require an index
@@ -553,10 +565,19 @@ vk_render_pass_draw_state_ready :: proc(
         }
         impl.bind_groups_dirty = false
     }
+    if !_render_pass_blend_constant_validate(
+        impl.device,
+        &pipeline_impl.base,
+        impl.blend_constant_set,
+        loc,
+    ) {
+        return false
+    }
     return _render_pass_draw_slots_validate(
         impl.device,
         &pipeline_impl.base,
         impl.vertex_slots[:],
+        impl.slot_limit_exceeded,
         impl.has_index_buffer,
         impl.index_format,
         indexed,
@@ -782,6 +803,33 @@ vk_render_pass_draw_indirect :: proc(
 }
 
 /*
+Reports whether one indirect draw argument block fits the bound pass state.
+*/
+@(private = "file")
+vk_render_pass_indirect_args_record_valid :: proc(
+    impl: ^VK_Render_Pass_Impl,
+    pipeline: ^_Render_Pipeline_Impl,
+    args_bytes: []u8,
+    indexed: bool,
+) -> bool {
+    word_count := 5 if indexed else 4
+    args: [5]u32
+    if !_indirect_decode_args(args_bytes, args[:word_count]) {
+        return false
+    }
+    return _indirect_draw_args_valid(
+        pipeline,
+        impl.vertex_sizes[:],
+        impl.has_index_buffer,
+        impl.index_format,
+        impl.index_buffer_size,
+        indexed,
+        device_has_feature(impl.device, .Indirect_First_Instance),
+        args[:word_count],
+    )
+}
+
+/*
 Shared implementation for the public indirect draw and bundle replay. The
 indirect argument buffer is validated and its usage recorded before the state
 flush and command.
@@ -838,6 +886,15 @@ vk_render_pass_draw_indirect_impl :: proc(
         !impl.replaying_bundle,
         loc,
     ) {
+        return
+    }
+    args_bytes, args_known := vk_buffer_indirect_shadow_read(
+        buffer_impl,
+        indirect_offset,
+        u64(4) * size_of(u32),
+    )
+    if args_known &&
+       !vk_render_pass_indirect_args_record_valid(impl, &pipeline_impl.base, args_bytes, false) {
         return
     }
 
@@ -930,6 +987,15 @@ vk_render_pass_draw_indexed_indirect_impl :: proc(
         !impl.replaying_bundle,
         loc,
     ) {
+        return
+    }
+    args_bytes, args_known := vk_buffer_indirect_shadow_read(
+        buffer_impl,
+        indirect_offset,
+        u64(5) * size_of(u32),
+    )
+    if args_known &&
+       !vk_render_pass_indirect_args_record_valid(impl, &pipeline_impl.base, args_bytes, true) {
         return
     }
 
@@ -1170,10 +1236,59 @@ vk_render_pass_multi_draw_indirect :: proc(
     ) {
         return
     }
+    args_stride := u64(size_of(vk.DrawIndirectCommand))
+    args_data: []u8
+    args_known := false
+    all_valid := true
+    if count > 0 {
+        data, known := vk_buffer_indirect_shadow_read(
+            buffer_impl,
+            offset,
+            args_stride * u64(count),
+        )
+        if known {
+            args_data = data
+            args_known = true
+            for i in 0 ..< count {
+                start := int(u64(i) * args_stride)
+                if !vk_render_pass_indirect_args_record_valid(
+                    impl,
+                    &pipeline_impl.base,
+                    args_data[start:start + int(args_stride)],
+                    false,
+                ) {
+                    all_valid = false
+                    break
+                }
+            }
+        }
+    }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     // State and argument buffers were still validated for a zero count.
     if count == 0 {
+        return
+    }
+    if args_known && !all_valid {
+        // Issue only valid records as single draws so invalid ones become
+        // no-ops.
+        for i in 0 ..< count {
+            start := int(u64(i) * args_stride)
+            if vk_render_pass_indirect_args_record_valid(
+                impl,
+                &pipeline_impl.base,
+                args_data[start:start + int(args_stride)],
+                false,
+            ) {
+                device_impl.fp.CmdDrawIndirect(
+                    encoder_impl.cmdbuf.current_cmdbuf,
+                    buffer_impl.vk_buffer,
+                    vk.DeviceSize(offset + u64(i) * args_stride),
+                    1,
+                    u32(args_stride),
+                )
+            }
+        }
         return
     }
     device_impl.fp.CmdDrawIndirect(
@@ -1246,10 +1361,59 @@ vk_render_pass_multi_draw_indexed_indirect :: proc(
     ) {
         return
     }
+    args_stride := u64(size_of(vk.DrawIndexedIndirectCommand))
+    args_data: []u8
+    args_known := false
+    all_valid := true
+    if count > 0 {
+        data, known := vk_buffer_indirect_shadow_read(
+            buffer_impl,
+            offset,
+            args_stride * u64(count),
+        )
+        if known {
+            args_data = data
+            args_known = true
+            for i in 0 ..< count {
+                start := int(u64(i) * args_stride)
+                if !vk_render_pass_indirect_args_record_valid(
+                    impl,
+                    &pipeline_impl.base,
+                    args_data[start:start + int(args_stride)],
+                    true,
+                ) {
+                    all_valid = false
+                    break
+                }
+            }
+        }
+    }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     // State and argument buffers were still validated for a zero count.
     if count == 0 {
+        return
+    }
+    if args_known && !all_valid {
+        // Issue only valid records as single draws so invalid ones become
+        // no-ops.
+        for i in 0 ..< count {
+            start := int(u64(i) * args_stride)
+            if vk_render_pass_indirect_args_record_valid(
+                impl,
+                &pipeline_impl.base,
+                args_data[start:start + int(args_stride)],
+                true,
+            ) {
+                device_impl.fp.CmdDrawIndexedIndirect(
+                    encoder_impl.cmdbuf.current_cmdbuf,
+                    buffer_impl.vk_buffer,
+                    vk.DeviceSize(offset + u64(i) * args_stride),
+                    1,
+                    u32(args_stride),
+                )
+            }
+        }
         return
     }
     device_impl.fp.CmdDrawIndexedIndirect(
@@ -1365,11 +1529,75 @@ vk_render_pass_multi_draw_indirect_count :: proc(
     ) {
         return
     }
+    args_stride := u64(size_of(vk.DrawIndirectCommand))
+    draw_count: u32
+    args_data: []u8
+    args_known := false
+    all_valid := true
+    if max_count > 0 {
+        count_bytes, count_known := vk_buffer_indirect_shadow_read(
+            count_impl,
+            count_buffer_offset,
+            4,
+        )
+        data, data_known := vk_buffer_indirect_shadow_read(
+            buffer_impl,
+            offset,
+            args_stride * u64(max_count),
+        )
+        raw_count: [1]u32
+        if count_known &&
+           data_known &&
+           _indirect_decode_args(count_bytes, raw_count[:]) {
+            draw_count = min(raw_count[0], max_count)
+            args_data = data
+            args_known = true
+            for i in 0 ..< draw_count {
+                start := int(u64(i) * args_stride)
+                if !vk_render_pass_indirect_args_record_valid(
+                    impl,
+                    &pipeline_impl.base,
+                    args_data[start:start + int(args_stride)],
+                    false,
+                ) {
+                    all_valid = false
+                    break
+                }
+            }
+        }
+    }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     // Both buffers were validated even when the capacity is zero.
     if max_count == 0 {
         return
+    }
+    if args_known {
+        if draw_count == 0 {
+            return
+        }
+        if !all_valid {
+            // Issue only valid records as single draws so invalid ones become
+            // no-ops.
+            for i in 0 ..< draw_count {
+                start := int(u64(i) * args_stride)
+                if vk_render_pass_indirect_args_record_valid(
+                    impl,
+                    &pipeline_impl.base,
+                    args_data[start:start + int(args_stride)],
+                    false,
+                ) {
+                    device_impl.fp.CmdDrawIndirect(
+                        encoder_impl.cmdbuf.current_cmdbuf,
+                        buffer_impl.vk_buffer,
+                        vk.DeviceSize(offset + u64(i) * args_stride),
+                        1,
+                        u32(args_stride),
+                    )
+                }
+            }
+            return
+        }
     }
     if device_impl.fp.CmdDrawIndirectCount != nil {
         device_impl.fp.CmdDrawIndirectCount(
@@ -1498,11 +1726,75 @@ vk_render_pass_multi_draw_indexed_indirect_count :: proc(
     ) {
         return
     }
+    args_stride := u64(size_of(vk.DrawIndexedIndirectCommand))
+    draw_count: u32
+    args_data: []u8
+    args_known := false
+    all_valid := true
+    if max_count > 0 {
+        count_bytes, count_known := vk_buffer_indirect_shadow_read(
+            count_impl,
+            count_buffer_offset,
+            4,
+        )
+        data, data_known := vk_buffer_indirect_shadow_read(
+            buffer_impl,
+            offset,
+            args_stride * u64(max_count),
+        )
+        raw_count: [1]u32
+        if count_known &&
+           data_known &&
+           _indirect_decode_args(count_bytes, raw_count[:]) {
+            draw_count = min(raw_count[0], max_count)
+            args_data = data
+            args_known = true
+            for i in 0 ..< draw_count {
+                start := int(u64(i) * args_stride)
+                if !vk_render_pass_indirect_args_record_valid(
+                    impl,
+                    &pipeline_impl.base,
+                    args_data[start:start + int(args_stride)],
+                    true,
+                ) {
+                    all_valid = false
+                    break
+                }
+            }
+        }
+    }
 
     vk_render_pass_flush_state(impl, encoder_impl, loc)
     // Both buffers were validated even when the capacity is zero.
     if max_count == 0 {
         return
+    }
+    if args_known {
+        if draw_count == 0 {
+            return
+        }
+        if !all_valid {
+            // Issue only valid records as single draws so invalid ones become
+            // no-ops.
+            for i in 0 ..< draw_count {
+                start := int(u64(i) * args_stride)
+                if vk_render_pass_indirect_args_record_valid(
+                    impl,
+                    &pipeline_impl.base,
+                    args_data[start:start + int(args_stride)],
+                    true,
+                ) {
+                    device_impl.fp.CmdDrawIndexedIndirect(
+                        encoder_impl.cmdbuf.current_cmdbuf,
+                        buffer_impl.vk_buffer,
+                        vk.DeviceSize(offset + u64(i) * args_stride),
+                        1,
+                        u32(args_stride),
+                    )
+                }
+            }
+            return
+        }
     }
     if device_impl.fp.CmdDrawIndexedIndirectCount != nil {
         device_impl.fp.CmdDrawIndexedIndirectCount(
@@ -1544,6 +1836,11 @@ vk_replay_bind_group :: #force_inline proc(
         // WebGPU allows clearing a slot; a bundle that recorded a nil handle has
         // no impl to resolve, and the slot is cleared without touching caches.
         impl.bind_group_slots[group_index] = {}
+        new_mask := impl.bind_group_assigned_mask &~ (u32(1) << group_index)
+        if new_mask != impl.bind_group_assigned_mask {
+            impl.bind_group_assigned_mask = new_mask
+            vk_render_pass_refresh_slot_limit(impl)
+        }
         impl.bind_groups_dirty = true
         return
     }
@@ -1565,6 +1862,11 @@ vk_replay_bind_group :: #force_inline proc(
     slot.group = group
     slot.dynamic_offsets = dynamic_offsets
     slot.assigned = true
+    new_mask := impl.bind_group_assigned_mask | (u32(1) << group_index)
+    if new_mask != impl.bind_group_assigned_mask {
+        impl.bind_group_assigned_mask = new_mask
+        vk_render_pass_refresh_slot_limit(impl)
+    }
     impl.bind_groups_dirty = true
 }
 
@@ -1619,6 +1921,11 @@ vk_render_pass_set_bind_group :: proc(
 
     if group == {} {
         impl.bind_group_slots[group_index] = {}
+        new_mask := impl.bind_group_assigned_mask &~ (u32(1) << group_index)
+        if new_mask != impl.bind_group_assigned_mask {
+            impl.bind_group_assigned_mask = new_mask
+            vk_render_pass_refresh_slot_limit(impl)
+        }
         impl.bind_groups_dirty = true
         return
     }
@@ -1698,6 +2005,11 @@ vk_render_pass_set_bind_group :: proc(
         slot.dynamic_offsets = offsets
     }
     slot.assigned = true
+    new_mask := impl.bind_group_assigned_mask | (u32(1) << group_index)
+    if new_mask != impl.bind_group_assigned_mask {
+        impl.bind_group_assigned_mask = new_mask
+        vk_render_pass_refresh_slot_limit(impl)
+    }
     slot.bound_layout = {}
     // Cache here too: `bind_group_impl` is already resolved above for the usage
     // merge, so this is free, and it keeps the flush from probing per draw.
@@ -1728,6 +2040,7 @@ vk_render_pass_set_blend_constant :: proc(
         return
     }
 
+    impl.blend_constant_set = true
     color := [4]f32{f32(color.r), f32(color.g), f32(color.b), f32(color.a)}
     device_impl.fp.CmdSetBlendConstants(encoder_impl.cmdbuf.current_cmdbuf, &color)
 }
@@ -2434,6 +2747,11 @@ vk_render_pass_apply_vertex_buffer :: proc(
             impl.vertex_sizes[slot] == effective_size
 
         impl.vertex_slots[slot] = true
+        new_mask := impl.vertex_bound_mask | (u32(1) << slot)
+        if new_mask != impl.vertex_bound_mask {
+            impl.vertex_bound_mask = new_mask
+            vk_render_pass_refresh_slot_limit(impl)
+        }
         impl.vertex_offsets[slot] = offset
         impl.vertex_sizes[slot] = effective_size
         impl.vertex_buffers[slot] = buffer_impl.vk_buffer
@@ -2519,6 +2837,9 @@ vk_render_pass_reset_bundle_state :: proc(impl: ^VK_Render_Pass_Impl) {
     impl.active_layout_impl = nil
     impl.bind_groups_dirty = true
     impl.bind_group_slots = {}
+    impl.bind_group_assigned_mask = 0
+    impl.vertex_bound_mask = 0
+    impl.slot_limit_exceeded = false
     impl.has_index_buffer = false
     impl.index_buffer = {}
     impl.index_format = .Undefined

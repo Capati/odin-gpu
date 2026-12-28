@@ -214,6 +214,108 @@ vk_shader_module_get_reflection :: proc(
 }
 
 /*
+Copies the reflected stage interface of one Vulkan shader entry point.
+
+Inputs:
+
+- `shader_module`: Shader module to inspect.
+- `stage`: Required shader stage.
+- `entry_point`: Entry-point name to find.
+- `inputs`, `outputs`: Destination lists for the flattened interface values.
+- `allocator`: Allocator for any list growth (metadata values are copied).
+- `loc`: Caller location reported by handle lookups.
+
+Returns:
+
+- `.Found` after copying the interface, `.NotFound` when the reflected module
+  has no matching entry point, or `.Unavailable` for raw SPIR-V modules and
+  stale handles.
+*/
+vk_shader_module_get_entry_point_io :: proc(
+    shader_module: Shader_Module,
+    stage: Shader_Stage,
+    entry_point: string,
+    inputs: ^[dynamic]Shader_Io_Var,
+    outputs: ^[dynamic]Shader_Io_Var,
+    allocator: runtime.Allocator,
+    loc := #caller_location,
+) -> Shader_Io_Query_Result {
+    _ = allocator
+    if shader_module == {} || shader_module.device == nil {
+        return .Unavailable
+    }
+    device_impl := vk_device_get_impl(shader_module.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.shader_modules,
+        unpack_handle(VK_Shader_Module_Handle, shader_module.handle),
+    )
+    if impl == nil || impl.compiled.module == nil || impl.compiled.reflection == nil {
+        return .Unavailable
+    }
+    entry := shader_io_find_reflected_entry(impl.compiled.reflection, stage, entry_point)
+    if entry == nil {
+        return .NotFound
+    }
+    if !shader_io_append_entry_from_reflection(impl.compiled.module, entry^, inputs, outputs) {
+        return .Unavailable
+    }
+    return .Found
+}
+
+/*
+Returns the number of bind group slots used by a Vulkan shader entry point.
+
+Inputs:
+
+- `shader_module`: Shader module to inspect.
+- `stage`: Required shader stage.
+- `entry_point`: Entry-point name to find.
+- `loc`: Caller location reported by handle lookups.
+
+Returns:
+
+- `count`: Highest used `@group` index plus one, or zero when none are used.
+- `ok`: `true` when reflected metadata covers the requested entry point.
+*/
+@(require_results)
+vk_shader_module_get_bind_group_count :: proc(
+    shader_module: Shader_Module,
+    stage: Shader_Stage,
+    entry_point: string,
+    loc := #caller_location,
+) -> (
+    count: u32,
+    ok: bool,
+) {
+    if shader_module == {} || shader_module.device == nil {
+        return 0, false
+    }
+    device_impl := vk_device_get_impl(shader_module.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.shader_modules,
+        unpack_handle(VK_Shader_Module_Handle, shader_module.handle),
+    )
+    if impl == nil || impl.compiled.module == nil || impl.compiled.reflection == nil {
+        return 0, false
+    }
+    reflection := impl.compiled.reflection
+    entry := shader_io_find_reflected_entry(reflection, stage, entry_point)
+    if entry == nil {
+        return 0, false
+    }
+    for index in entry.used_bindings {
+        if int(index) >= len(reflection.bindings) {
+            continue
+        }
+        group := reflection.bindings[int(index)].group
+        if group < max(u32) {
+            count = max(count, group + 1)
+        }
+    }
+    return count, true
+}
+
+/*
 Resolves a public shader module handle to its Vulkan backend entry.
 
 The handle is looked up in its owning device's shader module table. An invalid

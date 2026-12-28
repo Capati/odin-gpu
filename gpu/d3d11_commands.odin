@@ -54,6 +54,7 @@ D3D11_Replay_Context :: struct {
     index_buffer:            Buffer,
     index_format:            Index_Format,
     index_offset:            u64,
+    index_buffer_size:       u64,
     immediate_data:          [MAX_IMMEDIATE_DATA_BYTES]u8,
     first_vertex:            u32,
     first_instance:          u32,
@@ -1101,6 +1102,42 @@ d3d11_replay_copy_builtin_immediates_locked :: proc(
 }
 
 /*
+Reports whether the current replay state accepts one indirect draw record.
+
+Inputs:
+
+- `ctx`: Replay context holding the active pipeline and bound geometry.
+- `family`: Draw command family selecting the argument layout.
+- `args`: Decoded argument words for one draw.
+
+Returns:
+
+- `true` when the draw arguments fit the bound buffers and feature set.
+*/
+@(private = "file")
+d3d11_replay_indirect_args_valid :: proc(
+    ctx: ^D3D11_Replay_Context,
+    family: Draw_Command_Family,
+    args: []u32,
+) -> bool {
+    if ctx.render_pipeline == nil || family == .Draw_Mesh_Tasks {
+        return false
+    }
+    indexed := family == .Draw_Indexed
+    device := Device(ctx.device_impl)
+    return _indirect_draw_args_valid(
+        &ctx.render_pipeline.base,
+        ctx.vertex_sizes[:],
+        ctx.index_buffer != {},
+        ctx.index_format,
+        ctx.index_buffer_size,
+        indexed,
+        device_has_feature(device, .Indirect_First_Instance),
+        args,
+    )
+}
+
+/*
 Executes one indirect draw from argument words.
 
 Inputs:
@@ -1123,6 +1160,10 @@ d3d11_replay_draw_args :: proc(
 ) {
     // Execute one indirect draw from argument words.
     d3d_ctx := ctx.device_impl.d3d_context
+    if _device_validation_indirect_call_enabled(Device(ctx.device_impl)) &&
+       !d3d11_replay_indirect_args_valid(ctx, family, args) {
+        return
+    }
     layout: ^D3D11_Pipeline_Layout_Impl
     if ctx.render_pipeline != nil {
         layout = ctx.render_pipeline.layout_impl
@@ -2024,6 +2065,12 @@ d3d11_replay_copy_texture_to_texture_locked :: proc(
     size := command.size
     src_desc := src_impl.desc
     dst_desc := dst_impl.desc
+    // D3D11 requires depth-stencil and multisampled copies to cover the whole
+    // subresource with a NULL source box and zero destination offsets.
+    whole_subresource :=
+        texture_format_is_depth_stencil_format(src_desc.format) ||
+        src_desc.sample_count > 1 ||
+        dst_desc.sample_count > 1
     if src_desc.dimension == .D3 {
         box := d3d11.BOX {
             left   = origin.x,
@@ -2058,6 +2105,19 @@ d3d11_replay_copy_texture_to_texture_locked :: proc(
             dst_layer,
             dst_desc.mip_level_count,
         )
+        if whole_subresource {
+            d3d_ctx->CopySubresourceRegion(
+                dst_impl.d3d_resource,
+                dst_sub,
+                0,
+                0,
+                0,
+                src_impl.d3d_resource,
+                src_sub,
+                nil,
+            )
+            continue
+        }
         box := d3d11.BOX {
             left   = origin.x,
             top    = origin.y,
@@ -2741,6 +2801,7 @@ d3d11_replay_command_list_locked :: proc(
             ctx.index_buffer = c.buffer
             ctx.index_format = c.index_format
             ctx.index_offset = c.offset
+            ctx.index_buffer_size = c.size
             ctx.index_buffer_dirty = true
         case Set_Blend_Constant_Cmd:
             ctx.blend_constant = [4]f32 {
@@ -2821,7 +2882,8 @@ d3d11_replay_command_list_locked :: proc(
                 continue
             }
             restart_strip := c.family == .Draw_Indexed && d3d11_replay_strip_restart_active(ctx)
-            if c.count == 1 && !restart_strip {
+            validate_indirect := _device_validation_indirect_call_enabled(Device(ctx.device_impl))
+            if c.count == 1 && !restart_strip && !validate_indirect {
                 if d3d11_replay_draw_indirect_gpu_single_locked(
                     ctx,
                     buffer_impl,
@@ -2882,7 +2944,8 @@ d3d11_replay_command_list_locked :: proc(
                 continue
             }
             restart_strip := c.family == .Draw_Indexed && d3d11_replay_strip_restart_active(ctx)
-            if count == 1 && !restart_strip {
+            validate_indirect := _device_validation_indirect_call_enabled(Device(ctx.device_impl))
+            if count == 1 && !restart_strip && !validate_indirect {
                 if d3d11_replay_draw_indirect_gpu_single_locked(
                     ctx,
                     buffer_impl,
@@ -2949,6 +3012,30 @@ d3d11_replay_command_list_locked :: proc(
             ctx.workgroup_count_x = 0
             ctx.workgroup_count_y = 0
             ctx.workgroup_count_z = 0
+            validate_indirect := _device_validation_indirect_call_enabled(Device(ctx.device_impl))
+            if validate_indirect {
+                buffer_impl := d3d11_buffer_get_impl(c.indirect_buffer, loc)
+                if buffer_impl == nil {
+                    continue
+                }
+                arg_bytes: [3]u32
+                if !d3d11_replay_read_buffer_bytes_locked(
+                    ctx,
+                    buffer_impl,
+                    c.indirect_offset,
+                    (cast([^]u8)raw_data(arg_bytes[:]))[:size_of(arg_bytes)],
+                    loc,
+                ) {
+                    continue
+                }
+                limits := _device_get_internal_impl(Device(ctx.device_impl), loc).limits
+                if !_indirect_dispatch_args_valid(
+                    arg_bytes[:],
+                    limits.max_compute_workgroups_per_dimension,
+                ) {
+                    continue
+                }
+            }
             if ctx.compute_pipeline != nil {
                 if ctx.bindings_dirty[2] {
                     d3d11_replay_apply_bind_groups_locked(

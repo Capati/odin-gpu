@@ -1,11 +1,10 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
 // Core
 import "base:runtime"
 import "core:log"
-import "core:strings"
 import "core:sync"
 import gl "lib/gl"
 
@@ -25,24 +24,26 @@ The core instance header owns the label, reference count and backend list; this
 payload keeps the canvas selector, WebGL capabilities and the future map used
 until the core future registry moves in.
 */
-Gles_Instance_Impl :: struct {
+GL_Instance_Impl :: struct {
     // Allocator used for this payload, the selector copy and future storage.
     allocator: runtime.Allocator,
     // Instance flags requested at creation time.
     flags:     Instance_Flags,
 
-    // Trimmed CSS selector of the canvas owning the WebGL2 context.
-    selector:     string,
-    // Whether this payload must tear down the WebGL2 context on release.
-    owns_context: bool,
-    // Capabilities probed from the active WebGL2 context at creation.
-    caps:         Gles_Capabilities,
+    // Platform GL context owned by this instance.
+    gl_context:      GL_Context,
+    // Whether this payload must tear down the GL context on release.
+    owns_context:    bool,
+    // Capabilities probed from the active GL context at creation.
+    caps:            GL_Capabilities,
+    // Runtime context captured at creation for callbacks (GL debug output).
+    runtime_context: runtime.Context,
 
     // Pending futures keyed by future id.
     pending_futures: map[u64]Future_Impl,
     // Guards `pending_futures` and `next_future_id`.
     future_mtx:      sync.Mutex,
-    // Next future id handed out by `gles_instance_alloc_future_id`.
+    // Next future id handed out by `gl_instance_alloc_future_id`.
     next_future_id:  u64,
 }
 
@@ -50,133 +51,143 @@ Gles_Instance_Impl :: struct {
 Returns the GLES payload behind a core `Instance` handle.
 */
 @(require_results)
-gles_instance_get_impl :: #force_inline proc "contextless" (
+gl_instance_get_impl :: #force_inline proc "contextless" (
     instance: Instance,
     loc := #caller_location,
-) -> ^Gles_Instance_Impl {
-    // Resolve the OpenGLES backend payload stored on the core instance header.
-    native := _instance_backend_native(instance, .OpenGLES, loc)
-    assert_contextless(native != nil, "invalid GLES instance", loc)
-    return cast(^Gles_Instance_Impl)native
+) -> ^GL_Instance_Impl {
+    // Resolve the GL backend payload stored on the core instance header.
+    native := gl_instance_payload(instance, loc)
+    assert_contextless(native != nil, "invalid GL instance", loc)
+    return cast(^GL_Instance_Impl)native
 }
 
 /*
 Returns the GLES capability set cached on `instance`.
 */
 @(require_results)
-gles_instance_caps :: proc(instance: Instance) -> ^Gles_Capabilities {
+gl_instance_caps :: proc(instance: Instance) -> ^GL_Capabilities {
     // Capabilities are cached on the payload when the context is created.
-    return &gles_instance_get_impl(instance).caps
+    return &gl_instance_get_impl(instance).caps
 }
 
 /*
 Creates the GLES instance payload owned by a core `Instance` entry.
 */
 @(require_results)
-gles_create_backend_instance :: proc(
+gl_create_backend_instance :: proc(
     allocator: runtime.Allocator,
     descriptor: Instance_Descriptor = {},
     loc := #caller_location,
 ) -> (
     out: rawptr,
 ) {
-    // Require an HTML canvas selector source for the WebGL2 context.
-    display, ok := descriptor.display.(HTML_Canvas_Handle)
-    if !ok || display.selector == "" {
-        log.errorf(
-            "GLES: Instance_Descriptor.display must be an HTML_Canvas_Handle " +
-            "with a non-empty selector",
-            location = loc,
-        )
-        return nil
-    }
-    selector := strings.trim_space(display.selector)
-    if selector == "" {
-        log.errorf("GLES: HTML canvas selector is empty", location = loc)
-        return nil
-    }
-
-    // Request an opaque WebGL2 context without depth or antialiasing; the
-    // backend owns its render targets explicitly and surfaces report only
-    // opaque alpha mode, so cleared alpha must not reveal the page behind.
-    DEFAULT_ATTRIBUTES :: gl.WebGLContextAttributes{
-        .disableAlpha,
-        .disableAntialias,
-        .disableDepth,
-    }
-    attributes := DEFAULT_ATTRIBUTES
-    if !gles_web_init_context(selector, attributes) {
-        log.errorf(
-            "GLES: failed to create a WebGL2 context for canvas selector %q " +
-            "(canvas missing or not a <canvas>, WebGL2 unavailable, or context already in use)",
-            selector,
-            location = loc,
-        )
+    // Create the platform context (WebGL2 canvas on JS, WGL/EGL on native).
+    ctx, ctx_ok := gl_platform_init_context(allocator, descriptor, loc)
+    if !ctx_ok {
+        log.debugf("GL: failed to create an OpenGL context", location = loc)
         return nil
     }
     // Tear the context down again when payload creation fails below.
-    defer if out == nil {gles_web_deinit_context()}
+    defer if out == nil {gl_platform_destroy_context(&ctx, loc)}
 
-    // Probe the live context and require WebGL2 (GLES 3.0 or newer).
-    caps := gles_web_probe_capabilities()
-    if !caps.version.is_embedded || caps.version.major < 3 {
-        log.errorf(
-            "GLES: WebGL2 (GLES 3.0+) is required, got %d.%d",
+    // Probe the live context; the checks below reject contexts below the
+    // required GLES 3.0 / desktop OpenGL 3.3 minimums.
+    caps: GL_Capabilities
+    {
+        gl_platform_context_guard(&ctx, loc)
+        caps = gl_platform_probe_capabilities()
+    }
+    if !gl_version_at_least(caps.version, {3, 3}, {3, 0}) {
+        log.debugf(
+            "GL: %s %d.%d is below the required minimum (%s)",
+            caps.version.is_embedded ? "OpenGL ES" : "desktop OpenGL",
             caps.version.major,
             caps.version.minor,
+            caps.version.is_embedded ? "3.0" : "3.3",
             location = loc,
         )
         return nil
     }
 
-    // Allocate the payload before cloning the selector so an allocation failure
-    // cannot leak the cloned canvas selector.
-    impl := new_clone(Gles_Instance_Impl {
-            allocator      = allocator,
-            flags          = descriptor.flags,
-            owns_context   = true,
-            caps           = caps,
-            next_future_id = 1,
+    impl := new_clone(GL_Instance_Impl {
+            allocator       = allocator,
+            flags           = descriptor.flags,
+            owns_context    = true,
+            gl_context      = ctx,
+            caps            = caps,
+            runtime_context = context,
+            next_future_id  = 1,
         }, allocator)
     if impl == nil {
         return nil
     }
-    impl.selector = strings.clone(selector, allocator)
     impl.pending_futures.allocator = allocator
+
+    // Desktop GL needs explicit sRGB conversion and the debug callback; both
+    // run with the new context current.
+    {
+        gl_platform_context_guard(&impl.gl_context, loc)
+        if !caps.version.is_embedded && caps.srgb_capable {
+            gl.enable(gl.FRAMEBUFFER_SRGB)
+        }
+        if .Debug in descriptor.flags || .Validation in descriptor.flags {
+            gl_platform_install_debug_callback(rawptr(impl), loc)
+        }
+    }
+
     out = rawptr(impl)
     return
 }
 
 /*
+Reports the concrete backend type of a created GL instance payload.
+
+Inputs:
+
+- `native`: Backend-owned instance payload pointer (`^GL_Instance_Impl`).
+- `loc`: Caller location.
+
+Returns:
+
+- `.OpenGL` for desktop OpenGL contexts and `.OpenGLES` for ES / WebGL2;
+  `GL_BACKEND_TYPE` when `native` is nil.
+*/
+gl_resolve_backend_type :: proc(
+    native: rawptr,
+    loc := #caller_location,
+) -> Backend_Type {
+    if native == nil {
+        return GL_BACKEND_TYPE
+    }
+    impl := cast(^GL_Instance_Impl)native
+    return gl_backend_type(&impl.caps)
+}
+
+/*
 Destroys the GLES instance payload owned by a core `Instance`.
 */
-gles_instance_release :: proc(instance: Instance, loc := #caller_location) {
+gl_instance_release :: proc(instance: Instance, loc := #caller_location) {
     if instance == nil {
         return
     }
-    impl := gles_instance_get_impl(instance, loc)
+    impl := gl_instance_get_impl(instance, loc)
     context.allocator = impl.allocator
     // Report unresolved futures before discarding the registry.
     if len(impl.pending_futures) > 0 {
-        log.warnf("GLES: leaked [%d] pending futures", len(impl.pending_futures))
+        log.warnf("GL: leaked [%d] pending futures", len(impl.pending_futures))
     }
     delete(impl.pending_futures)
-    if impl.selector != "" {
-        delete(impl.selector, impl.allocator)
+    // Tear the context down before freeing the payload that owns it.
+    if impl.owns_context {
+        gl_platform_destroy_context(&impl.gl_context, loc)
     }
-    // Capture ownership, free the payload and only then tear down the context
-    // that the payload guarded.
-    owns := impl.owns_context
     free(impl, impl.allocator)
-    if owns {
-        gles_web_deinit_context()
-    }
 }
 
 /*
 Adds one reference to the core instance header.
 */
-gles_instance_add_ref :: proc(instance: Instance, loc := #caller_location) {
+gl_instance_add_ref :: proc(instance: Instance, loc := #caller_location) {
     // Reference accounting lives in the core instance header.
     instance_add_ref(instance, loc)
 }
@@ -186,15 +197,15 @@ Returns the backend type served by this instance wrapper.
 
 Inputs:
 
-- `instance`: Instance handle (unused; the wrapper is GLES-only).
+- `instance`: Instance whose probed context type is reported.
 
 Returns:
 
-- Always `.OpenGLES` for the WebGL2 backend.
+- `.OpenGL` for a desktop OpenGL context and `.OpenGLES` for ES / WebGL2.
 */
-gles_instance_backend :: proc(instance: Instance, loc := #caller_location) -> Backend_Type {
-    _ = instance
-    return .OpenGLES
+gl_instance_backend :: proc(instance: Instance, loc := #caller_location) -> Backend_Type {
+    impl := gl_instance_get_impl(instance, loc)
+    return gl_backend_type(&impl.caps)
 }
 
 /*
@@ -208,7 +219,7 @@ Returns:
 
 - Always `false`; WebGL2 dispatch goes through the browser bridge.
 */
-gles_instance_is_embedded :: proc(instance: Instance, loc := #caller_location) -> bool {
+gl_instance_is_embedded :: proc(instance: Instance, loc := #caller_location) -> bool {
     _ = instance
     return false
 }
@@ -216,14 +227,14 @@ gles_instance_is_embedded :: proc(instance: Instance, loc := #caller_location) -
 /*
 Returns the core-owned instance debug label.
 */
-gles_instance_get_label :: proc(instance: Instance, loc := #caller_location) -> string {
+gl_instance_get_label :: proc(instance: Instance, loc := #caller_location) -> string {
     return _instance_get_internal_impl(instance, loc).label
 }
 
 /*
 Does nothing; labels are owned by the core instance header.
 */
-gles_instance_set_label :: proc(instance: Instance, label: string, loc := #caller_location) {
+gl_instance_set_label :: proc(instance: Instance, label: string, loc := #caller_location) {
     // Labels are owned by the core instance header.
 }
 
@@ -239,14 +250,14 @@ Note:
 - WebGL2 work is synchronous on the JS side and futures resolve from the
   pending map, so this hook is a no-op.
 */
-gles_instance_process_events :: proc(instance: Instance, loc := #caller_location) {
+gl_instance_process_events :: proc(instance: Instance, loc := #caller_location) {
     _ = instance
 }
 
 /*
 Returns the WGSL language extensions the WebGL2 backend can translate.
 
-The set is fixed in `WGSL_LANGUAGE_FEATURES_GLES`. The returned slice is
+The set is fixed in `WGSL_LANGUAGE_FEATURES_GL`. The returned slice is
 allocated with `allocator`; release it with
 `supported_wgsl_language_features_free_members` using the same allocator.
 
@@ -259,7 +270,7 @@ Returns:
 
 - A freshly allocated copy of the GLES WGSL feature list.
 */
-gles_instance_get_wgsl_language_features :: proc(
+gl_instance_get_wgsl_language_features :: proc(
     instance: Instance,
     allocator: runtime.Allocator,
     loc := #caller_location,
@@ -267,10 +278,10 @@ gles_instance_get_wgsl_language_features :: proc(
     // Copy the fixed GLES language-feature table into caller storage.
     features := make(
         []WGSL_Language_Feature_Name,
-        len(WGSL_LANGUAGE_FEATURES_GLES),
+        len(WGSL_LANGUAGE_FEATURES_GL),
         allocator,
     )
-    copy(features, WGSL_LANGUAGE_FEATURES_GLES)
+    copy(features, WGSL_LANGUAGE_FEATURES_GL)
     return Supported_WGSL_Language_Features{features = features}
 }
 
@@ -284,15 +295,15 @@ Inputs:
 
 Returns:
 
-- `true` when `feature` is present in `WGSL_LANGUAGE_FEATURES_GLES`.
+- `true` when `feature` is present in `WGSL_LANGUAGE_FEATURES_GL`.
 */
-gles_instance_has_wgsl_language_feature :: proc(
+gl_instance_has_wgsl_language_feature :: proc(
     instance: Instance,
     feature: WGSL_Language_Feature_Name,
     loc := #caller_location,
 ) -> bool {
     // Linear scan over the small fixed GLES feature table.
-    for supported in WGSL_LANGUAGE_FEATURES_GLES {
+    for supported in WGSL_LANGUAGE_FEATURES_GL {
         if supported == feature {
             return true
         }
@@ -311,7 +322,7 @@ Note:
 
 - `timed_wait_any_max_count` is reported as `0` to match.
 */
-gles_get_instance_features :: proc(loc := #caller_location) -> Instance_Features {
+gl_get_instance_features :: proc(loc := #caller_location) -> Instance_Features {
     // WebGL2 dispatch is synchronous and supports no optional instance features.
     return {}
 }
@@ -325,9 +336,9 @@ Returns:
 
 Note:
 
-- Timed waits are rejected by `gles_instance_wait_any`.
+- Timed waits are rejected by `gl_instance_wait_any`.
 */
-gles_get_instance_limits :: proc(loc := #caller_location) -> (limits: Instance_Limits) {
+gl_get_instance_limits :: proc(loc := #caller_location) -> (limits: Instance_Limits) {
     // Timed waits have no supported future count.
     limits.timed_wait_any_max_count = 0
     return
@@ -344,7 +355,7 @@ Returns:
 
 - Always `false`; the WebGL2 backend advertises no instance features.
 */
-gles_has_instance_feature :: proc(
+gl_has_instance_feature :: proc(
     feature: Instance_Feature_Name,
     loc := #caller_location,
 ) -> bool {
@@ -360,7 +371,7 @@ Inputs:
 - `features`: Feature slice to free.
 - `allocator`: Allocator that owns the slice.
 */
-gles_supported_instance_features_free_members :: proc(
+gl_supported_instance_features_free_members :: proc(
     features: []Instance_Feature_Name,
     allocator: runtime.Allocator,
     loc := #caller_location,
@@ -379,7 +390,7 @@ Inputs:
 - `features`: Language-feature slice to free.
 - `allocator`: Allocator that owns the slice.
 */
-gles_supported_wgsl_language_features_free_members :: proc(
+gl_supported_wgsl_language_features_free_members :: proc(
     features: []WGSL_Language_Feature_Name,
     allocator: runtime.Allocator,
     loc := #caller_location,
@@ -401,7 +412,7 @@ Returns:
 
 - An empty report; WebGL2 contributes no extra report data.
 */
-gles_generate_report :: proc(instance: Instance, loc := #caller_location) -> Global_Report {
+gl_generate_report :: proc(instance: Instance, loc := #caller_location) -> Global_Report {
     _ = instance
     return {}
 }
@@ -421,14 +432,19 @@ Returns:
 
 - A non-zero future id that has never been handed out before.
 */
-gles_instance_alloc_future_id :: proc(instance: Instance) -> u64 {
-    impl := gles_instance_get_impl(instance)
-    // Reserve the id under the registry mutex.
-    sync.mutex_lock(&impl.future_mtx)
-    id := impl.next_future_id
-    impl.next_future_id += 1
-    sync.mutex_unlock(&impl.future_mtx)
-    return id
+gl_instance_alloc_future_id :: proc(instance: Instance) -> u64 {
+    when ODIN_OS == .JS {
+        impl := gl_instance_get_impl(instance)
+        // Reserve the id under the registry mutex.
+        sync.mutex_lock(&impl.future_mtx)
+        id := impl.next_future_id
+        impl.next_future_id += 1
+        sync.mutex_unlock(&impl.future_mtx)
+        return id
+    } else {
+        // Native waits share the core instance future registry.
+        return _instance_alloc_future_id(instance)
+    }
 }
 
 /*
@@ -437,15 +453,19 @@ Stores a pending future under a previously allocated id.
 Inputs:
 
 - `instance`: Instance owning the future registry.
-- `id`: Future id reserved with `gles_instance_alloc_future_id`.
+- `id`: Future id reserved with `gl_instance_alloc_future_id`.
 - `pending`: Future payload and callbacks to register.
 */
-gles_instance_register_future_with_id :: proc(instance: Instance, id: u64, pending: Future_Impl) {
-    impl := gles_instance_get_impl(instance)
-    // Publish the entry under the registry mutex.
-    sync.mutex_lock(&impl.future_mtx)
-    impl.pending_futures[id] = pending
-    sync.mutex_unlock(&impl.future_mtx)
+gl_instance_register_future_with_id :: proc(instance: Instance, id: u64, pending: Future_Impl) {
+    when ODIN_OS == .JS {
+        impl := gl_instance_get_impl(instance)
+        // Publish the entry under the registry mutex.
+        sync.mutex_lock(&impl.future_mtx)
+        impl.pending_futures[id] = pending
+        sync.mutex_unlock(&impl.future_mtx)
+    } else {
+        _instance_register_future_with_id(instance, id, pending)
+    }
 }
 
 /*
@@ -460,11 +480,15 @@ Returns:
 
 - A `Future` handle matching the registered entry.
 */
-gles_instance_register_future :: proc(instance: Instance, pending: Future_Impl) -> Future {
-    // Combine id allocation and registration into one public helper.
-    id := gles_instance_alloc_future_id(instance)
-    gles_instance_register_future_with_id(instance, id, pending)
-    return Future{id = id}
+gl_instance_register_future :: proc(instance: Instance, pending: Future_Impl) -> Future {
+    when ODIN_OS == .JS {
+        // Combine id allocation and registration into one public helper.
+        id := gl_instance_alloc_future_id(instance)
+        gl_instance_register_future_with_id(instance, id, pending)
+        return Future{id = id}
+    } else {
+        return _instance_register_future(instance, pending)
+    }
 }
 
 /*
@@ -479,23 +503,121 @@ Note:
 
 - The registered resolve callback runs outside the registry mutex.
 */
-gles_instance_resolve_future :: proc(instance: Instance, id: u64) {
-    if id == 0 {
-        return
+gl_instance_resolve_future :: proc(instance: Instance, id: u64) {
+    when ODIN_OS == .JS {
+        if id == 0 {
+            return
+        }
+        impl := gl_instance_get_impl(instance)
+        pending: Future_Impl
+        ok: bool
+        // Remove the entry under the mutex, then run the callback unlocked.
+        sync.mutex_lock(&impl.future_mtx)
+        if id in impl.pending_futures {
+            pending = impl.pending_futures[id]
+            delete_key(&impl.pending_futures, id)
+            ok = true
+        }
+        sync.mutex_unlock(&impl.future_mtx)
+        if ok && pending.resolve != nil {
+            pending.resolve(pending.userdata)
+        }
+    } else {
+        _instance_resolve_future(instance, id)
     }
-    impl := gles_instance_get_impl(instance)
-    pending: Future_Impl
-    ok: bool
-    // Remove the entry under the mutex, then run the callback unlocked.
-    sync.mutex_lock(&impl.future_mtx)
-    if id in impl.pending_futures {
-        pending = impl.pending_futures[id]
+}
+
+/*
+Marks a pending GL future ready for the wait loop.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+- `id`: Future id to mark ready.
+
+Returns:
+
+- `true` when the future was found and marked ready.
+*/
+gl_instance_future_mark_ready :: proc(instance: Instance, id: u64) -> bool {
+    when ODIN_OS == .JS {
+        if id == 0 {
+            return false
+        }
+        impl := gl_instance_get_impl(instance)
+        sync.mutex_lock(&impl.future_mtx)
+        ok := false
+        if pending, exists := impl.pending_futures[id]; exists {
+            pending.ready = true
+            impl.pending_futures[id] = pending
+            ok = true
+        }
+        sync.mutex_unlock(&impl.future_mtx)
+        return ok
+    } else {
+        return _instance_future_mark_ready(instance, id)
+    }
+}
+
+/*
+Removes a pending GL future without resolving it.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+- `id`: Future id to drop; `0` is ignored.
+*/
+gl_instance_remove_future :: proc(instance: Instance, id: u64) {
+    when ODIN_OS == .JS {
+        if id == 0 {
+            return
+        }
+        impl := gl_instance_get_impl(instance)
+        sync.mutex_lock(&impl.future_mtx)
         delete_key(&impl.pending_futures, id)
-        ok = true
+        sync.mutex_unlock(&impl.future_mtx)
+    } else {
+        _instance_remove_future(instance, id)
     }
-    sync.mutex_unlock(&impl.future_mtx)
-    if ok && pending.resolve != nil {
-        pending.resolve(pending.userdata)
+}
+
+/*
+Removes a pending GL future and returns its payload.
+
+Inputs:
+
+- `instance`: Instance owning the future registry.
+- `id`: Future id to take; `0` yields no payload.
+
+Returns:
+
+- The removed future payload and `true`, or a zero payload and `false`.
+*/
+gl_instance_future_take :: proc(instance: Instance, id: u64) -> (pending: Future_Impl, ok: bool) {
+    if id == 0 {
+        return {}, false
+    }
+    when ODIN_OS == .JS {
+        impl := gl_instance_get_impl(instance)
+        sync.mutex_lock(&impl.future_mtx)
+        if p, exists := impl.pending_futures[id]; exists {
+            delete_key(&impl.pending_futures, id)
+            sync.mutex_unlock(&impl.future_mtx)
+            return p, true
+        }
+        sync.mutex_unlock(&impl.future_mtx)
+        return {}, false
+    } else {
+        impl := _instance_get_internal_impl(instance)
+        sync.mutex_lock(&impl.future_mtx)
+        if p, exists := impl.pending_futures[id]; exists {
+            pending = p
+            delete_key(&impl.pending_futures, id)
+            sync.cond_broadcast(&impl.future_cond)
+            ok = true
+        }
+        sync.mutex_unlock(&impl.future_mtx)
+        return pending, ok
     }
 }
 
@@ -518,7 +640,7 @@ Note:
 - GLES futures complete synchronously; poll futures are advanced through their
   `wait` callback and resolved once their producer marks them ready.
 */
-gles_instance_wait_any :: proc(
+gl_instance_wait_any :: proc(
     instance: Instance,
     futures: []^Future_Wait_Info,
     timeout_ns: u64 = max(u64),
@@ -529,7 +651,7 @@ gles_instance_wait_any :: proc(
     if timeout_ns != 0 && timeout_ns != max(u64) {
         return .Error
     }
-    impl := gles_instance_get_impl(instance, loc)
+    impl := gl_instance_get_impl(instance, loc)
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // Scratch lists hold futures that resolve now and futures to poll.
@@ -617,25 +739,24 @@ Returns:
 - A new `Adapter` handle, or `nil` when the request is unsupported or the
   compatible surface belongs to another instance or backend.
 */
-gles_instance_create_adapter :: proc(
+gl_instance_create_adapter :: proc(
     instance: Instance,
     options: Request_Adapter_Options = {},
     loc := #caller_location,
 ) -> Adapter {
     // Reject requests for another backend before creating an adapter.
-    if options.backend_type != .Undefined && options.backend_type != .OpenGLES {
+    if options.backend_type != .Undefined && !gl_is_backend_type(options.backend_type) {
         return nil
     }
-    // A compatible surface must belong to this instance and carry a GLES payload.
+    // A compatible surface must belong to this instance and carry a GL payload.
     if options.compatible_surface != {} {
         surface_impl := _surface_get_internal_impl(options.compatible_surface, loc)
-        if surface_impl.instance != instance ||
-           surface_impl.backends[.OpenGLES].native == nil {
-            log.errorf("GLES: compatible_surface belongs to another instance", location = loc)
+        if surface_impl.instance != instance || gl_surface_payload(surface_impl) == nil {
+            log.errorf("GL: compatible_surface belongs to another instance", location = loc)
             return nil
         }
     }
-    return gles_create_adapter(instance, loc)
+    return gl_create_adapter(instance, loc)
 }
 
 /*
@@ -652,7 +773,7 @@ Returns:
 - A one-element slice holding the WebGL2 adapter, or `nil` when filtered out
   or when adapter creation fails.
 */
-gles_instance_enumerate_adapters :: proc(
+gl_instance_enumerate_adapters :: proc(
     instance: Instance,
     options: Instance_Enumerate_Adapter_Options,
     allocator: runtime.Allocator,
@@ -663,7 +784,7 @@ gles_instance_enumerate_adapters :: proc(
         return nil
     }
     // WebGL2 exposes a single adapter wrapping the active context.
-    adapter := gles_instance_create_adapter(instance, {}, loc)
+    adapter := gl_instance_create_adapter(instance, {}, loc)
     if adapter == nil {
         return nil
     }
@@ -693,7 +814,7 @@ Note:
 
 - The JS/WebGL2 bridge has no native external texture import path.
 */
-gles_create_external_texture :: proc(
+gl_create_external_texture :: proc(
     device: Device,
     descriptor: External_Texture_Descriptor,
     loc := #caller_location,
@@ -712,7 +833,7 @@ Note:
 
 - No-op; WebGL2 external textures are unsupported.
 */
-gles_external_texture_set_label :: proc(
+gl_external_texture_set_label :: proc(
     external_texture: External_Texture,
     label: string,
     loc := #caller_location,
@@ -724,7 +845,7 @@ Note:
 
 - No-op; WebGL2 external textures are unsupported.
 */
-gles_external_texture_add_ref   :: proc(
+gl_external_texture_add_ref   :: proc(
     external_texture: External_Texture,
     loc := #caller_location,
 ) {}
@@ -735,7 +856,7 @@ Note:
 
 - No-op; WebGL2 external textures are unsupported.
 */
-gles_external_texture_release   :: proc(
+gl_external_texture_release   :: proc(
     external_texture: External_Texture,
     loc := #caller_location,
 ) {}

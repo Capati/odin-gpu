@@ -8,22 +8,50 @@ import "core:testing"
 import gpu "../../gpu"
 
 CTS_USE_D3D11 :: #config(CTS_USE_D3D11, false)
+CTS_USE_GL :: #config(CTS_USE_GL, false)
 
 cts_backends :: proc() -> gpu.Backends {
     when ODIN_OS == .JS {
         return {.GL}
     } else when CTS_USE_D3D11 {
         return {.DX11}
+    } else when CTS_USE_GL {
+        return {.GL}
     } else {
         return {.Vulkan}
     }
 }
 
-// Limits a fixture requests by default. On the web the WebGL2 backend only
-// supports its downlevel profile.
+// Reports whether `f` runs on the GL backend class (WebGL2 on JS, desktop
+// GL/GLES on native). Native GL supports 1D textures, multisampled texture
+// bindings, occlusion queries, indirect draws, base-vertex draws and GL-derived
+// limits; compute and storage buffers/textures remain gated on both.
+cts_gl_class :: proc(f: CTS_Fixture) -> bool {
+    backend := gpu.instance_backend(f.instance)
+    return backend == .OpenGL || backend == .OpenGLES
+}
+
+// Limits a fixture requests by default. The GL backend (desktop GL or WebGL2)
+// only supports the WebGL2-class limit set.
 cts_base_limits :: proc() -> gpu.Limits {
     when ODIN_OS == .JS {
         return gpu.DEFAULT_DOWNLEVEL_WEBGL2_LIMITS
+    } else when CTS_USE_GL {
+        // Native GL exposes the context's color attachment count and the
+        // desktop compute/storage resource limits.
+        limits := gpu.DEFAULT_DOWNLEVEL_WEBGL2_LIMITS
+        limits.max_color_attachments = 8
+        limits.max_dynamic_storage_buffers_per_pipeline_layout = 4
+        limits.max_storage_buffers_per_shader_stage = 4
+        limits.max_storage_textures_per_shader_stage = 4
+        limits.max_storage_buffer_binding_size = 128 << 20
+        limits.max_compute_workgroup_storage_size = 16352
+        limits.max_compute_invocations_per_workgroup = 256
+        limits.max_compute_workgroup_size_x = 256
+        limits.max_compute_workgroup_size_y = 256
+        limits.max_compute_workgroup_size_z = 64
+        limits.max_compute_workgroups_per_dimension = 65535
+        return limits
     } else {
         return gpu.DEFAULT_DOWNLEVEL_LIMITS
     }

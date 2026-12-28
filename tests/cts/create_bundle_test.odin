@@ -14,8 +14,11 @@ import gpu "../../gpu"
 cts_create_bundle_fixture :: proc() -> CTS_Fixture {
     when ODIN_OS == .JS {
         return cts_make_fixture(gpu.Device_Descriptor{required_limits = cts_base_limits()})
+    } else when CTS_USE_GL {
+        return cts_make_fixture(gpu.Device_Descriptor{required_limits = cts_base_limits()})
+    } else {
+        return cts_make_fixture(gpu.Device_Descriptor{required_limits = gpu.DEFAULT_LIMITS})
     }
-    return cts_make_fixture(gpu.Device_Descriptor{required_limits = gpu.DEFAULT_LIMITS})
 }
 
 cts_bundle_create_errors :: proc(

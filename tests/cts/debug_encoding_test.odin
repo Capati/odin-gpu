@@ -153,6 +153,9 @@ cts_debug_group_balanced :: proc(t: ^testing.T) {
     any_refused := false
 
     for kind in 0 ..< 4 {
+        if kind == 2 && cts_gl_class(f) {
+            continue
+        }
         for push_count in counts {
             for pop_count in counts {
                 balanced := push_count == pop_count
@@ -185,6 +188,9 @@ cts_debug_group_labels :: proc(t: ^testing.T) {
     }
 
     for kind in 0 ..< 4 {
+        if kind == 2 && cts_gl_class(f) {
+            continue
+        }
         for label in labels {
             errors := cts_debug_kind_group(t, f, uint(kind), 1, 1, label)
             cts_expect_outcome(
@@ -211,6 +217,9 @@ cts_debug_marker_labels :: proc(t: ^testing.T) {
     }
 
     for kind in 0 ..< 4 {
+        if kind == 2 && cts_gl_class(f) {
+            continue
+        }
         for label in labels {
             errors := cts_debug_kind_marker(t, f, uint(kind), label)
             cts_expect_outcome(

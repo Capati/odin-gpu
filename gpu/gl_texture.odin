@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -21,11 +21,11 @@ State for one WebGL2 texture.
 Wraps the shared texture header with the GL object names, the resolved format
 description, the copy extent and the optional compressed shadow.
 */
-Gles_Texture_Impl :: struct {
+GL_Texture_Impl :: struct {
     // Shared texture fields: descriptor, device, tracker slot, selector, refs.
     using base:        _Texture_Impl,
     // Key of this texture in the device texture table.
-    handle:            Gles_Texture_Handle,
+    handle:            GL_Texture_Handle,
     // Native WebGL2 texture object; zero for renderbuffer-backed textures.
     gl_texture:        gl.Texture,
     // Native WebGL2 renderbuffer object; zero for texture-backed textures.
@@ -37,7 +37,7 @@ Gles_Texture_Impl :: struct {
     // Whether this impl owns the GL object and must delete it on teardown.
     owns_gl:           bool,
     // Resolved internal format description used by texture commands.
-    format_desc:       Gles_Texture_Format_Desc,
+    format_desc:       GL_Texture_Format_Desc,
     // Copy extent of the full texture, used for copy-size validation.
     copy_size:         Copy_Extent,
     // Owning surface for swapchain textures; `{}` for application textures.
@@ -65,7 +65,7 @@ Note:
 - Mip dimensions clamp to one texel, matching the GL mip-chain rules.
 - The layout is tightly packed: each row of blocks follows the previous one.
 */
-gles_texture_compressed_mip_layout :: proc(
+gl_texture_compressed_mip_layout :: proc(
     desc: Texture_Descriptor,
     format: Texture_Format,
     mip: u32,
@@ -108,7 +108,7 @@ Returns:
 
 - Total byte size of the packed shadow covering every mip level and layer.
 */
-gles_texture_compressed_shadow_size :: proc(
+gl_texture_compressed_shadow_size :: proc(
     desc: Texture_Descriptor,
     format: Texture_Format,
     loc := #caller_location,
@@ -117,7 +117,7 @@ gles_texture_compressed_shadow_size :: proc(
     mips := max(u32(1), desc.mip_level_count)
     // Sum the packed size of every mip level.
     for mip in 0 ..< mips {
-        _, _, _, _, mip_bytes := gles_texture_compressed_mip_layout(desc, format, mip, loc)
+        _, _, _, _, mip_bytes := gl_texture_compressed_mip_layout(desc, format, mip, loc)
         total += mip_bytes
     }
     return total
@@ -142,7 +142,7 @@ Note:
 
 - Out-of-range mips or layers leave `ok` false and the offset partially computed.
 */
-gles_texture_compressed_shadow_offset :: proc(
+gl_texture_compressed_shadow_offset :: proc(
     desc: Texture_Descriptor,
     format: Texture_Format,
     mip: u32,
@@ -163,12 +163,12 @@ gles_texture_compressed_shadow_offset :: proc(
     offset = 0
     // Accumulate the sizes of all preceding mip levels.
     for m in 0 ..< mip {
-        _, _, _, _, mip_bytes := gles_texture_compressed_mip_layout(desc, format, m, loc)
+        _, _, _, _, mip_bytes := gl_texture_compressed_mip_layout(desc, format, m, loc)
         offset += mip_bytes
     }
     // Resolve the geometry of the requested mip level.
     layer_count: u32
-    blocks_x, blocks_y, layer_count, row_pitch, _ = gles_texture_compressed_mip_layout(
+    blocks_x, blocks_y, layer_count, row_pitch, _ = gl_texture_compressed_mip_layout(
         desc,
         format,
         mip,
@@ -192,19 +192,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Texture_Impl`.
+- Pointer to the live `GL_Texture_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_texture_get_impl :: #force_inline proc "contextless" (
+gl_texture_get_impl :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
-) -> ^Gles_Texture_Impl {
+) -> ^GL_Texture_Impl {
     // Resolve through the owning device's texture table.
-    device_impl := gles_device_get_impl(texture.device, loc)
+    device_impl := gl_device_get_impl(texture.device, loc)
     return get_handle_impl(&device_impl.textures, texture.handle, loc)
 }
 
@@ -224,12 +224,12 @@ Note:
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_texture_get_internal_impl :: #force_inline proc "contextless" (
+gl_texture_get_internal_impl :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
 ) -> ^_Texture_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_texture_get_impl(texture, loc).base
+    return &gl_texture_get_impl(texture, loc).base
 }
 
 /*
@@ -250,7 +250,7 @@ Note:
 - Probes the device table without panicking.
 */
 @(require_results)
-gles_texture_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+gl_texture_get_internal_impl_if_valid :: #force_inline proc "contextless" (
     texture: Texture,
     loc := #caller_location,
 ) -> ^_Texture_Impl {
@@ -258,10 +258,10 @@ gles_texture_get_internal_impl_if_valid :: #force_inline proc "contextless" (
     if texture == {} || texture.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(texture.device, loc)
+    device_impl := gl_device_get_impl(texture.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.textures,
-        unpack_handle(Gles_Texture_Handle, texture.handle),
+        unpack_handle(GL_Texture_Handle, texture.handle),
     )
     // Stale handles resolve to nil.
     if impl == nil {
@@ -284,7 +284,7 @@ Returns:
   range.
 */
 @(require_results)
-gles_texture_tracked :: proc(texture: Texture, impl: ^Gles_Texture_Impl) -> Tracked_Texture {
+gl_texture_tracked :: proc(texture: Texture, impl: ^GL_Texture_Impl) -> Tracked_Texture {
     // The tracked descriptor always covers the whole resource.
     return tracked_texture(
         impl.tracker_index,
@@ -309,12 +309,13 @@ Returns:
 
 Note:
 
-- Rejects 1D textures, oversized multisample counts, multisampled textures
-  without `[Render_Attachment]` usage, multisampled bindings, multi-planar
-  formats, unsupported formats and unsupported dimensions.
+- Rejects 1D textures on WebGL2/GLES, oversized multisample counts,
+  multisampled textures without `[Render_Attachment]` usage, multisampled
+  bindings, multi-planar formats, unsupported formats and unsupported
+  dimensions.
 */
 @(private = "file")
-gles_texture_describe :: proc(
+gl_texture_describe :: proc(
     device: Device,
     descriptor: _Texture_Descriptor_Impl,
     loc := #caller_location,
@@ -322,23 +323,36 @@ gles_texture_describe :: proc(
     resolved: _Texture_Descriptor_Impl,
     ok: bool,
 ) {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
     resolved = descriptor
-    // WebGL2 has no 1D texture targets.
-    if resolved.dimension == .D1 {
+    // WebGL2 and GLES have no 1D texture targets.
+    if resolved.dimension == .D1 && device_impl.caps.version.is_embedded {
         gpu_report_validation_error(
             device,
-            "1D textures are not supported by the WebGL2 backend",
+            "1D textures are not supported by the WebGL2/GLES backend",
             loc,
         )
         return {}, false
     }
-    // Multisampled textures are renderbuffer-only on WebGL2.
+    // Cube-compatible textures with more than six layers need cube-array
+    // support; six layers fit `TEXTURE_CUBE_MAP`.
+    if resolved.dimension == .D2 &&
+       texture_descriptor_is_cube_compatible(resolved) &&
+       resolved.size.depth_or_array_layers > 6 &&
+       !gl_cube_map_array_supported(&device_impl.caps) {
+        gpu_report_validation_error(
+            device,
+            "cube array textures are not supported by this GL context",
+            loc,
+        )
+        return {}, false
+    }
+    // Multisampled textures are renderbuffer-only on WebGL2/GLES 3.0.
     if resolved.sample_count > 1 {
         if resolved.sample_count > device_impl.caps.max_samples {
             gpu_report_validation_error(
                 device,
-                "multisampled texture sample count exceeds GL_MAX_SAMPLES on the WebGL2 backend",
+                "multisampled texture sample count exceeds GL_MAX_SAMPLES",
                 loc,
             )
             return {}, false
@@ -346,15 +360,16 @@ gles_texture_describe :: proc(
         if .Render_Attachment not_in resolved.usage {
             gpu_report_validation_error(
                 device,
-                "multisampled textures require [Render_Attachment] usage on the WebGL2 backend",
+                "multisampled textures require [Render_Attachment] usage",
                 loc,
             )
             return {}, false
         }
-        if .Texture_Binding in resolved.usage {
+        if .Texture_Binding in resolved.usage &&
+           !gl_multisampled_texture_binding_supported(&device_impl.caps) {
             gpu_report_validation_error(
                 device,
-                "multisampled texture bindings are not supported by the WebGL2 backend",
+                "multisampled texture bindings are not supported by this GL context",
                 loc,
             )
             return {}, false
@@ -370,7 +385,7 @@ gles_texture_describe :: proc(
         return {}, false
     }
     // The format must map onto a supported internal format.
-    if _, ok := gles_texture_format_desc(resolved.format, &device_impl.caps, loc); !ok {
+    if _, format_ok := gl_texture_format_desc(resolved.format, &device_impl.caps, loc); !format_ok {
         gpu_report_validation_error(
             device,
             "texture format is not supported by the WebGL2 backend",
@@ -379,7 +394,7 @@ gles_texture_describe :: proc(
         return {}, false
     }
     // The descriptor must map onto a supported GL texture target.
-    if _, target_ok := gles_texture_target_from_desc(resolved, loc); !target_ok {
+    if _, target_ok := gl_texture_target_from_desc(resolved, loc); !target_ok {
         gpu_report_validation_error(
             device,
             "texture dimension is not supported by the WebGL2 backend",
@@ -410,25 +425,27 @@ Note:
   other texture allocates immutable storage with `texStorage2D`/`texStorage3D`.
 - Compressed formats allocate a packed host shadow sized by the mip chain.
 - The texture is published with `owns_gl = true` and released by
-  `gles_texture_release`/`gles_texture_release_internal`.
+  `gl_texture_release`/`gl_texture_release_internal`.
 */
 @(require_results)
-gles_create_texture :: proc(
+gl_create_texture :: proc(
     device: Device,
     descriptor: _Texture_Descriptor_Impl,
     loc := #caller_location,
 ) -> Texture {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Validate the descriptor and resolve the format/target pair.
-    resolved, ok := gles_texture_describe(device, descriptor, loc)
+    resolved, ok := gl_texture_describe(device, descriptor, loc)
     if !ok {
         return {}
     }
-    format_desc, fmt_ok := gles_texture_format_desc(resolved.format, &device_impl.caps, loc)
+    format_desc, fmt_ok := gl_texture_format_desc(resolved.format, &device_impl.caps, loc)
     if !fmt_ok {
         return {}
     }
-    target, target_ok := gles_texture_target_from_desc(resolved, loc)
+    target, target_ok := gl_texture_target_from_desc(resolved, loc)
     if !target_ok {
         return {}
     }
@@ -440,8 +457,17 @@ gles_create_texture :: proc(
     gl_texture := gl.Texture(0)
     gl_renderbuffer := gl.Renderbuffer(0)
     is_multisampled := resolved.sample_count > 1
-    // Stencil-only formats and multisampled textures are renderbuffer-backed.
-    is_renderbuffer := resolved.format == .Stencil8 || is_multisampled
+    // Sampleable multisampled textures use GL texture objects; the rest stay
+    // renderbuffer-backed.
+    sampleable_multisample := is_multisampled &&
+        .Texture_Binding in resolved.usage &&
+        gl_multisampled_texture_binding_supported(&device_impl.caps)
+    if sampleable_multisample {
+        target = gl.TEXTURE_2D_MULTISAMPLE
+    }
+    // Stencil-only formats and non-sampleable multisampled textures are
+    // renderbuffer-backed.
+    is_renderbuffer := resolved.format == .Stencil8 || (is_multisampled && !sampleable_multisample)
 
     if is_renderbuffer {
         // Renderbuffer path: no texture target, no mip chain.
@@ -471,12 +497,37 @@ gles_create_texture :: proc(
             gpu_report_validation_error(device, "failed to create GL texture", loc)
             return {}
         }
+        gl.active_texture(gl.TEXTURE0 + GL_TEXTURE_SCRATCH_UNIT)
         gl.bind_texture(target, gl_texture)
-        gl.tex_parameter_i32(target, gl.TEXTURE_MIN_FILTER, i32(gl.NEAREST))
-        gl.tex_parameter_i32(target, gl.TEXTURE_MAG_FILTER, i32(gl.NEAREST))
+        if !sampleable_multisample {
+            gl.tex_parameter_i32(target, gl.TEXTURE_MIN_FILTER, i32(gl.NEAREST))
+            gl.tex_parameter_i32(target, gl.TEXTURE_MAG_FILTER, i32(gl.NEAREST))
+        }
 
         layers_or_depth := resolved.size.depth_or_array_layers
-        if target == gl.TEXTURE_2D || target == gl.TEXTURE_CUBE_MAP {
+        if sampleable_multisample {
+            gl.tex_image_2d_multisample(
+                target,
+                i32(resolved.sample_count),
+                i32(format_desc.internal),
+                i32(w),
+                i32(h),
+                true,
+            )
+        } else if target == gl.TEXTURE_1D {
+            // A zero-sized mip chain cannot be allocated; drop the object.
+            if resolved.mip_level_count > 1 && w < 1 {
+                gl.bind_texture(target, {})
+                gl.delete_texture(gl_texture)
+                return {}
+            }
+            gl.tex_storage_1d(
+                target,
+                i32(resolved.mip_level_count),
+                format_desc.internal,
+                i32(w),
+            )
+        } else if target == gl.TEXTURE_2D || target == gl.TEXTURE_CUBE_MAP {
             // A zero-sized mip chain cannot be allocated; drop the object.
             if resolved.mip_level_count > 1 && (w < 1 || h < 1) {
                 gl.bind_texture(target, {})
@@ -500,8 +551,8 @@ gles_create_texture :: proc(
                 i32(layers_or_depth),
             )
         }
-        // Leave the active texture unit unbound; the replay state cache tracks
-        // texture unit bindings explicitly.
+        // Leave the scratch texture unit unbound; the replay state cache tracks
+        // sampled texture unit bindings explicitly.
         gl.bind_texture(target, {})
         _ = depth_or_layers
     }
@@ -509,7 +560,7 @@ gles_create_texture :: proc(
     // Publish the texture and transfer ownership of the GL object.
     layer_count := texture_descriptor_array_layer_count(resolved.desc)
     tracker_index := shared_tracker_index_allocator_alloc(&device_impl.tracker_indices.textures)
-    impl, handle := add_impl(&device_impl.textures, Gles_Texture_Impl {
+    impl, handle := add_impl(&device_impl.textures, GL_Texture_Impl {
         base = _Texture_Impl {
             desc_impl = resolved,
             device = device,
@@ -548,7 +599,7 @@ gles_create_texture :: proc(
     }
     // Compressed formats need a packed host shadow for the copy commands.
     if format_desc.compressed {
-        shadow_size := gles_texture_compressed_shadow_size(resolved.desc, resolved.format, loc)
+        shadow_size := gl_texture_compressed_shadow_size(resolved.desc, resolved.format, loc)
         if shadow_size > 0 {
             impl.compressed_shadow = make([]u8, int(shadow_size), device_impl.allocator)
         }
@@ -579,7 +630,7 @@ Note:
 - The impl sets `owns_gl = false`, so teardown never deletes the surface's GL
   texture.
 */
-gles_create_swapchain_texture :: proc(
+gl_create_swapchain_texture :: proc(
     device: Device,
     surface: Surface,
     gl_texture: gl.Texture,
@@ -588,9 +639,9 @@ gles_create_swapchain_texture :: proc(
     size: Extent_3D,
     loc := #caller_location,
 ) -> Texture {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
     // The format must map onto a supported internal format.
-    format_desc, ok := gles_texture_format_desc(format, &device_impl.caps, loc)
+    format_desc, ok := gl_texture_format_desc(format, &device_impl.caps, loc)
     if !ok {
         return {}
     }
@@ -607,7 +658,7 @@ gles_create_swapchain_texture :: proc(
         internal_usage = {.Color_Target, .Copy_Dst},
     }
     tracker_index := shared_tracker_index_allocator_alloc(&device_impl.tracker_indices.textures)
-    impl, handle := add_impl(&device_impl.textures, Gles_Texture_Impl {
+    impl, handle := add_impl(&device_impl.textures, GL_Texture_Impl {
         base = _Texture_Impl {
             desc_impl = desc_impl,
             device = device,
@@ -651,20 +702,22 @@ Note:
 - Only the GL objects this texture owns are deleted; the label, shadow, tracker
   slot and table entry stay alive until the last release.
 */
-gles_texture_destroy :: proc(texture: Texture, loc := #caller_location) {
+gl_texture_destroy :: proc(texture: Texture, loc := #caller_location) {
     // Empty handles name no live texture.
     if texture == {} {
         return
     }
-    device_impl := gles_device_get_impl(texture.device, loc)
+    device_impl := gl_device_get_impl(texture.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.textures,
-        unpack_handle(Gles_Texture_Handle, texture.handle),
+        unpack_handle(GL_Texture_Handle, texture.handle),
     )
     // Probe without panicking; repeated destroys are harmless.
     if impl == nil || impl.destroyed {
         return
     }
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Surface-owned textures are released when the surface is reconfigured.
     if impl.swapchain_surface != {} {
         return
@@ -694,12 +747,12 @@ Returns:
 
 - Copy of the stored `Texture_Descriptor`.
 */
-gles_texture_get_descriptor :: proc(
+gl_texture_get_descriptor :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_Descriptor {
     // The normalized descriptor lives in the shared texture header.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.desc
 }
 
@@ -714,9 +767,9 @@ Returns:
 
 - Depth for 3D textures; array layer count otherwise.
 */
-gles_texture_get_depth_or_array_layers :: proc(texture: Texture, loc := #caller_location) -> u32 {
+gl_texture_get_depth_or_array_layers :: proc(texture: Texture, loc := #caller_location) -> u32 {
     // Depth and array layers share one descriptor field.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.size.depth_or_array_layers
 }
 
@@ -731,12 +784,12 @@ Returns:
 
 - The `Texture_Dimension` from the normalized descriptor.
 */
-gles_texture_get_dimension :: proc(
+gl_texture_get_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_Dimension {
     // Read the dimension straight from the normalized descriptor.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.dimension
 }
 
@@ -751,9 +804,9 @@ Returns:
 
 - The `Texture_Format` the texture was created with.
 */
-gles_texture_get_format :: proc(texture: Texture, loc := #caller_location) -> Texture_Format {
+gl_texture_get_format :: proc(texture: Texture, loc := #caller_location) -> Texture_Format {
     // Read the format straight from the normalized descriptor.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.format
 }
 
@@ -768,9 +821,9 @@ Returns:
 
 - Height of mip level zero.
 */
-gles_texture_get_height :: proc(texture: Texture, loc := #caller_location) -> u32 {
+gl_texture_get_height :: proc(texture: Texture, loc := #caller_location) -> u32 {
     // Height of mip level zero from the descriptor extent.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.size.height
 }
 
@@ -785,9 +838,9 @@ Returns:
 
 - Number of mip levels in the texture.
 */
-gles_texture_get_mip_level_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
+gl_texture_get_mip_level_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
     // The mip count is stored in the normalized descriptor.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.mip_level_count
 }
 
@@ -802,9 +855,9 @@ Returns:
 
 - Sample count; `1` for non-multisampled textures.
 */
-gles_texture_get_sample_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
+gl_texture_get_sample_count :: proc(texture: Texture, loc := #caller_location) -> u32 {
     // The sample count is stored in the normalized descriptor.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.sample_count
 }
 
@@ -819,9 +872,9 @@ Returns:
 
 - The `Extent_3D` stored in the normalized descriptor.
 */
-gles_texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Extent_3D {
+gl_texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Extent_3D {
     // Copy the stored extent so callers cannot mutate the descriptor.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.size
 }
 
@@ -836,9 +889,9 @@ Returns:
 
 - The `Texture_Usages` the application requested at creation.
 */
-gles_texture_get_usage :: proc(texture: Texture, loc := #caller_location) -> Texture_Usages {
+gl_texture_get_usage :: proc(texture: Texture, loc := #caller_location) -> Texture_Usages {
     // Report the public usage set, not the internal usage bits.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.usage
 }
 
@@ -853,9 +906,9 @@ Returns:
 
 - Width of mip level zero.
 */
-gles_texture_get_width :: proc(texture: Texture, loc := #caller_location) -> u32 {
+gl_texture_get_width :: proc(texture: Texture, loc := #caller_location) -> u32 {
     // Width of mip level zero from the descriptor extent.
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     return impl.size.width
 }
 
@@ -876,11 +929,11 @@ Note:
 - 1D dimensions are still reported even though the backend rejects creating
   them, so the result matches the descriptor that would be validated.
 */
-gles_texture_get_texture_binding_view_dimension :: proc(
+gl_texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_View_Dimension {
-    impl := gles_texture_get_impl(texture, loc)
+    impl := gl_texture_get_impl(texture, loc)
     #partial switch impl.dimension {
     case .D1:
         return .D1
@@ -913,7 +966,7 @@ Note:
 - Present for parity with the Metal/D3D11 backends; callers must not rely on a
   non-nil result.
 */
-gles_texture_get_native_metal_texture :: proc(
+gl_texture_get_native_metal_texture :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> rawptr {
@@ -932,9 +985,9 @@ Returns:
 
 - The stored label string.
 */
-gles_texture_get_label :: proc(texture: Texture, loc := #caller_location) -> string {
+gl_texture_get_label :: proc(texture: Texture, loc := #caller_location) -> string {
     // Return the owned label text stored in the normalized descriptor.
-    return gles_texture_get_impl(texture, loc).desc.label
+    return gl_texture_get_impl(texture, loc).desc.label
 }
 
 /*
@@ -945,11 +998,11 @@ Inputs:
 - `texture`: Texture whose label is replaced.
 - `label`: New label text.
 */
-gles_texture_set_label :: proc(texture: Texture, label: string, loc := #caller_location) {
-    impl := gles_texture_get_impl(texture, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+gl_texture_set_label :: proc(texture: Texture, label: string, loc := #caller_location) {
+    impl := gl_texture_get_impl(texture, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.desc_impl.desc.label, label, device_impl.allocator)
+    gl_replace_label(&impl.desc_impl.desc.label, label, device_impl.allocator)
 }
 
 /*
@@ -959,8 +1012,8 @@ Inputs:
 
 - `texture`: Texture to retain.
 */
-gles_texture_add_ref :: proc(texture: Texture, loc := #caller_location) {
-    impl := gles_texture_get_impl(texture, loc)
+gl_texture_add_ref :: proc(texture: Texture, loc := #caller_location) {
+    impl := gl_texture_get_impl(texture, loc)
     // Retain the texture implementation.
     add_ref(impl, loc)
 }
@@ -975,20 +1028,20 @@ Inputs:
 Note:
 
 - Empty and stale handles are ignored without panicking.
-- Unlike `gles_texture_release`, this drops swapchain textures too; the surface
+- Unlike `gl_texture_release`, this drops swapchain textures too; the surface
   uses it when it reconfigures or is destroyed.
 - The last reference frees the tracker slot, deletes the owned GL object, frees
   the label and compressed shadow and retires the table entry.
 */
-gles_texture_release_internal :: proc(texture: Texture, loc := #caller_location) {
+gl_texture_release_internal :: proc(texture: Texture, loc := #caller_location) {
     // Empty handles name no live texture.
     if texture == {} {
         return
     }
-    device_impl := gles_device_get_impl(texture.device, loc)
+    device_impl := gl_device_get_impl(texture.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.textures,
-        unpack_handle(Gles_Texture_Handle, texture.handle),
+        unpack_handle(GL_Texture_Handle, texture.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -997,6 +1050,8 @@ gles_texture_release_internal :: proc(texture: Texture, loc := #caller_location)
     if release_ref(impl, loc) {
         // Free the tracker slot, the owned GL object, the label and the shadow.
         context.allocator = device_impl.allocator
+        inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+        gl_platform_context_guard(&inst_impl.gl_context, loc)
         shared_tracker_index_allocator_free(
             &device_impl.tracker_indices.textures,
             impl.tracker_index,
@@ -1033,15 +1088,15 @@ Note:
   reconfigured or released; user code holding the swapchain texture handle does
   not own it.
 */
-gles_texture_release :: proc(texture: Texture, loc := #caller_location) {
+gl_texture_release :: proc(texture: Texture, loc := #caller_location) {
     // Empty handles name no live texture.
     if texture == {} {
         return
     }
-    device_impl := gles_device_get_impl(texture.device, loc)
+    device_impl := gl_device_get_impl(texture.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.textures,
-        unpack_handle(Gles_Texture_Handle, texture.handle),
+        unpack_handle(GL_Texture_Handle, texture.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -1052,5 +1107,7 @@ gles_texture_release :: proc(texture: Texture, loc := #caller_location) {
     if impl.swapchain_surface != {} {
         return
     }
-    gles_texture_release_internal(texture, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    gl_texture_release_internal(texture, loc)
 }

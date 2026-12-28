@@ -2940,7 +2940,12 @@ webgpu_device_create_pipeline_layout :: proc(
         return {}
     }
     layout := new_handle_packed(Pipeline_Layout, device, out)
-    if _webgpu_pipeline_layout_meta_add(device, out, loc) == nil {
+    if _webgpu_pipeline_layout_meta_add(
+        device,
+        out,
+        u32(len(descriptor.bind_group_layouts)),
+        loc,
+    ) == nil {
         webgpuPipelineLayoutRelease(layout)
         return {}
     }
@@ -6110,6 +6115,41 @@ webgpu_shader_module_get_internal_impl :: proc "contextless" (
         return nil
     }
     return &meta.base
+}
+
+/*
+Reports that the browser WebGPU backend has no host-side shader interface
+reflection; the browser validates inter-stage interfaces.
+
+Inputs:
+
+- `shader_module`: Shader module handle (ignored).
+- `stage`, `entry_point`: Entry point to inspect (ignored).
+- `inputs`, `outputs`: Destination lists (unchanged).
+- `allocator`: Allocator argument (ignored).
+- `loc`: Caller location.
+
+Returns:
+
+- Always `.Unavailable`.
+*/
+webgpu_shader_module_get_entry_point_io :: proc(
+    shader_module: Shader_Module,
+    stage: Shader_Stage,
+    entry_point: string,
+    inputs: ^[dynamic]Shader_Io_Var,
+    outputs: ^[dynamic]Shader_Io_Var,
+    allocator: runtime.Allocator,
+    loc := #caller_location,
+) -> Shader_Io_Query_Result {
+    _ = shader_module
+    _ = stage
+    _ = entry_point
+    _ = inputs
+    _ = outputs
+    _ = allocator
+    _ = loc
+    return .Unavailable
 }
 
 // -----------------------------------------------------------------------------

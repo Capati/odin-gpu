@@ -83,6 +83,75 @@ glQueryCounterEXT: proc "c" (id: u32, target: u32)
 glMaxShaderCompilerThreadsARB: proc "c" (count: u32)
 glMaxShaderCompilerThreadsKHR: proc "c" (count: u32)
 glPolygonOffsetClampEXT: proc "c" (factor, units, clamp: f32)
+glFramebufferTextureMultiviewOVR: proc "c" (
+    target: u32,
+    attachment: u32,
+    texture: u32,
+    level: i32,
+    base_view_index: i32,
+    num_views: i32,
+)
+glTexStorage1D: proc "c" (
+    target: u32,
+    levels: i32,
+    internal_format: u32,
+    width: i32,
+)
+glTexStorage2D: proc "c" (
+    target: u32,
+    levels: i32,
+    internal_format: u32,
+    width: i32,
+    height: i32,
+)
+glTexStorage3D: proc "c" (
+    target: u32,
+    levels: i32,
+    internal_format: u32,
+    width: i32,
+    height: i32,
+    depth: i32,
+)
+
+// Multi-draw entry points are resolved explicitly so they work both from core
+// versions and from ARB extensions on older contexts.
+Multi_Draw_Arrays_Indirect_Proc :: #type proc "c" (
+    mode: u32,
+    indirect: rawptr,
+    drawcount: i32,
+    stride: i32,
+)
+Multi_Draw_Elements_Indirect_Proc :: #type proc "c" (
+    mode: u32,
+    element_type: u32,
+    indirect: rawptr,
+    drawcount: i32,
+    stride: i32,
+)
+Multi_Draw_Arrays_Indirect_Count_Proc :: #type proc "c" (
+    mode: u32,
+    indirect: rawptr,
+    drawcount: int,
+    maxdrawcount: i32,
+    stride: i32,
+)
+Multi_Draw_Elements_Indirect_Count_Proc :: #type proc "c" (
+    mode: u32,
+    element_type: u32,
+    indirect: rawptr,
+    drawcount: int,
+    maxdrawcount: i32,
+    stride: i32,
+)
+
+@(private = "file")
+impl_multi_draw_arrays_indirect: Multi_Draw_Arrays_Indirect_Proc
+@(private = "file")
+impl_multi_draw_elements_indirect: Multi_Draw_Elements_Indirect_Proc
+@(private = "file")
+impl_multi_draw_arrays_indirect_count: Multi_Draw_Arrays_Indirect_Count_Proc
+@(private = "file")
+impl_multi_draw_elements_indirect_count: Multi_Draw_Elements_Indirect_Count_Proc
 
 // Load EXT and KHR function pointers missing from the bindings.
 load_ext_khr_functions :: proc(set_proc_address: gl.Set_Proc_Address_Type) {
@@ -114,6 +183,23 @@ load_ext_khr_functions :: proc(set_proc_address: gl.Set_Proc_Address_Type) {
     set_proc_address(&glMaxShaderCompilerThreadsARB, "glMaxShaderCompilerThreadsARB")
     set_proc_address(&glMaxShaderCompilerThreadsKHR, "glMaxShaderCompilerThreadsKHR")
     set_proc_address(&glPolygonOffsetClampEXT, "glPolygonOffsetClampEXT")
+    set_proc_address(&glFramebufferTextureMultiviewOVR, "glFramebufferTextureMultiviewOVR")
+    // `ARB_texture_storage` / OpenGL 4.2 entry points missing from a 3.3 load.
+    set_proc_address(&glTexStorage1D, "glTexStorage1D")
+    set_proc_address(&glTexStorage2D, "glTexStorage2D")
+    set_proc_address(&glTexStorage3D, "glTexStorage3D")
+    // Multi-draw indirect (4.3 / ARB_multi_draw_indirect) and counted variants
+    // (4.6 / ARB_indirect_parameters); loaded regardless of context version.
+    set_proc_address(&impl_multi_draw_arrays_indirect, "glMultiDrawArraysIndirect")
+    set_proc_address(&impl_multi_draw_elements_indirect, "glMultiDrawElementsIndirect")
+    set_proc_address(
+        &impl_multi_draw_arrays_indirect_count,
+        "glMultiDrawArraysIndirectCount",
+    )
+    set_proc_address(
+        &impl_multi_draw_elements_indirect_count,
+        "glMultiDrawElementsIndirectCount",
+    )
     // Some drivers expose KHR_debug through the ARB entry points only.
     if glDebugMessageCallbackKHR == nil {
         set_proc_address(&glDebugMessageCallbackKHR, "glDebugMessageCallbackARB")
@@ -197,6 +283,14 @@ deinit_context :: proc() {
     context.allocator = ctx.allocator
     delete(ctx.extensions)
     delete(ctx.arena_buf)
+}
+
+supports_vertex_attrib_binding :: proc "contextless" () -> bool {
+    return gl.impl_BindVertexBuffer != nil &&
+           gl.impl_VertexAttribFormat != nil &&
+           gl.impl_VertexAttribIFormat != nil &&
+           gl.impl_VertexAttribBinding != nil &&
+           gl.impl_VertexBindingDivisor != nil
 }
 
 supports_debug :: proc "contextless" () -> bool {
@@ -1365,7 +1459,15 @@ clear_depth_f64 :: proc "contextless" (depth: f64) {
 }
 
 clear_depth_f32 :: proc "contextless" (depth: f32) {
-    gl.ClearDepthf(depth)
+    if gl.impl_ClearDepthf != nil {
+        gl.ClearDepthf(depth)
+        return
+    }
+    if gl.impl_ClearDepth != nil {
+        gl.ClearDepth(f64(depth))
+        return
+    }
+    unimplemented_contextless("clear_depth requires OpenGL 1.0 / GLES 2.0")
 }
 
 clear_depth :: proc "contextless" (depth: f64) {
@@ -1474,6 +1576,20 @@ named_buffer_sub_data_u8_slice :: proc "contextless" (
     gl.BindBuffer(ARRAY_BUFFER, u32(buffer))
     gl.BufferSubData(ARRAY_BUFFER, int(offset), len(src_data), raw_data(src_data))
     gl.BindBuffer(ARRAY_BUFFER, u32(prev))
+}
+
+has_get_buffer_sub_data :: proc "contextless" () -> bool {
+    return gl.impl_GetBufferSubData != nil
+}
+
+get_buffer_binding :: proc "contextless" (target: u32) -> Buffer {
+    pname: u32 = ARRAY_BUFFER_BINDING
+    if target == ELEMENT_ARRAY_BUFFER {
+        pname = ELEMENT_ARRAY_BUFFER_BINDING
+    }
+    prev: i32
+    gl.GetIntegerv(pname, &prev)
+    return Buffer(prev)
 }
 
 get_buffer_sub_data :: proc "contextless" (target: u32, offset: i32, dst_data: []u8) {
@@ -1857,6 +1973,39 @@ draw_arrays_indirect_offset :: proc "contextless" (mode: u32, offset: i32) {
     gl.DrawArraysIndirect(mode, cast(^gl.DrawArraysIndirectCommand)uintptr(offset))
 }
 
+multi_draw_arrays_indirect_offset :: proc "contextless" (
+    mode: u32,
+    offset: u64,
+    draw_count: i32,
+) {
+    if impl_multi_draw_arrays_indirect == nil {
+        unimplemented_contextless(
+            "Multi-draw indirect calls require OpenGL 4.3 or GL_ARB_multi_draw_indirect",
+        )
+    }
+    impl_multi_draw_arrays_indirect(mode, rawptr(uintptr(offset)), draw_count, 0)
+}
+
+multi_draw_arrays_indirect_count_offset :: proc "contextless" (
+    mode: u32,
+    offset: u64,
+    count_offset: u64,
+    max_count: i32,
+) {
+    if impl_multi_draw_arrays_indirect_count == nil {
+        unimplemented_contextless(
+            "Multi-draw indirect count requires OpenGL 4.6 or GL_ARB_indirect_parameters",
+        )
+    }
+    impl_multi_draw_arrays_indirect_count(
+        mode,
+        rawptr(uintptr(offset)),
+        int(count_offset),
+        max_count,
+        0,
+    )
+}
+
 draw_buffer :: proc "contextless" (draw_buffer: u32) {
     if gl.impl_DrawBuffer != nil {
         gl.DrawBuffer(draw_buffer)
@@ -1881,6 +2030,13 @@ named_framebuffer_draw_buffer :: proc "contextless" (framebuffer: Framebuffer, d
 
 draw_buffers :: proc "contextless" (buffers: []u32) {
     gl.DrawBuffers(i32(len(buffers)), raw_data(buffers))
+}
+
+provoking_vertex :: proc "contextless" (mode: u32) {
+    if gl.impl_ProvokingVertex == nil {
+        unimplemented_contextless("provoking_vertex requires OpenGL 3.2")
+    }
+    gl.ProvokingVertex(mode)
 }
 
 named_framebuffer_draw_buffers :: proc "contextless" (framebuffer: Framebuffer, buffers: []u32) {
@@ -1979,6 +2135,48 @@ draw_elements_indirect_offset :: proc "contextless" (mode: u32, element_type: u3
     )
 }
 
+multi_draw_elements_indirect_offset :: proc "contextless" (
+    mode: u32,
+    element_type: u32,
+    offset: u64,
+    draw_count: i32,
+) {
+    if impl_multi_draw_elements_indirect == nil {
+        unimplemented_contextless(
+            "Multi-draw indirect calls require OpenGL 4.3 or GL_ARB_multi_draw_indirect",
+        )
+    }
+    impl_multi_draw_elements_indirect(
+        mode,
+        element_type,
+        rawptr(uintptr(offset)),
+        draw_count,
+        0,
+    )
+}
+
+multi_draw_elements_indirect_count_offset :: proc "contextless" (
+    mode: u32,
+    element_type: u32,
+    offset: u64,
+    count_offset: u64,
+    max_count: i32,
+) {
+    if impl_multi_draw_elements_indirect_count == nil {
+        unimplemented_contextless(
+            "Multi-draw indirect count requires OpenGL 4.6 or GL_ARB_indirect_parameters",
+        )
+    }
+    impl_multi_draw_elements_indirect_count(
+        mode,
+        element_type,
+        rawptr(uintptr(offset)),
+        int(count_offset),
+        max_count,
+        0,
+    )
+}
+
 enable :: proc "contextless" (parameter: u32) {
     gl.Enable(parameter)
 }
@@ -2035,6 +2233,19 @@ framebuffer_texture :: proc "contextless" (
     gl.FramebufferTexture(target, attachment, u32(texture), level)
 }
 
+framebuffer_texture_1d :: proc "contextless" (
+    target: u32,
+    attachment: u32,
+    texture_target: u32,
+    texture: Texture,
+    level: i32,
+) {
+    if gl.impl_FramebufferTexture1D == nil {
+        unimplemented_contextless("framebuffer_texture_1d is not supported by this GL context")
+    }
+    gl.FramebufferTexture1D(target, attachment, texture_target, u32(texture), level)
+}
+
 framebuffer_texture_2d :: proc "contextless" (
     target: u32,
     attachment: u32,
@@ -2083,6 +2294,29 @@ framebuffer_texture_3d :: proc "contextless" (
     } else {
         unimplemented_contextless("framebuffer_texture_3d is not supported by this GL context")
     }
+}
+
+framebuffer_texture_multiview_ovr :: proc "contextless" (
+    target: u32,
+    attachment: u32,
+    texture: Texture,
+    level: i32,
+    base_view_index: i32,
+    num_views: i32,
+) {
+    if glFramebufferTextureMultiviewOVR == nil {
+        unimplemented_contextless(
+            "framebuffer_texture_multiview_ovr requires OVR_multiview2",
+        )
+    }
+    glFramebufferTextureMultiviewOVR(
+        target,
+        attachment,
+        u32(texture),
+        level,
+        base_view_index,
+        num_views,
+    )
 }
 
 framebuffer_texture_layer :: proc "contextless" (
@@ -2714,10 +2948,15 @@ compressed_tex_image_3d :: proc "contextless" (
 }
 
 tex_storage_1d :: proc "contextless" (target: u32, levels: i32, internal_format: u32, width: i32) {
-    if gl.impl_TexStorage1D == nil {
-        unimplemented_contextless("tex_storage_1d requires OpenGL 4.2 / ARB_texture_storage")
+    if gl.impl_TexStorage1D != nil {
+        gl.TexStorage1D(target, levels, internal_format, width)
+        return
     }
-    gl.TexStorage1D(target, levels, internal_format, width)
+    if glTexStorage1D != nil {
+        glTexStorage1D(target, levels, internal_format, width)
+        return
+    }
+    unimplemented_contextless("tex_storage_1d requires OpenGL 4.2 / ARB_texture_storage")
 }
 
 tex_storage_2d :: proc "contextless" (
@@ -2727,12 +2966,17 @@ tex_storage_2d :: proc "contextless" (
     width: i32,
     height: i32,
 ) {
-    if gl.impl_TexStorage2D == nil {
-        unimplemented_contextless(
-            "tex_storage_2d requires OpenGL 4.2 / ARB_texture_storage or GLES 3.0",
-        )
+    if gl.impl_TexStorage2D != nil {
+        gl.TexStorage2D(target, levels, internal_format, width, height)
+        return
     }
-    gl.TexStorage2D(target, levels, internal_format, width, height)
+    if glTexStorage2D != nil {
+        glTexStorage2D(target, levels, internal_format, width, height)
+        return
+    }
+    unimplemented_contextless(
+        "tex_storage_2d requires OpenGL 4.2 / ARB_texture_storage or GLES 3.0",
+    )
 }
 
 texture_storage_2d :: proc "contextless" (
@@ -2779,12 +3023,17 @@ tex_storage_3d :: proc "contextless" (
     height: i32,
     depth: i32,
 ) {
-    if gl.impl_TexStorage3D == nil {
-        unimplemented_contextless(
-            "tex_storage_3d requires OpenGL 4.2 / ARB_texture_storage or GLES 3.0",
-        )
+    if gl.impl_TexStorage3D != nil {
+        gl.TexStorage3D(target, levels, internal_format, width, height, depth)
+        return
     }
-    gl.TexStorage3D(target, levels, internal_format, width, height, depth)
+    if glTexStorage3D != nil {
+        glTexStorage3D(target, levels, internal_format, width, height, depth)
+        return
+    }
+    unimplemented_contextless(
+        "tex_storage_3d requires OpenGL 4.2 / ARB_texture_storage or GLES 3.0",
+    )
 }
 
 texture_storage_3d :: proc "contextless" (
@@ -3149,6 +3398,42 @@ tex_parameter_i32_slice :: proc "contextless" (target: u32, parameter: u32, valu
     gl.TexParameteriv(target, parameter, raw_data(values))
 }
 
+tex_sub_image_1d :: proc "contextless" (
+    target: u32,
+    level: i32,
+    x_offset: i32,
+    width: i32,
+    format: u32,
+    type: u32,
+    pixels: PixelUnpackData,
+) {
+    if gl.impl_TexSubImage1D == nil {
+        unimplemented_contextless("tex_sub_image_1d is not supported by this GL context")
+    }
+    ptr: rawptr
+    switch p in pixels {
+    case []u8:
+        ptr = raw_data(p)
+    case BufferOffset:
+        ptr = rawptr(uintptr(p))
+    }
+    gl.TexSubImage1D(target, level, x_offset, width, format, type, ptr)
+}
+
+copy_tex_sub_image_1d :: proc "contextless" (
+    target: u32,
+    level: i32,
+    x_offset: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+) {
+    if gl.impl_CopyTexSubImage1D == nil {
+        unimplemented_contextless("copy_tex_sub_image_1d is not supported by this GL context")
+    }
+    gl.CopyTexSubImage1D(target, level, x_offset, x, y, width)
+}
+
 tex_sub_image_2d :: proc "contextless" (
     target: u32,
     level: i32,
@@ -3346,7 +3631,15 @@ depth_func :: proc "contextless" (func: u32) {
 }
 
 depth_range_f32 :: proc "contextless" (near: f32, far: f32) {
-    gl.DepthRangef(near, far)
+    if gl.impl_DepthRangef != nil {
+        gl.DepthRangef(near, far)
+        return
+    }
+    if gl.impl_DepthRange != nil {
+        gl.DepthRange(f64(near), f64(far))
+        return
+    }
+    unimplemented_contextless("depth_range requires OpenGL 1.0 / GLES 2.0")
 }
 
 depth_range_f64 :: proc "contextless" (near: f64, far: f64) {
@@ -4020,6 +4313,14 @@ read_pixels :: proc "contextless" (
         ptr = rawptr(uintptr(p))
     }
     gl.ReadPixels(x, y, width, height, format, gltype, ptr)
+}
+
+get_query :: proc "contextless" (target: u32, pname: u32) -> u32 {
+    value: i32 = 0
+    if gl.impl_GetQueryiv != nil {
+        gl.GetQueryiv(target, pname, &value)
+    }
+    return u32(value)
 }
 
 begin_query :: proc "contextless" (target: u32, query: Query) {

@@ -393,17 +393,17 @@ device_create_bind_group_layout :: proc(
             acceleration_structure_unsupported_message =
                 "acceleration structure bindings are not supported by the Direct3D 11 backend",
         }
-    case .OpenGLES:
+    case .OpenGL, .OpenGLES:
         options = {
             allow_unbounded_arrays             = false,
             allow_external_textures            = false,
             allow_acceleration_structures      = false,
             unbounded_unsupported_message      =
-                "binding arrays are not supported by the WebGL2 backend",
+                "binding arrays are not supported by the OpenGL backend",
             external_texture_unsupported_message =
-                "external textures are not supported by the WebGL2 backend",
+                "external textures are not supported by the OpenGL backend",
             acceleration_structure_unsupported_message =
-                "acceleration structures are not supported by the WebGL2 backend",
+                "acceleration structures are not supported by the OpenGL backend",
         }
     case .WebGPU:
         options = {

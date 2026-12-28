@@ -624,7 +624,7 @@ test_vk_render_pass_multi_draw_validates_draw_state :: proc(t: ^testing.T) {
 
     gpu.device_push_error_scope(fixture.device, .Validation)
     gpu.render_pass_multi_draw_indirect(pass_fixture.pass, indirect, 0, 1)
-    vk_rpr_expect_validation(t, fixture.device, "vertex slot")
+    vk_rpr_expect_validation(t, fixture.device, "vertex buffer slot")
 
     // With the vertex slot bound, a direct indexed draw still needs an index
     // buffer. Indirect indexed draws only compare the format when a buffer is

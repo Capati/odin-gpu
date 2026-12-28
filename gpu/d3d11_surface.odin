@@ -926,11 +926,16 @@ d3d11_surface_get_current_texture :: proc(
     if !impl.configured || impl.swapchain == nil {
         return Surface_Texture{surface = surface, status = .Lost}
     }
-    if impl.acquired {
-        return Surface_Texture{surface = surface, status = .Lost}
-    }
     if len(impl.swapchain_textures) == 0 {
         return Surface_Texture{surface = surface, status = .Lost}
+    }
+    // Repeated mid-frame acquires return the outstanding image without waiting.
+    if impl.acquired {
+        return Surface_Texture {
+            surface = surface,
+            texture = impl.swapchain_textures[0],
+            status  = .Success,
+        }
     }
     // Honor the frame-latency gate before handing out the back buffer.
     if impl.frame_latency_waitable != nil && !impl.frame_waited {
@@ -964,7 +969,7 @@ Note:
   `DXGI_STATUS_OCCLUDED` is treated as success.
 */
 d3d11_surface_present_index :: proc(impl: ^D3D11_Surface_Impl, loc := #caller_location) -> Status {
-    if !impl.configured || impl.swapchain == nil {
+    if !impl.configured || impl.swapchain == nil || !impl.acquired {
         return .Error
     }
     // Present and clear the acquired state; occluded windows still succeed.
@@ -991,6 +996,27 @@ d3d11_surface_present :: proc(surface: Surface, loc := #caller_location) -> Stat
     impl := d3d11_surface_get_impl(surface)
     // Present through the shared swapchain helper.
     return d3d11_surface_present_index(impl, loc)
+}
+
+/*
+Retires the acquired swapchain frame without presenting it.
+
+Inputs:
+
+- `surface`: Configured surface with an acquired frame.
+
+Returns:
+
+- `.Success` when the outstanding frame is released, `.Error` otherwise.
+*/
+d3d11_surface_discard :: proc(surface: Surface, loc := #caller_location) -> Status {
+    impl := d3d11_surface_get_impl(surface)
+    if !impl.configured || impl.swapchain == nil || !impl.acquired {
+        return .Error
+    }
+    impl.acquired = false
+    _ = loc
+    return .Success
 }
 
 /*

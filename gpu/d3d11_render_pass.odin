@@ -781,6 +781,7 @@ d3d11_render_pass_set_blend_constant :: proc(
         return
     }
     // Record the blend constant value.
+    impl.blend_constant_set = true
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Blend_Constant_Cmd, loc)
     cmd.color = color
 }
@@ -896,10 +897,23 @@ d3d11_render_pass_validate_draw_state :: proc(
     ) {
         return pipeline, false
     }
+    if !_render_pass_blend_constant_validate(
+        impl.device,
+        &pipeline.base,
+        impl.blend_constant_set,
+        loc,
+    ) {
+        return pipeline, false
+    }
     if !_render_pass_draw_slots_validate(
         impl.device,
         &pipeline.base,
         impl.has_vertex_buffer[:],
+        _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+            impl.device,
+            _render_pass_bind_group_space_used(impl.bound_groups[:]),
+            _render_pass_vertex_buffer_space_used(impl.has_vertex_buffer[:]),
+        ),
         impl.has_index_buffer,
         impl.index_format,
         indexed,
@@ -1229,9 +1243,6 @@ d3d11_render_pass_multi_draw_indirect :: proc(
     if !d3d11_render_pass_check_open(impl, loc) {
         return
     }
-    if count == 0 {
-        return
-    }
     arg_size := u64(indexed ? 20 : 16)
     buffer_impl, valid := d3d11_render_pass_validate_indirect(
         impl,
@@ -1253,6 +1264,10 @@ d3d11_render_pass_multi_draw_indirect :: proc(
         {.Indirect},
         loc,
     ) {
+        return
+    }
+    // State and argument range were still validated for a zero count.
+    if count == 0 {
         return
     }
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indirect_Cmd, loc)

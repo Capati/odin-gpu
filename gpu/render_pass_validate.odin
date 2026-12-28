@@ -1,6 +1,9 @@
 #+vet explicit-allocators
 package gpu
 
+import "core:fmt"
+import intr "base:intrinsics"
+
 /*
 Shared render-pass binding, draw and target validation.
 
@@ -66,6 +69,60 @@ _render_pass_index_range_fits :: proc "contextless" (
 }
 
 /*
+Reports whether every pipeline vertex slot the draw reads fits its bound
+vertex-buffer range.
+
+Inputs:
+
+- `pipeline`: Pipeline whose vertex slots are checked.
+- `vertex_sizes`: Bound vertex-buffer size per slot.
+- `first_vertex`: First vertex index for the draw.
+- `vertex_count`: Number of vertices for the draw.
+- `first_instance`: First instance index for the draw.
+- `instance_count`: Number of instances for the draw.
+- `check_vertex`: Whether vertex-step slots need a range check.
+
+Returns:
+
+- `true` when every used slot fits its bound buffer.
+*/
+@(require_results)
+_render_pass_vertex_ranges_fit :: proc(
+    pipeline: ^_Render_Pipeline_Impl,
+    vertex_sizes: []u64,
+    first_vertex, vertex_count, first_instance, instance_count: u32,
+    check_vertex: bool,
+) -> bool {
+    for slot in 0 ..< MAX_VERTEX_BUFFERS {
+        // Skip slots the pipeline never reads.
+        if (pipeline.vertex_mask & (u32(1) << u32(slot))) == 0 {
+            continue
+        }
+        count: u64
+        if pipeline.vertex_step[slot] == .Vertex {
+            // Vertex-step slots follow the draw's vertex range.
+            if !check_vertex {
+                continue
+            }
+            count = u64(first_vertex) + u64(vertex_count)
+        } else {
+            // Instance-step slots follow the draw's instance range.
+            count = u64(first_instance) + u64(instance_count)
+        }
+        bound_size := slot < len(vertex_sizes) ? vertex_sizes[slot] : 0
+        if !_render_pass_vertex_range_fits(
+            pipeline.vertex_stride[slot],
+            pipeline.vertex_last[slot],
+            count,
+            bound_size,
+        ) {
+            return false
+        }
+    }
+    return true
+}
+
+/*
 Validates vertex-rate and instance-rate ranges for every slot the pipeline
 reads. Vertex-step slots use the vertex range when `check_vertex` is true;
 instance-step slots always use the instance range.
@@ -93,36 +150,21 @@ _render_pass_vertex_ranges_validate :: proc(
     check_vertex: bool,
     loc := #caller_location,
 ) -> bool {
-    for slot in 0 ..< MAX_VERTEX_BUFFERS {
-        // Skip slots the pipeline never reads.
-        if (pipeline.vertex_mask & (u32(1) << u32(slot))) == 0 {
-            continue
-        }
-        count: u64
-        if pipeline.vertex_step[slot] == .Vertex {
-            // Vertex-step slots follow the draw's vertex range.
-            if !check_vertex {
-                continue
-            }
-            count = u64(first_vertex) + u64(vertex_count)
-        } else {
-            // Instance-step slots follow the draw's instance range.
-            count = u64(first_instance) + u64(instance_count)
-        }
-        bound_size := slot < len(vertex_sizes) ? vertex_sizes[slot] : 0
-        if !_render_pass_vertex_range_fits(
-            pipeline.vertex_stride[slot],
-            pipeline.vertex_last[slot],
-            count,
-            bound_size,
-        ) {
-            gpu_report_validation_error(
-                device,
-                "draw reads past the bound vertex buffer",
-                loc,
-            )
-            return false
-        }
+    if !_render_pass_vertex_ranges_fit(
+        pipeline,
+        vertex_sizes,
+        first_vertex,
+        vertex_count,
+        first_instance,
+        instance_count,
+        check_vertex,
+    ) {
+        gpu_report_validation_error(
+            device,
+            "draw reads past the bound vertex buffer",
+            loc,
+        )
+        return false
     }
     return true
 }
@@ -404,6 +446,36 @@ _render_pass_indirect_binding_validate :: proc(
 }
 
 /*
+Validates that a draw supplies the blend constant when its pipeline uses one.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `pipeline`: Active pipeline implementation.
+- `blend_constant_set`: Whether the render pass has received a blend constant.
+
+Returns:
+
+- `true` when the pipeline does not need the constant or it has been set.
+*/
+_render_pass_blend_constant_validate :: proc(
+    device: Device,
+    pipeline: ^_Render_Pipeline_Impl,
+    blend_constant_set: bool,
+    loc := #caller_location,
+) -> bool {
+    if pipeline.requires_blend_constant && !blend_constant_set {
+        gpu_report_validation_error(
+            device,
+            "blend constant must be set before drawing with a pipeline that uses it",
+            loc,
+        )
+        return false
+    }
+    return true
+}
+
+/*
 Validates that an indexed draw's index range lies inside the bound index
 buffer.
 
@@ -475,15 +547,85 @@ _render_pass_strip_index_validate :: proc(
 }
 
 /*
+Returns the number of bind group slots occupied up to the highest bound group,
+counting empty gaps below it.
+*/
+@(require_results)
+_render_pass_bind_group_space_used :: proc(bound_groups: []Bind_Group) -> u32 {
+    for i := len(bound_groups) - 1; i >= 0; i -= 1 {
+        if bound_groups[i] != {} {
+            return u32(i + 1)
+        }
+    }
+    return 0
+}
+
+/*
+Returns the number of vertex buffer slots occupied up to the highest bound
+slot, counting empty gaps below it.
+*/
+@(require_results)
+_render_pass_vertex_buffer_space_used :: proc(bound_slots: []bool) -> u32 {
+    for i := len(bound_slots) - 1; i >= 0; i -= 1 {
+        if bound_slots[i] {
+            return u32(i + 1)
+        }
+    }
+    return 0
+}
+
+/*
+Returns the number of slots occupied up to the highest set bit in `mask`.
+*/
+@(require_results)
+_render_pass_slot_mask_space_used :: proc(mask: u32) -> u32 {
+    return 32 - intr.count_leading_zeros(mask)
+}
+
+/*
+Reports whether the highest used bind group and vertex buffer slots exceed the
+device's `max_bind_groups_plus_vertex_buffers` limit.
+*/
+@(require_results)
+_render_pass_bind_groups_plus_vertex_buffers_exceeded :: proc(
+    device: Device,
+    bind_group_space_used: u32,
+    vertex_buffer_space_used: u32,
+) -> bool {
+    device_impl := _device_get_internal_impl(device)
+    total := u64(bind_group_space_used) + u64(vertex_buffer_space_used)
+    return total > u64(device_impl.limits.max_bind_groups_plus_vertex_buffers)
+}
+
+/*
+Reports the slot limit violation and returns `false`.
+*/
+@(require_results)
+_render_pass_bind_groups_plus_vertex_buffers_reject :: proc(
+    device: Device,
+    loc := #caller_location,
+) -> bool {
+    gpu_report_validation_error(
+        device,
+        "draw uses more bind group plus vertex buffer slots than max_bind_groups_plus_vertex_buffers allows",
+        loc,
+    )
+    return false
+}
+
+/*
 Validates the state every non-mesh draw shares: every pipeline vertex slot
-is bound, indexed draws have an index buffer when required, and bound strip
-pipelines use a matching index format.
+is bound, the used bind group plus vertex buffer slots fit the device limit,
+indexed draws have an index buffer when required, and bound strip pipelines
+use a matching index format.
 
 Inputs:
 
 - `device`: Device used to report validation errors.
 - `pipeline`: Active pipeline implementation.
 - `bound_vertex_slots`: Per-slot binding flags.
+- `slot_limit_exceeded`: Whether the used bind group plus vertex buffer slots
+  exceed the device limit.
 - `has_index_buffer`: Whether an index buffer is bound.
 - `index_format`: Bound index-buffer format.
 - `indexed`: Whether the draw is indexed.
@@ -493,10 +635,12 @@ Returns:
 
 - `true` when the draw slots and index state are valid.
 */
-_render_pass_draw_slots_validate :: proc(
+@(require_results)
+_render_pass_draw_slots_validate :: #force_inline proc(
     device: Device,
     pipeline: ^_Render_Pipeline_Impl,
     bound_vertex_slots: []bool,
+    slot_limit_exceeded: bool,
     has_index_buffer: bool,
     index_format: Index_Format,
     indexed: bool,
@@ -511,11 +655,17 @@ _render_pass_draw_slots_validate :: proc(
         if slot >= len(bound_vertex_slots) || !bound_vertex_slots[slot] {
             gpu_report_validation_error(
                 device,
-                "draw requires every vertex slot the pipeline declares",
+                fmt.tprintf(
+                    "draw requires vertex buffer slot %d to be bound",
+                    slot,
+                ),
                 loc,
             )
             return false
         }
+    }
+    if slot_limit_exceeded {
+        return _render_pass_bind_groups_plus_vertex_buffers_reject(device, loc)
     }
     if indexed {
         // Some indexed draws require an index buffer; strip draws also need a

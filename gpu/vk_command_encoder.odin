@@ -1653,6 +1653,13 @@ vk_command_encoder_copy_buffer_to_buffer :: proc(
     if !valid || size == 0 {
         return
     }
+    vk_buffer_indirect_shadow_copy(
+        dst_impl,
+        destination_offset,
+        src_impl,
+        source_offset,
+        size,
+    )
 
     // Recorded outside any pass, so these uses land in the command buffer's
     // one-command global scope; source and destination are ordered, not

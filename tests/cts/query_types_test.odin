@@ -88,8 +88,11 @@ cts_query_types_timestamp :: proc(t: ^testing.T) {
             continue
         }
 
-        cts_expect_outcome(t, cts_timestamp_compute_errors(device, set),
-            feature_enabled == 0, "compute pass timestamp writes")
+        // Compute passes are unsupported on the GL backend.
+        if !cts_gl_class(f) {
+            cts_expect_outcome(t, cts_timestamp_compute_errors(device, set),
+                feature_enabled == 0, "compute pass timestamp writes")
+        }
 
         texture, view := cts_attachment_texture(device, .RGBA8_Unorm, 1)
         attachments := [1]gpu.Render_Pass_Color_Attachment {

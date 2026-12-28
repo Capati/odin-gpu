@@ -86,6 +86,11 @@ cts_layout_errors :: proc(
 
 @(test)
 cts_bind_group_layout_duplicates :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
 
@@ -106,6 +111,11 @@ cts_bind_group_layout_duplicates :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_binding_limit :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
 
@@ -122,6 +132,11 @@ cts_bind_group_layout_binding_limit :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_visibility :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     entry: [1]gpu.Bind_Group_Layout_Entry
@@ -157,6 +172,11 @@ cts_bind_group_layout_visibility :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_vertex_buffer_type :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     entry: [1]gpu.Bind_Group_Layout_Entry
@@ -180,6 +200,11 @@ cts_bind_group_layout_vertex_buffer_type :: proc(t: ^testing.T) {
 
 @(test)
 cts_bind_group_layout_vertex_storage_access :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     entry: [1]gpu.Bind_Group_Layout_Entry

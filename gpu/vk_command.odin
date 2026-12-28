@@ -156,6 +156,7 @@ vk_record_clear_buffer :: proc(
         "Clear range is out of bounds",
         loc,
     )
+    vk_buffer_indirect_shadow_zero(dst_impl, cmd.offset, cmd.size)
 
     device_impl.fp.CmdFillBuffer(
         vk_cmdbuf,

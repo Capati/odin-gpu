@@ -628,6 +628,13 @@ test_d3d11_surface_texture_binding :: proc(t: ^testing.T) {
         gpu.surface_unconfigure(surface)
         return
     }
+    repeated_texture := gpu.surface_get_current_texture(surface)
+    testing.expect_value(
+        t,
+        repeated_texture.status,
+        gpu.Surface_Get_Current_Texture_Status.Success,
+    )
+    testing.expect_value(t, repeated_texture.texture, surface_texture.texture)
     view := gpu.texture_create_view(surface_texture.texture)
     testing.expect(t, view != {}, "swapchain texture view creation failed")
     if view == {} {
@@ -701,7 +708,19 @@ test_d3d11_surface_texture_binding :: proc(t: ^testing.T) {
         gpu.bind_group_layout_release(bgl)
     }
     gpu.texture_view_release(view)
-    _ = gpu.surface_texture_present(surface_texture)
+    testing.expect_value(t, gpu.surface_texture_present(surface_texture), gpu.Status.Success)
+    testing.expect_value(t, gpu.surface_texture_present(surface_texture), gpu.Status.Error)
+
+    discarded_texture := gpu.surface_get_current_texture(surface)
+    testing.expect_value(
+        t,
+        discarded_texture.status,
+        gpu.Surface_Get_Current_Texture_Status.Success,
+    )
+    testing.expect_value(t, gpu.surface_texture_discard(discarded_texture), gpu.Status.Success)
+    testing.expect_value(t, gpu.surface_texture_present(discarded_texture), gpu.Status.Error)
+    testing.expect_value(t, gpu.surface_texture_discard(discarded_texture), gpu.Status.Error)
+
     gpu.queue_release(queue)
     gpu.surface_unconfigure(surface)
     testing.expect_value(t, g_d3d11_test_errors, 0)

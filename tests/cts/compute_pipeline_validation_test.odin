@@ -14,6 +14,11 @@ import gpu "../../gpu"
 
 @(test)
 cts_compute_pipeline_basic :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     before := cts_errors()
@@ -40,6 +45,11 @@ cts_compute_pipeline_invalid_module :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pipeline_module_device :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     other := cts_make_device(f.adapter)
@@ -66,6 +76,11 @@ cts_compute_pipeline_module_device :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pipeline_layout_device :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     other := cts_make_device(f.adapter)
@@ -97,9 +112,14 @@ cts_compute_pipeline_layout_device :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pipeline_group_index_limit :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     // Pipeline-creation group-limit validation needs shader reflection, which
     // only the Vulkan backend exposes.
-    when ODIN_OS == .JS || CTS_USE_D3D11 {
+    when ODIN_OS == .JS || CTS_USE_D3D11 || CTS_USE_GL {
         return
     }
     f := cts_make_fixture()

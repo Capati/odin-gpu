@@ -207,6 +207,8 @@ _Pipeline_Layout_Impl :: struct {
     // Backend device that owns the layout.
     device: Device,
     ref:    Ref_Count_Type,
+    // Number of declared bind group slots in the layout, including null slots.
+    bind_group_layout_count: u32,
 }
 
 /*
@@ -386,47 +388,68 @@ _validate_pipeline_layout_descriptor :: proc(
     }
 
     for stage in 0 ..< 3 {
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            uniform_counts[stage] <= u64(limits.max_uniform_buffers_per_shader_stage),
+            uniform_counts[stage],
+            u64(limits.max_uniform_buffers_per_shader_stage),
             "pipeline layout has too many uniform buffers for a stage",
+            "max_uniform_buffers_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            storage_counts[stage] <= u64(limits.max_storage_buffers_per_shader_stage),
+            storage_counts[stage],
+            u64(limits.max_storage_buffers_per_shader_stage),
             "pipeline layout has too many storage buffers for a stage",
+            "max_storage_buffers_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            sampled_counts[stage] <= u64(limits.max_sampled_textures_per_shader_stage),
+            sampled_counts[stage],
+            u64(limits.max_sampled_textures_per_shader_stage),
             "pipeline layout has too many sampled textures for a stage",
+            "max_sampled_textures_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            sampler_counts[stage] <= u64(limits.max_samplers_per_shader_stage),
+            sampler_counts[stage],
+            u64(limits.max_samplers_per_shader_stage),
             "pipeline layout has too many samplers for a stage",
+            "max_samplers_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            storage_texture_counts[stage] <= u64(limits.max_storage_textures_per_shader_stage),
+            storage_texture_counts[stage],
+            u64(limits.max_storage_textures_per_shader_stage),
             "pipeline layout has too many storage textures for a stage",
+            "max_storage_textures_per_shader_stage",
+            stage,
             loc,
         )
     }
-    valid &= gpu_validate(
+    valid &= gpu_validate_budget(
         device,
-        dynamic_uniform <= u64(limits.max_dynamic_uniform_buffers_per_pipeline_layout),
+        dynamic_uniform,
+        u64(limits.max_dynamic_uniform_buffers_per_pipeline_layout),
         "pipeline layout has too many dynamic uniform buffers",
+        "max_dynamic_uniform_buffers_per_pipeline_layout",
+        -1,
         loc,
     )
-    valid &= gpu_validate(
+    valid &= gpu_validate_budget(
         device,
-        dynamic_storage <= u64(limits.max_dynamic_storage_buffers_per_pipeline_layout),
+        dynamic_storage,
+        u64(limits.max_dynamic_storage_buffers_per_pipeline_layout),
         "pipeline layout has too many dynamic storage buffers",
+        "max_dynamic_storage_buffers_per_pipeline_layout",
+        -1,
         loc,
     )
     return valid

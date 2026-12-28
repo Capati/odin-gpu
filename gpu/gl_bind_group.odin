@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -23,13 +23,17 @@ Resource category stored by a WebGL2 pipeline layout entry.
 The kind selects which GL slot space a binding consumes and which raw binding
 payload a bind group entry carries.
 */
-Gles_Binding_Kind :: enum u8 {
+GL_Binding_Kind :: enum u8 {
     // Uniform buffer bound through a `UNIFORM_BUFFER` slot.
     Uniform_Buffer,
+    // Shader storage buffer bound through a `SHADER_STORAGE_BUFFER` slot.
+    Storage_Buffer,
     // Sampled texture bound through a texture unit.
     Texture,
     // Sampler object bound through a texture unit.
     Sampler,
+    // Storage texture bound through an image unit.
+    Storage_Texture,
 }
 
 /*
@@ -38,17 +42,32 @@ Normalized layout entry recorded in a WebGL2 pipeline layout.
 Pairs a public binding number with its category, resolved GL slot index and
 shader-stage visibility.
 */
-Gles_Layout_Entry_Info :: struct {
+GL_Layout_Entry_Info :: struct {
     // Binding number inside the bind group.
     binding:            u32,
     // Resource category of the binding.
-    kind:               Gles_Binding_Kind,
+    kind:               GL_Binding_Kind,
     // Resolved GL slot (uniform block, texture unit or sampler unit).
     slot:               u32,
     // Shader stages that can see the binding.
     visibility:         Shader_Stages,
     // Whether the binding consumes a dynamic offset.
     has_dynamic_offset: bool,
+    // Normalized access mode for storage texture bindings.
+    storage_access:     Storage_Texture_Access,
+    // Whether a storage buffer binding is writable.
+    storage_writable:   bool,
+    // Texture view dimension the shader binding must match (`.Undefined` when
+    // unconstrained).
+    view_dimension:     Texture_View_Dimension,
+    // Sample type of sampled texture bindings.
+    sample_type:        Texture_Sample_Type,
+    // Whether sampled texture bindings require a multisampled texture.
+    multisampled:       bool,
+    // Texel format of storage texture bindings.
+    storage_format:     Texture_Format,
+    // Sampler type of sampler bindings.
+    sampler_type:       Sampler_Binding_Type,
 }
 
 /*
@@ -57,9 +76,9 @@ Per-group layout summary embedded in a WebGL2 pipeline layout.
 Entries are sorted by binding number so dynamic offsets and bind replay are
 deterministic.
 */
-Gles_Group_Info :: struct {
+GL_Group_Info :: struct {
     // Sorted layout entries of one bind group index; nil for empty group slots.
-    entries: []Gles_Layout_Entry_Info,
+    entries: []GL_Layout_Entry_Info,
 }
 
 /*
@@ -68,11 +87,11 @@ State for one WebGL2 bind group layout.
 Wraps the shared layout header with the table handle, owned label and the
 entry map indexed by binding number.
 */
-Gles_Bind_Group_Layout_Impl :: struct {
+GL_Bind_Group_Layout_Impl :: struct {
     // Shared layout fields: owning device and reference count.
     using base: _Bind_Group_Layout_Impl,
     // Key of this layout in the device bind-group-layout table.
-    handle:     Gles_Bind_Group_Layout_Handle,
+    handle:     GL_Bind_Group_Layout_Handle,
     // Owned debug label text.
     label:      string,
     // Public reference count mirrored for atomic release checks.
@@ -85,27 +104,29 @@ State for one WebGL2 pipeline layout.
 Holds the referenced bind group layouts, the per-group slot assignments derived
 from them and the total slot counts validated against the device limits.
 */
-Gles_Pipeline_Layout_Impl :: struct {
+GL_Pipeline_Layout_Impl :: struct {
     // Shared pipeline-layout fields: owning device and reference count.
     using base:              _Pipeline_Layout_Impl,
     // Key of this layout in the device pipeline-layout table.
-    handle:                  Gles_Pipeline_Layout_Handle,
+    handle:                  GL_Pipeline_Layout_Handle,
     // Owned debug label text.
     label:                   string,
     // Per-group slot assignments, indexed by bind group index.
-    group_infos:             []Gles_Group_Info,
+    group_infos:             []GL_Group_Info,
     // Retained bind group layout handles; `{}` marks an empty group slot.
     bind_group_layouts:      [MAX_BIND_GROUPS]Bind_Group_Layout,
-    // Number of significant entries in `bind_group_layouts`.
-    bind_group_layout_count: u32,
-    // Push constant size; always zero because WebGL2 has no immediates.
+    // Immediate-data size in bytes; emulated through uniform variables.
     immediate_size:          u32,
     // Total uniform buffer slots consumed by the layout.
     uniform_slots:           u32,
+    // Total storage buffer slots consumed by the layout.
+    storage_slots:           u32,
     // Total texture units consumed by the layout.
     texture_slots:           u32,
     // Total sampler slots consumed by the layout.
     sampler_slots:           u32,
+    // Total image units consumed by the layout.
+    image_slots:             u32,
 }
 
 /*
@@ -114,11 +135,11 @@ Raw uniform buffer binding cached by a WebGL2 bind group.
 Keeps the retaining handle, the implementation pointer used for liveness checks
 and the resolved GL buffer range needed at replay time.
 */
-Gles_Raw_Buffer_Binding :: struct {
+GL_Raw_Buffer_Binding :: struct {
     // Retained public buffer handle.
     buffer:      Buffer,
     // Cached buffer implementation used for destroyed-resource validation.
-    buffer_impl: ^Gles_Buffer_Impl,
+    buffer_impl: ^GL_Buffer_Impl,
     // Native GL buffer name captured when the group was created.
     gl_buffer:   gl.Buffer,
     // Byte offset of the bound range.
@@ -137,15 +158,15 @@ Raw sampled texture binding cached by a WebGL2 bind group.
 Keeps the retained view and backing texture handles plus the cached
 implementations needed for replay and liveness checks.
 */
-Gles_Raw_Texture_Binding :: struct {
+GL_Raw_Texture_Binding :: struct {
     // Retained public texture-view handle.
     view:         Texture_View,
     // Cached texture-view implementation used when binding this unit.
-    view_impl:    ^Gles_Texture_View_Impl,
+    view_impl:    ^GL_Texture_View_Impl,
     // Retained backing texture handle.
     texture:      Texture,
     // Cached texture implementation used for destroyed-resource validation.
-    texture_impl: ^Gles_Texture_Impl,
+    texture_impl: ^GL_Texture_Impl,
 }
 
 /*
@@ -154,11 +175,11 @@ Raw sampler binding cached by a WebGL2 bind group.
 Keeps the retained sampler handle, its implementation pointer and the native GL
 sampler name recorded at creation time.
 */
-Gles_Raw_Sampler_Binding :: struct {
+GL_Raw_Sampler_Binding :: struct {
     // Retained public sampler handle.
     sampler:      Sampler,
     // Cached sampler implementation used for liveness checks.
-    sampler_impl: ^Gles_Sampler_Impl,
+    sampler_impl: ^GL_Sampler_Impl,
     // Native GL sampler object captured when the group was created.
     gl_sampler:   gl.Sampler,
 }
@@ -168,10 +189,10 @@ Validated resource payload of one WebGL2 bind group entry.
 
 The active variant matches the entry kind and owners the retained resource.
 */
-Gles_Raw_Binding :: union {
-    Gles_Raw_Buffer_Binding,
-    Gles_Raw_Texture_Binding,
-    Gles_Raw_Sampler_Binding,
+GL_Raw_Binding :: union {
+    GL_Raw_Buffer_Binding,
+    GL_Raw_Texture_Binding,
+    GL_Raw_Sampler_Binding,
 }
 
 /*
@@ -179,13 +200,13 @@ Recorded state for one binding of a WebGL2 bind group.
 
 Pairs the binding number with its category and the validated resource payload.
 */
-Gles_Bind_Group_Entry :: struct {
+GL_Bind_Group_Entry :: struct {
     // Binding number inside the bind group.
     binding: u32,
     // Resource category stored by this entry.
-    kind:    Gles_Binding_Kind,
+    kind:    GL_Binding_Kind,
     // Validated resource payload matching `kind`.
-    raw:     Gles_Raw_Binding,
+    raw:     GL_Raw_Binding,
 }
 
 /*
@@ -194,17 +215,17 @@ Recorded state for one WebGL2 bind group.
 Owns the retained resources of every entry, the layout that validated the group
 and the usage state merged from those resources.
 */
-Gles_Bind_Group_Impl :: struct {
+GL_Bind_Group_Impl :: struct {
     // Shared bind group fields: device, layout, usage state and refcount.
     using base:            _Bind_Group_Impl,
     // Key of this bind group in the device bind-group table.
-    handle:                Gles_Bind_Group_Handle,
+    handle:                GL_Bind_Group_Handle,
     // Owned debug label text.
     label:                 string,
     // Validated entries sorted by binding number.
-    entries:               []Gles_Bind_Group_Entry,
+    entries:               []GL_Bind_Group_Entry,
     // Cached layout implementation used for slot lookups at replay time.
-    layout_impl:           ^Gles_Bind_Group_Layout_Impl,
+    layout_impl:           ^GL_Bind_Group_Layout_Impl,
     // Number of entries that consume a dynamic offset.
     dynamic_binding_count: u32,
 }
@@ -218,19 +239,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Bind_Group_Layout_Impl`.
+- Pointer to the live `GL_Bind_Group_Layout_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_bind_group_layout_get_impl :: #force_inline proc "contextless" (
+gl_bind_group_layout_get_impl :: #force_inline proc "contextless" (
     layout: Bind_Group_Layout,
     loc := #caller_location,
-) -> ^Gles_Bind_Group_Layout_Impl {
+) -> ^GL_Bind_Group_Layout_Impl {
     // Resolve through the owning device's bind group layout table.
-    device_impl := gles_device_get_impl(layout.device, loc)
+    device_impl := gl_device_get_impl(layout.device, loc)
     return get_handle_impl(&device_impl.bind_group_layouts, layout.handle, loc)
 }
 
@@ -247,7 +268,7 @@ Returns:
 - The shared layout header, or `nil` when the handle is not live.
 */
 @(require_results)
-gles_bind_group_layout_get_internal_impl :: proc "contextless" (
+gl_bind_group_layout_get_internal_impl :: proc "contextless" (
     layout: Bind_Group_Layout,
     loc := #caller_location,
 ) -> ^_Bind_Group_Layout_Impl {
@@ -255,10 +276,10 @@ gles_bind_group_layout_get_internal_impl :: proc "contextless" (
     if layout == {} || layout.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(layout.device, loc)
+    device_impl := gl_device_get_impl(layout.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.bind_group_layouts,
-        unpack_handle(Gles_Bind_Group_Layout_Handle, layout.handle),
+        unpack_handle(GL_Bind_Group_Layout_Handle, layout.handle),
     )
     // Reject stale handles and layouts whose last reference was dropped.
     if impl == nil || intr.atomic_load_explicit(&impl.ref, .Relaxed) == 0 {
@@ -283,20 +304,21 @@ Returns:
 
 Note:
 
-- Rejects binding arrays, storage buffers, unsupported texture dimensions,
-  multisampled bindings, storage textures, external textures and acceleration
-  structures before allocating any state.
+- Rejects binding arrays, storage buffers, unsupported texture dimensions
+  (1D on WebGL2/GLES, cube arrays without context support), multisampled
+  bindings, storage textures, external textures and acceleration structures
+  before allocating any state.
 - Entries are indexed by binding number in the layout map and the label is
   cloned with the device allocator.
 */
 @(require_results)
-gles_create_bind_group_layout :: proc(
+gl_create_bind_group_layout :: proc(
     device: Device,
     descriptor: Bind_Group_Layout_Descriptor,
     entries: []Bind_Group_Layout_Entry,
     loc := #caller_location,
 ) -> Bind_Group_Layout {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
 
     // Reject every entry shape WebGL2 cannot map onto fixed GL slots.
     valid := true
@@ -311,38 +333,53 @@ gles_create_bind_group_layout :: proc(
         }
         #partial switch t in entry.type {
         case Buffer_Binding_Layout:
-            if t.type == .Storage || t.type == .Read_Only_Storage {
+            if (t.type == .Storage || t.type == .Read_Only_Storage) &&
+               !gl_caps_supports_compute(&device_impl.caps) {
                 gpu_report_validation_error(
                     device,
-                    "storage buffers are not supported by the WebGL2 backend",
+                    "storage buffers are not supported by this GL context",
                     loc,
                 )
                 valid = false
             }
         case Texture_Binding_Layout:
-            if t.view_dimension == .D1 || t.view_dimension == .Cube_Array {
+            if (t.view_dimension == .D1 && device_impl.caps.version.is_embedded) ||
+               (t.view_dimension == .Cube_Array &&
+                       !gl_cube_map_array_supported(&device_impl.caps)) {
                 gpu_report_validation_error(
                     device,
-                    "texture binding dimension is not supported by the WebGL2 backend",
+                    "texture binding dimension is not supported by the GL backend",
                     loc,
                 )
                 valid = false
             }
-            if t.multisampled {
+            if t.multisampled &&
+               !gl_multisampled_texture_binding_supported(&device_impl.caps) {
                 gpu_report_validation_error(
                     device,
-                    "multisampled texture bindings are not supported by the WebGL2 backend",
+                    "multisampled texture bindings are not supported by this GL context",
                     loc,
                 )
                 valid = false
             }
         case Storage_Texture_Binding_Layout:
-            gpu_report_validation_error(
-                device,
-                "storage textures are not supported by the WebGL2 backend",
-                loc,
-            )
-            valid = false
+            if !gl_caps_supports_compute(&device_impl.caps) {
+                gpu_report_validation_error(
+                    device,
+                    "storage textures are not supported by this GL context",
+                    loc,
+                )
+                valid = false
+            } else if t.view_dimension != .D2 &&
+               t.view_dimension != .D2_Array &&
+               t.view_dimension != .D3 {
+                gpu_report_validation_error(
+                    device,
+                    "storage texture dimension is not supported by the GL backend",
+                    loc,
+                )
+                valid = false
+            }
         case External_Texture_Binding_Layout:
             gpu_report_validation_error(
                 device,
@@ -364,7 +401,7 @@ gles_create_bind_group_layout :: proc(
     }
 
     // Publish the layout in the device table.
-    impl, handle := add_impl(&device_impl.bind_group_layouts, Gles_Bind_Group_Layout_Impl {
+    impl, handle := add_impl(&device_impl.bind_group_layouts, GL_Bind_Group_Layout_Impl {
             base = _Bind_Group_Layout_Impl{device = device},
             handle = {},
         })
@@ -394,12 +431,12 @@ Returns:
 
 - The stored label string.
 */
-gles_bind_group_layout_get_label :: proc(
+gl_bind_group_layout_get_label :: proc(
     layout: Bind_Group_Layout,
     loc := #caller_location,
 ) -> string {
     // Return the owned label text stored on the implementation.
-    return gles_bind_group_layout_get_impl(layout, loc).label
+    return gl_bind_group_layout_get_impl(layout, loc).label
 }
 
 /*
@@ -410,15 +447,15 @@ Inputs:
 - `layout`: Layout whose label is replaced.
 - `label`: New label text.
 */
-gles_bind_group_layout_set_label :: proc(
+gl_bind_group_layout_set_label :: proc(
     layout: Bind_Group_Layout,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_bind_group_layout_get_impl(layout, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_bind_group_layout_get_impl(layout, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -428,8 +465,8 @@ Inputs:
 
 - `layout`: Layout to retain.
 */
-gles_bind_group_layout_add_ref :: proc(layout: Bind_Group_Layout, loc := #caller_location) {
-    impl := gles_bind_group_layout_get_impl(layout, loc)
+gl_bind_group_layout_add_ref :: proc(layout: Bind_Group_Layout, loc := #caller_location) {
+    impl := gl_bind_group_layout_get_impl(layout, loc)
     // Retain the bind group layout implementation.
     add_ref(impl, loc)
 }
@@ -446,15 +483,15 @@ Note:
 - Empty/stale handles are ignored; the last reference frees the entry map, the
   label and retires the table entry.
 */
-gles_bind_group_layout_release :: proc(layout: Bind_Group_Layout, loc := #caller_location) {
+gl_bind_group_layout_release :: proc(layout: Bind_Group_Layout, loc := #caller_location) {
     // Empty handles name no live layout.
     if layout == {} {
         return
     }
-    device_impl := gles_device_get_impl(layout.device, loc)
+    device_impl := gl_device_get_impl(layout.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.bind_group_layouts,
-        unpack_handle(Gles_Bind_Group_Layout_Handle, layout.handle),
+        unpack_handle(GL_Bind_Group_Layout_Handle, layout.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -484,19 +521,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Pipeline_Layout_Impl`.
+- Pointer to the live `GL_Pipeline_Layout_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_pipeline_layout_get_impl :: #force_inline proc "contextless" (
+gl_pipeline_layout_get_impl :: #force_inline proc "contextless" (
     layout: Pipeline_Layout,
     loc := #caller_location,
-) -> ^Gles_Pipeline_Layout_Impl {
+) -> ^GL_Pipeline_Layout_Impl {
     // Resolve through the owning device's pipeline layout table.
-    device_impl := gles_device_get_impl(layout.device, loc)
+    device_impl := gl_device_get_impl(layout.device, loc)
     return get_handle_impl(&device_impl.pipeline_layouts, layout.handle, loc)
 }
 
@@ -513,7 +550,7 @@ Returns:
 - The shared pipeline layout header, or `nil` when the handle is not live.
 */
 @(require_results)
-gles_pipeline_layout_get_internal_impl :: proc "contextless" (
+gl_pipeline_layout_get_internal_impl :: proc "contextless" (
     layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> ^_Pipeline_Layout_Impl {
@@ -521,10 +558,10 @@ gles_pipeline_layout_get_internal_impl :: proc "contextless" (
     if layout == {} || layout.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(layout.device, loc)
+    device_impl := gl_device_get_impl(layout.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.pipeline_layouts,
-        unpack_handle(Gles_Pipeline_Layout_Handle, layout.handle),
+        unpack_handle(GL_Pipeline_Layout_Handle, layout.handle),
     )
     // Reject stale handles and layouts whose last reference was dropped.
     if impl == nil || intr.atomic_load_explicit(&impl.base.ref, .Relaxed) == 0 {
@@ -547,37 +584,27 @@ Returns:
 
 Note:
 
-- Push constants (immediates) are rejected: WebGL2 has no immediate data path.
+- Immediate data is emulated through shader uniform variables.
 - Null group layout slots are legal and simply contribute no entries.
-- Slot counts are validated against `GLES_MAX_UBO_SLOTS`,
-  `GLES_MAX_TEXTURE_SLOTS` and `GLES_MAX_SAMPLER_SLOTS`.
+- Slot counts are validated against `GL_MAX_UBO_SLOTS`,
+  `GL_MAX_TEXTURE_SLOTS` and `GL_MAX_SAMPLER_SLOTS`.
 - Each referenced bind group layout is retained and released with the pipeline
   layout.
 */
 @(private = "file")
-gles_create_pipeline_layout_impl :: proc(
+gl_create_pipeline_layout_impl :: proc(
     device: Device,
     descriptor: Pipeline_Layout_Descriptor,
     loc := #caller_location,
 ) -> Pipeline_Layout {
-    device_impl := gles_device_get_impl(device, loc)
-
-    // WebGL2 has no push constant ranges.
-    if descriptor.immediate_size != 0 {
-        gpu_report_validation_error(
-            device,
-            "push constants (immediates) are not supported by the WebGL2 backend",
-            loc,
-        )
-        return {}
-    }
+    device_impl := gl_device_get_impl(device, loc)
 
     group_infos := make(
-        []Gles_Group_Info,
+        []GL_Group_Info,
         len(descriptor.bind_group_layouts),
         device_impl.allocator,
     )
-    cleanup_infos :: proc(group_infos: []Gles_Group_Info, allocator: runtime.Allocator) {
+    cleanup_infos :: proc(group_infos: []GL_Group_Info, allocator: runtime.Allocator) {
         // Free every entry array before the outer slice.
         for info in group_infos {
             if info.entries != nil {
@@ -589,8 +616,10 @@ gles_create_pipeline_layout_impl :: proc(
     ok := true
 
     uniform_slot: u32
+    storage_slot: u32
     texture_slot: u32
     sampler_slot: u32
+    image_slot: u32
 
     // Walk the group layouts and hand out sequential GL slots per category.
     for bgl, group in descriptor.bind_group_layouts {
@@ -598,51 +627,90 @@ gles_create_pipeline_layout_impl :: proc(
         if bgl == {} {
             continue
         }
-        bgl_impl, bgl_ok := gles_lookup_bind_group_layout(device, bgl, loc)
+        bgl_impl, bgl_ok := gl_lookup_bind_group_layout(device, bgl, loc)
         if !bgl_ok {
             ok = false
             break
         }
         entries := make(
-            [dynamic]Gles_Layout_Entry_Info,
+            [dynamic]GL_Layout_Entry_Info,
             0,
             len(bgl_impl.entries),
             device_impl.allocator,
         )
         for binding, entry in bgl_impl.entries {
-            info := Gles_Layout_Entry_Info {
+            info := GL_Layout_Entry_Info {
                 binding    = binding,
                 visibility = entry.visibility,
             }
             switch t in entry.type {
             case Buffer_Binding_Layout:
-                if t.type != .Uniform {
+                #partial switch t.type {
+                case .Uniform:
+                    info.kind = .Uniform_Buffer
+                    info.slot = uniform_slot
+                    uniform_slot += 1
+                case .Storage, .Read_Only_Storage:
+                    if !gl_caps_supports_compute(&device_impl.caps) {
+                        gpu_report_validation_error(
+                            device,
+                            "storage buffers are not supported by this GL context",
+                            loc,
+                        )
+                        ok = false
+                        break
+                    }
+                    info.kind = .Storage_Buffer
+                    info.slot = storage_slot
+                    info.storage_writable = t.type == .Storage
+                    storage_slot += 1
+                case:
                     gpu_report_validation_error(
                         device,
-                        "storage buffers are not supported by the WebGL2 backend",
+                        "buffer binding type is not supported by the GL backend",
                         loc,
                     )
                     ok = false
                     break
                 }
-                info.kind = .Uniform_Buffer
-                info.slot = uniform_slot
-                uniform_slot += 1
                 info.has_dynamic_offset = t.has_dynamic_offset
             case Texture_Binding_Layout:
                 info.kind = .Texture
                 info.slot = texture_slot
+                info.view_dimension = t.view_dimension
+                info.sample_type = t.sample_type
+                info.multisampled = t.multisampled
                 texture_slot += 1
             case Sampler_Binding_Layout:
                 info.kind = .Sampler
                 info.slot = sampler_slot
+                info.sampler_type = t.type
                 sampler_slot += 1
-            case Storage_Texture_Binding_Layout,
-                 External_Texture_Binding_Layout,
+            case Storage_Texture_Binding_Layout:
+                if !gl_caps_supports_compute(&device_impl.caps) {
+                    gpu_report_validation_error(
+                        device,
+                        "storage textures are not supported by this GL context",
+                        loc,
+                    )
+                    ok = false
+                    break
+                }
+                info.kind = .Storage_Texture
+                info.slot = image_slot
+                info.view_dimension = t.view_dimension
+                info.storage_format = t.format
+                image_slot += 1
+                access := t.access
+                if access == .Undefined || access == .Binding_Not_Used {
+                    access = .Write_Only
+                }
+                info.storage_access = access
+            case External_Texture_Binding_Layout,
                  Acceleration_Structure_Binding_Layout:
                 gpu_report_validation_error(
                     device,
-                    "binding type is not supported by the WebGL2 backend",
+                    "binding type is not supported by the GL backend",
                     loc,
                 )
                 ok = false
@@ -667,7 +735,7 @@ gles_create_pipeline_layout_impl :: proc(
             }
             entries[j] = value
         }
-        group_infos[group] = Gles_Group_Info {
+        group_infos[group] = GL_Group_Info {
             entries = entries[:],
         }
     }
@@ -676,14 +744,14 @@ gles_create_pipeline_layout_impl :: proc(
     if ok {
         ok = gpu_validate(
             device,
-            uniform_slot <= GLES_MAX_UBO_SLOTS,
+            uniform_slot <= GL_MAX_UBO_SLOTS,
             "pipeline layout uses too many uniform buffer slots",
             loc,
         )
         ok =
             gpu_validate(
                 device,
-                texture_slot <= GLES_MAX_TEXTURE_SLOTS,
+                texture_slot <= GL_MAX_TEXTURE_SLOTS,
                 "pipeline layout uses too many texture units",
                 loc,
             ) &&
@@ -691,8 +759,24 @@ gles_create_pipeline_layout_impl :: proc(
         ok =
             gpu_validate(
                 device,
-                sampler_slot <= GLES_MAX_SAMPLER_SLOTS,
+                sampler_slot <= GL_MAX_SAMPLER_SLOTS,
                 "pipeline layout uses too many sampler slots",
+                loc,
+            ) &&
+            ok
+        ok =
+            gpu_validate(
+                device,
+                storage_slot <= GL_MAX_STORAGE_SLOTS,
+                "pipeline layout uses too many storage buffer slots",
+                loc,
+            ) &&
+            ok
+        ok =
+            gpu_validate(
+                device,
+                image_slot <= GL_MAX_IMAGE_SLOTS,
+                "pipeline layout uses too many image slots",
                 loc,
             ) &&
             ok
@@ -703,7 +787,7 @@ gles_create_pipeline_layout_impl :: proc(
     }
 
     // Publish the layout and transfer the group state ownership.
-    impl, handle := add_impl(&device_impl.pipeline_layouts, Gles_Pipeline_Layout_Impl {
+    impl, handle := add_impl(&device_impl.pipeline_layouts, GL_Pipeline_Layout_Impl {
         base = _Pipeline_Layout_Impl{device = device},
         handle = {},
     })
@@ -716,13 +800,15 @@ gles_create_pipeline_layout_impl :: proc(
     impl.bind_group_layout_count = u32(len(descriptor.bind_group_layouts))
     impl.immediate_size = descriptor.immediate_size
     impl.uniform_slots = uniform_slot
+    impl.storage_slots = storage_slot
     impl.texture_slots = texture_slot
     impl.sampler_slots = sampler_slot
+    impl.image_slots = image_slot
     // Retain each non-empty group layout for the lifetime of this layout.
     for bgl, group in descriptor.bind_group_layouts {
         impl.bind_group_layouts[group] = bgl
         if bgl != {} {
-            gles_bind_group_layout_add_ref(bgl, loc)
+            gl_bind_group_layout_add_ref(bgl, loc)
         }
     }
     if descriptor.label != "" {
@@ -745,16 +831,16 @@ Returns:
 
 Note:
 
-- Delegates to `gles_create_pipeline_layout_impl`, which rejects push constants
-  and slot counts above the WebGL2 limits.
+- Delegates to `gl_create_pipeline_layout_impl`, which validates slot counts
+  against the WebGL2 limits and records the immediate-data size.
 */
-gles_create_pipeline_layout :: proc(
+gl_create_pipeline_layout :: proc(
     device: Device,
     descriptor: Pipeline_Layout_Descriptor,
     loc := #caller_location,
 ) -> Pipeline_Layout {
     // The public entry point mirrors the implementation proc verbatim.
-    return gles_create_pipeline_layout_impl(device, descriptor, loc)
+    return gl_create_pipeline_layout_impl(device, descriptor, loc)
 }
 
 /*
@@ -768,12 +854,12 @@ Returns:
 
 - The stored label string.
 */
-gles_pipeline_layout_get_label :: proc(
+gl_pipeline_layout_get_label :: proc(
     layout: Pipeline_Layout,
     loc := #caller_location,
 ) -> string {
     // Return the owned label text stored on the implementation.
-    return gles_pipeline_layout_get_impl(layout, loc).label
+    return gl_pipeline_layout_get_impl(layout, loc).label
 }
 
 /*
@@ -784,15 +870,15 @@ Inputs:
 - `layout`: Pipeline layout whose label is replaced.
 - `label`: New label text.
 */
-gles_pipeline_layout_set_label :: proc(
+gl_pipeline_layout_set_label :: proc(
     layout: Pipeline_Layout,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_pipeline_layout_get_impl(layout, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_pipeline_layout_get_impl(layout, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -802,8 +888,8 @@ Inputs:
 
 - `layout`: Pipeline layout to retain.
 */
-gles_pipeline_layout_add_ref :: proc(layout: Pipeline_Layout, loc := #caller_location) {
-    impl := gles_pipeline_layout_get_impl(layout, loc)
+gl_pipeline_layout_add_ref :: proc(layout: Pipeline_Layout, loc := #caller_location) {
+    impl := gl_pipeline_layout_get_impl(layout, loc)
     // Retain the pipeline layout implementation.
     add_ref(impl, loc)
 }
@@ -821,15 +907,15 @@ Note:
   group layout reference, frees the group infos and label and retires the table
   entry.
 */
-gles_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_location) {
+gl_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_location) {
     // Empty handles name no live pipeline layout.
     if layout == {} {
         return
     }
-    device_impl := gles_device_get_impl(layout.device, loc)
+    device_impl := gl_device_get_impl(layout.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.pipeline_layouts,
-        unpack_handle(Gles_Pipeline_Layout_Handle, layout.handle),
+        unpack_handle(GL_Pipeline_Layout_Handle, layout.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -841,7 +927,7 @@ gles_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_loc
         for i in 0 ..< impl.bind_group_layout_count {
             bgl := impl.bind_group_layouts[i]
             if bgl != {} {
-                gles_bind_group_layout_release(bgl, loc)
+                gl_bind_group_layout_release(bgl, loc)
             }
         }
         // Free the per-group entry arrays and the outer group slice.
@@ -873,19 +959,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Bind_Group_Impl`.
+- Pointer to the live `GL_Bind_Group_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_bind_group_get_impl :: #force_inline proc "contextless" (
+gl_bind_group_get_impl :: #force_inline proc "contextless" (
     group: Bind_Group,
     loc := #caller_location,
-) -> ^Gles_Bind_Group_Impl {
+) -> ^GL_Bind_Group_Impl {
     // Resolve through the owning device's bind group table.
-    device_impl := gles_device_get_impl(group.device, loc)
+    device_impl := gl_device_get_impl(group.device, loc)
     return get_handle_impl(&device_impl.bind_groups, group.handle, loc)
 }
 
@@ -905,12 +991,12 @@ Note:
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_bind_group_get_internal_impl :: #force_inline proc "contextless" (
+gl_bind_group_get_internal_impl :: #force_inline proc "contextless" (
     group: Bind_Group,
     loc := #caller_location,
 ) -> ^_Bind_Group_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_bind_group_get_impl(group, loc).base
+    return &gl_bind_group_get_impl(group, loc).base
 }
 
 /*
@@ -929,25 +1015,25 @@ Note:
   and reserved for future per-device bookkeeping.
 */
 @(private = "file")
-gles_bind_group_release_resources :: proc(
-    device_impl: ^Gles_Device_Impl,
-    entries: []Gles_Bind_Group_Entry,
+gl_bind_group_release_resources :: proc(
+    device_impl: ^GL_Device_Impl,
+    entries: []GL_Bind_Group_Entry,
     loc := #caller_location,
 ) {
     // Release the resource each entry retained at creation time.
     for entry in entries {
         switch raw in entry.raw {
-        case Gles_Raw_Buffer_Binding:
+        case GL_Raw_Buffer_Binding:
             if raw.buffer != {} {
-                gles_buffer_release(raw.buffer, loc)
+                gl_buffer_release(raw.buffer, loc)
             }
-        case Gles_Raw_Texture_Binding:
+        case GL_Raw_Texture_Binding:
             if raw.view != {} {
-                gles_texture_view_release(raw.view, loc)
+                gl_texture_view_release(raw.view, loc)
             }
-        case Gles_Raw_Sampler_Binding:
+        case GL_Raw_Sampler_Binding:
             if raw.sampler != {} {
-                gles_sampler_release(raw.sampler, loc)
+                gl_sampler_release(raw.sampler, loc)
             }
         }
     }
@@ -972,7 +1058,7 @@ Note:
   `.Depth` layout also accepts depth textures whose sample type is undefined.
 */
 @(private = "file")
-gles_sample_type_matches_layout :: proc(
+gl_sample_type_matches_layout :: proc(
     actual: Texture_Sample_Type,
     layout: Texture_Sample_Type,
 ) -> bool {
@@ -990,6 +1076,84 @@ gles_sample_type_matches_layout :: proc(
         return actual == .Uint
     case .Undefined, .Binding_Not_Used:
         return true
+    }
+    return false
+}
+
+/*
+Reports whether a sampled texture view can be bound without texture views.
+
+Inputs:
+
+- `texture_impl`: Backing texture implementation.
+- `view_impl`: View whose selector and dimension are checked.
+
+Returns:
+
+- `true` when the GL target matches the view dimension and the view's layer
+  range covers the whole backing storage. Non-zero layer offsets and partial
+  layer subsets cannot be expressed for sampled textures.
+*/
+gl_sampled_texture_view_supported :: proc(
+    texture_impl: ^GL_Texture_Impl,
+    view_impl: ^GL_Texture_View_Impl,
+) -> bool {
+    selector := view_impl.selector
+    if selector.layer_start != 0 {
+        return false
+    }
+    #partial switch view_impl.dimension {
+    case .D1:
+        return texture_impl.target == gl.TEXTURE_1D
+    case .D2:
+        return selector.layer_count == 1 &&
+               (texture_impl.target == gl.TEXTURE_2D ||
+                       texture_impl.target == gl.TEXTURE_2D_MULTISAMPLE ||
+                       texture_impl.target == gl.TEXTURE_2D_ARRAY)
+    case .D2_Array:
+        return texture_impl.target == gl.TEXTURE_2D_ARRAY &&
+               selector.layer_count == texture_impl.desc.size.depth_or_array_layers
+    case .Cube:
+        return texture_impl.target == gl.TEXTURE_CUBE_MAP && selector.layer_count == 6
+    case .Cube_Array:
+        return texture_impl.target == gl.TEXTURE_CUBE_MAP_ARRAY &&
+               selector.layer_count == texture_impl.desc.size.depth_or_array_layers
+    case .D3:
+        return texture_impl.target == gl.TEXTURE_3D
+    case .Undefined:
+    }
+    return false
+}
+
+/*
+Reports whether a storage texture view can be bound as an image unit.
+
+Inputs:
+
+- `texture_impl`: Backing texture implementation.
+- `view_impl`: View whose selector and dimension are checked.
+
+Returns:
+
+- `true` when `glBindImageTexture` can express the view's layer range.
+*/
+gl_storage_texture_view_supported :: proc(
+    texture_impl: ^GL_Texture_Impl,
+    view_impl: ^GL_Texture_View_Impl,
+) -> bool {
+    selector := view_impl.selector
+    #partial switch view_impl.dimension {
+    case .D2:
+        return selector.layer_count == 1 &&
+               (texture_impl.target == gl.TEXTURE_2D ||
+                       texture_impl.target == gl.TEXTURE_2D_ARRAY)
+    case .D2_Array:
+        return texture_impl.target == gl.TEXTURE_2D_ARRAY &&
+               selector.layer_start == 0 &&
+               selector.layer_count == texture_impl.desc.size.depth_or_array_layers
+    case .D3:
+        return texture_impl.target == gl.TEXTURE_3D && selector.layer_start == 0
+    case:
     }
     return false
 }
@@ -1018,16 +1182,16 @@ Note:
 - The bind group retains its layout for the lifetime of the group.
 */
 @(private = "file")
-gles_create_bind_group_impl :: proc(
+gl_create_bind_group_impl :: proc(
     device: Device,
     descriptor: Bind_Group_Descriptor,
     loc := #caller_location,
 ) -> Bind_Group {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
     limits := device_impl.limits
 
     // Resolve the layout and reject stale, released or cross-device handles.
-    layout_impl, layout_ok := gles_lookup_bind_group_layout(device, descriptor.layout, loc)
+    layout_impl, layout_ok := gl_lookup_bind_group_layout(device, descriptor.layout, loc)
     if !layout_ok {
         return {}
     }
@@ -1051,14 +1215,14 @@ gles_create_bind_group_impl :: proc(
 
     // Entries own their retained resources until the group is published.
     entries := make(
-        [dynamic]Gles_Bind_Group_Entry,
+        [dynamic]GL_Bind_Group_Entry,
         0,
         len(descriptor.entries),
         device_impl.allocator,
     )
     transferred := false
     defer if !transferred {
-        gles_bind_group_release_resources(device_impl, entries[:], loc)
+        gl_bind_group_release_resources(device_impl, entries[:], loc)
         delete(entries)
     }
     ta := default_temp_allocator()
@@ -1085,9 +1249,9 @@ gles_create_bind_group_impl :: proc(
 
         switch resource in group_entry.resource {
         case Buffer_Binding:
-            // Uniform buffers are the only buffer binding WebGL2 can express.
             layout, is_buffer := layout_entry.type.(Buffer_Binding_Layout)
-            if !is_buffer || layout.type != .Uniform {
+            is_storage := layout.type == .Storage || layout.type == .Read_Only_Storage
+            if !is_buffer || (layout.type != .Uniform && !is_storage) {
                 gpu_report_validation_error(
                     device,
                     "bind group entry kind does not match the layout",
@@ -1096,12 +1260,21 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
-            buffer_impl, buffer_ok := gles_lookup_buffer(device, resource.buffer, loc)
+            if is_storage && !gl_caps_supports_compute(&device_impl.caps) {
+                gpu_report_validation_error(
+                    device,
+                    "storage buffers are not supported by this GL context",
+                    loc,
+                )
+                valid = false
+                continue
+            }
+            buffer_impl, buffer_ok := gl_lookup_buffer(device, resource.buffer, loc)
             if !buffer_ok {
                 valid = false
                 continue
             }
-            effective_size, binding_ok := _bind_group_buffer_binding_validate(
+            effective_size, buffer_binding_ok := _bind_group_buffer_binding_validate(
                 device,
                 layout,
                 resource,
@@ -1109,7 +1282,7 @@ gles_create_bind_group_impl :: proc(
                 buffer_impl.public_usage,
                 loc,
             )
-            if !binding_ok {
+            if !buffer_binding_ok {
                 valid = false
                 continue
             }
@@ -1121,21 +1294,25 @@ gles_create_bind_group_impl :: proc(
                 resource.buffer,
                 buffer_uses,
             )
-            gles_buffer_add_ref(resource.buffer, loc)
+            gl_buffer_add_ref(resource.buffer, loc)
             if layout.has_dynamic_offset {
                 dynamic_count += 1
             }
-            append(&entries, Gles_Bind_Group_Entry {
+            alignment := u64(limits.min_uniform_buffer_offset_alignment)
+            if is_storage {
+                alignment = u64(limits.min_storage_buffer_offset_alignment)
+            }
+            append(&entries, GL_Bind_Group_Entry {
                 binding = group_entry.binding,
-                kind = .Uniform_Buffer,
-                raw = Gles_Raw_Buffer_Binding {
+                kind = is_storage ? .Storage_Buffer : .Uniform_Buffer,
+                raw = GL_Raw_Buffer_Binding {
                     buffer      = resource.buffer,
                     buffer_impl = buffer_impl,
                     gl_buffer   = buffer_impl.gl_buffer,
                     offset      = resource.offset,
                     size        = effective_size,
                     is_dynamic  = layout.has_dynamic_offset,
-                    alignment   = u64(limits.min_uniform_buffer_offset_alignment),
+                    alignment   = alignment,
                 },
             })
 
@@ -1151,7 +1328,7 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
-            sampler_impl, sampler_ok := gles_lookup_sampler(device, resource, loc)
+            sampler_impl, sampler_ok := gl_lookup_sampler(device, resource, loc)
             if !sampler_ok {
                 valid = false
                 continue
@@ -1166,11 +1343,11 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
-            gles_sampler_add_ref(resource, loc)
-            append(&entries, Gles_Bind_Group_Entry {
+            gl_sampler_add_ref(resource, loc)
+            append(&entries, GL_Bind_Group_Entry {
                 binding = group_entry.binding,
                 kind = .Sampler,
-                raw = Gles_Raw_Sampler_Binding {
+                raw = GL_Raw_Sampler_Binding {
                     sampler      = resource,
                     sampler_impl = sampler_impl,
                     gl_sampler   = sampler_impl.gl_sampler,
@@ -1178,9 +1355,10 @@ gles_create_bind_group_impl :: proc(
             })
 
         case Texture_View:
-            // Texture entries must match a texture layout and be sampleable.
-            layout, is_texture := layout_entry.type.(Texture_Binding_Layout)
-            if !is_texture {
+            // Texture entries match either a sampled or storage texture layout.
+            texture_layout, is_texture := layout_entry.type.(Texture_Binding_Layout)
+            _, is_storage_texture := layout_entry.type.(Storage_Texture_Binding_Layout)
+            if !is_texture && !is_storage_texture {
                 gpu_report_validation_error(
                     device,
                     "bind group entry kind does not match the layout",
@@ -1189,14 +1367,65 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
-            view_impl, view_ok := gles_lookup_texture_view(device, resource, loc)
+            view_impl, view_ok := gl_lookup_texture_view(device, resource, loc)
             if !view_ok {
                 valid = false
                 continue
             }
-            texture_impl, texture_ok := gles_lookup_texture(device, view_impl.texture, loc)
+            texture_impl, texture_ok := gl_lookup_texture(device, view_impl.texture, loc)
             if !texture_ok {
                 valid = false
+                continue
+            }
+            if texture_impl.is_renderbuffer {
+                gpu_report_validation_error(
+                    device,
+                    "renderbuffer-backed textures cannot be bound in a bind group",
+                    loc,
+                )
+                valid = false
+                continue
+            }
+            if is_storage_texture {
+                if !gl_caps_supports_compute(&device_impl.caps) {
+                    gpu_report_validation_error(
+                        device,
+                        "storage textures are not supported by this GL context",
+                        loc,
+                    )
+                    valid = false
+                    continue
+                }
+                if !_bind_group_texture_binding_validate(
+                    device,
+                    layout_entry.type,
+                    &view_impl.base,
+                    texture_impl.desc.usage,
+                    texture_impl.sample_count,
+                    loc,
+                ) {
+                    valid = false
+                    continue
+                }
+                view_uses, _ := bind_group_view_internal_use(layout_entry, loc)
+                texture_view_bind_group_state_insert_single(
+                    &used.views,
+                    resource,
+                    gl_texture_tracked(view_impl.texture, texture_impl),
+                    view_impl.selector,
+                    view_uses,
+                )
+                gl_texture_view_add_ref(resource, loc)
+                append(&entries, GL_Bind_Group_Entry {
+                    binding = group_entry.binding,
+                    kind = .Storage_Texture,
+                    raw = GL_Raw_Texture_Binding {
+                        view         = resource,
+                        view_impl    = view_impl,
+                        texture      = view_impl.texture,
+                        texture_impl = texture_impl,
+                    },
+                })
                 continue
             }
             if .Texture_Binding not_in view_impl.public_usage ||
@@ -1209,16 +1438,7 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
-            if texture_impl.is_renderbuffer {
-                gpu_report_validation_error(
-                    device,
-                    "renderbuffer-backed textures cannot be sampled",
-                    loc,
-                )
-                valid = false
-                continue
-            }
-            if view_impl.dimension != layout.view_dimension {
+            if view_impl.dimension != texture_layout.view_dimension {
                 gpu_report_validation_error(
                     device,
                     "texture view dimension does not match the binding layout",
@@ -1227,14 +1447,25 @@ gles_create_bind_group_impl :: proc(
                 valid = false
                 continue
             }
-            if layout.multisampled || texture_impl.sample_count > 1 {
-                gpu_report_validation_error(
-                    device,
-                    "multisampled texture bindings are not supported by the WebGL2 backend",
-                    loc,
-                )
-                valid = false
-                continue
+            if texture_layout.multisampled || texture_impl.sample_count > 1 {
+                if !gl_multisampled_texture_binding_supported(&device_impl.caps) {
+                    gpu_report_validation_error(
+                        device,
+                        "multisampled texture bindings are not supported by this GL context",
+                        loc,
+                    )
+                    valid = false
+                    continue
+                }
+                if (texture_impl.sample_count > 1) != texture_layout.multisampled {
+                    gpu_report_validation_error(
+                        device,
+                        "texture multisampling does not match the layout",
+                        loc,
+                    )
+                    valid = false
+                    continue
+                }
             }
             if view_impl.aspect == .Stencil_Only && !device_impl.caps.has_stencil_texturing {
                 gpu_report_validation_error(
@@ -1251,7 +1482,7 @@ gles_create_bind_group_impl :: proc(
                 device_impl.features[:],
                 loc,
             )
-            if !gles_sample_type_matches_layout(actual_type, layout.sample_type) {
+            if !gl_sample_type_matches_layout(actual_type, texture_layout.sample_type) {
                 gpu_report_validation_error(
                     device,
                     "texture view sample type does not match the binding layout",
@@ -1265,15 +1496,15 @@ gles_create_bind_group_impl :: proc(
             texture_view_bind_group_state_insert_single(
                 &used.views,
                 resource,
-                gles_texture_tracked(view_impl.texture, texture_impl),
+                gl_texture_tracked(view_impl.texture, texture_impl),
                 view_impl.selector,
                 view_uses,
             )
-            gles_texture_view_add_ref(resource, loc)
-            append(&entries, Gles_Bind_Group_Entry {
+            gl_texture_view_add_ref(resource, loc)
+            append(&entries, GL_Bind_Group_Entry {
                 binding = group_entry.binding,
                 kind = .Texture,
-                raw = Gles_Raw_Texture_Binding {
+                raw = GL_Raw_Texture_Binding {
                     view         = resource,
                     view_impl    = view_impl,
                     texture      = view_impl.texture,
@@ -1330,7 +1561,7 @@ gles_create_bind_group_impl :: proc(
 
     // Merge the usage state and publish the group.
     bind_group_states_optimize(&used)
-    impl, handle := add_impl(&device_impl.bind_groups, Gles_Bind_Group_Impl {
+    impl, handle := add_impl(&device_impl.bind_groups, GL_Bind_Group_Impl {
         base = _Bind_Group_Impl {
             device = device,
             layout = descriptor.layout,
@@ -1347,7 +1578,7 @@ gles_create_bind_group_impl :: proc(
     used_transferred = true
     impl.handle = handle
     transferred = true // ownership transferred to impl.entries
-    gles_bind_group_layout_add_ref(descriptor.layout, loc)
+    gl_bind_group_layout_add_ref(descriptor.layout, loc)
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, device_impl.allocator)
     }
@@ -1368,16 +1599,16 @@ Returns:
 
 Note:
 
-- Delegates to `gles_create_bind_group_impl`, which validates every entry and
+- Delegates to `gl_create_bind_group_impl`, which validates every entry and
   retains the resources it binds.
 */
-gles_create_bind_group :: proc(
+gl_create_bind_group :: proc(
     device: Device,
     descriptor: Bind_Group_Descriptor,
     loc := #caller_location,
 ) -> Bind_Group {
     // The public entry point mirrors the implementation proc verbatim.
-    return gles_create_bind_group_impl(device, descriptor, loc)
+    return gl_create_bind_group_impl(device, descriptor, loc)
 }
 
 /*
@@ -1391,9 +1622,9 @@ Returns:
 
 - The stored label string.
 */
-gles_bind_group_get_label :: proc(group: Bind_Group, loc := #caller_location) -> string {
+gl_bind_group_get_label :: proc(group: Bind_Group, loc := #caller_location) -> string {
     // Return the owned label text stored on the implementation.
-    return gles_bind_group_get_impl(group, loc).label
+    return gl_bind_group_get_impl(group, loc).label
 }
 
 /*
@@ -1404,11 +1635,11 @@ Inputs:
 - `group`: Bind group whose label is replaced.
 - `label`: New label text.
 */
-gles_bind_group_set_label :: proc(group: Bind_Group, label: string, loc := #caller_location) {
-    impl := gles_bind_group_get_impl(group, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+gl_bind_group_set_label :: proc(group: Bind_Group, label: string, loc := #caller_location) {
+    impl := gl_bind_group_get_impl(group, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -1418,8 +1649,8 @@ Inputs:
 
 - `group`: Bind group to retain.
 */
-gles_bind_group_add_ref :: proc(group: Bind_Group, loc := #caller_location) {
-    impl := gles_bind_group_get_impl(group, loc)
+gl_bind_group_add_ref :: proc(group: Bind_Group, loc := #caller_location) {
+    impl := gl_bind_group_get_impl(group, loc)
     // Retain the bind group implementation.
     add_ref(impl, loc)
 }
@@ -1437,15 +1668,15 @@ Note:
   releases every retained resource and the layout reference, frees the label and
   retires the table entry.
 */
-gles_bind_group_release :: proc(group: Bind_Group, loc := #caller_location) {
+gl_bind_group_release :: proc(group: Bind_Group, loc := #caller_location) {
     // Empty handles name no live bind group.
     if group == {} {
         return
     }
-    device_impl := gles_device_get_impl(group.device, loc)
+    device_impl := gl_device_get_impl(group.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.bind_groups,
-        unpack_handle(Gles_Bind_Group_Handle, group.handle),
+        unpack_handle(GL_Bind_Group_Handle, group.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -1456,7 +1687,7 @@ gles_bind_group_release :: proc(group: Bind_Group, loc := #caller_location) {
         context.allocator = device_impl.allocator
         bind_group_states_free(&impl.used)
         if impl.entries != nil {
-            gles_bind_group_release_resources(device_impl, impl.entries, loc)
+            gl_bind_group_release_resources(device_impl, impl.entries, loc)
             delete(impl.entries, device_impl.allocator)
         }
         if impl.label != "" {
@@ -1464,7 +1695,7 @@ gles_bind_group_release :: proc(group: Bind_Group, loc := #caller_location) {
         }
         // The group retained its layout at creation, so the reference must be
         // dropped before the handle is retired or the layout leaks forever.
-        gles_bind_group_layout_release(impl.layout, loc)
+        gl_bind_group_layout_release(impl.layout, loc)
         remove_handle_impl(&device_impl.bind_groups, impl.handle)
     }
 }

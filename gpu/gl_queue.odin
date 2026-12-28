@@ -1,9 +1,8 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
 // Core
-import "base:runtime"
 import "core:strings"
 import gl "lib/gl"
 
@@ -24,11 +23,11 @@ The queue itself holds no backend objects: submissions replay
 synchronously on the calling thread, so only the header, table key and
 debug label are stored.
 */
-Gles_Queue_Impl :: struct {
+GL_Queue_Impl :: struct {
     // Shared queue fields: owning device and reference count.
     using base: _Queue_Impl,
     // Key of this queue in the device queue table.
-    handle:     Gles_Queue_Handle,
+    handle:     GL_Queue_Handle,
     // Owned debug label text.
     label:      string,
 }
@@ -42,19 +41,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Queue_Impl`.
+- Pointer to the live `GL_Queue_Impl`.
 
 Note:
 
 - Panics when the device or the table handle is invalid or stale.
 */
 @(require_results)
-gles_queue_get_impl :: #force_inline proc "contextless" (
+gl_queue_get_impl :: #force_inline proc "contextless" (
     queue: Queue,
     loc := #caller_location,
-) -> ^Gles_Queue_Impl {
+) -> ^GL_Queue_Impl {
     // Resolve through the owning device's queue table.
-    device_impl := gles_device_get_impl(queue.device, loc)
+    device_impl := gl_device_get_impl(queue.device, loc)
     return get_handle_impl(&device_impl.queues, queue.handle, loc)
 }
 
@@ -70,12 +69,12 @@ Returns:
 - Pointer to the shared queue header.
 */
 @(require_results)
-gles_queue_get_internal_impl :: proc "contextless" (
+gl_queue_get_internal_impl :: proc "contextless" (
     queue: Queue,
     loc := #caller_location,
 ) -> ^_Queue_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_queue_get_impl(queue, loc).base
+    return &gl_queue_get_impl(queue, loc).base
 }
 
 /*
@@ -96,10 +95,10 @@ Note:
 
 - The device retains the first queue it creates as its default queue.
 */
-gles_queue_create :: proc(device: Device, label: string, loc := #caller_location) -> Queue {
-    device_impl := gles_device_get_impl(device, loc)
+gl_queue_create :: proc(device: Device, label: string, loc := #caller_location) -> Queue {
+    device_impl := gl_device_get_impl(device, loc)
     // Publish the table entry with a zero handle before it is keyed.
-    impl, handle := add_impl(&device_impl.queues, Gles_Queue_Impl {
+    impl, handle := add_impl(&device_impl.queues, GL_Queue_Impl {
         base = _Queue_Impl{device = device},
         handle = {},
     })
@@ -129,14 +128,14 @@ Note:
 - Callers that obtained the queue from `device_get_queue` hold their own
   reference, so the entry stays alive until they release it.
 */
-gles_queue_release_internal :: proc(queue: Queue, loc := #caller_location) {
+gl_queue_release_internal :: proc(queue: Queue, loc := #caller_location) {
     // Empty handles name no live queue.
     if queue == {} {
         return
     }
-    device_impl := gles_device_get_impl(queue.device, loc)
+    device_impl := gl_device_get_impl(queue.device, loc)
     // Probe without panicking so stale handles are ignored.
-    impl := dhm_get_if_valid(&device_impl.queues, unpack_handle(Gles_Queue_Handle, queue.handle))
+    impl := dhm_get_if_valid(&device_impl.queues, unpack_handle(GL_Queue_Handle, queue.handle))
     if impl == nil {
         return
     }
@@ -161,9 +160,9 @@ Returns:
 
 - The stored label string.
 */
-gles_queue_get_label :: proc(queue: Queue, loc := #caller_location) -> string {
+gl_queue_get_label :: proc(queue: Queue, loc := #caller_location) -> string {
     // Return the owned label stored on the implementation.
-    return gles_queue_get_impl(queue, loc).label
+    return gl_queue_get_impl(queue, loc).label
 }
 
 /*
@@ -174,11 +173,11 @@ Inputs:
 - `queue`: Queue whose label is replaced.
 - `label`: New label text.
 */
-gles_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_location) {
-    impl := gles_queue_get_impl(queue, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+gl_queue_set_label :: proc(queue: Queue, label: string, loc := #caller_location) {
+    impl := gl_queue_get_impl(queue, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -188,8 +187,8 @@ Inputs:
 
 - `queue`: Queue to retain.
 */
-gles_queue_add_ref :: proc(queue: Queue, loc := #caller_location) {
-    impl := gles_queue_get_impl(queue, loc)
+gl_queue_add_ref :: proc(queue: Queue, loc := #caller_location) {
+    impl := gl_queue_get_impl(queue, loc)
     // Retain the queue implementation.
     add_ref(impl, loc)
 }
@@ -206,14 +205,14 @@ Note:
 - Empty and stale handles are ignored; the last reference frees the label
   and retires the queue table entry.
 */
-gles_queue_release :: proc(queue: Queue, loc := #caller_location) {
+gl_queue_release :: proc(queue: Queue, loc := #caller_location) {
     // Empty handles name no live queue.
     if queue == {} {
         return
     }
-    device_impl := gles_device_get_impl(queue.device, loc)
+    device_impl := gl_device_get_impl(queue.device, loc)
     // Probe without panicking so stale handles are ignored.
-    impl := dhm_get_if_valid(&device_impl.queues, unpack_handle(Gles_Queue_Handle, queue.handle))
+    impl := dhm_get_if_valid(&device_impl.queues, unpack_handle(GL_Queue_Handle, queue.handle))
     if impl == nil {
         return
     }
@@ -244,13 +243,13 @@ Note:
 - WebGL timer query results are already expressed in nanoseconds, so no
   counter-frequency conversion is needed.
 */
-gles_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) -> f32 {
+gl_queue_get_timestamp_period :: proc(queue: Queue, loc := #caller_location) -> f32 {
     // An empty queue handle names no device to query.
     if queue == {} {
         return 0
     }
-    impl := gles_queue_get_impl(queue, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_queue_get_impl(queue, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     if device_impl.caps.has_timer_query && device_impl.caps.timestamp_query_bits > 0 {
         // WebGL timer query results are already in nanoseconds.
         return 1.0
@@ -269,7 +268,7 @@ Returns:
 
 - `nil`; the WebGL2 backend has no Metal command queue.
 */
-gles_queue_get_native_metal_command_queue :: proc(
+gl_queue_get_native_metal_command_queue :: proc(
     queue: Queue,
     loc := #caller_location,
 ) -> rawptr {
@@ -293,7 +292,7 @@ Returns:
 - `{}`; the completion callback fires synchronously because submission
   replays the recorded work and flushes the GL command stream.
 */
-gles_queue_on_submitted_work_done :: proc(
+gl_queue_on_submitted_work_done :: proc(
     queue: Queue,
     callback_info: Queue_Work_Done_Callback_Info,
     loc := #caller_location,
@@ -329,19 +328,19 @@ Note:
 - Shared GL state is reset to a fixed baseline before replaying so no
   pipeline inherits state from a previous submission.
 */
-gles_queue_submit_for_index :: proc(
+gl_queue_submit_for_index :: proc(
     queue: Queue,
     commands: []Command_Buffer,
     loc := #caller_location,
 ) -> Submission_Index {
-    impl := gles_queue_get_impl(queue, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_queue_get_impl(queue, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
 
     valid := true
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     // Resolve and validate every command buffer before touching GL state.
-    cmd_impls := make([dynamic]^Gles_Command_Buffer_Impl, 0, len(commands), ta)
+    cmd_impls := make([dynamic]^GL_Command_Buffer_Impl, 0, len(commands), ta)
     defer delete(cmd_impls)
 
     for command_buffer in commands {
@@ -361,7 +360,7 @@ gles_queue_submit_for_index :: proc(
         }
         cb_impl := dhm_get_if_valid(
             &device_impl.command_buffers,
-            unpack_handle(Gles_Command_Buffer_Handle, command_buffer.handle),
+            unpack_handle(GL_Command_Buffer_Handle, command_buffer.handle),
         )
         if cb_impl == nil {
             gpu_report_validation_error(impl.device, "command buffer is not live", loc)
@@ -390,10 +389,10 @@ gles_queue_submit_for_index :: proc(
     }
 
     // Run submit-time resource validation across all command buffers.
-    validation_cache := Gles_Submit_Validation_Cache{}
+    validation_cache := GL_Submit_Validation_Cache{}
     validation_ok := true
     for cb_impl in cmd_impls {
-        validation_ok &= gles_validate_submit_commands(
+        validation_ok &= gl_validate_submit_commands(
             device_impl,
             &cb_impl.commands,
             &validation_cache,
@@ -404,6 +403,9 @@ gles_queue_submit_for_index :: proc(
         return {}
     }
 
+    // Lock the device's GL context for the state reset and replay.
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Reset shared GL state to a known baseline before replaying.
     gl.bind_vertex_array(device_impl.main_vao)
     gl.bind_framebuffer(gl.FRAMEBUFFER, {})
@@ -415,6 +417,11 @@ gles_queue_submit_for_index :: proc(
     gl.disable(gl.CULL_FACE)
     gl.disable(gl.POLYGON_OFFSET_FILL)
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+    if !device_impl.caps.version.is_embedded {
+        // The translated vertex shaders write `gl_PointSize`, which only has an
+        // effect on desktop GL when point size programming is enabled.
+        gl.enable(gl.PROGRAM_POINT_SIZE)
+    }
     if device_impl.caps.has_depth_clamp {
         gl.disable(gl.DEPTH_CLAMP)
     }
@@ -432,7 +439,7 @@ gles_queue_submit_for_index :: proc(
 
     // Replay each command buffer into the WebGL command stream.
     for cb_impl in cmd_impls {
-        gles_replay_command_buffer(device_impl, cb_impl, loc)
+        gl_replay_command_buffer(device_impl, cb_impl, loc)
     }
     // Flush so the browser starts executing the recorded work promptly.
     gl.flush()
@@ -449,12 +456,12 @@ Inputs:
 
 Note:
 
-- Delegates to `gles_queue_submit_for_index` and discards the submission
+- Delegates to `gl_queue_submit_for_index` and discards the submission
   index.
 */
-gles_queue_submit :: proc(queue: Queue, commands: []Command_Buffer, loc := #caller_location) {
+gl_queue_submit :: proc(queue: Queue, commands: []Command_Buffer, loc := #caller_location) {
     // The submission index is always zero on WebGL2; nothing to propagate.
-    #force_inline gles_queue_submit_for_index(queue, commands, loc)
+    #force_inline gl_queue_submit_for_index(queue, commands, loc)
 }
 
 /*
@@ -476,7 +483,7 @@ Note:
 - The write is applied immediately: the bytes are mirrored into the host
   shadow and uploaded to the GL buffer when one still exists.
 */
-gles_queue_write_buffer_raw :: proc(
+gl_queue_write_buffer_raw :: proc(
     queue: Queue,
     buffer: Buffer,
     offset: u64,
@@ -484,9 +491,12 @@ gles_queue_write_buffer_raw :: proc(
     size: uint,
     loc := #caller_location,
 ) {
-    impl := gles_queue_get_impl(queue, loc)
+    impl := gl_queue_get_impl(queue, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Validate destination liveness, usage, mapping state, alignment and range.
-    buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
+    buffer_impl, ok := gl_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
@@ -550,10 +560,11 @@ gles_queue_write_buffer_raw :: proc(
     if start < 0 || end > len(buffer_impl.shadow) {
         return
     }
+    gl_buffer_sync_from_gpu(buffer_impl, loc)
     copy(buffer_impl.shadow[start:end], (cast([^]u8)data)[:int(size)])
     // Push the written range to GL storage when the buffer still has one.
     if !buffer_impl.destroyed && buffer_impl.gl_buffer != 0 {
-        gles_buffer_upload_range(buffer_impl, offset, u64(size))
+        gl_buffer_upload_range(buffer_impl, offset, u64(size))
         gl.bind_buffer(buffer_impl.target, {})
     }
 }
@@ -577,7 +588,7 @@ Note:
 - Compressed formats copy into the block shadow and upload the touched
   blocks; other formats upload the validated region directly.
 */
-gles_queue_write_texture :: proc(
+gl_queue_write_texture :: proc(
     queue: Queue,
     destination: Texel_Copy_Texture_Info,
     data: []u8,
@@ -585,9 +596,12 @@ gles_queue_write_texture :: proc(
     write_size: Extent_3D,
     loc := #caller_location,
 ) {
-    impl := gles_queue_get_impl(queue, loc)
+    impl := gl_queue_get_impl(queue, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     // Validate the destination texture, usage, format aspects, mip and bounds.
-    tex_impl, ok := gles_lookup_texture(impl.device, destination.texture, loc)
+    tex_impl, ok := gl_lookup_texture(impl.device, destination.texture, loc)
     if !ok {
         return
     }
@@ -649,7 +663,7 @@ gles_queue_write_texture :: proc(
             origin    = destination.origin,
             aspect    = destination.aspect,
         }
-        if !gles_compressed_copy_from_buffer_to_shadow(
+        if !gl_compressed_copy_from_buffer_to_shadow(
             tex_impl,
             tex_info,
             data,
@@ -664,7 +678,7 @@ gles_queue_write_texture :: proc(
         height_blocks := write_size.height / block_height
         for z in 0 ..< write_size.depth_or_array_layers {
             layer := destination.origin.z + z
-            _ = gles_compressed_upload_shadow_region(
+            _ = gl_compressed_upload_shadow_region(
                 tex_impl,
                 destination.mip_level,
                 layer,
@@ -740,5 +754,267 @@ gles_queue_write_texture :: proc(
         return
     }
     // Upload the validated region through the shared texture upload path.
-    _ = gles_upload_texture_data(tex_impl, destination, data, data_layout, write_size, loc)
+    _ = gl_upload_texture_data(tex_impl, destination, data, data_layout, write_size, loc)
+}
+
+/*
+Reports whether a texture format can receive an external image copy.
+
+Inputs:
+
+- `format`: Destination texture format.
+
+Returns:
+
+- `true` for the WebGPU copy-external-image destination formats supported by
+  the WebGL2 backend.
+*/
+@(require_results)
+gl_external_image_dst_format_valid :: proc(format: Texture_Format) -> bool {
+    #partial switch format {
+    case .R8_Unorm,
+         .R16_Float,
+         .R32_Float,
+         .RG8_Unorm,
+         .RG16_Float,
+         .RG32_Float,
+         .RGBA8_Unorm,
+         .RGBA8_Unorm_Srgb,
+         .BGRA8_Unorm,
+         .BGRA8_Unorm_Srgb,
+         .RGB10A2_Unorm,
+         .RGBA16_Float,
+         .RGBA32_Float:
+        return true
+    }
+    return false
+}
+
+/*
+Copies a browser external image into a WebGL2 texture.
+
+Inputs:
+
+- `queue`: Queue owning the destination device and GL context.
+- `source`: External image source, source origin and Y-flip flag.
+- `destination`: Destination texture subresource and tagged-copy options.
+- `copy_size`: Width, height and single-layer depth of the upload.
+- `loc`: Caller location used for validation diagnostics.
+
+Note:
+
+- Only implemented on the JavaScript target; native targets report that the
+  operation is WebGL2-only.
+- Sets the WebGL `UNPACK_FLIP_Y_WEBGL` and
+  `UNPACK_PREMULTIPLY_ALPHA_WEBGL` pixel-store flags from the source and
+  destination options, then restores them to false.
+*/
+gl_queue_copy_external_image_to_texture :: proc(
+    queue: Queue,
+    source: Copy_External_Image_Source_Info,
+    destination: Copy_External_Image_Dest_Info,
+    copy_size: Extent_3D,
+    loc := #caller_location,
+) {
+    when ODIN_OS != .JS {
+        impl := gl_queue_get_impl(queue, loc)
+        _ = source
+        _ = destination
+        _ = copy_size
+        gpu_report_validation_error(
+            impl.device,
+            "copy_external_image_to_texture is only supported by the WebGL2 backend",
+            loc,
+        )
+    } else {
+        // The WebGL pixel-store parameters that control DOM image uploads.
+        UNPACK_FLIP_Y_WEBGL :: u32(0x9240)
+        UNPACK_PREMULTIPLY_ALPHA_WEBGL :: u32(0x9241)
+
+        impl := gl_queue_get_impl(queue, loc)
+        device_impl := gl_device_get_impl(impl.device, loc)
+        inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+        gl_platform_context_guard(&inst_impl.gl_context, loc)
+
+        if source.source.selector == "" {
+            gpu_report_validation_error(
+                impl.device,
+                "external image source selector is empty",
+                loc,
+            )
+            return
+        }
+        kind_ok := true
+        #partial switch source.source.kind {
+        case .Image_Bitmap,
+             .HTML_Image_Element,
+             .HTML_Video_Element,
+             .HTML_Canvas_Element,
+             .Offscreen_Canvas:
+        case:
+            kind_ok = false
+        }
+        if !kind_ok {
+            gpu_report_validation_error(
+                impl.device,
+                "external image source kind is invalid",
+                loc,
+            )
+            return
+        }
+        if source.origin[0] != 0 || source.origin[1] != 0 {
+            gpu_report_validation_error(
+                impl.device,
+                "external image source origin must be zero on the WebGL2 backend",
+                loc,
+            )
+            return
+        }
+        if destination.color_space != .SRGB {
+            gpu_report_validation_error(
+                impl.device,
+                "external image destination color space must be sRGB on the WebGL2 backend",
+                loc,
+            )
+            return
+        }
+        if source.source.kind == .Image_Bitmap &&
+           (source.flip_y || destination.premultiplied_alpha) {
+            gpu_report_validation_error(
+                impl.device,
+                "ImageBitmap external image copies do not support flip_y or premultiplied_alpha on the WebGL2 backend",
+                loc,
+            )
+            return
+        }
+        if destination.aspect != .All {
+            gpu_report_validation_error(
+                impl.device,
+                "external image destination aspect must be All",
+                loc,
+            )
+            return
+        }
+
+        tex_impl, tex_ok := gl_lookup_texture(impl.device, destination.texture, loc)
+        if !tex_ok {
+            return
+        }
+        if .Copy_Dst not_in tex_impl.desc.usage ||
+           .Render_Attachment not_in tex_impl.desc.usage {
+            gpu_report_validation_error(
+                impl.device,
+                "external image destination requires [Copy_Dst] and [Render_Attachment] usages",
+                loc,
+            )
+            return
+        }
+        if tex_impl.desc.dimension != .D2 {
+            gpu_report_validation_error(
+                impl.device,
+                "external image destination must be a 2D texture",
+                loc,
+            )
+            return
+        }
+        if tex_impl.desc.sample_count > 1 ||
+           tex_impl.is_renderbuffer ||
+           tex_impl.target == gl.TEXTURE_2D_MULTISAMPLE {
+            gpu_report_validation_error(
+                impl.device,
+                "external image destination cannot be multisampled",
+                loc,
+            )
+            return
+        }
+        if !gl_external_image_dst_format_valid(tex_impl.desc.format) {
+            gpu_report_validation_error(
+                impl.device,
+                "external image destination format is not supported",
+                loc,
+            )
+            return
+        }
+        if copy_size.width == 0 ||
+           copy_size.height == 0 ||
+           copy_size.depth_or_array_layers == 0 {
+            return
+        }
+        if copy_size.depth_or_array_layers != 1 {
+            gpu_report_validation_error(
+                impl.device,
+                "external image copy must cover one texture layer",
+                loc,
+            )
+            return
+        }
+        if !_texture_copy_region_validate(
+            impl.device,
+            &tex_impl.base,
+            destination.mip_level,
+            destination.origin,
+            copy_size,
+            destination.aspect,
+            loc,
+        ) {
+            return
+        }
+
+        format_desc := tex_impl.format_desc
+        gl.active_texture(gl.TEXTURE0 + GL_TEXTURE_SCRATCH_UNIT)
+        gl.bind_texture(tex_impl.target, tex_impl.gl_texture)
+        gl.pixel_store_i32(UNPACK_FLIP_Y_WEBGL, source.flip_y ? 1 : 0)
+        gl.pixel_store_i32(
+            UNPACK_PREMULTIPLY_ALPHA_WEBGL,
+            destination.premultiplied_alpha ? 1 : 0,
+        )
+
+        upload_ok := false
+        if tex_impl.target == gl.TEXTURE_2D_ARRAY ||
+           tex_impl.target == gl.TEXTURE_CUBE_MAP_ARRAY {
+            upload_ok = gl.external_image_upload_3d(
+                tex_impl.target,
+                i32(destination.mip_level),
+                i32(destination.origin.x),
+                i32(destination.origin.y),
+                i32(destination.origin.z),
+                i32(copy_size.width),
+                i32(copy_size.height),
+                1,
+                format_desc.external,
+                format_desc.data_type,
+                u32(source.source.kind),
+                source.source.selector,
+            )
+        } else {
+            upload_target := tex_impl.target
+            if tex_impl.target == gl.TEXTURE_CUBE_MAP {
+                upload_target =
+                    gl.TEXTURE_CUBE_MAP_POSITIVE_X + (destination.origin.z % 6)
+            }
+            upload_ok = gl.external_image_upload_2d(
+                upload_target,
+                i32(destination.mip_level),
+                i32(destination.origin.x),
+                i32(destination.origin.y),
+                i32(copy_size.width),
+                i32(copy_size.height),
+                format_desc.external,
+                format_desc.data_type,
+                u32(source.source.kind),
+                source.source.selector,
+            )
+        }
+
+        gl.pixel_store_i32(UNPACK_FLIP_Y_WEBGL, 0)
+        gl.pixel_store_i32(UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
+        gl.bind_texture(tex_impl.target, {})
+        if !upload_ok {
+            gpu_report_validation_error(
+                impl.device,
+                "external image source could not be resolved or uploaded",
+                loc,
+            )
+        }
+    }
 }

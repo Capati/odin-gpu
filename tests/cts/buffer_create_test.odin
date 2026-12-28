@@ -101,10 +101,8 @@ cts_buffer_create_usage :: proc(t: ^testing.T) {
     any_accepted := false
     any_refused := false
 
-    // WebGL2 binds index buffers to a fixed buffer target, so mixed index
-    // usages are rejected unless the adapter exposes the unrestricted
-    // index-buffer capability.
-    unrestricted_index := gpu.instance_backend(f.instance) != .OpenGLES
+    // Native GL/GLES support mixed index usages; WebGL2 does not.
+    unrestricted_index := ODIN_OS != .JS
     for i in 0 ..< 12 {
         for j in i ..< 12 {
             usage := options[i] | options[j]

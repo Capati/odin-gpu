@@ -738,6 +738,7 @@ vk_record_resolve_query_set :: proc(
 ) {
     set_impl := vk_query_set_get_impl(cmd.query_set, loc)
     buffer_impl := vk_buffer_get_impl(cmd.destination, loc)
+    vk_buffer_indirect_shadow_invalidate(buffer_impl)
 
     // Stride is bytes per query result row in the destination buffer.
     stride := u64(set_impl.results_per_query) * VK_QUERY_RESULT_SIZE

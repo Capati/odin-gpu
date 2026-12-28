@@ -33,6 +33,7 @@ test_multi_backend_instance :: proc(t: ^testing.T) {
     backends := gpu.instance_backends(instance)
     testing.expect(t, .Vulkan in backends, "default instance should activate Vulkan")
     testing.expect(t, .DX11 in backends, "default instance should activate D3D11")
+    testing.expect(t, .GL in backends, "default instance should activate GL")
     testing.expect_value(t, gpu.instance_backend(instance), gpu.Backend_Type.Vulkan)
     testing.expect(t, !gpu.instance_is_embedded(instance))
 
@@ -72,6 +73,7 @@ test_multi_backend_instance :: proc(t: ^testing.T) {
     }{
         {.Vulkan, .Vulkan},
         {.DX11, .D3D11},
+        {.GL, .OpenGL},
     }
     for c in cases {
         single := gpu.create_instance(context.allocator, {backends = {c.backend}})
@@ -145,6 +147,9 @@ test_multi_backend_adapters :: proc(t: ^testing.T) {
         } else if info.backend == .D3D11 {
             seen_d3d11 = true
             saw_d3d11 = true
+        } else if info.backend == .OpenGL || info.backend == .OpenGLES {
+            // GL adapters are enumerated after the higher-priority backends.
+            testing.expect(t, seen_d3d11, "GL adapters should follow D3D11 adapters")
         } else {
             testing.expect(t, false, "unexpected adapter backend")
         }
@@ -241,7 +246,7 @@ test_multi_backend_surface :: proc(t: ^testing.T) {
     testing.expect_value(t, gpu.vk_surface_get_label(surface), "multi")
 
     // Capabilities resolve against the adapter's backend payload.
-    for backend in ([?]gpu.Backend_Type{.Vulkan, .D3D11}) {
+    for backend in ([?]gpu.Backend_Type{.Vulkan, .D3D11, .OpenGL}) {
         request: gpu.Request_Adapter_Options
         request.backend_type = backend
         adapter := gpu.instance_create_adapter(instance, request)

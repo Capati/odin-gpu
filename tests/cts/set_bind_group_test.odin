@@ -90,6 +90,11 @@ cts_sb_stage :: proc(kind: uint) -> gpu.Shader_Stages {
 
 @(test)
 cts_set_bind_group_device_mismatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     other := cts_make_device(f.adapter)
@@ -126,6 +131,11 @@ cts_set_bind_group_device_mismatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_set_bind_group_offsets_unexpected :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture, view := cts_attachment_texture(f.device, .RGBA8_Unorm, 1)
@@ -150,6 +160,11 @@ cts_set_bind_group_offsets_unexpected :: proc(t: ^testing.T) {
 
 @(test)
 cts_set_bind_group_dynamic_offsets :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture, view := cts_attachment_texture(f.device, .RGBA8_Unorm, 1)
@@ -212,6 +227,11 @@ cts_set_bind_group_dynamic_offsets :: proc(t: ^testing.T) {
 
 @(test)
 cts_set_bind_group_state_and_index :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_attachment_texture(f.device, .RGBA8_Unorm, 1)
@@ -309,6 +329,11 @@ cts_set_bind_group_state_and_index :: proc(t: ^testing.T) {
 
 @(test)
 cts_set_bind_group_buffer_alignment :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture, view := cts_attachment_texture(f.device, .RGBA8_Unorm, 1)

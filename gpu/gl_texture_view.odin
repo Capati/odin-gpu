@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -6,10 +6,10 @@ package gpu
 import "core:strings"
 
 /*
-WebGL2 texture-view handles, creation and lifetime management.
+WebGL2/GL texture-view handles, creation and lifetime management.
 
-WebGL2 views share the core texture-view header, retain the backing texture and
-own a debug label; cube-array views are rejected.
+Views share the core texture-view header, retain the backing texture and own a
+debug label; cube-array views require context cube-array support.
 */
 
 /*
@@ -17,12 +17,12 @@ State for one WebGL2 texture view.
 
 Wraps the shared texture-view header plus the table handle and owned label.
 */
-Gles_Texture_View_Impl :: struct {
+GL_Texture_View_Impl :: struct {
     // Shared texture-view fields: texture, device, selector, format, dimension,
     // usage, aspect, swizzle and public usage.
     using base: _Texture_View_Impl,
     // Key of this view in the device texture-view table.
-    handle:     Gles_Texture_View_Handle,
+    handle:     GL_Texture_View_Handle,
     // Owned debug label text.
     label:      string,
 }
@@ -36,19 +36,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Texture_View_Impl`.
+- Pointer to the live `GL_Texture_View_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_texture_view_get_impl :: #force_inline proc "contextless" (
+gl_texture_view_get_impl :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
-) -> ^Gles_Texture_View_Impl {
+) -> ^GL_Texture_View_Impl {
     // Resolve through the owning device's texture-view table.
-    device_impl := gles_device_get_impl(texture_view.device, loc)
+    device_impl := gl_device_get_impl(texture_view.device, loc)
     return get_handle_impl(&device_impl.texture_views, texture_view.handle, loc)
 }
 
@@ -64,19 +64,19 @@ Returns:
 - Pointer to the shared texture-view header.
 */
 @(require_results)
-gles_texture_view_get_internal_impl :: #force_inline proc "contextless" (
+gl_texture_view_get_internal_impl :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> ^_Texture_View_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_texture_view_get_impl(texture_view, loc).base
+    return &gl_texture_view_get_impl(texture_view, loc).base
 }
 
 /*
 Returns shared texture-view metadata when `texture_view` is live, or nil.
 */
 @(require_results)
-gles_texture_view_get_internal_impl_if_valid :: #force_inline proc "contextless" (
+gl_texture_view_get_internal_impl_if_valid :: #force_inline proc "contextless" (
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> ^_Texture_View_Impl {
@@ -84,10 +84,10 @@ gles_texture_view_get_internal_impl_if_valid :: #force_inline proc "contextless"
     if texture_view == {} || texture_view.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(texture_view.device, loc)
+    device_impl := gl_device_get_impl(texture_view.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.texture_views,
-        unpack_handle(Gles_Texture_View_Handle, texture_view.handle),
+        unpack_handle(GL_Texture_View_Handle, texture_view.handle),
     )
     // Stale handles resolve to nil.
     if impl == nil {
@@ -106,15 +106,15 @@ Inputs:
 
 Returns:
 
-- A new `Texture_View` handle, or `{}` when the texture is invalid or the view
-  dimension is cube-array (unsupported by WebGL2).
+- A new `Texture_View` handle, or `{}` when the texture is invalid or a
+  cube-array view is requested on a context without cube-array support.
 
 Note:
 
 - Copies selector/format/usage/aspect/swizzle metadata, clones the label and
   retains the backing texture.
 */
-gles_texture_create_view :: proc(
+gl_texture_create_view :: proc(
     texture: Texture,
     descriptor: _Texture_View_Descriptor_Impl,
     loc := #caller_location,
@@ -124,16 +124,16 @@ gles_texture_create_view :: proc(
         return {}
     }
     device := texture.device
-    device_impl := gles_device_get_impl(device, loc)
-    texture_impl, ok := gles_lookup_texture(device, texture, loc)
+    device_impl := gl_device_get_impl(device, loc)
+    texture_impl, ok := gl_lookup_texture(device, texture, loc)
     if !ok {
         return {}
     }
     desc := descriptor
-    if desc.dimension == .Cube_Array {
+    if desc.dimension == .Cube_Array && !gl_cube_map_array_supported(&device_impl.caps) {
         gpu_report_validation_error(
             device,
-            "cube array texture views are not supported by the WebGL2 backend",
+            "cube array texture views are not supported by this GL context",
             loc,
         )
         return {}
@@ -143,7 +143,7 @@ gles_texture_create_view :: proc(
     _ = target
 
     // Publish the view with copied descriptor/selector metadata.
-    view_impl, handle := add_impl(&device_impl.texture_views, Gles_Texture_View_Impl {
+    view_impl, handle := add_impl(&device_impl.texture_views, GL_Texture_View_Impl {
             base = _Texture_View_Impl {
                 texture = texture,
                 device = device,
@@ -171,7 +171,7 @@ gles_texture_create_view :: proc(
         view_impl.label = strings.clone(desc.label, device_impl.allocator)
     }
     _ = target
-    gles_texture_add_ref(texture, loc)
+    gl_texture_add_ref(texture, loc)
     return new_handle(Texture_View, device, handle)
 }
 
@@ -186,12 +186,12 @@ Returns:
 
 - The retained texture handle.
 */
-gles_texture_view_get_texture :: proc(
+gl_texture_view_get_texture :: proc(
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> Texture {
     // Return the retained backing texture handle.
-    return gles_texture_view_get_impl(texture_view, loc).texture
+    return gl_texture_view_get_impl(texture_view, loc).texture
 }
 
 /*
@@ -205,12 +205,12 @@ Returns:
 
 - The stored label string.
 */
-gles_texture_view_get_label :: proc(
+gl_texture_view_get_label :: proc(
     texture_view: Texture_View,
     loc := #caller_location,
 ) -> string {
     // Return the owned label stored on the implementation.
-    return gles_texture_view_get_impl(texture_view, loc).label
+    return gl_texture_view_get_impl(texture_view, loc).label
 }
 
 /*
@@ -221,15 +221,15 @@ Inputs:
 - `texture_view`: Texture view whose label is replaced.
 - `label`: New label text.
 */
-gles_texture_view_set_label :: proc(
+gl_texture_view_set_label :: proc(
     texture_view: Texture_View,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_texture_view_get_impl(texture_view, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_texture_view_get_impl(texture_view, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -239,8 +239,8 @@ Inputs:
 
 - `texture_view`: Texture view to retain.
 */
-gles_texture_view_add_ref :: proc(texture_view: Texture_View, loc := #caller_location) {
-    impl := gles_texture_view_get_impl(texture_view, loc)
+gl_texture_view_add_ref :: proc(texture_view: Texture_View, loc := #caller_location) {
+    impl := gl_texture_view_get_impl(texture_view, loc)
     // Retain the texture-view implementation.
     add_ref(impl, loc)
 }
@@ -257,15 +257,15 @@ Note:
 - Empty/stale handles are ignored; the last reference frees the label, retires
   the table entry and drops the backing texture reference.
 */
-gles_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_location) {
+gl_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_location) {
     // Empty handles name no live texture view.
     if texture_view == {} {
         return
     }
-    device_impl := gles_device_get_impl(texture_view.device, loc)
+    device_impl := gl_device_get_impl(texture_view.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.texture_views,
-        unpack_handle(Gles_Texture_View_Handle, texture_view.handle),
+        unpack_handle(GL_Texture_View_Handle, texture_view.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -279,6 +279,6 @@ gles_texture_view_release :: proc(texture_view: Texture_View, loc := #caller_loc
             delete(impl.label, device_impl.allocator)
         }
         remove_handle_impl(&device_impl.texture_views, impl.handle)
-        gles_texture_release_internal(texture, loc)
+        gl_texture_release_internal(texture, loc)
     }
 }

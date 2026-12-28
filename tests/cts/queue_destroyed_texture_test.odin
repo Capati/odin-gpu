@@ -213,6 +213,10 @@ cts_queue_destroyed_texture_bind_group :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     for storage in 0 ..< 2 {
+        // Storage textures are unsupported on GL.
+        if cts_gl_class(f) && storage != 0 {
+            continue
+        }
         layout := cts_layout_create(f.device, []gpu.Bind_Group_Layout_Entry{
             storage == 0 ? cts_layout_texture(0, {.Compute, .Fragment}, .Float, .D2) :
                 {binding = 0, visibility = {.Compute, .Fragment},
@@ -221,6 +225,10 @@ cts_queue_destroyed_texture_bind_group :: proc(t: ^testing.T) {
         })
         usage: gpu.Texture_Usages = storage == 0 ? {.Texture_Binding} : {.Storage_Binding}
         for kind in 0 ..< 3 {
+            // Compute passes are unsupported on GL.
+            if cts_gl_class(f) && kind == 0 {
+                continue
+            }
             target := cts_qt_texture(f.device, {.Render_Attachment})
             target_view := gpu.texture_create_view(target)
 
@@ -423,6 +431,10 @@ cts_queue_destroyed_buffer_bind_group :: proc(t: ^testing.T) {
     })
     defer gpu.bind_group_layout_release(layout)
     for kind in 0 ..< 3 {
+        // Compute passes are unsupported on GL.
+        if cts_gl_class(f) && kind == 0 {
+            continue
+        }
         target := cts_qt_texture(f.device, {.Render_Attachment}, 1, .RGBA8_Unorm, 4)
         target_view := gpu.texture_create_view(target)
 

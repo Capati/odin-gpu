@@ -35,6 +35,8 @@ foreign webgl2 {
     TexStorage3D            :: proc(target: u32, levels: i32, internalformat: u32, width, height, depth: i32) ---
     TexImage3D              :: proc(target: u32, level: i32, internalformat: u32, width, height, depth: i32, border: i32, format, type: u32, size: int, data: rawptr) ---
     TexSubImage3D           :: proc(target: u32, level: i32, xoffset, yoffset, zoffset, width, height, depth: i32, format, type: u32, size: int, data: rawptr) ---
+    TexSubImage2DExternal   :: proc(target: u32, level: i32, xoffset, yoffset, width, height: i32, format, type, sourceKind: u32, sourceSelector: string) -> bool ---
+    TexSubImage3DExternal   :: proc(target: u32, level: i32, xoffset, yoffset, zoffset, width, height, depth: i32, format, type, sourceKind: u32, sourceSelector: string) -> bool ---
     CompressedTexImage3D    :: proc(target: u32, level: i32, internalformat: u32, width, height, depth: i32, border: i32, imageSize: int, data: rawptr) ---
     CompressedTexSubImage3D :: proc(target: u32, level: i32, xoffset, yoffset, zoffset: i32, width, height, depth: i32, format: u32, imageSize: int, data: rawptr) ---
     CopyTexSubImage3D       :: proc(target: u32, level: i32, xoffset, yoffset, zoffset: i32, x, y, width, height: i32) ---

@@ -194,6 +194,8 @@ D3D11_Shader_Variant :: struct {
     inputs:      []D3D11_Input_Param,
     // Reflected builtin flags.
     builtins:    D3D11_DXBC_Builtins,
+    // Owned entry-point interface snapshot for WGSL modules.
+    io:          Shader_Entry_Point_Io,
     // Lazily compiled native shader metadata.
     compiled:    ^D3D11_Compiled_Shader,
 }
@@ -288,6 +290,126 @@ d3d11_shader_module_get_internal_impl :: proc "contextless" (
         return nil
     }
     return &impl.base
+}
+
+/*
+Copies the reflected stage interface of one Direct3D 11 shader entry point.
+
+Inputs:
+
+- `shader_module`: Shader module to inspect.
+- `stage`: Required shader stage.
+- `entry_point`: Entry-point name to find.
+- `inputs`, `outputs`: Destination lists for the flattened interface values.
+- `allocator`: Allocator for any list growth (metadata values are copied).
+- `loc`: Caller location reported by handle lookups.
+
+Returns:
+
+- `.Found` after copying the interface, `.NotFound` when the WGSL module has
+  no matching entry point, or `.Unavailable` for raw DXBC modules and stale
+  handles.
+*/
+d3d11_shader_module_get_entry_point_io :: proc(
+    shader_module: Shader_Module,
+    stage: Shader_Stage,
+    entry_point: string,
+    inputs: ^[dynamic]Shader_Io_Var,
+    outputs: ^[dynamic]Shader_Io_Var,
+    allocator: runtime.Allocator,
+    loc := #caller_location,
+) -> Shader_Io_Query_Result {
+    _ = allocator
+    if shader_module == {} || shader_module.device == nil {
+        return .Unavailable
+    }
+    device_impl := d3d11_device_get_impl(shader_module.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.shader_modules,
+        unpack_handle(D3D11_Shader_Module_Handle, shader_module.handle),
+    )
+    if impl == nil || len(impl.variants) == 0 {
+        return .Unavailable
+    }
+    for &variant in impl.variants {
+        if variant.stage != stage {
+            continue
+        }
+        if entry_point != "" && variant.entry_point != entry_point {
+            continue
+        }
+        if !variant.io.valid {
+            return .Unavailable
+        }
+        append(inputs, ..variant.io.inputs)
+        append(outputs, ..variant.io.outputs)
+        return .Found
+    }
+    return .NotFound
+}
+
+/*
+Returns the number of bind group slots used by a Direct3D 11 shader entry point.
+
+Inputs:
+
+- `shader_module`: Shader module to inspect.
+- `stage`: Required shader stage.
+- `entry_point`: Entry-point name to find.
+- `loc`: Caller location reported by handle lookups.
+
+Returns:
+
+- `count`: Highest used `@group` index plus one, or zero when none are used.
+- `ok`: `true` when binding metadata covers the requested entry point.
+*/
+@(require_results)
+d3d11_shader_module_get_bind_group_count :: proc(
+    shader_module: Shader_Module,
+    stage: Shader_Stage,
+    entry_point: string,
+    loc := #caller_location,
+) -> (
+    count: u32,
+    ok: bool,
+) {
+    if shader_module == {} || shader_module.device == nil {
+        return 0, false
+    }
+    device_impl := d3d11_device_get_impl(shader_module.device, loc)
+    impl := dhm_get_if_valid(
+        &device_impl.shader_modules,
+        unpack_handle(D3D11_Shader_Module_Handle, shader_module.handle),
+    )
+    if impl == nil {
+        return 0, false
+    }
+    if len(impl.variants) > 0 {
+        for &variant in impl.variants {
+            if variant.stage != stage {
+                continue
+            }
+            if entry_point != "" && variant.entry_point != entry_point {
+                continue
+            }
+            for binding in variant.bindings {
+                if binding.group < max(u32) {
+                    count = max(count, binding.group + 1)
+                }
+            }
+            return count, true
+        }
+        return 0, false
+    }
+    if impl.stage != stage {
+        return 0, false
+    }
+    for binding in impl.bindings {
+        if binding.group < max(u32) {
+            count = max(count, binding.group + 1)
+        }
+    }
+    return count, true
 }
 
 /*
@@ -1630,7 +1752,7 @@ d3d11_create_shader_module_wgsl :: proc(
     variants := make([dynamic]D3D11_Shader_Variant, 0, len(entries), device_impl.allocator)
     ok := true
     // Parse each entry's binding metadata and validate builtin contracts.
-    for entry in entries {
+    for &entry in entries {
         metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
             entry.bindings,
             device_impl.allocator,
@@ -1685,7 +1807,9 @@ d3d11_create_shader_module_wgsl :: proc(
             resources   = metadata.resources,
             inputs      = metadata.inputs,
             builtins    = metadata.builtins,
+            io          = entry.io,
         })
+        entry.io = {}
     }
     // Failure rollback frees partial variants and their metadata.
     if !ok || len(variants) == 0 {
@@ -1702,6 +1826,7 @@ d3d11_create_shader_module_wgsl :: proc(
                 variant.inputs,
                 device_impl.allocator,
             )
+            shader_io_entry_destroy(&variant.io, device_impl.allocator)
         }
         delete(variants)
         return {}
@@ -2011,6 +2136,7 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
                 variant.inputs,
                 impl.allocator,
             )
+            shader_io_entry_destroy(&variant.io, impl.allocator)
         }
         if impl.variants != nil {
             delete(impl.variants, impl.allocator)

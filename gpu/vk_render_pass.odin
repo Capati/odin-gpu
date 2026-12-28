@@ -475,6 +475,13 @@ VK_Render_Pass_Impl :: struct {
     vertex_dirty_mask:      u32,
     // Bind group slot assignments for the active pipeline layout.
     bind_group_slots:       [MAX_BIND_GROUPS]VK_Bind_Group_Slot,
+    // Bitmask of bind group slots with an assigned group.
+    bind_group_assigned_mask: u32,
+    // Bitmask of vertex buffer slots with a bound buffer.
+    vertex_bound_mask:        u32,
+    // Whether the occupied bind group plus vertex buffer slots exceed the
+    // device limit; recomputed whenever either slot mask changes.
+    slot_limit_exceeded:      bool,
     // Set only while `execute_bundles` replays a bundle. The bundle's commands
     // were validated and its resource usage tallied when it was encoded, and the
     // whole tally is merged into the pass once before the replay, so the replayed

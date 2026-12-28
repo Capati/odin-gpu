@@ -724,7 +724,7 @@ create_instance :: proc(
             entry: ^Backend_Entry
             #partial switch backend_tag {
             case .BrowserWebGPU: entry = &_webgpu_entry
-            case .GL:            entry = &_gles_entry
+            case .GL:            entry = &_gl_entry
             }
             if entry == nil {
                 continue
@@ -1709,6 +1709,9 @@ _compiled_backends :: proc() -> _Compiled_Backends {
         when ODIN_OS == .Windows {
             append(&out.entries, &_d3d11_entry)
         }
+        when ODIN_OS == .Windows || ODIN_OS == .Linux {
+            append(&out.entries, &_gl_entry)
+        }
     }
     return out
 }
@@ -1768,7 +1771,7 @@ _create_instance_backends_common :: proc(
     }
     init_ref(impl)
     impl.pending_futures.allocator = allocator
-    impl.current_future_id = 1
+    sync.atomic_store(&impl.current_future_id, 1)
 
     for backend_tag in priority {
         if backend_tag not_in backends {
@@ -1791,6 +1794,11 @@ _create_instance_backends_common :: proc(
         native := entry.create_instance(allocator, descriptor, loc)
         if native == nil {
             continue
+        }
+        // Backends that serve more than one concrete type report the type of
+        // the payload they created.
+        if entry.resolve_backend_type != nil {
+            backend = entry.resolve_backend_type(native, loc)
         }
         impl.backends[backend] = _Instance_Backend {
             api         = &entry.api,

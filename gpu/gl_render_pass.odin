@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -20,12 +20,12 @@ State for one WebGL2 render pass.
 Wraps the shared render-pass header with cached draw state, attachment usage
 tracking, active pipeline/bind-group references and query bookkeeping.
 */
-Gles_Render_Pass_Impl :: struct {
+GL_Render_Pass_Impl :: struct {
     // Shared render-pass metadata: device, encoder, formats, sample count and
     // rendering state.
     using base:             _Render_Pass_Impl,
     // Key of this pass in the device render-pass table.
-    handle:                 Gles_Render_Pass_Handle,
+    handle:                 GL_Render_Pass_Handle,
     // Owned debug label text.
     label:                  string,
     // Set when a failed begin or validation error invalidates the pass.
@@ -33,7 +33,7 @@ Gles_Render_Pass_Impl :: struct {
     // Nested debug-group push depth.
     debug_group_depth:      u32,
     // Command buffer receiving this pass's recorded commands.
-    cmdbuf:                 ^Gles_Command_Buffer_Impl,
+    cmdbuf:                 ^GL_Command_Buffer_Impl,
     // Width of the render attachments in pixels.
     width:                  u32,
     // Height of the render attachments in pixels.
@@ -53,9 +53,9 @@ Gles_Render_Pass_Impl :: struct {
     // Most recently bound render pipeline handle.
     active_pipeline:        Render_Pipeline,
     // Resolved implementation of `active_pipeline`.
-    active_pipeline_impl:   ^Gles_Render_Pipeline_Impl,
+    active_pipeline_impl:   ^GL_Render_Pipeline_Impl,
     // Pipeline layout used to validate bound groups.
-    active_layout_impl:     ^Gles_Pipeline_Layout_Impl,
+    active_layout_impl:     ^GL_Pipeline_Layout_Impl,
     // Currently bound bind groups indexed by group slot.
     bound_groups:           [MAX_BIND_GROUPS]Bind_Group,
     // Most recently bound index buffer handle.
@@ -79,7 +79,9 @@ Gles_Render_Pass_Impl :: struct {
     // Whether an occlusion query is currently active.
     has_occlusion_query:    bool,
     // Query slots already used by occlusion queries in this pass.
-    occlusion_used:         [dynamic]u32,
+    occlusion_used_inline:   [16]u32,
+    occlusion_used_count:    u32,
+    occlusion_used_overflow: [dynamic]u32,
     // Whether a pipeline-statistics query is active (unsupported on WebGL2).
     has_statistics_query:   bool,
 }
@@ -93,18 +95,18 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Render_Pass_Impl`.
+- Pointer to the live `GL_Render_Pass_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
-gles_render_pass_get_impl :: #force_inline proc "contextless" (
+gl_render_pass_get_impl :: #force_inline proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
-) -> ^Gles_Render_Pass_Impl {
+) -> ^GL_Render_Pass_Impl {
     // Resolve through the owning device's render-pass table.
-    device_impl := gles_device_get_impl(render_pass.device, loc)
+    device_impl := gl_device_get_impl(render_pass.device, loc)
     return get_handle_impl(&device_impl.render_passes, render_pass.handle, loc)
 }
 
@@ -120,12 +122,12 @@ Returns:
 - Pointer to the shared render-pass header.
 */
 @(require_results)
-gles_render_pass_get_internal_impl :: proc "contextless" (
+gl_render_pass_get_internal_impl :: proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^_Render_Pass_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_render_pass_get_impl(render_pass, loc).base
+    return &gl_render_pass_get_impl(render_pass, loc).base
 }
 
 /*
@@ -140,7 +142,7 @@ Returns:
 - Shared metadata header, or `nil` for a stale handle.
 */
 @(require_results)
-gles_render_pass_get_internal_impl_if_valid :: proc "contextless" (
+gl_render_pass_get_internal_impl_if_valid :: proc "contextless" (
     render_pass: Render_Pass,
     loc := #caller_location,
 ) -> ^_Render_Pass_Impl {
@@ -148,10 +150,10 @@ gles_render_pass_get_internal_impl_if_valid :: proc "contextless" (
     if render_pass == {} || render_pass.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(render_pass.device, loc)
+    device_impl := gl_device_get_impl(render_pass.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.render_passes,
-        unpack_handle(Gles_Render_Pass_Handle, render_pass.handle),
+        unpack_handle(GL_Render_Pass_Handle, render_pass.handle),
     )
     // Stale, released and invalidated handles resolve to nil.
     if impl == nil {
@@ -173,14 +175,14 @@ Returns:
 - `true` when multiview attachment layers and mask constraints pass.
 */
 @(require_results)
-gles_render_pass_descriptor_validate_backend :: proc(
+gl_render_pass_descriptor_validate_backend :: proc(
     device: Device,
     descriptor: Render_Pass_Descriptor,
     loc := #caller_location,
 ) -> bool {
     valid := true
     limits := _device_get_internal_impl(device, loc).limits
-    caps := gles_device_get_impl(device, loc).caps
+    caps := gl_device_get_impl(device, loc).caps
     have_layers := false
     first_layers: u32
 
@@ -336,7 +338,7 @@ Note:
 - Reports a validation error for conflicting buffer or texture usages.
 */
 @(private = "file")
-gles_render_pass_usage_add_view :: proc(
+gl_render_pass_usage_add_view :: proc(
     scope: ^Usage_Scope,
     device: Device,
     view: Texture_View,
@@ -347,12 +349,12 @@ gles_render_pass_usage_add_view :: proc(
         return true
     }
     // Resolve the tracked texture behind the view and merge the usage.
-    view_impl := gles_texture_view_get_impl(view, loc)
-    tex_impl := gles_texture_get_impl(view_impl.texture, loc)
+    view_impl := gl_texture_view_get_impl(view, loc)
+    tex_impl := gl_texture_get_impl(view_impl.texture, loc)
     conflict: Usage_Conflict
     if !usage_scope_add_texture(
         scope,
-        gles_texture_tracked(view_impl.texture, tex_impl),
+        gl_texture_tracked(view_impl.texture, tex_impl),
         view_impl.selector,
         uses,
         &conflict,
@@ -388,10 +390,10 @@ Note:
 - Reports a validation error for conflicting buffer or texture usages.
 */
 @(private = "file")
-gles_render_pass_usage_add_buffer :: proc(
+gl_render_pass_usage_add_buffer :: proc(
     scope: ^Usage_Scope,
     device: Device,
-    buffer_impl: ^Gles_Buffer_Impl,
+    buffer_impl: ^GL_Buffer_Impl,
     buffer: Buffer,
     uses: Buffer_Uses,
     loc := #caller_location,
@@ -426,7 +428,7 @@ Note:
 
 - WebGL2 only supports full contiguous masks over every attachment layer.
 */
-gles_render_pass_effective_multiview_mask :: proc(
+gl_render_pass_effective_multiview_mask :: proc(
     desc: _Render_Pass_Descriptor_Impl,
     loc := #caller_location,
 ) -> u32 {
@@ -436,14 +438,14 @@ gles_render_pass_effective_multiview_mask :: proc(
     }
     // Otherwise derive the full mask from the first multilayer color view.
     for color in desc.color_attachments {
-        view_impl := gles_texture_view_get_impl(color.view, loc)
+        view_impl := gl_texture_view_get_impl(color.view, loc)
         if view_impl.selector.layer_count > 1 {
             return (u32(1) << view_impl.selector.layer_count) - 1
         }
     }
     // Fall back to the depth/stencil attachment layer count.
     if ds, has_ds := desc.depth_stencil_attachment.?; has_ds {
-        view_impl := gles_texture_view_get_impl(ds.view, loc)
+        view_impl := gl_texture_view_get_impl(ds.view, loc)
         if view_impl.selector.layer_count > 1 {
             return (u32(1) << view_impl.selector.layer_count) - 1
         }
@@ -472,21 +474,21 @@ Note:
   scope, validates duplicate attachments, copies timestamp configuration and
   marks the encoder as rendering.
 */
-gles_render_pass_begin_impl :: proc(
-    encoder_impl: ^Gles_Command_Encoder_Impl,
+gl_render_pass_begin_impl :: proc(
+    encoder_impl: ^GL_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
     desc: _Render_Pass_Descriptor_Impl,
     label: string,
     loc := #caller_location,
 ) -> Render_Pass {
-    device_impl := gles_device_get_impl(encoder_impl.device, loc)
+    device_impl := gl_device_get_impl(encoder_impl.device, loc)
     // Mirror the descriptor's effective multiview mask for bundle validation.
     multiview_mask: u32
     if mask, ok := desc.multiview_mask.?; ok {
         multiview_mask = mask
     }
     // Publish the pass and seed shared metadata from the descriptor.
-    pass_impl, pass_handle := add_impl(&device_impl.render_passes, Gles_Render_Pass_Impl {
+    pass_impl, pass_handle := add_impl(&device_impl.render_passes, GL_Render_Pass_Impl {
             base = _Render_Pass_Impl {
                 device            = encoder_impl.device,
                 encoder           = command_encoder,
@@ -510,7 +512,7 @@ gles_render_pass_begin_impl :: proc(
     }
     // Publish the handle, allocator and optional cloned debug label.
     pass_impl.handle = pass_handle
-    pass_impl.occlusion_used.allocator = device_impl.allocator
+    pass_impl.occlusion_used_overflow.allocator = device_impl.allocator
     if label != "" {
         pass_impl.label = strings.clone(label, device_impl.allocator)
     }
@@ -527,9 +529,9 @@ gles_render_pass_begin_impl :: proc(
             view: Texture_View,
             loc := #caller_location,
         ) {
-            view_impl := gles_texture_view_get_impl(view, loc)
+            view_impl := gl_texture_view_get_impl(view, loc)
             for prev in attached {
-                prev_impl := gles_texture_view_get_impl(prev, loc)
+                prev_impl := gl_texture_view_get_impl(prev, loc)
                 if prev_impl.texture == view_impl.texture &&
                    texture_selector_overlaps(prev_impl.selector, view_impl.selector) {
                     gpu_report_validation_error(
@@ -551,7 +553,7 @@ gles_render_pass_begin_impl :: proc(
         // Record color attachments and their optional resolve targets.
         for color in desc.color_attachments {
             check_duplicate(encoder_impl.device, attached[:attached_count], color.view, loc)
-            gles_render_pass_usage_add_view(
+            gl_render_pass_usage_add_view(
                 scope,
                 encoder_impl.device,
                 color.view,
@@ -566,7 +568,7 @@ gles_render_pass_begin_impl :: proc(
                     color.resolve_target,
                     loc,
                 )
-                gles_render_pass_usage_add_view(
+                gl_render_pass_usage_add_view(
                     scope,
                     encoder_impl.device,
                     color.resolve_target,
@@ -579,11 +581,11 @@ gles_render_pass_begin_impl :: proc(
         // Cache the depth/stencil attachment and record its usage.
         if ds, has_ds := desc.depth_stencil_attachment.?; has_ds {
             check_duplicate(encoder_impl.device, attached[:attached_count], ds.view, loc)
-            ds_view_impl := gles_texture_view_get_impl(ds.view, loc)
+            ds_view_impl := gl_texture_view_get_impl(ds.view, loc)
             pass_impl.depth_texture = ds_view_impl.texture
             pass_impl.depth_selector = ds_view_impl.selector
             pass_impl.depth_uses = desc.ds_uses
-            gles_render_pass_usage_add_view(scope, encoder_impl.device, ds.view, desc.ds_uses, loc)
+            gl_render_pass_usage_add_view(scope, encoder_impl.device, ds.view, desc.ds_uses, loc)
         }
     }
     // Remember timestamp configuration so end-of-pass writes can be recorded.
@@ -614,15 +616,15 @@ Note:
 - Marks the encoder invalid so later recording and finish fail validation.
 */
 @(require_results)
-gles_command_encoder_fail_render_pass :: proc(
-    impl: ^Gles_Command_Encoder_Impl,
+gl_command_encoder_fail_render_pass :: proc(
+    impl: ^GL_Command_Encoder_Impl,
     command_encoder: Command_Encoder,
     loc := #caller_location,
 ) -> Render_Pass {
     // Invalidate the encoder and publish an invalid pass tombstone.
     impl.invalid = true
-    device_impl := gles_device_get_impl(impl.device, loc)
-    pass_impl, pass_handle := add_impl(&device_impl.render_passes, Gles_Render_Pass_Impl {
+    device_impl := gl_device_get_impl(impl.device, loc)
+    pass_impl, pass_handle := add_impl(&device_impl.render_passes, GL_Render_Pass_Impl {
         base = _Render_Pass_Impl{device = impl.device, encoder = command_encoder},
         handle = {},
         is_invalid = true,
@@ -650,8 +652,8 @@ Returns:
   error.
 */
 @(require_results)
-gles_render_pass_check_open :: proc(
-    impl: ^Gles_Render_Pass_Impl,
+gl_render_pass_check_open :: proc(
+    impl: ^GL_Render_Pass_Impl,
     loc := #caller_location,
 ) -> bool {
     // Finished or invalidated passes reject further recording.
@@ -676,22 +678,22 @@ Note:
 - Retains the pipeline for the recorded command and caches the implementation
   and layout for later draw validation.
 */
-gles_render_pass_set_pipeline :: proc(
+gl_render_pass_set_pipeline :: proc(
     render_pass: Render_Pass,
     pipeline: Render_Pipeline,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Resolve and validate the pipeline handle and device ownership.
-    pipeline_impl, ok := gles_lookup_render_pipeline(impl.device, pipeline, loc)
+    pipeline_impl, ok := gl_lookup_render_pipeline(impl.device, pipeline, loc)
     if !ok {
         return
     }
     // Retain the pipeline for the recorded command and cache draw state.
-    gles_render_pipeline_add_ref(pipeline, loc)
+    gl_render_pipeline_add_ref(pipeline, loc)
     impl.active_pipeline = pipeline
     impl.active_pipeline_impl = pipeline_impl
     impl.active_layout_impl = pipeline_impl.layout_impl
@@ -718,20 +720,20 @@ Note:
 - Copies `dynamic_offsets` into the command-buffer arena and retains the group
   for the recorded command.
 */
-gles_render_pass_set_bind_group :: proc(
+gl_render_pass_set_bind_group :: proc(
     render_pass: Render_Pass,
     group_index: u32,
     group: Bind_Group,
     dynamic_offsets: []u32 = {},
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Validate the bind group handle, layout compatibility and offsets.
-    device_impl := gles_device_get_impl(impl.device, loc)
-    group_impl, ok := gles_validate_bind_group_set(
+    device_impl := gl_device_get_impl(impl.device, loc)
+    group_impl, ok := gl_validate_bind_group_set(
         impl.device,
         device_impl,
         group,
@@ -748,7 +750,7 @@ gles_render_pass_set_bind_group :: proc(
             if entry.kind != .Texture {
                 continue
             }
-            raw := entry.raw.(Gles_Raw_Texture_Binding)
+            raw := entry.raw.(GL_Raw_Texture_Binding)
             view_impl := raw.view_impl
             if view_impl == nil {
                 continue
@@ -784,7 +786,7 @@ gles_render_pass_set_bind_group :: proc(
     }
     // Retain the group for the command and cache the active slot binding.
     if group != {} {
-        gles_bind_group_add_ref(group, loc)
+        gl_bind_group_add_ref(group, loc)
     }
     if group_index < MAX_BIND_GROUPS {
         impl.bound_groups[group_index] = group
@@ -793,7 +795,7 @@ gles_render_pass_set_bind_group :: proc(
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Bind_Group_Cmd, loc)
     cmd.index = group_index
     cmd.bind_group = group
-    cmd.dynamic_offsets = gles_cmdbuf_dup_u32(impl.cmdbuf, dynamic_offsets)
+    cmd.dynamic_offsets = gl_cmdbuf_dup_u32(impl.cmdbuf, dynamic_offsets)
 }
 
 /*
@@ -813,7 +815,7 @@ Note:
 - Validates liveness, slot, usage, alignment and range, records `Vertex` usage,
   retains the buffer and caches the binding for draw validation.
 */
-gles_render_pass_set_vertex_buffer :: proc(
+gl_render_pass_set_vertex_buffer :: proc(
     render_pass: Render_Pass,
     slot: u32,
     buffer: Buffer,
@@ -821,12 +823,12 @@ gles_render_pass_set_vertex_buffer :: proc(
     size: u64 = WHOLE_SIZE,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Resolve the buffer and validate slot, usage, alignment and range.
-    buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
+    buffer_impl, ok := gl_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
@@ -845,7 +847,7 @@ gles_render_pass_set_vertex_buffer :: proc(
         return
     }
     // Record the vertex usage in the pass usage scope.
-    if !gles_render_pass_usage_add_buffer(
+    if !gl_render_pass_usage_add_buffer(
         &impl.cmdbuf.pass_scope,
         impl.device,
         buffer_impl,
@@ -856,7 +858,7 @@ gles_render_pass_set_vertex_buffer :: proc(
         return
     }
     // Retain the buffer and cache state for draw validation.
-    gles_buffer_add_ref(buffer, loc)
+    gl_buffer_add_ref(buffer, loc)
     impl.vertex_buffers[slot] = buffer
     impl.vertex_offsets[slot] = offset
     impl.vertex_sizes[slot] = resolved_size
@@ -886,7 +888,7 @@ Note:
 - Validates liveness, format, usage, alignment and range, records `Index` usage,
   retains the buffer and caches index state for draw validation.
 */
-gles_render_pass_set_index_buffer :: proc(
+gl_render_pass_set_index_buffer :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
     format: Index_Format,
@@ -894,12 +896,12 @@ gles_render_pass_set_index_buffer :: proc(
     size: u64,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Resolve the buffer and validate format, usage, alignment and range.
-    buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
+    buffer_impl, ok := gl_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         return
     }
@@ -916,7 +918,7 @@ gles_render_pass_set_index_buffer :: proc(
         return
     }
     // Record the index usage in the pass usage scope.
-    if !gles_render_pass_usage_add_buffer(
+    if !gl_render_pass_usage_add_buffer(
         &impl.cmdbuf.pass_scope,
         impl.device,
         buffer_impl,
@@ -927,7 +929,7 @@ gles_render_pass_set_index_buffer :: proc(
         return
     }
     // Retain the buffer and cache index state for draw validation.
-    gles_buffer_add_ref(buffer, loc)
+    gl_buffer_add_ref(buffer, loc)
     impl.index_buffer = buffer
     impl.index_format = format
     impl.has_index_buffer = true
@@ -955,7 +957,7 @@ Note:
 - Rejects negative sizes, invalid depth ranges and rectangles outside the
   WebGPU/GLES allowed bounds.
 */
-gles_render_pass_set_viewport :: proc(
+gl_render_pass_set_viewport :: proc(
     render_pass: Render_Pass,
     x: f32,
     y: f32,
@@ -965,8 +967,8 @@ gles_render_pass_set_viewport :: proc(
     max_depth: f32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Validate viewport size, depth range and allowed coordinate bounds.
@@ -1027,7 +1029,7 @@ Note:
 
 - Rejects rectangles extending outside the render-pass attachment dimensions.
 */
-gles_render_pass_set_scissor_rect :: proc(
+gl_render_pass_set_scissor_rect :: proc(
     render_pass: Render_Pass,
     x: u32,
     y: u32,
@@ -1035,8 +1037,8 @@ gles_render_pass_set_scissor_rect :: proc(
     height: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Scissor must stay inside the render target bounds.
@@ -1065,16 +1067,17 @@ Inputs:
 - `color`: Blend constant color.
 - `loc`: Caller location.
 */
-gles_render_pass_set_blend_constant :: proc(
+gl_render_pass_set_blend_constant :: proc(
     render_pass: Render_Pass,
     color: Color,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Record the blend constant value.
+    impl.blend_constant_set = true
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Blend_Constant_Cmd, loc)
     cmd.color = color
 }
@@ -1088,13 +1091,13 @@ Inputs:
 - `reference`: Stencil comparison reference value.
 - `loc`: Caller location.
 */
-gles_render_pass_set_stencil_reference :: proc(
+gl_render_pass_set_stencil_reference :: proc(
     render_pass: Render_Pass,
     reference: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Record the stencil reference value.
@@ -1114,29 +1117,43 @@ Inputs:
 
 Note:
 
-- Unsupported by the WebGL2 backend; reports a validation error and records no
-  command.
+- Requires an active pipeline and pipeline layout, a 4-byte aligned offset and
+  size, and a range within the layout's immediate size. Bytes are copied into
+  command-buffer arena storage.
 */
-gles_render_pass_set_immediates :: proc(
+gl_render_pass_set_immediates :: proc(
     render_pass: Render_Pass,
     offset: u32,
     data: rawptr,
     size: uint,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = offset
-    _ = data
-    _ = size
-    // Report the unsupported path without recording any command.
-    gpu_report_validation_error(
-        impl.device,
-        "immediates are not supported by the WebGL2 backend",
-        loc,
-    )
+    if impl.active_pipeline == {} || impl.active_layout_impl == nil {
+        gpu_report_validation_error(impl.device, "no render pipeline is set", loc)
+        return
+    }
+    if offset % 4 != 0 || size % 4 != 0 {
+        gpu_report_validation_error(impl.device, "immediate data must be 4-byte aligned", loc)
+        return
+    }
+    if u64(offset) + u64(size) > u64(impl.active_layout_impl.immediate_size) {
+        gpu_report_validation_error(
+            impl.device,
+            "immediate data exceeds the pipeline layout size",
+            loc,
+        )
+        return
+    }
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Set_Immediate_Cmd, loc)
+    cmd.offset = offset
+    if size > 0 && data != nil {
+        src := cast([^]u8)data
+        cmd.data = gl_cmdbuf_dup_bytes(impl.cmdbuf, src[:int(size)])
+    }
 }
 
 /*
@@ -1146,7 +1163,7 @@ Inputs:
 
 - `impl`: Open render-pass implementation.
 - `indexed`: Whether the draw uses the index buffer.
-- `loc`: Caller location.
+- `require_index`: Whether an index buffer must already be bound.
 
 Returns:
 
@@ -1159,12 +1176,13 @@ Note:
   compatibility, vertex/index slots and bound bind groups.
 */
 @(require_results)
-gles_render_pass_validate_draw_state :: proc(
-    impl: ^Gles_Render_Pass_Impl,
+gl_render_pass_validate_draw_state :: proc(
+    impl: ^GL_Render_Pass_Impl,
     indexed: bool,
+    require_index: bool,
     loc := #caller_location,
 ) -> (
-    pipeline: ^Gles_Render_Pipeline_Impl,
+    pipeline: ^GL_Render_Pipeline_Impl,
     ok: bool,
 ) {
     // A pipeline must be bound before any draw.
@@ -1191,22 +1209,43 @@ gles_render_pass_validate_draw_state :: proc(
     ) {
         return pipeline, false
     }
+    if !_render_pass_blend_constant_validate(
+        impl.device,
+        &pipeline.base,
+        impl.blend_constant_set,
+        loc,
+    ) {
+        return pipeline, false
+    }
     // Required vertex slots and index buffer state must be bound.
     if !_render_pass_draw_slots_validate(
         impl.device,
         &pipeline.base,
         impl.has_vertex_buffer[:],
+        _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+            impl.device,
+            _render_pass_bind_group_space_used(impl.bound_groups[:]),
+            _render_pass_vertex_buffer_space_used(impl.has_vertex_buffer[:]),
+        ),
         impl.has_index_buffer,
         impl.index_format,
         indexed,
-        indexed,
+        require_index,
         loc,
     ) {
         return pipeline, false
     }
     // Validate that bound groups satisfy the pipeline layout.
     if pipeline.layout_impl != nil {
-        if !gles_pipeline_bind_groups_validate(
+        if !gl_pipeline_bind_groups_validate(
+            pipeline.device,
+            pipeline.layout_impl,
+            impl.bound_groups,
+            loc,
+        ) {
+            return pipeline, false
+        }
+        if !gl_bound_groups_texture_selectors_valid(
             pipeline.device,
             pipeline.layout_impl,
             impl.bound_groups,
@@ -1238,7 +1277,7 @@ Note:
 
 - Validates draw state and vertex/instance ranges before recording `Draw_Cmd`.
 */
-gles_render_pass_draw :: proc(
+gl_render_pass_draw :: proc(
     render_pass: Render_Pass,
     vertex_count: u32,
     instance_count: u32,
@@ -1246,12 +1285,12 @@ gles_render_pass_draw :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Validate draw state and vertex/instance ranges before drawing.
-    pipeline, ok := gles_render_pass_validate_draw_state(impl, false, loc)
+    pipeline, ok := gl_render_pass_validate_draw_state(impl, false, false, loc)
     if !ok {
         return
     }
@@ -1285,16 +1324,18 @@ Inputs:
 - `index_count`: Index count.
 - `instance_count`: Instance count.
 - `first_index`: First index offset.
-- `base_vertex`: Signed vertex base; only `0` is supported by WebGL2.
+- `base_vertex`: Signed vertex base; non-zero requires desktop OpenGL 3.2+ or
+  OpenGL ES 3.2+.
 - `first_instance`: First instance index.
 - `loc`: Caller location.
 
 Note:
 
-- Rejects a non-zero `base_vertex`, then validates draw state, instance ranges
-  and the index range before recording `Draw_Indexed_Cmd`.
+- Rejects a non-zero `base_vertex` when the context lacks base-vertex draws,
+  then validates draw state, instance ranges and the index range before
+  recording `Draw_Indexed_Cmd`.
 */
-gles_render_pass_draw_indexed :: proc(
+gl_render_pass_draw_indexed :: proc(
     render_pass: Render_Pass,
     index_count: u32,
     instance_count: u32,
@@ -1303,21 +1344,24 @@ gles_render_pass_draw_indexed :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    // WebGL2 cannot apply a vertex offset to indexed draws.
+    // Contexts without base-vertex draws cannot apply a vertex offset.
     if base_vertex != 0 {
-        gpu_report_validation_error(
-            impl.device,
-            "non-zero base_vertex is not supported by the WebGL2 backend",
-            loc,
-        )
-        return
+        device_impl := gl_device_get_impl(impl.device, loc)
+        if !gl_indexed_base_vertex_supported(&device_impl.caps) {
+            gpu_report_validation_error(
+                impl.device,
+                "non-zero base_vertex requires OpenGL 3.2 or OpenGL ES 3.2",
+                loc,
+            )
+            return
+        }
     }
     // Validate draw state, instance ranges and index range before drawing.
-    pipeline, ok := gles_render_pass_validate_draw_state(impl, true, loc)
+    pipeline, ok := gl_render_pass_validate_draw_state(impl, true, true, loc)
     if !ok {
         return
     }
@@ -1354,28 +1398,265 @@ gles_render_pass_draw_indexed :: proc(
 }
 
 /*
-Reports that an indirect draw path is unavailable on WebGL2.
+Validates and records a multi-draw indirect call.
 
 Inputs:
 
 - `impl`: Open render-pass implementation.
+- `indirect_buffer`: Buffer holding packed indirect draw arguments.
+- `indirect_offset`: Byte offset of the argument array.
+- `count`: Number of argument records to execute.
+- `indexed`: Whether each record is a 20-byte indexed or 16-byte array record.
+- `loc`: Caller location.
+*/
+@(private = "file")
+gl_render_pass_record_multi_draw :: proc(
+    impl: ^GL_Render_Pass_Impl,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    count: u32,
+    indexed: bool,
+    loc := #caller_location,
+) {
+    device_impl := gl_device_get_impl(impl.device, loc)
+    if !gl_multi_draw_indirect_supported(&device_impl.caps) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect calls require desktop OpenGL 4.3 or GL_ARB_multi_draw_indirect",
+            loc,
+        )
+        return
+    }
+    // GL's drawcount is a signed GLsizei.
+    if count > u32(0x7FFF_FFFF) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect count exceeds the GL draw-count limit",
+            loc,
+        )
+        return
+    }
+    if _, state_ok := gl_render_pass_validate_draw_state(impl, indexed, false, loc); !state_ok {
+        return
+    }
+    buffer_impl, buffer_ok := gl_lookup_buffer(impl.device, indirect_buffer, loc)
+    if !buffer_ok {
+        return
+    }
+    args_size := u64(20 if indexed else 16)
+    if !_render_pass_indirect_binding_validate(
+        impl.device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        indirect_offset,
+        u64(count) * args_size,
+        loc,
+    ) {
+        return
+    }
+    if !gl_render_pass_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        indirect_buffer,
+        {.Indirect},
+        loc,
+    ) {
+        return
+    }
+    gl_buffer_add_ref(indirect_buffer, loc)
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indirect_Cmd, loc)
+    cmd.buffer = indirect_buffer
+    cmd.offset = indirect_offset
+    cmd.count = count
+    cmd.family = .Draw_Indexed if indexed else .Draw
+}
+
+/*
+Validates and records a counted multi-draw indirect call.
+
+Inputs:
+
+- `impl`: Open render-pass implementation.
+- `indirect_buffer`: Buffer holding packed indirect draw arguments.
+- `indirect_offset`: Byte offset of the argument array.
+- `count_buffer`: Buffer holding the draw count.
+- `count_buffer_offset`: Byte offset of the count value.
+- `max_count`: Maximum argument records to consider.
+- `indexed`: Whether each record is a 20-byte indexed or 16-byte array record.
+- `loc`: Caller location.
+*/
+@(private = "file")
+gl_render_pass_record_multi_draw_count :: proc(
+    impl: ^GL_Render_Pass_Impl,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    count_buffer: Buffer,
+    count_buffer_offset: u64,
+    max_count: u32,
+    indexed: bool,
+    loc := #caller_location,
+) {
+    device_impl := gl_device_get_impl(impl.device, loc)
+    if !device_has_feature(impl.device, .Multi_Draw_Indirect_Count) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect count requires the [Multi_Draw_Indirect_Count] feature",
+            loc,
+        )
+        return
+    }
+    if !gl_multi_draw_indirect_count_supported(&device_impl.caps) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect count requires desktop OpenGL 4.6 or GL_ARB_indirect_parameters",
+            loc,
+        )
+        return
+    }
+    if max_count > u32(0x7FFF_FFFF) {
+        gpu_report_validation_error(
+            impl.device,
+            "multi-draw indirect max_count exceeds the GL draw-count limit",
+            loc,
+        )
+        return
+    }
+    if _, state_ok := gl_render_pass_validate_draw_state(impl, indexed, false, loc); !state_ok {
+        return
+    }
+    buffer_impl, buffer_ok := gl_lookup_buffer(impl.device, indirect_buffer, loc)
+    if !buffer_ok {
+        return
+    }
+    count_impl, count_ok := gl_lookup_buffer(impl.device, count_buffer, loc)
+    if !count_ok {
+        return
+    }
+    args_size := u64(20 if indexed else 16)
+    if !_render_pass_indirect_binding_validate(
+        impl.device,
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        indirect_offset,
+        u64(max_count) * args_size,
+        loc,
+    ) {
+        return
+    }
+    if !_render_pass_indirect_binding_validate(
+        impl.device,
+        count_impl.visible_size,
+        count_impl.public_usage,
+        count_buffer_offset,
+        4,
+        loc,
+    ) {
+        return
+    }
+    if !gl_render_pass_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        indirect_buffer,
+        {.Indirect},
+        loc,
+    ) {
+        return
+    }
+    if !gl_render_pass_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        count_impl,
+        count_buffer,
+        {.Indirect},
+        loc,
+    ) {
+        return
+    }
+    gl_buffer_add_ref(indirect_buffer, loc)
+    gl_buffer_add_ref(count_buffer, loc)
+    cmd := command_allocator_allocate(
+        &impl.cmdbuf.commands,
+        Multi_Draw_Indirect_Count_Cmd,
+        loc,
+    )
+    cmd.buffer = indirect_buffer
+    cmd.offset = indirect_offset
+    cmd.count_buffer = count_buffer
+    cmd.count_buffer_offset = count_buffer_offset
+    cmd.max_count = max_count
+    cmd.family = .Draw_Indexed if indexed else .Draw
+}
+
+/*
+Validates and records a single indirect draw in the pass.
+
+Inputs:
+
+- `impl`: Open render-pass implementation.
+- `indirect_buffer`: Buffer holding 16-byte (or 20-byte indexed) arguments.
+- `indirect_offset`: Byte offset of the arguments.
+- `indexed`: Whether the draw reads indices and a 20-byte argument struct.
 - `loc`: Caller location.
 
 Note:
 
-- Records no command; the validation error marks the request unsupported.
+- Requires desktop OpenGL 4.0+ or OpenGL ES 3.1+, valid draw state, an
+  `[Indirect]` buffer whose argument struct fits, and records `.Indirect`
+  usage before allocating `Draw_Indirect_Cmd`.
 */
 @(private = "file")
-gles_render_pass_indirect_unsupported :: proc(
-    impl: ^Gles_Render_Pass_Impl,
+gl_render_pass_record_indirect :: proc(
+    impl: ^GL_Render_Pass_Impl,
+    indirect_buffer: Buffer,
+    indirect_offset: u64,
+    indexed: bool,
     loc := #caller_location,
 ) {
-    // Report the unsupported indirect path without recording a command.
-    gpu_report_validation_error(
+    device_impl := gl_device_get_impl(impl.device, loc)
+    if !gl_indirect_draw_supported(&device_impl.caps) {
+        gpu_report_validation_error(
+            impl.device,
+            "indirect draw calls require OpenGL 4.0 or OpenGL ES 3.1",
+            loc,
+        )
+        return
+    }
+    if _, state_ok := gl_render_pass_validate_draw_state(impl, indexed, false, loc); !state_ok {
+        return
+    }
+    buffer_impl, buffer_ok := gl_lookup_buffer(impl.device, indirect_buffer, loc)
+    if !buffer_ok {
+        return
+    }
+    args_size := u64(20 if indexed else 16)
+    if !_render_pass_indirect_binding_validate(
         impl.device,
-        "indirect draw calls are not supported by the WebGL2 backend",
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        indirect_offset,
+        args_size,
         loc,
-    )
+    ) {
+        return
+    }
+    if !gl_render_pass_usage_add_buffer(
+        &impl.cmdbuf.pass_scope,
+        impl.device,
+        buffer_impl,
+        indirect_buffer,
+        {.Indirect},
+        loc,
+    ) {
+        return
+    }
+    gl_buffer_add_ref(indirect_buffer, loc)
+    cmd := command_allocator_allocate(&impl.cmdbuf.commands, Draw_Indirect_Cmd, loc)
+    cmd.buffer = indirect_buffer
+    cmd.offset = indirect_offset
+    cmd.count = 1
+    cmd.family = .Draw_Indexed if indexed else .Draw
 }
 
 /*
@@ -1387,26 +1668,18 @@ Inputs:
 - `indirect_buffer`: Buffer holding 16-byte draw arguments.
 - `indirect_offset`: Byte offset of arguments.
 - `loc`: Caller location.
-
-Note:
-
-- Indirect draws are unsupported by the WebGL2 backend; reports a validation
-  error and records no command.
 */
-gles_render_pass_draw_indirect :: proc(
+gl_render_pass_draw_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = indirect_buffer
-    _ = indirect_offset
-    // Reject the unsupported path after the pass-open check.
-    gles_render_pass_indirect_unsupported(impl, loc)
+    gl_render_pass_record_indirect(impl, indirect_buffer, indirect_offset, false, loc)
 }
 
 /*
@@ -1418,26 +1691,18 @@ Inputs:
 - `indirect_buffer`: Buffer holding 20-byte draw arguments.
 - `indirect_offset`: Byte offset of arguments.
 - `loc`: Caller location.
-
-Note:
-
-- Indirect draws are unsupported by the WebGL2 backend; reports a validation
-  error and records no command.
 */
-gles_render_pass_draw_indexed_indirect :: proc(
+gl_render_pass_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = indirect_buffer
-    _ = indirect_offset
-    // Reject the unsupported path after the pass-open check.
-    gles_render_pass_indirect_unsupported(impl, loc)
+    gl_render_pass_record_indirect(impl, indirect_buffer, indirect_offset, true, loc)
 }
 
 /*
@@ -1453,25 +1718,21 @@ Inputs:
 
 Note:
 
-- Multi-draw indirect calls are unsupported by the WebGL2 backend; reports a
-  validation error and records no command.
+- Requires desktop OpenGL 4.3+ or `GL_ARB_multi_draw_indirect`; GLES and
+  WebGL2 report a validation error and record no command.
 */
-gles_render_pass_multi_draw_indirect :: proc(
+gl_render_pass_multi_draw_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
     offset: u64,
     count: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = buffer
-    _ = offset
-    _ = count
-    // Reject the unsupported path after the pass-open check.
-    gles_render_pass_indirect_unsupported(impl, loc)
+    gl_render_pass_record_multi_draw(impl, buffer, offset, count, false, loc)
 }
 
 /*
@@ -1487,25 +1748,21 @@ Inputs:
 
 Note:
 
-- Multi-draw indirect calls are unsupported by the WebGL2 backend; reports a
-  validation error and records no command.
+- Requires desktop OpenGL 4.3+ or `GL_ARB_multi_draw_indirect`; GLES and
+  WebGL2 report a validation error and record no command.
 */
-gles_render_pass_multi_draw_indexed_indirect :: proc(
+gl_render_pass_multi_draw_indexed_indirect :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
     offset: u64,
     count: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = buffer
-    _ = offset
-    _ = count
-    // Reject the unsupported path after the pass-open check.
-    gles_render_pass_indirect_unsupported(impl, loc)
+    gl_render_pass_record_multi_draw(impl, buffer, offset, count, true, loc)
 }
 
 /*
@@ -1523,10 +1780,11 @@ Inputs:
 
 Note:
 
-- Counted multi-draw indirect calls are unsupported by the WebGL2 backend;
-  reports a validation error and records no command.
+- Requires the `Multi_Draw_Indirect_Count` feature and desktop OpenGL 4.6+ or
+  `GL_ARB_indirect_parameters`; GLES and WebGL2 report a validation error and
+  record no command.
 */
-gles_render_pass_multi_draw_indirect_count :: proc(
+gl_render_pass_multi_draw_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
     offset: u64,
@@ -1535,17 +1793,20 @@ gles_render_pass_multi_draw_indirect_count :: proc(
     max_count: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = buffer
-    _ = offset
-    _ = count_buffer
-    _ = count_buffer_offset
-    _ = max_count
-    // Reject the unsupported path after the pass-open check.
-    gles_render_pass_indirect_unsupported(impl, loc)
+    gl_render_pass_record_multi_draw_count(
+        impl,
+        buffer,
+        offset,
+        count_buffer,
+        count_buffer_offset,
+        max_count,
+        false,
+        loc,
+    )
 }
 
 /*
@@ -1563,10 +1824,11 @@ Inputs:
 
 Note:
 
-- Counted multi-draw indirect calls are unsupported by the WebGL2 backend;
-  reports a validation error and records no command.
+- Requires the `Multi_Draw_Indirect_Count` feature and desktop OpenGL 4.6+ or
+  `GL_ARB_indirect_parameters`; GLES and WebGL2 report a validation error and
+  record no command.
 */
-gles_render_pass_multi_draw_indexed_indirect_count :: proc(
+gl_render_pass_multi_draw_indexed_indirect_count :: proc(
     render_pass: Render_Pass,
     buffer: Buffer,
     offset: u64,
@@ -1575,17 +1837,20 @@ gles_render_pass_multi_draw_indexed_indirect_count :: proc(
     max_count: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
-    _ = buffer
-    _ = offset
-    _ = count_buffer
-    _ = count_buffer_offset
-    _ = max_count
-    // Reject the unsupported path after the pass-open check.
-    gles_render_pass_indirect_unsupported(impl, loc)
+    gl_render_pass_record_multi_draw_count(
+        impl,
+        buffer,
+        offset,
+        count_buffer,
+        count_buffer_offset,
+        max_count,
+        true,
+        loc,
+    )
 }
 
 /*
@@ -1603,14 +1868,14 @@ Note:
 - Requires the [Timestamp_Query_Inside_Passes] feature, a live timestamp query
   set and an in-range slot; retains the query set for the recorded command.
 */
-gles_render_pass_write_timestamp :: proc(
+gl_render_pass_write_timestamp :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Timestamp writes inside passes need the dedicated device feature.
@@ -1623,7 +1888,7 @@ gles_render_pass_write_timestamp :: proc(
         return
     }
     // Resolve the query set, require the timestamp type and an in-range slot.
-    set_impl, ok := gles_lookup_query_set(impl.device, query_set, loc)
+    set_impl, ok := gl_lookup_query_set(impl.device, query_set, loc)
     if !ok {
         return
     }
@@ -1642,7 +1907,7 @@ gles_render_pass_write_timestamp :: proc(
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
     cmd.query_set = query_set
     cmd.query_index = query_index
-    gles_query_set_add_ref(query_set, loc)
+    gl_query_set_add_ref(query_set, loc)
 }
 
 /*
@@ -1659,13 +1924,13 @@ Note:
 - Requires a pass occlusion query set of type `.Occlusion`, no active query and
   an unused query slot; records `Begin_Occlusion_Query_Cmd`.
 */
-gles_render_pass_begin_occlusion_query :: proc(
+gl_render_pass_begin_occlusion_query :: proc(
     render_pass: Render_Pass,
     query_index: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // The pass must carry an occlusion query set of the right type.
@@ -1673,7 +1938,7 @@ gles_render_pass_begin_occlusion_query :: proc(
         gpu_report_validation_error(impl.device, "render pass has no occlusion query set", loc)
         return
     }
-    set_impl, ok := gles_lookup_query_set(impl.device, impl.occlusion_query_set, loc)
+    set_impl, ok := gl_lookup_query_set(impl.device, impl.occlusion_query_set, loc)
     if !ok {
         return
     }
@@ -1689,7 +1954,18 @@ gles_render_pass_begin_occlusion_query :: proc(
         gpu_report_validation_error(impl.device, "an occlusion query is already active", loc)
         return
     }
-    for used in impl.occlusion_used {
+    inline_count := min(impl.occlusion_used_count, u32(len(impl.occlusion_used_inline)))
+    for i in 0 ..< inline_count {
+        if impl.occlusion_used_inline[i] == query_index {
+            gpu_report_validation_error(
+                impl.device,
+                "a query slot can only be used once per render pass",
+                loc,
+            )
+            return
+        }
+    }
+    for used in impl.occlusion_used_overflow {
         if used == query_index {
             gpu_report_validation_error(
                 impl.device,
@@ -1700,7 +1976,12 @@ gles_render_pass_begin_occlusion_query :: proc(
         }
     }
     // Mark the slot used, activate the query and record the begin command.
-    append(&impl.occlusion_used, query_index)
+    if impl.occlusion_used_count < u32(len(impl.occlusion_used_inline)) {
+        impl.occlusion_used_inline[impl.occlusion_used_count] = query_index
+        impl.occlusion_used_count += 1
+    } else {
+        append(&impl.occlusion_used_overflow, query_index)
+    }
     impl.has_occlusion_query = true
     impl.active_occlusion_index = query_index
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Begin_Occlusion_Query_Cmd, loc)
@@ -1720,9 +2001,9 @@ Note:
 - Reports an error when no occlusion query is active; otherwise records
   `End_Occlusion_Query_Cmd`.
 */
-gles_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #caller_location) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+gl_render_pass_end_occlusion_query :: proc(render_pass: Render_Pass, loc := #caller_location) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // An end without a matching begin is a validation error.
@@ -1750,14 +2031,14 @@ Note:
 - Pipeline-statistics queries are unsupported by the WebGL2 backend; reports a
   validation error and records no command.
 */
-gles_render_pass_begin_pipeline_statistics_query :: proc(
+gl_render_pass_begin_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     query_set: Query_Set,
     query_index: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     _ = query_set
@@ -1783,12 +2064,12 @@ Note:
 - Pipeline-statistics queries are unsupported by the WebGL2 backend; reports a
   validation error and records no command.
 */
-gles_render_pass_end_pipeline_statistics_query :: proc(
+gl_render_pass_end_pipeline_statistics_query :: proc(
     render_pass: Render_Pass,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Report the unsupported query type without recording a command.
@@ -1815,21 +2096,21 @@ Note:
   with validation errors.
 - Compatible bundles are retained for `Execute_Bundle_Cmd`.
 */
-gles_render_pass_execute_bundles :: proc(
+gl_render_pass_execute_bundles :: proc(
     render_pass: Render_Pass,
     bundles: []Render_Bundle,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Validate, usage-check, retain and record each compatible bundle.
     for bundle in bundles {
-        if !gles_render_bundle_compatible_with_pass(impl, bundle, loc) {
+        if !gl_render_bundle_compatible_with_pass(impl, bundle, loc) {
             continue
         }
-        bundle_impl, bundle_ok := gles_render_bundle_lookup(impl.device, bundle, loc)
+        bundle_impl, bundle_ok := gl_render_bundle_lookup(impl.device, bundle, loc)
         if !bundle_ok {
             continue
         }
@@ -1847,7 +2128,7 @@ gles_render_pass_execute_bundles :: proc(
             continue
         }
         // Retain the bundle for the recorded replay command.
-        gles_render_bundle_add_ref(bundle, loc)
+        gl_render_bundle_add_ref(bundle, loc)
         cmd := command_allocator_allocate(&impl.cmdbuf.commands, Execute_Bundle_Cmd, loc)
         cmd.bundle = bundle
     }
@@ -1867,18 +2148,18 @@ Note:
 - The label is copied into the command-buffer arena; WebGL2 replay ignores the
   recorded marker.
 */
-gles_render_pass_insert_debug_marker :: proc(
+gl_render_pass_insert_debug_marker :: proc(
     render_pass: Render_Pass,
     marker_label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Copy the label into arena storage for the recorded marker command.
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Insert_Debug_Marker_Cmd, loc)
-    cmd.label = gles_cmdbuf_dup_string(impl.cmdbuf, marker_label)
+    cmd.label = gl_cmdbuf_dup_string(impl.cmdbuf, marker_label)
 }
 
 /*
@@ -1894,19 +2175,19 @@ Note:
 
 - Tracks the push depth so unclosed groups are reported when the pass ends.
 */
-gles_render_pass_push_debug_group :: proc(
+gl_render_pass_push_debug_group :: proc(
     render_pass: Render_Pass,
     group_label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Track nesting and record the push with an arena-copied label.
     impl.debug_group_depth += 1
     cmd := command_allocator_allocate(&impl.cmdbuf.commands, Push_Debug_Group_Cmd, loc)
-    cmd.label = gles_cmdbuf_dup_string(impl.cmdbuf, group_label)
+    cmd.label = gl_cmdbuf_dup_string(impl.cmdbuf, group_label)
 }
 
 /*
@@ -1922,9 +2203,9 @@ Note:
 - A pop without a matching push reports an underflow error and invalidates the
   pass.
 */
-gles_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #caller_location) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    if !gles_render_pass_check_open(impl, loc) {
+gl_render_pass_pop_debug_group :: proc(render_pass: Render_Pass, loc := #caller_location) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    if !gl_render_pass_check_open(impl, loc) {
         return
     }
     // Reject pops below the bottom of the debug group stack.
@@ -1954,8 +2235,8 @@ Note:
 - Records the end-of-pass timestamp when configured, clears encoder rendering
   state and drops the per-pass usage scope.
 */
-gles_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
+gl_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
     if !impl.is_rendering || impl.is_invalid {
         gpu_report_validation_error(impl.device, "render pass has ended", loc)
         return
@@ -1990,11 +2271,11 @@ gles_render_pass_end :: proc(render_pass: Render_Pass, loc := #caller_location) 
         ts := command_allocator_allocate(&impl.cmdbuf.commands, Write_Timestamp_Cmd, loc)
         ts.query_set = impl.timestamp_writes.query_set
         ts.query_index = impl.timestamp_writes.end_of_pass_write_index
-        gles_query_set_add_ref(ts.query_set, loc)
+        gl_query_set_add_ref(ts.query_set, loc)
     }
     // Clear pass/encoder rendering state and drop the pass usage scope.
     impl.is_rendering = false
-    encoder_impl := gles_command_encoder_get_impl(impl.encoder, loc)
+    encoder_impl := gl_command_encoder_get_impl(impl.encoder, loc)
     encoder_impl.is_rendering = false
     usage_scope_clear(&impl.cmdbuf.pass_scope)
 }
@@ -2011,9 +2292,9 @@ Returns:
 
 - The owned label string stored on the pass implementation.
 */
-gles_render_pass_get_label :: proc(render_pass: Render_Pass, loc := #caller_location) -> string {
+gl_render_pass_get_label :: proc(render_pass: Render_Pass, loc := #caller_location) -> string {
     // Return the owned label stored on the pass implementation.
-    return gles_render_pass_get_impl(render_pass, loc).label
+    return gl_render_pass_get_impl(render_pass, loc).label
 }
 
 /*
@@ -2029,15 +2310,15 @@ Note:
 
 - Clones the new label with the device allocator before freeing the old copy.
 */
-gles_render_pass_set_label :: proc(
+gl_render_pass_set_label :: proc(
     render_pass: Render_Pass,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
+    impl := gl_render_pass_get_impl(render_pass, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Replace the owned label using the device allocator.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -2048,8 +2329,8 @@ Inputs:
 - `render_pass`: Render pass to retain.
 - `loc`: Caller location.
 */
-gles_render_pass_add_ref :: proc(render_pass: Render_Pass, loc := #caller_location) {
-    impl := gles_render_pass_get_impl(render_pass, loc)
+gl_render_pass_add_ref :: proc(render_pass: Render_Pass, loc := #caller_location) {
+    impl := gl_render_pass_get_impl(render_pass, loc)
     // Retain the render-pass implementation.
     add_ref(impl, loc)
 }
@@ -2068,14 +2349,14 @@ Note:
   and encoding state, frees query-slot storage and the label, and retires the
   device table entry.
 */
-gles_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_location) {
+gl_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_location) {
     if render_pass == {} {
         return
     }
-    device_impl := gles_device_get_impl(render_pass.device, loc)
+    device_impl := gl_device_get_impl(render_pass.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.render_passes,
-        unpack_handle(Gles_Render_Pass_Handle, render_pass.handle),
+        unpack_handle(GL_Render_Pass_Handle, render_pass.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
@@ -2085,14 +2366,14 @@ gles_render_pass_release :: proc(render_pass: Render_Pass, loc := #caller_locati
         // Close active rendering/encoding state on the owning encoder.
         context.allocator = device_impl.allocator
         if impl.is_rendering {
-            encoder_impl := gles_command_encoder_get_impl(impl.encoder, loc)
+            encoder_impl := gl_command_encoder_get_impl(impl.encoder, loc)
             impl.is_rendering = false
             encoder_impl.is_rendering = false
             encoder_impl.is_encoding = false
         }
         // Free pass-owned query storage and label, then retire the table entry.
-        if impl.occlusion_used != nil {
-            delete(impl.occlusion_used)
+        if impl.occlusion_used_overflow != nil {
+            delete(impl.occlusion_used_overflow)
         }
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)

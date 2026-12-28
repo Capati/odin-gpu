@@ -181,6 +181,10 @@ cts_encoder_open_state_non_pass :: proc(t: ^testing.T) {
     defer cts_open_ctx_free(&ctx)
 
     for cmd in 0 ..< 11 {
+        // Compute passes and occlusion query resolves are unsupported on GL.
+        if cts_gl_class(f) && (cmd == 0 || cmd == 10) {
+            continue
+        }
         for finished in 0 ..< 2 {
             encoder := gpu.device_create_command_encoder(f.device)
             first: gpu.Command_Buffer
@@ -235,6 +239,10 @@ cts_encoder_open_state_render_pass :: proc(t: ^testing.T) {
     defer cts_open_ctx_free(&ctx)
 
     for cmd in 0 ..< 18 {
+        // Indirect draws and occlusion queries are unsupported on GL.
+        if cts_gl_class(f) && (cmd == 2 || cmd == 3 || cmd == 12 || cmd == 13) {
+            continue
+        }
         for state in 0 ..< 3 {
             encoder := gpu.device_create_command_encoder(f.device)
             pass := gpu.command_encoder_begin_render_pass(encoder, {
@@ -317,6 +325,10 @@ cts_encoder_open_state_render_bundle :: proc(t: ^testing.T) {
     defer cts_open_ctx_free(&ctx)
 
     for cmd in 0 ..< 11 {
+        // Indirect draws are unsupported on GL.
+        if cts_gl_class(f) && (cmd == 2 || cmd == 3) {
+            continue
+        }
         for finished in 0 ..< 2 {
             formats := [1]gpu.Texture_Format{.RGBA8_Unorm}
             encoder := gpu.device_create_render_bundle_encoder(f.device, {
@@ -363,6 +375,11 @@ cts_open_issue_compute :: proc(
 
 @(test)
 cts_encoder_open_state_compute_pass :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     ctx := cts_open_ctx(f)

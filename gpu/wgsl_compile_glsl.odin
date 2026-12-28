@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -33,6 +33,8 @@ Wgsl_GLSL_Entry :: struct {
     source:      string,
     // Owned binding sidecar consumed by the GLES/WebGL2 backend.
     bindings:    string,
+    // Owned entry-point interface snapshot used for pipeline validation.
+    io:          Shader_Entry_Point_Io,
 }
 
 /*
@@ -107,8 +109,8 @@ Note:
   slice is not cleared because it is passed by value.
 */
 free_wgsl_glsl_entries :: proc(entries: []Wgsl_GLSL_Entry, allocator: runtime.Allocator) {
-    // Release each owned string, then the entry array itself.
-    for entry in entries {
+    // Release each owned string and interface snapshot, then the entry array.
+    for &entry in entries {
         if entry.entry_point != "" {
             delete(entry.entry_point, allocator)
         }
@@ -118,6 +120,7 @@ free_wgsl_glsl_entries :: proc(entries: []Wgsl_GLSL_Entry, allocator: runtime.Al
         if entry.bindings != "" {
             delete(entry.bindings, allocator)
         }
+        shader_io_entry_destroy(&entry.io, allocator)
     }
     if entries != nil {
         delete(entries, allocator)
@@ -125,12 +128,13 @@ free_wgsl_glsl_entries :: proc(entries: []Wgsl_GLSL_Entry, allocator: runtime.Al
 }
 
 /*
-Compiles the render entry points of a WGSL module to GLSL ES 3.00 variants.
+Compiles the render entry points of a WGSL module to GLSL variants.
 
 Inputs:
 
 - `src`: WGSL source text, borrowed only for the duration of the call.
 - `allocator`: Allocator owning the returned entries and their strings.
+- `target`: GLSL dialect and version to emit (defaults to GLSL ES 3.00).
 
 Returns:
 
@@ -147,6 +151,7 @@ Note:
 wgsl_compile_to_glsl_entries :: proc(
     src: string,
     allocator: runtime.Allocator,
+    target := shader.Glsl_Target.OpenGL_ES_3_0,
 ) -> (
     entries: []Wgsl_GLSL_Entry,
     err: string,
@@ -200,15 +205,22 @@ wgsl_compile_to_glsl_entries :: proc(
         )
     }
 
-    // Accumulate render variants; compute entry points are skipped up front and
-    // partial results are freed on any later failure.
+    // Reflect the module once so every emitted entry carries its stage IO.
+    reflection := shader.reflect_module(lowered.module, ta)
+    defer shader.reflect_destroy(reflection)
+
+    // Accumulate compiled variants; compute entry points only compile when the
+    // GLSL target supports them, and partial results are freed on failure.
     out: [dynamic]Wgsl_GLSL_Entry
     out.allocator = allocator
     for ep in lowered.module.entry_points {
-        if ep.stage == .Compute {
+        if ep.stage == .Compute && !shader.glsl_target_supports_compute(target) {
             continue
         }
-        compiled := shader.glsl_compile(lowered.module, shader.Glsl_Options{entry_point = ep.name})
+        compiled := shader.glsl_compile(
+            lowered.module,
+            shader.Glsl_Options{entry_point = ep.name, target = target},
+        )
         if !shader.glsl_result_ok(&compiled) || len(compiled.outputs) == 0 {
             err_text := format_wgsl_glsl_errors(
                 src,
@@ -230,25 +242,34 @@ wgsl_compile_to_glsl_entries :: proc(
             case .Fragment:
                 stage = .Fragment
             case .Compute:
-                continue
+                stage = .Compute
             case:
                 continue
+            }
+            io: Shader_Entry_Point_Io
+            if reflected := shader_io_find_reflected_entry(
+                reflection,
+                stage,
+                output.entry_point,
+            ); reflected != nil {
+                io = shader_io_entry_from_reflection(lowered.module, reflected^, allocator)
             }
             append(&out, Wgsl_GLSL_Entry {
                 entry_point = strings.clone(output.entry_point, allocator),
                 stage       = stage,
                 source      = strings.clone(output.source, allocator),
                 bindings    = strings.clone(output.bindings, allocator),
+                io          = io,
             })
         }
         shader.glsl_result_destroy(&compiled)
     }
 
-    // Reject modules that produced no render variant.
+    // Reject modules that produced no variant for this GLSL target.
     if len(out) == 0 {
         delete(out)
         return nil, strings.clone(
-            "shader has no vertex or fragment entry points supported by the WebGL2 backend",
+            "shader has no supported entry points for this GLSL target",
             allocator,
         )
     }

@@ -664,6 +664,7 @@ vk_render_bundle_draw_state_ready :: proc(
     layout_impl: ^VK_Pipeline_Layout_Impl,
     slots: ^[MAX_BIND_GROUPS]VK_Bind_Group_Slot,
     vertex_bound: ^[MAX_VERTEX_BUFFERS]bool,
+    slot_limit_exceeded: bool,
     index_format: Index_Format,
     has_index_buffer: bool,
     indexed: bool,
@@ -690,19 +691,17 @@ vk_render_bundle_draw_state_ready :: proc(
         return false
     }
     // Verify required vertex slots and indexed state for this draw family.
-    if !_render_pass_draw_slots_validate(
+    return _render_pass_draw_slots_validate(
         device,
         &pipeline_impl.base,
         vertex_bound[:],
+        slot_limit_exceeded,
         has_index_buffer,
         index_format,
         indexed,
         require_index,
         loc,
-    ) {
-        return false
-    }
-    return true
+    )
 }
 
 /*
@@ -787,6 +786,9 @@ vk_render_bundle_validate_draw_state :: proc(
     slots: [MAX_BIND_GROUPS]VK_Bind_Group_Slot
     vertex_bound: [MAX_VERTEX_BUFFERS]bool
     vertex_sizes: [MAX_VERTEX_BUFFERS]u64
+    bind_group_assigned_mask: u32
+    vertex_bound_mask: u32
+    slot_limit_exceeded: bool
     active_pipeline: Render_Pipeline
     pipeline_impl: ^VK_Render_Pipeline_Impl
     layout_impl: ^VK_Pipeline_Layout_Impl
@@ -810,11 +812,31 @@ vk_render_bundle_validate_draw_state :: proc(
             if cmd.index < MAX_BIND_GROUPS {
                 if cmd.bind_group == {} {
                     slots[cmd.index] = {}
+                    new_mask := bind_group_assigned_mask &~ (u32(1) << cmd.index)
+                    if new_mask != bind_group_assigned_mask {
+                        bind_group_assigned_mask = new_mask
+                        slot_limit_exceeded =
+                            _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+                                device,
+                                _render_pass_slot_mask_space_used(bind_group_assigned_mask),
+                                _render_pass_slot_mask_space_used(vertex_bound_mask),
+                            )
+                    }
                 } else {
                     slots[cmd.index] = VK_Bind_Group_Slot {
                         group      = cmd.bind_group,
                         group_impl = cmd.group_impl,
                         assigned   = true,
+                    }
+                    new_mask := bind_group_assigned_mask | (u32(1) << cmd.index)
+                    if new_mask != bind_group_assigned_mask {
+                        bind_group_assigned_mask = new_mask
+                        slot_limit_exceeded =
+                            _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+                                device,
+                                _render_pass_slot_mask_space_used(bind_group_assigned_mask),
+                                _render_pass_slot_mask_space_used(vertex_bound_mask),
+                            )
                     }
                 }
             }
@@ -822,6 +844,16 @@ vk_render_bundle_validate_draw_state :: proc(
             if cmd.slot < MAX_VERTEX_BUFFERS {
                 vertex_bound[cmd.slot] = true
                 vertex_sizes[cmd.slot] = cmd.size
+                new_mask := vertex_bound_mask | (u32(1) << cmd.slot)
+                if new_mask != vertex_bound_mask {
+                    vertex_bound_mask = new_mask
+                    slot_limit_exceeded =
+                        _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+                            device,
+                            _render_pass_slot_mask_space_used(bind_group_assigned_mask),
+                            _render_pass_slot_mask_space_used(vertex_bound_mask),
+                        )
+                }
             }
         case Bundle_Set_Index_Buffer_Cmd:
             has_index_buffer = true
@@ -836,6 +868,7 @@ vk_render_bundle_validate_draw_state :: proc(
                 layout_impl,
                 &slots,
                 &vertex_bound,
+                slot_limit_exceeded,
                 index_format,
                 has_index_buffer,
                 false,
@@ -868,6 +901,7 @@ vk_render_bundle_validate_draw_state :: proc(
                 layout_impl,
                 &slots,
                 &vertex_bound,
+                slot_limit_exceeded,
                 index_format,
                 has_index_buffer,
                 true,
@@ -912,6 +946,7 @@ vk_render_bundle_validate_draw_state :: proc(
                     layout_impl,
                     &slots,
                     &vertex_bound,
+                    slot_limit_exceeded,
                     index_format,
                     has_index_buffer,
                     true,
@@ -929,6 +964,7 @@ vk_render_bundle_validate_draw_state :: proc(
                     layout_impl,
                     &slots,
                     &vertex_bound,
+                    slot_limit_exceeded,
                     index_format,
                     has_index_buffer,
                     false,

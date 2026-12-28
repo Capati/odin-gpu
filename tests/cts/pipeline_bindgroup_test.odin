@@ -201,6 +201,11 @@ cts_pb_view :: proc(device: gpu.Device) -> (gpu.Texture, gpu.Texture_View) {
 
 @(test)
 cts_pipeline_bindgroup_mismatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_pb_view(f.device)
@@ -328,6 +333,11 @@ cts_pb_run_empty :: proc(
 
 @(test)
 cts_pipeline_bindgroup_empty_compute :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     for use_null in 0 ..< 2 {
@@ -394,6 +404,11 @@ cts_pb_run_equivalence :: proc(
 
 @(test)
 cts_pipeline_bindgroup_equivalence_buffer :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_pb_view(f.device)
@@ -422,6 +437,11 @@ cts_pipeline_bindgroup_equivalence_buffer :: proc(t: ^testing.T) {
 
 @(test)
 cts_pipeline_bindgroup_equivalence_sampler :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_pb_view(f.device)
@@ -542,6 +562,11 @@ cts_pb_bindings_case :: proc(
 
 @(test)
 cts_pipeline_bindgroup_equivalence_bindings :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_pb_view(f.device)
@@ -567,6 +592,11 @@ cts_pipeline_bindgroup_equivalence_bindings :: proc(t: ^testing.T) {
 
 @(test)
 cts_pipeline_bindgroup_equivalence_visibility :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_pb_view(f.device)
@@ -737,6 +767,11 @@ cts_pb_resource_case :: proc(
 
 @(test)
 cts_pipeline_bindgroup_equivalence_resources :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     target, view := cts_pb_view(f.device)

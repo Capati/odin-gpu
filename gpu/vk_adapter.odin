@@ -2000,6 +2000,7 @@ vk_create_adapter :: proc(
     // Translate Vulkan's limits into the public `Limits` struct, clamping a
     // few values that WebGPU or the backend caps at 32-bit/WebGPU bounds.
     max_groups := min(vk_limits.maxBoundDescriptorSets, u32(MAX_BIND_GROUPS))
+    max_vertex_buffers := min(vk_limits.maxVertexInputBindings, u32(MAX_VERTEX_BUFFERS))
     out.limits = {
         max_texture_dimension_1d                            = vk_limits.maxImageDimension1D,
         max_texture_dimension_2d                            =
@@ -2010,8 +2011,7 @@ vk_create_adapter :: proc(
         max_texture_dimension_3d                            = vk_limits.maxImageDimension3D,
         max_texture_array_layers                            = vk_limits.maxImageArrayLayers,
         max_bind_groups                                     = max_groups,
-        max_bind_groups_plus_vertex_buffers                 =
-            max_groups + max(u32(max(vk_limits.maxVertexInputBindings, 0)), u32(0)),
+        max_bind_groups_plus_vertex_buffers                 = MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS,
         max_bindings_per_bind_group                         = max(1000, max_per_set),
         max_dynamic_uniform_buffers_per_pipeline_layout     =
             min(vk_limits.maxDescriptorSetUniformBuffersDynamic, max_uniforms),
@@ -2030,7 +2030,7 @@ vk_create_adapter :: proc(
             u32(max(vk_limits.minUniformBufferOffsetAlignment, 32)),
         min_storage_buffer_offset_alignment                 =
             u32(max(vk_limits.minStorageBufferOffsetAlignment, 32)),
-        max_vertex_buffers                                  = vk_limits.maxVertexInputBindings,
+        max_vertex_buffers                                  = max_vertex_buffers,
         max_buffer_size                                     = max_buffer_size,
         max_vertex_attributes                               = vk_limits.maxVertexInputAttributes,
         max_vertex_buffer_array_stride                      =

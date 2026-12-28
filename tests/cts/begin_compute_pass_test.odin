@@ -84,6 +84,11 @@ cts_begin_compute_pass_query_type :: proc(t: ^testing.T) {
 
 @(test)
 cts_begin_compute_pass_invalid_set :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     device, have := cts_compute_feature_device(
@@ -115,6 +120,11 @@ cts_begin_compute_pass_invalid_set :: proc(t: ^testing.T) {
 
 @(test)
 cts_begin_compute_pass_query_index :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     device, have := cts_compute_feature_device(
@@ -154,6 +164,11 @@ cts_begin_compute_pass_query_index :: proc(t: ^testing.T) {
 
 @(test)
 cts_begin_compute_pass_device_mismatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     features := []gpu.Feature_Name{.Timestamp_Query}

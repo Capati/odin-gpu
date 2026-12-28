@@ -127,6 +127,70 @@ gpu_validate :: proc(
 }
 
 /*
+Reports a resource-budget violation with the actual count and configured limit.
+
+Inputs:
+
+- `device`: Device receiving the validation error.
+- `actual`: Resource count requested by the descriptor.
+- `limit`: Corresponding device limit.
+- `message`: Base diagnostic text.
+- `limit_name`: Name of the device-limit field included in the diagnostic.
+- `stage`: Dense stage index (0 vertex, 1 fragment, 2 compute), or a negative
+  value for a pipeline-wide limit.
+- `loc`: Caller location reported with the error.
+
+Returns:
+
+- `true` when `actual <= limit`; otherwise reports the detailed error and
+  returns `false`.
+*/
+gpu_validate_budget :: proc(
+    device: Device,
+    actual, limit: u64,
+    message: string,
+    limit_name: string,
+    stage: int = -1,
+    loc := #caller_location,
+) -> bool {
+    if actual <= limit {
+        return true
+    }
+    stage_name: string
+    switch stage {
+    case 0:
+        stage_name = "vertex stage"
+    case 1:
+        stage_name = "fragment stage"
+    case 2:
+        stage_name = "compute stage"
+    case:
+        stage_name = "stage"
+    }
+    if stage >= 0 {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf(
+                "%s: %s uses %d, limit %s is %d",
+                message,
+                stage_name,
+                actual,
+                limit_name,
+                limit,
+            ),
+            loc,
+        )
+    } else {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf("%s: %d used, limit %s is %d", message, actual, limit_name, limit),
+            loc,
+        )
+    }
+    return false
+}
+
+/*
 Captures `error_type` and `message` in the innermost matching error scope.
 
 The scope stack is searched newest to oldest. The first error captured by an

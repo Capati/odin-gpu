@@ -381,6 +381,7 @@ Feature_Name :: enum i32 {
     //
     // - DX12
     // - Vulkan 1.2+ (or `VK_KHR_draw_indirect_count`)
+    // - OpenGL 4.6+ (or `GL_ARB_indirect_parameters`)
     //
     // This is a native only feature.
     Multi_Draw_Indirect_Count,

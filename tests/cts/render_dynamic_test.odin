@@ -264,6 +264,90 @@ cts_dynamic_set_blend_constant :: proc(t: ^testing.T) {
     }
 }
 
+@(private = "file")
+cts_blend_constant_pipeline :: proc(f: CTS_Fixture, uses_constant: bool) -> gpu.Render_Pipeline {
+    blend: gpu.Blend_State
+    if uses_constant {
+        blend = gpu.Blend_State {
+            color = {
+                operation  = .Add,
+                src_factor = .Constant,
+                dst_factor = .One_Minus_Constant,
+            },
+            alpha = gpu.BLEND_COMPONENT_REPLACE,
+        }
+    } else {
+        blend = gpu.BLEND_STATE_NORMAL
+    }
+    targets := [1]gpu.Color_Target_State {
+        {format = .RGBA8_Unorm, blend = &blend, write_mask = gpu.COLOR_WRITES_ALL},
+    }
+    return cts_make_render_pipeline_full(f.device, targets[:], nil, 1)
+}
+
+@(private = "file")
+cts_draw_with_blend_constant :: proc(
+    f: CTS_Fixture,
+    view: gpu.Texture_View,
+    pipeline: gpu.Render_Pipeline,
+    set_before_pipeline: bool,
+    set_after_pipeline: bool,
+) -> int {
+    before := cts_errors()
+    attachments := [1]gpu.Render_Pass_Color_Attachment {
+        {view = view, ops = {load = .Load, store = .Store}},
+    }
+    encoder := gpu.device_create_command_encoder(f.device)
+    pass := gpu.command_encoder_begin_render_pass(encoder, {
+        color_attachments = attachments[:],
+    })
+    if set_before_pipeline {
+        gpu.render_pass_set_blend_constant(pass, {0.25, 0.5, 0.75, 1.0})
+    }
+    gpu.render_pass_set_pipeline(pass, pipeline)
+    if set_after_pipeline {
+        gpu.render_pass_set_blend_constant(pass, {0.25, 0.5, 0.75, 1.0})
+    }
+    gpu.render_pass_set_viewport(pass, 0, 0, 16, 16, 0, 1)
+    gpu.render_pass_set_scissor_rect(pass, 0, 0, 16, 16)
+    gpu.render_pass_draw(pass, 3, 1, 0, 0)
+    gpu.render_pass_end(pass)
+    cb := gpu.command_encoder_finish(encoder)
+    errors := cts_errors() - before
+    if cb != {} {
+        gpu.command_buffer_release(cb)
+    }
+    gpu.command_encoder_release(encoder)
+    return errors
+}
+
+@(test)
+cts_dynamic_blend_constant_required_for_draw :: proc(t: ^testing.T) {
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+    texture, view := cts_dynamic_target(f, 16, 16)
+    defer gpu.texture_release(texture)
+    defer gpu.texture_view_release(view)
+
+    plain := cts_blend_constant_pipeline(f, false)
+    constant := cts_blend_constant_pipeline(f, true)
+    defer gpu.render_pipeline_release(plain)
+    defer gpu.render_pipeline_release(constant)
+    testing.expect(t, plain != {} && constant != {}, "failed to create blend pipelines")
+
+    errors := cts_draw_with_blend_constant(f, view, plain, false, false)
+    cts_expect_outcome(t, errors, false, "draw with a pipeline that does not use the blend constant")
+
+    errors = cts_draw_with_blend_constant(f, view, constant, false, false)
+    cts_expect_outcome(t, errors, true, "draw using the blend constant without setting it")
+
+    errors = cts_draw_with_blend_constant(f, view, constant, true, false)
+    cts_expect_outcome(t, errors, false, "blend constant set before the pipeline")
+
+    errors = cts_draw_with_blend_constant(f, view, constant, false, true)
+    cts_expect_outcome(t, errors, false, "blend constant set after the pipeline")
+}
+
 @(test)
 cts_dynamic_set_stencil_reference :: proc(t: ^testing.T) {
     f := cts_make_fixture()

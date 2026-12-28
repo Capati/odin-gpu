@@ -536,6 +536,8 @@ Wgsl_HLSL_Entry :: struct {
     source:      string,
     // Owned binding sidecar consumed by the D3D11 backend.
     bindings:    string,
+    // Owned entry-point interface snapshot used for pipeline validation.
+    io:          Shader_Entry_Point_Io,
 }
 
 /*
@@ -552,8 +554,8 @@ Note:
   slice is not cleared because it is passed by value.
 */
 free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Allocator) {
-    // Release each owned string, then the entry array itself.
-    for entry in entries {
+    // Release each owned string and interface snapshot, then the entry array.
+    for &entry in entries {
         if entry.entry_point != "" {
             delete(entry.entry_point, allocator)
         }
@@ -563,6 +565,7 @@ free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Al
         if entry.bindings != "" {
             delete(entry.bindings, allocator)
         }
+        shader_io_entry_destroy(&entry.io, allocator)
     }
     if entries != nil {
         delete(entries, allocator)
@@ -634,6 +637,10 @@ wgsl_compile_to_hlsl_entries :: proc(
         return nil, strings.clone("WGSL module has no entry points", allocator)
     }
 
+    // Reflect the module once so every emitted entry carries its stage IO.
+    reflection := shader.reflect_module(lowered.module, ta)
+    defer shader.reflect_destroy(reflection)
+
     // Accumulate one entry per compiled output; partial results are freed on
     // any later failure.
     out: [dynamic]Wgsl_HLSL_Entry
@@ -669,11 +676,20 @@ wgsl_compile_to_hlsl_entries :: proc(
             case:
                 continue
             }
+            io: Shader_Entry_Point_Io
+            if reflected := shader_io_find_reflected_entry(
+                reflection,
+                stage,
+                output.entry_point,
+            ); reflected != nil {
+                io = shader_io_entry_from_reflection(lowered.module, reflected^, allocator)
+            }
             append(&out, Wgsl_HLSL_Entry {
                 entry_point = strings.clone(output.entry_point, allocator),
                 stage       = stage,
                 source      = strings.clone(output.source, allocator),
                 bindings    = strings.clone(output.bindings, allocator),
+                io          = io,
             })
         }
         shader.hlsl_result_destroy(&compiled)

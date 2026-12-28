@@ -146,6 +146,11 @@ cts_texture_usage_color_attachments :: proc(t: ^testing.T) {
 
 @(test)
 cts_texture_usage_color_attachment_and_group :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Render_Attachment, .Texture_Binding, .Storage_Binding})
@@ -343,6 +348,11 @@ cts_texture_usage_depth_stencil_attachment_and_group :: proc(t: ^testing.T) {
 
 @(test)
 cts_texture_usage_multiple_bind_groups :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -493,6 +503,11 @@ cts_tu_rebind_row :: proc(
 
 @(test)
 cts_texture_usage_same_index_color :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -634,6 +649,11 @@ cts_tu_unused_render_row :: proc(
 
 @(test)
 cts_texture_usage_unused_bind_group :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -878,6 +898,11 @@ cts_tu_view_usage :: proc(texture: gpu.Texture, usage: gpu.Texture_Usages) -> gp
 
 @(test)
 cts_texture_usage_view_usages :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_rp_texture(
@@ -1023,6 +1048,11 @@ cts_tu_pass_with_group :: proc(
 
 @(test)
 cts_texture_usage_scope_basic_render :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -1094,6 +1124,11 @@ cts_tu_split_pass_row :: proc(
 
 @(test)
 cts_texture_usage_scope_pass_boundary :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -1211,6 +1246,11 @@ cts_tu_visibility_group :: proc(
 
 @(test)
 cts_texture_usage_visibility_storage :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -1305,6 +1345,11 @@ cts_tu_two_use_row :: proc(
 
 @(test)
 cts_texture_usage_unused_bindings_in_pipeline :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -1380,6 +1425,11 @@ cts_tu_bundle_row :: proc(
 
 @(test)
 cts_texture_usage_bindings_in_bundle :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -1427,6 +1477,11 @@ cts_texture_usage_bindings_in_bundle :: proc(t: ^testing.T) {
 
 @(test)
 cts_texture_usage_replaced_binding :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     first_texture := cts_tu_texture(f, {.Texture_Binding})
@@ -1545,6 +1600,11 @@ cts_texture_usage_combination_aspect :: proc(t: ^testing.T) {
 
 @(test)
 cts_texture_usage_no_dispatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_tu_texture(f, {.Texture_Binding, .Storage_Binding})
@@ -1574,6 +1634,11 @@ cts_texture_usage_no_dispatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_texture_usage_combination_color :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     texture := cts_rp_texture(

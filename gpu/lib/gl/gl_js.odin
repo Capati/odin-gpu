@@ -137,6 +137,10 @@ compressed_texture_astc_supports_hdr_profile :: proc() -> bool {
     return gl.ASTCSupportHDRProfile()
 }
 
+supports_vertex_attrib_binding :: proc "contextless" () -> bool {
+    return false
+}
+
 supports_debug :: proc "contextless" () -> bool {
     return false
 }
@@ -905,8 +909,78 @@ named_buffer_sub_data_u8_slice :: proc "contextless" (
     gl.NamedBufferSubData(u32(buffer), int(offset), len(src_data), raw_data(src_data))
 }
 
+has_get_buffer_sub_data :: proc "contextless" () -> bool {
+    return true
+}
+
+get_buffer_binding :: proc "contextless" (target: u32) -> Buffer {
+    pname: u32 = ARRAY_BUFFER_BINDING
+    if target == ELEMENT_ARRAY_BUFFER {
+        pname = ELEMENT_ARRAY_BUFFER_BINDING
+    }
+    return Buffer(gl.GetParameter(pname))
+}
+
 get_buffer_sub_data :: proc "contextless" (target: u32, offset: i32, dst_data: []u8) {
     gl.GetBufferSubData(target, int(offset), dst_data)
+}
+
+// Uploads a browser image source into one 2D texture subresource.
+external_image_upload_2d :: proc(
+    target: u32,
+    level: i32,
+    x_offset: i32,
+    y_offset: i32,
+    width: i32,
+    height: i32,
+    format: u32,
+    data_type: u32,
+    source_kind: u32,
+    selector: string,
+) -> bool {
+    return gl.TexSubImage2DExternal(
+        target,
+        level,
+        x_offset,
+        y_offset,
+        width,
+        height,
+        format,
+        data_type,
+        source_kind,
+        selector,
+    )
+}
+
+// Uploads a browser image source into one layer of a 2D array texture.
+external_image_upload_3d :: proc(
+    target: u32,
+    level: i32,
+    x_offset: i32,
+    y_offset: i32,
+    z_offset: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    format: u32,
+    data_type: u32,
+    source_kind: u32,
+    selector: string,
+) -> bool {
+    return gl.TexSubImage3DExternal(
+        target,
+        level,
+        x_offset,
+        y_offset,
+        z_offset,
+        width,
+        height,
+        depth,
+        format,
+        data_type,
+        source_kind,
+        selector,
+    )
 }
 
 tex_buffer :: proc "contextless" (target: u32, internal_format: u32, buffer: Buffer) {
@@ -1054,6 +1128,17 @@ copy_tex_image_2d :: proc "contextless" (
     gl.CopyTexImage2D(target, level, internal_format, x, y, width, height, border)
 }
 
+copy_tex_sub_image_1d :: proc "contextless" (
+    _target: u32,
+    _level: i32,
+    _x_offset: i32,
+    _x: i32,
+    _y: i32,
+    _width: i32,
+) {
+    unimplemented_contextless("1D textures are not supported in WebGL")
+}
+
 copy_tex_sub_image_2d :: proc "contextless" (
     target: u32,
     level: i32,
@@ -1156,6 +1241,23 @@ draw_arrays_indirect_offset :: proc "contextless" (mode: u32, offset: i32) {
     unimplemented_contextless("Indirect draw calls are not supported in WebGL")
 }
 
+multi_draw_arrays_indirect_offset :: proc "contextless" (
+    mode: u32,
+    offset: u64,
+    draw_count: i32,
+) {
+    unimplemented_contextless("Multi-draw indirect calls are not supported in WebGL")
+}
+
+multi_draw_arrays_indirect_count_offset :: proc "contextless" (
+    mode: u32,
+    offset: u64,
+    count_offset: u64,
+    max_count: i32,
+) {
+    unimplemented_contextless("Multi-draw indirect calls are not supported in WebGL")
+}
+
 draw_buffer :: proc "contextless" (draw_buffer: u32) {
     buf := [1]u32{draw_buffer}
     gl.DrawBuffers(buf[:])
@@ -1226,6 +1328,25 @@ draw_elements_indirect_offset :: proc "contextless" (mode: u32, element_type: u3
     unimplemented_contextless("Indirect draw calls are not supported in WebGL")
 }
 
+multi_draw_elements_indirect_offset :: proc "contextless" (
+    mode: u32,
+    element_type: u32,
+    offset: u64,
+    draw_count: i32,
+) {
+    unimplemented_contextless("Multi-draw indirect calls are not supported in WebGL")
+}
+
+multi_draw_elements_indirect_count_offset :: proc "contextless" (
+    mode: u32,
+    element_type: u32,
+    offset: u64,
+    count_offset: u64,
+    max_count: i32,
+) {
+    unimplemented_contextless("Multi-draw indirect calls are not supported in WebGL")
+}
+
 enable :: proc "contextless" (parameter: u32) {
     gl.Enable(parameter)
 }
@@ -1266,6 +1387,16 @@ framebuffer_texture :: proc "contextless" (
     level: i32,
 ) {
     gl.FramebufferTexture2D(target, attachment, TEXTURE_2D, u32(texture), level)
+}
+
+framebuffer_texture_1d :: proc "contextless" (
+    _target: u32,
+    _attachment: u32,
+    _texture_target: u32,
+    _texture: Texture,
+    _level: i32,
+) {
+    unimplemented_contextless("1D textures are not supported in WebGL")
 }
 
 framebuffer_texture_2d :: proc "contextless" (
@@ -2134,6 +2265,18 @@ tex_parameter_f32_slice :: proc "contextless" (target: u32, parameter: u32, valu
 
 tex_parameter_i32_slice :: proc "contextless" (target: u32, parameter: u32, values: []i32) {
     gl.TexParameteriv(target, parameter, values)
+}
+
+tex_sub_image_1d :: proc "contextless" (
+    _target: u32,
+    _level: i32,
+    _x_offset: i32,
+    _width: i32,
+    _format: u32,
+    _type: u32,
+    _pixels: PixelUnpackData,
+) {
+    unimplemented_contextless("1D textures are not supported in WebGL")
 }
 
 tex_sub_image_2d :: proc "contextless" (

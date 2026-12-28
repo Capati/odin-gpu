@@ -254,7 +254,7 @@ DEFAULT_LIMITS :: Limits {
     max_texture_dimension_3d                                 = 2048,
     max_texture_array_layers                                 = 256,
     max_bind_groups                                          = 4,
-    max_bind_groups_plus_vertex_buffers                      = 24,
+    max_bind_groups_plus_vertex_buffers                      = MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS,
     max_bindings_per_bind_group                              = 1000,
     max_dynamic_uniform_buffers_per_pipeline_layout          = 8,
     max_dynamic_storage_buffers_per_pipeline_layout          = 4,
@@ -322,7 +322,7 @@ DEFAULT_DOWNLEVEL_LIMITS :: Limits {
     max_texture_dimension_3d                                 = 256, // *
     max_texture_array_layers                                 = 256,
     max_bind_groups                                          = 4,
-    max_bind_groups_plus_vertex_buffers                      = 15,
+    max_bind_groups_plus_vertex_buffers                      = MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS,
     max_bindings_per_bind_group                              = 1000,
     max_dynamic_uniform_buffers_per_pipeline_layout          = 8,
     max_dynamic_storage_buffers_per_pipeline_layout          = 4,
@@ -391,7 +391,7 @@ DEFAULT_DOWNLEVEL_WEBGL2_LIMITS :: Limits {
     max_texture_dimension_3d                                 = 256, // *
     max_texture_array_layers                                 = 256,
     max_bind_groups                                          = 4,
-    max_bind_groups_plus_vertex_buffers                      = 15,
+    max_bind_groups_plus_vertex_buffers                      = MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS,
     max_bindings_per_bind_group                              = 1000,
     max_dynamic_uniform_buffers_per_pipeline_layout          = 8,
     max_dynamic_storage_buffers_per_pipeline_layout          = 0, // +

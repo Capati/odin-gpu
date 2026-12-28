@@ -59,6 +59,11 @@ cts_compute_set_pipeline :: proc(
 
 @(test)
 cts_compute_pass_set_pipeline :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     pipeline := cts_make_compute_pipeline(f.device)
@@ -74,6 +79,11 @@ cts_compute_pass_set_pipeline :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pass_pipeline_device_mismatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     other := cts_make_device(f.adapter)
@@ -93,6 +103,11 @@ cts_compute_pass_pipeline_device_mismatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pass_dispatch_sizes :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     pipeline := cts_make_compute_pipeline(f.device)
@@ -127,6 +142,11 @@ cts_compute_pass_dispatch_sizes :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pass_indirect_state :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     pipeline := cts_make_compute_pipeline(f.device)
@@ -169,6 +189,11 @@ cts_compute_pass_indirect_state :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pass_indirect_device_mismatch :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     other := cts_make_device(f.adapter)
@@ -190,6 +215,11 @@ cts_compute_pass_indirect_device_mismatch :: proc(t: ^testing.T) {
 
 @(test)
 cts_compute_pass_indirect_usage :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     pipeline := cts_make_compute_pipeline(f.device)

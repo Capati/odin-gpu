@@ -158,6 +158,9 @@ _VK_DEVICE_API :: Backend_Device_Api {
     shader_module_add_ref                                   = vk_shader_module_add_ref,
     shader_module_release                                   = vk_shader_module_release,
     shader_module_get_internal_impl                         = vk_shader_module_get_internal_impl,
+    shader_module_get_entry_point_io                        = vk_shader_module_get_entry_point_io,
+    shader_module_get_bind_group_count                      =
+        vk_shader_module_get_bind_group_count,
     create_pipeline_layout                                  = vk_device_create_pipeline_layout,
     pipeline_layout_get_label                               = vk_pipeline_layout_get_label,
     pipeline_layout_set_label                               = vk_pipeline_layout_set_label,

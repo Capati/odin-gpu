@@ -266,6 +266,11 @@ cts_create_bind_group_sampler_type :: proc(t: ^testing.T) {
 
 @(test)
 cts_create_bind_group_storage_texture :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     layout := cts_bg_layout(f.device, cts_bg_storage_layout(.R32_Uint))

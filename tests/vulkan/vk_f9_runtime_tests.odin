@@ -2,6 +2,7 @@
 package vulkan_tests
 
 import gpu "../../gpu"
+import "core:fmt"
 import "core:testing"
 
 @(private = "file")
@@ -332,6 +333,12 @@ test_vk_f9_subgroup_size_control :: proc(t: ^testing.T) {
     if !gpu.adapter_has_feature(adapter, .Subgroup_Size_Control) {
         return
     }
+    adapter_info := gpu.adapter_get_info(adapter, context.allocator)
+    defer gpu.adapter_info_free_members(adapter_info, context.allocator)
+    subgroup_size := adapter_info.subgroup_max_size
+    if subgroup_size == 0 {
+        return
+    }
 
     device := gpu.adapter_create_device(adapter, {
         required_features = {.Subgroup_Size_Control},
@@ -342,16 +349,16 @@ test_vk_f9_subgroup_size_control :: proc(t: ^testing.T) {
     defer gpu.device_release(device)
     wgsl_runtime_test_errors = 0
 
-    src := `
+    src := fmt.tprintf(`
 enable subgroup_size_control;
 
 @group(0) @binding(0) var<storage, read_write> out: array<u32, 1>;
 
-@compute @workgroup_size(64) @subgroup_size(32)
-fn main() {
+@compute @workgroup_size(64) @subgroup_size(%d)
+fn main() {{
     out[0] = 42u;
-}
-`
+}}
+`, subgroup_size)
     module := gpu.device_create_shader_module(device, {
         source = gpu.Shader_Source_WGSL{code = src},
     })

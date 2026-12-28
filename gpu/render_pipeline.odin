@@ -110,6 +110,13 @@ BLEND_STATE_REPLACE := Blend_State {
 }
 
 /*
+Returns `true` when either blend component references the blend constant color.
+*/
+blend_state_uses_constant :: proc(self: Blend_State) -> bool {
+    return blend_component_uses_constant(self.color) || blend_component_uses_constant(self.alpha)
+}
+
+/*
 Blend mode that does standard alpha blending with non-premultiplied alpha.
 */
 @(rodata)
@@ -801,6 +808,10 @@ _Render_Pipeline_Impl :: struct {
     topology:           Primitive_Topology,
     strip_index_format: Index_Format,
 
+    // True when any color target blend component reads the blend constant, so
+    // draws require `render_pass_set_blend_constant`.
+    requires_blend_constant: bool,
+
     // Vertex processor selection: a mesh pipeline draws with mesh/task shaders
     // instead of the conventional vertex stage.
     is_mesh:  bool,
@@ -833,6 +844,115 @@ _render_pipeline_get_internal_impl :: #force_inline proc "contextless" (
     assert_contextless(render_pipeline != {}, "invalid render pipeline", loc)
     api := _device_get_device_api_impl(render_pipeline.device, loc)
     return api.render_pipeline_get_internal_impl(render_pipeline, loc)
+}
+
+/*
+Reports whether any color target in a render-pipeline descriptor reads the
+blend constant color.
+
+Inputs:
+
+- `descriptor`: Render-pipeline descriptor to inspect.
+
+Returns:
+
+- `true` when at least one blend component uses a constant factor.
+*/
+_render_pipeline_uses_blend_constant :: proc(descriptor: Render_Pipeline_Descriptor) -> bool {
+    if descriptor.fragment == nil {
+        return false
+    }
+    for target in descriptor.fragment.targets {
+        if target.blend != nil && blend_state_uses_constant(target.blend^) {
+            return true
+        }
+    }
+    return false
+}
+
+/*
+Queries how many bind group slots one shader entry point uses.
+
+Inputs:
+
+- `module_handle`: Shader module to inspect.
+- `stage`: Shader stage of the entry point.
+- `entry_point`: Entry-point name to look up.
+- `loc`: Caller location for diagnostics.
+
+Returns:
+
+- The highest used bind group index plus one, or zero when unused or unknown.
+*/
+@(private = "file")
+_render_pipeline_stage_bind_group_count :: proc(
+    module_handle: Shader_Module,
+    stage: Shader_Stage,
+    entry_point: string,
+    loc := #caller_location,
+) -> u32 {
+    if module_handle == {} || module_handle.device == nil {
+        return 0
+    }
+    api := _device_get_device_api_impl(module_handle.device, loc)
+    if api == nil || api.shader_module_get_bind_group_count == nil {
+        return 0
+    }
+    count, ok := api.shader_module_get_bind_group_count(module_handle, stage, entry_point, loc)
+    return ok ? count : 0
+}
+
+/*
+Returns the bind group slot count a render pipeline layout would use.
+
+An explicit layout reports its declared slot count; an empty layout infers the
+count from the highest bind group used by the vertex and fragment entry points.
+
+Inputs:
+
+- `device`: Device used for diagnostics and backend hooks.
+- `descriptor`: Render-pipeline descriptor being validated.
+- `loc`: Caller location for diagnostics.
+
+Returns:
+
+- The number of bind group slots the layout occupies.
+*/
+@(private = "file")
+@(require_results)
+_render_pipeline_bind_group_count :: proc(
+    device: Device,
+    descriptor: Render_Pipeline_Descriptor,
+    loc := #caller_location,
+) -> u32 {
+    if descriptor.layout != {} {
+        layout_state := _pipeline_layout_get_internal_impl(descriptor.layout, loc)
+        return layout_state != nil ? layout_state.bind_group_layout_count : 0
+    }
+    count: u32
+    if descriptor.mesh == nil {
+        count = max(
+            count,
+            _render_pipeline_stage_bind_group_count(
+                descriptor.vertex.module,
+                .Vertex,
+                descriptor.vertex.entry_point,
+                loc,
+            ),
+        )
+    }
+    if fragment := descriptor.fragment; fragment != nil {
+        count = max(
+            count,
+            _render_pipeline_stage_bind_group_count(
+                fragment.module,
+                .Fragment,
+                fragment.entry_point,
+                loc,
+            ),
+        )
+    }
+    return count
 }
 
 /*
@@ -1179,6 +1299,17 @@ _validate_render_pipeline_descriptor :: proc(
         "vertex buffer count exceeds max_vertex_buffers",
         loc,
     )
+    if !has_mesh {
+        layout_group_count := _render_pipeline_bind_group_count(device, descriptor, loc)
+        bind_groups_plus_vertex_buffers := u64(layout_group_count) + u64(buffer_count)
+        valid &= gpu_validate(
+            device,
+            bind_groups_plus_vertex_buffers <=
+            u64(limits.max_bind_groups_plus_vertex_buffers),
+            "bind groups plus vertex buffers exceed max_bind_groups_plus_vertex_buffers",
+            loc,
+        )
+    }
 
     // Validate vertex buffer strides, attribute locations, formats and bounds.
     seen_locations := make([dynamic]u32, 0, 64, ta)
@@ -1407,6 +1538,10 @@ _validate_render_pipeline_descriptor :: proc(
                 loc,
             )
         }
+    }
+
+    if valid {
+        valid = _render_pipeline_validate_stage_io(device, descriptor, ta, loc)
     }
 
     return valid

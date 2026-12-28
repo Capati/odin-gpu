@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -12,7 +12,7 @@ bundle lifetime management.
 
 A bundle encoder records the same command stream the render-pass path uses
 and validates pipeline compatibility, bind groups, vertex/index buffers and
-usage conflicts while recording. `gles_render_bundle_encoder_finish` moves
+usage conflicts while recording. `gl_render_bundle_encoder_finish` moves
 the recorded commands and the accumulated usage scope into a new bundle,
 which a render pass replays through `Execute_Bundle_Cmd`. Both objects use
 the device allocator and retire their handle table entry on the last
@@ -25,18 +25,18 @@ State for one WebGL2 render bundle.
 Wraps the shared bundle metadata with the table handle, the owned label,
 and the recorded command stream plus usage scope moved in by the encoder.
 */
-Gles_Render_Bundle_Impl :: struct {
+GL_Render_Bundle_Impl :: struct {
     // Shared bundle metadata: device, target formats, depth/stencil state,
     // sample count and multiview mask.
     using base: _Render_Bundle_Impl,
     // Key of this bundle in the device render-bundle table.
-    handle:     Gles_Render_Bundle_Handle,
+    handle:     GL_Render_Bundle_Handle,
     // Owned debug label text.
     label:      string,
     // Recorded command stream retained for resource ownership.
     commands:   Command_Allocator,
     // Pre-resolved replay operations built at finish.
-    ops:        [dynamic]Gles_Bundle_Op,
+    ops:        [dynamic]GL_Bundle_Op,
     // Usage scope accumulated while recording the bundle.
     scope:      Render_Bundle_Scope,
 }
@@ -48,18 +48,18 @@ Wraps the shared encoder metadata with the table handle, the recorded
 commands, the recording state used for draw validation and the usage scope
 that every bound resource is merged into.
 */
-Gles_Render_Bundle_Encoder_Impl :: struct {
+GL_Render_Bundle_Encoder_Impl :: struct {
     // Shared encoder fields: device, encoding/failed flags, color/depth state,
     // sample count and multiview mask.
     using base:     _Render_Bundle_Encoder_Impl,
     // Key of this encoder in the device render-bundle-encoder table.
-    handle:         Gles_Render_Bundle_Encoder_Handle,
+    handle:         GL_Render_Bundle_Encoder_Handle,
     // Owned debug label text.
     label:          string,
     // Allocator holding recorded commands and retained resources.
     commands:       Command_Allocator,
     // Layout of the active render pipeline, or `nil` for the empty layout.
-    active_layout:  ^Gles_Pipeline_Layout_Impl,
+    active_layout:  ^GL_Pipeline_Layout_Impl,
     // Which vertex-buffer slots currently have a bound buffer.
     vertex_buffers: [MAX_VERTEX_BUFFERS]bool,
     // Resolved byte size of each bound vertex buffer slot.
@@ -81,18 +81,18 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Render_Bundle_Impl`.
+- Pointer to the live `GL_Render_Bundle_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
-gles_render_bundle_get_impl :: #force_inline proc "contextless" (
+gl_render_bundle_get_impl :: #force_inline proc "contextless" (
     render_bundle: Render_Bundle,
     loc := #caller_location,
-) -> ^Gles_Render_Bundle_Impl {
+) -> ^GL_Render_Bundle_Impl {
     // Resolve through the owning device's render-bundle table.
-    device_impl := gles_device_get_impl(render_bundle.device, loc)
+    device_impl := gl_device_get_impl(render_bundle.device, loc)
     return get_handle_impl(&device_impl.render_bundles, render_bundle.handle, loc)
 }
 
@@ -109,15 +109,15 @@ Returns:
 
 Note:
 
-- Panics through `gles_render_bundle_get_impl` when invalid.
+- Panics through `gl_render_bundle_get_impl` when invalid.
 */
 @(require_results)
-gles_render_bundle_get_internal_impl :: proc "contextless" (
+gl_render_bundle_get_internal_impl :: proc "contextless" (
     render_bundle: Render_Bundle,
     loc := #caller_location,
 ) -> ^_Render_Bundle_Impl {
     // The shared header is embedded in the WebGL2 implementation.
-    return &gles_render_bundle_get_impl(render_bundle, loc).base
+    return &gl_render_bundle_get_impl(render_bundle, loc).base
 }
 
 /*
@@ -132,7 +132,7 @@ Returns:
 - Shared metadata header, or `nil` for a stale handle.
 */
 @(require_results)
-gles_render_bundle_get_internal_impl_if_valid :: proc "contextless" (
+gl_render_bundle_get_internal_impl_if_valid :: proc "contextless" (
     render_bundle: Render_Bundle,
     loc := #caller_location,
 ) -> ^_Render_Bundle_Impl {
@@ -140,11 +140,11 @@ gles_render_bundle_get_internal_impl_if_valid :: proc "contextless" (
     if render_bundle == {} || render_bundle.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(render_bundle.device, loc)
+    device_impl := gl_device_get_impl(render_bundle.device, loc)
     // Probe the table without panicking so stale handles return `nil`.
     impl := dhm_get_if_valid(
         &device_impl.render_bundles,
-        unpack_handle(Gles_Render_Bundle_Handle, render_bundle.handle),
+        unpack_handle(GL_Render_Bundle_Handle, render_bundle.handle),
     )
     if impl == nil {
         return nil
@@ -161,18 +161,18 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Render_Bundle_Encoder_Impl`.
+- Pointer to the live `GL_Render_Bundle_Encoder_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
-gles_render_bundle_encoder_get_impl :: #force_inline proc "contextless" (
+gl_render_bundle_encoder_get_impl :: #force_inline proc "contextless" (
     encoder: Render_Bundle_Encoder,
     loc := #caller_location,
-) -> ^Gles_Render_Bundle_Encoder_Impl {
+) -> ^GL_Render_Bundle_Encoder_Impl {
     // Resolve through the owning device's encoder table.
-    device_impl := gles_device_get_impl(encoder.device, loc)
+    device_impl := gl_device_get_impl(encoder.device, loc)
     return get_handle_impl(&device_impl.render_bundle_encoders, encoder.handle, loc)
 }
 
@@ -189,15 +189,15 @@ Returns:
 
 Note:
 
-- Panics through `gles_render_bundle_encoder_get_impl` when invalid.
+- Panics through `gl_render_bundle_encoder_get_impl` when invalid.
 */
 @(require_results)
-gles_render_bundle_encoder_get_internal_impl :: proc "contextless" (
+gl_render_bundle_encoder_get_internal_impl :: proc "contextless" (
     encoder: Render_Bundle_Encoder,
     loc := #caller_location,
 ) -> ^_Render_Bundle_Encoder_Impl {
     // The shared encoder header is embedded in the implementation.
-    return &gles_render_bundle_encoder_get_impl(encoder, loc).base
+    return &gl_render_bundle_encoder_get_impl(encoder, loc).base
 }
 
 /*
@@ -213,7 +213,7 @@ Returns:
 - The cloned label, or `""` when `src` is empty.
 */
 @(private = "file")
-gles_rb_dup_string :: proc(src: string, allocator: runtime.Allocator) -> string {
+gl_rb_dup_string :: proc(src: string, allocator: runtime.Allocator) -> string {
     // Empty labels stay empty so no allocation is needed.
     if src == "" {
         return ""
@@ -234,7 +234,7 @@ Returns:
 - A newly allocated copy of `src`, or `nil` when there is nothing to copy.
 */
 @(private = "file")
-gles_rb_dup_u32 :: proc(src: []u32, allocator: runtime.Allocator) -> []u32 {
+gl_rb_dup_u32 :: proc(src: []u32, allocator: runtime.Allocator) -> []u32 {
     // Nothing to copy for an empty offset list.
     if len(src) == 0 {
         return nil
@@ -266,13 +266,13 @@ Note:
   supports it, and at most one multiview view; a rejected descriptor still
   publishes a failed encoder whose recording calls are no-ops.
 */
-gles_create_render_bundle_encoder :: proc(
+gl_create_render_bundle_encoder :: proc(
     device: Device,
     descriptor: Render_Bundle_Encoder_Descriptor,
     resolved: _Render_Bundle_Encoder_Descriptor_Impl,
     loc := #caller_location,
 ) -> Render_Bundle_Encoder {
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
 
     // WebGL2 has backend-specific MSAA and multiview restrictions; generic
     // attachment and format checks already ran in core.
@@ -296,7 +296,7 @@ gles_create_render_bundle_encoder :: proc(
     // Publish the encoder with resolved sample/multiview metadata.
     enc_impl, enc_handle := add_impl(
         &device_impl.render_bundle_encoders,
-        Gles_Render_Bundle_Encoder_Impl {
+        GL_Render_Bundle_Encoder_Impl {
             base = _Render_Bundle_Encoder_Impl {
                 device         = device,
                 is_encoding    = true,
@@ -349,8 +349,8 @@ Note:
   stay silent.
 */
 @(require_results)
-gles_rel_bundle_check_open :: proc(
-    impl: ^Gles_Render_Bundle_Encoder_Impl,
+gl_rel_bundle_check_open :: proc(
+    impl: ^GL_Render_Bundle_Encoder_Impl,
     loc := #caller_location,
 ) -> bool {
     // Failed encoders stay tombstoned; finished encoders report validation.
@@ -379,18 +379,18 @@ Note:
   read-only depth/stencil rules; retains the pipeline and records a
   `Set_Render_Pipeline_Cmd`.
 */
-gles_render_bundle_encoder_set_pipeline :: proc(
+gl_render_bundle_encoder_set_pipeline :: proc(
     encoder: Render_Bundle_Encoder,
     pipeline: Render_Pipeline,
     loc := #caller_location,
 ) {
     // Resolve the encoder and reject closed or failed encoders.
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Resolve the pipeline, reporting stale or foreign handles.
-    pipeline_impl, ok := gles_lookup_render_pipeline(impl.device, pipeline, loc)
+    pipeline_impl, ok := gl_lookup_render_pipeline(impl.device, pipeline, loc)
     if !ok {
         impl.failed = true
         return
@@ -469,7 +469,7 @@ gles_render_bundle_encoder_set_pipeline :: proc(
         return
     }
     // Retain the pipeline, cache its layout and record the bind command.
-    gles_render_pipeline_add_ref(pipeline, loc)
+    gl_render_pipeline_add_ref(pipeline, loc)
     impl.active_pipeline = pipeline
     impl.active_layout = pipeline_impl.layout_impl
     cmd := command_allocator_allocate(&impl.commands, Set_Render_Pipeline_Cmd, loc)
@@ -492,20 +492,20 @@ Note:
   group's usage into the bundle scope, retains the group and copies the
   offsets into a `Set_Bind_Group_Cmd`.
 */
-gles_render_bundle_encoder_set_bind_group :: proc(
+gl_render_bundle_encoder_set_bind_group :: proc(
     encoder: Render_Bundle_Encoder,
     group_index: u32,
     group: Bind_Group,
     dynamic_offsets: []u32 = {},
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Validate the bind-group slot, group liveness and dynamic offsets.
-    device_impl := gles_device_get_impl(impl.device, loc)
-    group_impl, ok := gles_validate_bind_group_set(
+    device_impl := gl_device_get_impl(impl.device, loc)
+    group_impl, ok := gl_validate_bind_group_set(
         impl.device,
         device_impl,
         group,
@@ -532,7 +532,7 @@ gles_render_bundle_encoder_set_bind_group :: proc(
     }
     // Retain the group for the command and copy its dynamic offsets.
     if group != {} {
-        gles_bind_group_add_ref(group, loc)
+        gl_bind_group_add_ref(group, loc)
     }
     if group_index < MAX_BIND_GROUPS {
         impl.bound_groups[group_index] = group
@@ -540,7 +540,7 @@ gles_render_bundle_encoder_set_bind_group :: proc(
     cmd := command_allocator_allocate(&impl.commands, Set_Bind_Group_Cmd, loc)
     cmd.index = group_index
     cmd.bind_group = group
-    cmd.dynamic_offsets = gles_rb_dup_u32(dynamic_offsets, device_impl.allocator)
+    cmd.dynamic_offsets = gl_rb_dup_u32(dynamic_offsets, device_impl.allocator)
 }
 
 /*
@@ -560,7 +560,7 @@ Note:
   and range, records `Vertex` usage, retains the buffer and records a
   `Set_Vertex_Buffer_Cmd`.
 */
-gles_render_bundle_encoder_set_vertex_buffer :: proc(
+gl_render_bundle_encoder_set_vertex_buffer :: proc(
     encoder: Render_Bundle_Encoder,
     slot: u32,
     buffer: Buffer,
@@ -568,8 +568,8 @@ gles_render_bundle_encoder_set_vertex_buffer :: proc(
     size: u64 = WHOLE_SIZE,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Validate the vertex slot against fixed and device limits.
@@ -584,7 +584,7 @@ gles_render_bundle_encoder_set_vertex_buffer :: proc(
         return
     }
     // Resolve the buffer and validate usage, alignment and range.
-    buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
+    buffer_impl, ok := gl_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         impl.failed = true
         return
@@ -647,7 +647,7 @@ gles_render_bundle_encoder_set_vertex_buffer :: proc(
         impl.failed = true
         return
     }
-    gles_buffer_add_ref(buffer, loc)
+    gl_buffer_add_ref(buffer, loc)
     impl.vertex_buffers[slot] = true
     impl.vertex_sizes[slot] = resolved_size
     cmd := command_allocator_allocate(&impl.commands, Set_Vertex_Buffer_Cmd, loc)
@@ -674,7 +674,7 @@ Note:
   range, records `Index` usage, retains the buffer and records a
   `Set_Index_Buffer_Cmd`.
 */
-gles_render_bundle_encoder_set_index_buffer :: proc(
+gl_render_bundle_encoder_set_index_buffer :: proc(
     encoder: Render_Bundle_Encoder,
     buffer: Buffer,
     format: Index_Format,
@@ -682,8 +682,8 @@ gles_render_bundle_encoder_set_index_buffer :: proc(
     size: u64,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Validate the index format before resolving the buffer.
@@ -693,7 +693,7 @@ gles_render_bundle_encoder_set_index_buffer :: proc(
         return
     }
     // Resolve the buffer and validate usage, alignment and range.
-    buffer_impl, ok := gles_lookup_buffer(impl.device, buffer, loc)
+    buffer_impl, ok := gl_lookup_buffer(impl.device, buffer, loc)
     if !ok {
         impl.failed = true
         return
@@ -749,7 +749,7 @@ gles_render_bundle_encoder_set_index_buffer :: proc(
         impl.failed = true
         return
     }
-    gles_buffer_add_ref(buffer, loc)
+    gl_buffer_add_ref(buffer, loc)
     impl.has_index_buffer = true
     impl.index_format = format
     impl.index_buffer_size = resolved_size
@@ -761,41 +761,60 @@ gles_render_bundle_encoder_set_index_buffer :: proc(
 }
 
 /*
-Reports that immediate data is unsupported in a WebGL2 bundle.
+Validates and records immediate data in a render bundle.
 
 Inputs:
 
 - `encoder`: Open render-bundle encoder.
-- `offset`: Ignored destination offset.
-- `data`: Ignored source bytes.
-- `size`: Ignored byte size.
+- `offset`: Destination offset in immediate data.
+- `data`: Source immediate bytes.
+- `size`: Byte size.
 
 Note:
 
-- WebGL2 has no push-constant equivalent, so the encoder is failed and no
-  command is recorded.
+- Requires an active pipeline and layout, 4-byte aligned offset and size, and a
+  range within the layout's immediate size; bytes are copied into encoder-owned
+  storage.
 */
-gles_render_bundle_encoder_set_immediates :: proc(
+gl_render_bundle_encoder_set_immediates :: proc(
     encoder: Render_Bundle_Encoder,
     offset: u32,
     data: rawptr,
     size: uint,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
-    // WebGL2 has no push-constant storage; fail the encoder.
-    _ = offset
-    _ = data
-    _ = size
-    gpu_report_validation_error(
-        impl.device,
-        "immediates are not supported by the WebGL2 backend",
-        loc,
-    )
-    impl.failed = true
+    if impl.active_pipeline == {} || impl.active_layout == nil {
+        gpu_report_validation_error(impl.device, "no render pipeline is set", loc)
+        impl.failed = true
+        return
+    }
+    if offset % 4 != 0 || size % 4 != 0 {
+        gpu_report_validation_error(impl.device, "immediate data must be 4-byte aligned", loc)
+        impl.failed = true
+        return
+    }
+    if u64(offset) + u64(size) > u64(impl.active_layout.immediate_size) {
+        gpu_report_validation_error(
+            impl.device,
+            "immediate data exceeds the pipeline layout size",
+            loc,
+        )
+        impl.failed = true
+        return
+    }
+    cmd := command_allocator_allocate(&impl.commands, Set_Immediate_Cmd, loc)
+    cmd.offset = offset
+    if size > 0 && data != nil {
+        device_impl := gl_device_get_impl(impl.device, loc)
+        src := cast([^]u8)data
+        dst := make([]u8, int(size), device_impl.allocator)
+        copy(dst, src[:int(size)])
+        cmd.data = dst
+    }
 }
 
 /*
@@ -811,19 +830,19 @@ Note:
 - The label is cloned with the device allocator and freed when the bundle
   releases its retained commands.
 */
-gles_render_bundle_encoder_insert_debug_marker :: proc(
+gl_render_bundle_encoder_insert_debug_marker :: proc(
     encoder: Render_Bundle_Encoder,
     marker_label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Clone the marker label and record the marker command.
-    device_impl := gles_device_get_impl(impl.device, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     cmd := command_allocator_allocate(&impl.commands, Insert_Debug_Marker_Cmd, loc)
-    cmd.label = gles_rb_dup_string(marker_label, device_impl.allocator)
+    cmd.label = gl_rb_dup_string(marker_label, device_impl.allocator)
 }
 
 /*
@@ -839,20 +858,20 @@ Note:
 - Increments the debug-group depth that is checked when the bundle is
   finished.
 */
-gles_render_bundle_encoder_push_debug_group :: proc(
+gl_render_bundle_encoder_push_debug_group :: proc(
     encoder: Render_Bundle_Encoder,
     group_label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Track nesting, clone the group label and record the push.
     impl.debug_group_depth += 1
-    device_impl := gles_device_get_impl(impl.device, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     cmd := command_allocator_allocate(&impl.commands, Push_Debug_Group_Cmd, loc)
-    cmd.label = gles_rb_dup_string(group_label, device_impl.allocator)
+    cmd.label = gl_rb_dup_string(group_label, device_impl.allocator)
 }
 
 /*
@@ -867,12 +886,12 @@ Note:
 - Popping an empty debug-group stack reports a validation error and fails
   the encoder.
 */
-gles_render_bundle_encoder_pop_debug_group :: proc(
+gl_render_bundle_encoder_pop_debug_group :: proc(
     encoder: Render_Bundle_Encoder,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) {
         return
     }
     // Popping an empty debug group fails the bundle encoder.
@@ -892,6 +911,7 @@ Inputs:
 
 - `impl`: Render-bundle encoder implementation.
 - `indexed`: Whether the draw is indexed.
+- `require_index`: Whether an index buffer must already be bound.
 
 Returns:
 
@@ -899,9 +919,10 @@ Returns:
   validate; `false` after marking the encoder failed.
 */
 @(require_results)
-gles_rel_bundle_validate_draw :: proc(
-    impl: ^Gles_Render_Bundle_Encoder_Impl,
+gl_rel_bundle_validate_draw :: proc(
+    impl: ^GL_Render_Bundle_Encoder_Impl,
     indexed: bool,
+    require_index: bool,
     loc := #caller_location,
 ) -> bool {
     // Require a pipeline, then validate draw slots and bind groups.
@@ -910,16 +931,21 @@ gles_rel_bundle_validate_draw :: proc(
         impl.failed = true
         return false
     }
-    pipeline_impl := gles_render_pipeline_get_impl(impl.active_pipeline, loc)
+    pipeline_impl := gl_render_pipeline_get_impl(impl.active_pipeline, loc)
     // Vertex/index slot requirements come from the shared draw validator.
     if !_render_pass_draw_slots_validate(
         impl.device,
         &pipeline_impl.base,
         impl.vertex_buffers[:],
+        _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+            impl.device,
+            _render_pass_bind_group_space_used(impl.bound_groups[:]),
+            _render_pass_vertex_buffer_space_used(impl.vertex_buffers[:]),
+        ),
         impl.has_index_buffer,
         impl.index_format,
         indexed,
-        indexed,
+        require_index,
         loc,
     ) {
         impl.failed = true
@@ -927,7 +953,16 @@ gles_rel_bundle_validate_draw :: proc(
     }
     // Bind groups must satisfy the layout the pipeline was built for.
     if pipeline_impl.layout_impl != nil {
-        if !gles_pipeline_bind_groups_validate(
+        if !gl_pipeline_bind_groups_validate(
+            impl.device,
+            pipeline_impl.layout_impl,
+            impl.bound_groups,
+            loc,
+        ) {
+            impl.failed = true
+            return false
+        }
+        if !gl_bound_groups_texture_selectors_valid(
             impl.device,
             pipeline_impl.layout_impl,
             impl.bound_groups,
@@ -957,9 +992,9 @@ Returns:
   failed.
 */
 @(require_results)
-gles_render_bundle_vertex_ranges_ok :: proc(
-    impl: ^Gles_Render_Bundle_Encoder_Impl,
-    pipeline_impl: ^Gles_Render_Pipeline_Impl,
+gl_render_bundle_vertex_ranges_ok :: proc(
+    impl: ^GL_Render_Bundle_Encoder_Impl,
+    pipeline_impl: ^GL_Render_Pipeline_Impl,
     first_vertex, vertex_count, first_instance, instance_count: u32,
     check_vertex: bool,
     loc := #caller_location,
@@ -998,7 +1033,7 @@ Note:
 - Validates draw state and vertex/instance ranges before recording a
   `Draw_Cmd`.
 */
-gles_render_bundle_encoder_draw :: proc(
+gl_render_bundle_encoder_draw :: proc(
     encoder: Render_Bundle_Encoder,
     vertex_count: u32,
     instance_count: u32,
@@ -1006,14 +1041,15 @@ gles_render_bundle_encoder_draw :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
     // Reject closed/failed encoders and require valid draw state.
-    if !gles_rel_bundle_check_open(impl, loc) || !gles_rel_bundle_validate_draw(impl, false, loc) {
+    if !gl_rel_bundle_check_open(impl, loc) ||
+       !gl_rel_bundle_validate_draw(impl, false, false, loc) {
         return
     }
     // Vertex and instance ranges must fit the bound vertex buffers.
-    pipeline_impl := gles_render_pipeline_get_impl(impl.active_pipeline, loc)
-    if !gles_render_bundle_vertex_ranges_ok(
+    pipeline_impl := gl_render_pipeline_get_impl(impl.active_pipeline, loc)
+    if !gl_render_bundle_vertex_ranges_ok(
         impl,
         pipeline_impl,
         first_vertex,
@@ -1047,11 +1083,11 @@ Inputs:
 
 Note:
 
-- WebGL2 has no base-vertex draw entry point, so a non-zero `base_vertex`
-  fails the encoder; instance ranges and the index range are validated
-  before recording a `Draw_Indexed_Cmd`.
+- A non-zero `base_vertex` requires desktop OpenGL 3.2+ or OpenGL ES 3.2+ and
+  otherwise fails the encoder; instance ranges and the index range are
+  validated before recording a `Draw_Indexed_Cmd`.
 */
-gles_render_bundle_encoder_draw_indexed :: proc(
+gl_render_bundle_encoder_draw_indexed :: proc(
     encoder: Render_Bundle_Encoder,
     index_count: u32,
     instance_count: u32,
@@ -1060,24 +1096,28 @@ gles_render_bundle_encoder_draw_indexed :: proc(
     first_instance: u32,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
     // Reject closed/failed encoders and require valid draw state.
-    if !gles_rel_bundle_check_open(impl, loc) || !gles_rel_bundle_validate_draw(impl, true, loc) {
+    if !gl_rel_bundle_check_open(impl, loc) ||
+       !gl_rel_bundle_validate_draw(impl, true, true, loc) {
         return
     }
-    // WebGL2 cannot add a base vertex to the indices.
+    // Contexts without base-vertex draws cannot add a vertex offset.
     if base_vertex != 0 {
-        gpu_report_validation_error(
-            impl.device,
-            "non-zero base_vertex is not supported by the WebGL2 backend",
-            loc,
-        )
-        impl.failed = true
-        return
+        device_impl := gl_device_get_impl(impl.device, loc)
+        if !gl_indexed_base_vertex_supported(&device_impl.caps) {
+            gpu_report_validation_error(
+                impl.device,
+                "non-zero base_vertex requires OpenGL 3.2 or OpenGL ES 3.2",
+                loc,
+            )
+            impl.failed = true
+            return
+        }
     }
     // Instance ranges are validated before the index range.
-    pipeline_impl := gles_render_pipeline_get_impl(impl.active_pipeline, loc)
-    if !gles_render_bundle_vertex_ranges_ok(
+    pipeline_impl := gl_render_pipeline_get_impl(impl.active_pipeline, loc)
+    if !gl_render_bundle_vertex_ranges_ok(
         impl,
         pipeline_impl,
         0,
@@ -1113,42 +1153,83 @@ gles_render_bundle_encoder_draw_indexed :: proc(
 }
 
 /*
-Reports that indirect draws are unsupported in a WebGL2 bundle.
+Validates and records an indirect draw in the bundle.
 
 Inputs:
 
 - `encoder`: Open render-bundle encoder.
-- `indirect_buffer`: Ignored indirect-argument buffer.
-- `indirect_offset`: Ignored offset into that buffer.
-- `indexed`: Whether the draw is indexed.
+- `indirect_buffer`: Buffer with `[Indirect]` usage.
+- `indirect_offset`: Byte offset of the indirect arguments.
+- `indexed`: Whether the draw is indexed (20-byte vs 16-byte arguments).
 
 Note:
 
-- WebGL2 lacks draw-indirect entry points, so a validated encoder is failed
-  and no command is recorded.
+- Requires desktop OpenGL 4.0+ or OpenGL ES 3.1+, validates draw state, buffer
+  liveness/usage and argument range, records `Indirect` usage and allocates a
+  `Draw_Indirect_Cmd`.
 */
 @(private = "file")
-gles_render_bundle_encoder_draw_indirect :: proc(
+gl_render_bundle_encoder_draw_indirect :: proc(
     encoder: Render_Bundle_Encoder,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     indexed: bool,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
-    if !gles_rel_bundle_check_open(impl, loc) ||
-       !gles_rel_bundle_validate_draw(impl, indexed, loc) {
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
+    if !gl_rel_bundle_check_open(impl, loc) ||
+       !gl_rel_bundle_validate_draw(impl, indexed, false, loc) {
         return
     }
-    // WebGL2 lacks draw-indirect entry points.
-    _ = indirect_buffer
-    _ = indirect_offset
-    gpu_report_validation_error(
+    device_impl := gl_device_get_impl(impl.device, loc)
+    if !gl_indirect_draw_supported(&device_impl.caps) {
+        gpu_report_validation_error(
+            impl.device,
+            "indirect draw calls require OpenGL 4.0 or OpenGL ES 3.1",
+            loc,
+        )
+        impl.failed = true
+        return
+    }
+    buffer_impl, ok := gl_lookup_buffer(impl.device, indirect_buffer, loc)
+    if !ok {
+        impl.failed = true
+        return
+    }
+    args_size := u64(20 if indexed else 16)
+    if !_render_pass_indirect_binding_validate(
         impl.device,
-        "indirect draw calls are not supported by the WebGL2 backend",
+        buffer_impl.visible_size,
+        buffer_impl.public_usage,
+        indirect_offset,
+        args_size,
         loc,
-    )
-    impl.failed = true
+    ) {
+        impl.failed = true
+        return
+    }
+    conflict: Usage_Conflict
+    if !usage_scope_add_buffer(
+        &impl.scope.usage,
+        buffer_impl.tracker_index,
+        indirect_buffer,
+        {.Indirect},
+        &conflict,
+    ) {
+        gpu_report_validation_error(
+            impl.device,
+            "conflicting buffer or texture usages in a render bundle",
+            loc,
+        )
+        impl.failed = true
+        return
+    }
+    gl_buffer_add_ref(indirect_buffer, loc)
+    cmd := command_allocator_allocate(&impl.commands, Draw_Indirect_Cmd, loc)
+    cmd.buffer = indirect_buffer
+    cmd.offset = indirect_offset
+    cmd.count = 1
+    cmd.family = .Draw_Indexed if indexed else .Draw
 }
 
 /*
@@ -1162,17 +1243,16 @@ Inputs:
 
 Note:
 
-- Delegates to `gles_render_bundle_encoder_draw_indirect`, which rejects
-  indirect draws on the WebGL2 backend.
+- Delegates to `gl_render_bundle_encoder_draw_indirect` as a non-indexed draw.
 */
-gles_render_bundle_encoder_draw_indirect_wrapper :: proc(
+gl_render_bundle_encoder_draw_indirect_wrapper :: proc(
     encoder: Render_Bundle_Encoder,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
     // Delegate as a non-indexed indirect draw.
-    gles_render_bundle_encoder_draw_indirect(encoder, indirect_buffer, indirect_offset, false, loc)
+    gl_render_bundle_encoder_draw_indirect(encoder, indirect_buffer, indirect_offset, false, loc)
 }
 
 /*
@@ -1186,17 +1266,16 @@ Inputs:
 
 Note:
 
-- Delegates to `gles_render_bundle_encoder_draw_indirect`, which rejects
-  indirect draws on the WebGL2 backend.
+- Delegates to `gl_render_bundle_encoder_draw_indirect` as an indexed draw.
 */
-gles_render_bundle_encoder_draw_indexed_indirect_wrapper :: proc(
+gl_render_bundle_encoder_draw_indexed_indirect_wrapper :: proc(
     encoder: Render_Bundle_Encoder,
     indirect_buffer: Buffer,
     indirect_offset: u64,
     loc := #caller_location,
 ) {
     // Delegate as an indexed indirect draw.
-    gles_render_bundle_encoder_draw_indirect(encoder, indirect_buffer, indirect_offset, true, loc)
+    gl_render_bundle_encoder_draw_indirect(encoder, indirect_buffer, indirect_offset, true, loc)
 }
 
 /*
@@ -1210,12 +1289,12 @@ Returns:
 
 - The stored label string.
 */
-gles_render_bundle_encoder_get_label :: proc(
+gl_render_bundle_encoder_get_label :: proc(
     encoder: Render_Bundle_Encoder,
     loc := #caller_location,
 ) -> string {
     // Return the owned label stored on the encoder implementation.
-    return gles_render_bundle_encoder_get_impl(encoder, loc).label
+    return gl_render_bundle_encoder_get_impl(encoder, loc).label
 }
 
 /*
@@ -1231,16 +1310,16 @@ Note:
 - The previous label is freed before the new one is cloned, so `label`
   must not alias the encoder's current label.
 */
-gles_render_bundle_encoder_set_label :: proc(
+gl_render_bundle_encoder_set_label :: proc(
     encoder: Render_Bundle_Encoder,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
     // Resolve the allocator that owns the label text.
-    device_impl := gles_device_get_impl(impl.device, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Free the old label and clone the replacement.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -1250,12 +1329,12 @@ Inputs:
 
 - `encoder`: Encoder to retain.
 */
-gles_render_bundle_encoder_add_ref :: proc(
+gl_render_bundle_encoder_add_ref :: proc(
     encoder: Render_Bundle_Encoder,
     loc := #caller_location,
 ) {
     // Retain the render-bundle encoder implementation.
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
     add_ref(impl, loc)
 }
 
@@ -1272,7 +1351,7 @@ Note:
   scope state, releases retained command resources, destroys the command
   allocator, frees the label and retires the table entry.
 */
-gles_render_bundle_encoder_release :: proc(
+gl_render_bundle_encoder_release :: proc(
     encoder: Render_Bundle_Encoder,
     loc := #caller_location,
 ) {
@@ -1280,11 +1359,11 @@ gles_render_bundle_encoder_release :: proc(
     if encoder == {} {
         return
     }
-    device_impl := gles_device_get_impl(encoder.device, loc)
+    device_impl := gl_device_get_impl(encoder.device, loc)
     // Probe without panicking so stale handles are ignored.
     impl := dhm_get_if_valid(
         &device_impl.render_bundle_encoders,
-        unpack_handle(Gles_Render_Bundle_Encoder_Handle, encoder.handle),
+        unpack_handle(GL_Render_Bundle_Encoder_Handle, encoder.handle),
     )
     if impl == nil {
         return
@@ -1298,7 +1377,7 @@ gles_render_bundle_encoder_release :: proc(
             render_bundle_scope_free(&impl.scope)
         }
         // Release command-retained resources and the command storage itself.
-        gles_command_allocator_release_retained(device_impl, &impl.commands, true, loc)
+        gl_command_allocator_release_retained(device_impl, &impl.commands, true, loc)
         command_allocator_destroy(&impl.commands, loc)
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)
@@ -1314,12 +1393,12 @@ Every command handle is resolved once here while the bundle retains its
 resources, so per-frame replay never probes public handle tables.
 */
 @(private = "file")
-gles_render_bundle_build_ops :: proc(
-    device_impl: ^Gles_Device_Impl,
+gl_render_bundle_build_ops :: proc(
+    device_impl: ^GL_Device_Impl,
     commands: ^Command_Allocator,
     loc := #caller_location,
-) -> [dynamic]Gles_Bundle_Op {
-    ops := make([dynamic]Gles_Bundle_Op, 0, 16, device_impl.allocator)
+) -> [dynamic]GL_Bundle_Op {
+    ops := make([dynamic]GL_Bundle_Op, 0, 16, device_impl.allocator)
     command_allocator_iterator_reset(commands)
     for {
         raw_cmd, _, ok := array_iterate_by_ptr(&commands.iterator)
@@ -1331,8 +1410,8 @@ gles_render_bundle_build_ops :: proc(
             if cmd.pipeline != {} {
                 append(
                     &ops,
-                    Gles_Bundle_Set_Pipeline_Op {
-                        pipeline = gles_render_pipeline_get_impl(cmd.pipeline, loc),
+                    GL_Bundle_Set_Pipeline_Op {
+                        pipeline = gl_render_pipeline_get_impl(cmd.pipeline, loc),
                     },
                 )
             }
@@ -1340,21 +1419,21 @@ gles_render_bundle_build_ops :: proc(
             if cmd.bind_group != {} {
                 append(
                     &ops,
-                    Gles_Bundle_Set_Bind_Group_Op {
+                    GL_Bundle_Set_Bind_Group_Op {
                         index = cmd.index,
-                        group = gles_bind_group_get_impl(cmd.bind_group, loc),
+                        group = gl_bind_group_get_impl(cmd.bind_group, loc),
                         offsets = cmd.dynamic_offsets,
                     },
                 )
             } else {
-                append(&ops, Gles_Bundle_Set_Bind_Group_Op{index = cmd.index})
+                append(&ops, GL_Bundle_Set_Bind_Group_Op{index = cmd.index})
             }
         case Set_Vertex_Buffer_Cmd:
             if cmd.buffer != {} {
-                impl := gles_buffer_get_impl(cmd.buffer, loc)
+                impl := gl_buffer_get_impl(cmd.buffer, loc)
                 append(
                     &ops,
-                    Gles_Bundle_Set_Vertex_Buffer_Op {
+                    GL_Bundle_Set_Vertex_Buffer_Op {
                         slot = cmd.slot,
                         gl_buffer = impl.gl_buffer,
                         offset = cmd.offset,
@@ -1364,10 +1443,10 @@ gles_render_bundle_build_ops :: proc(
             }
         case Set_Index_Buffer_Cmd:
             if cmd.buffer != {} {
-                impl := gles_buffer_get_impl(cmd.buffer, loc)
+                impl := gl_buffer_get_impl(cmd.buffer, loc)
                 append(
                     &ops,
-                    Gles_Bundle_Set_Index_Buffer_Op {
+                    GL_Bundle_Set_Index_Buffer_Op {
                         gl_buffer = impl.gl_buffer,
                         offset = cmd.offset,
                         size = cmd.size,
@@ -1375,10 +1454,20 @@ gles_render_bundle_build_ops :: proc(
                     },
                 )
             }
+        case Set_Immediate_Cmd:
+            if len(cmd.data) > 0 {
+                append(
+                    &ops,
+                    GL_Bundle_Set_Immediate_Op {
+                        offset = cmd.offset,
+                        data = cmd.data,
+                    },
+                )
+            }
         case Draw_Cmd:
             append(
                 &ops,
-                Gles_Bundle_Draw_Op {
+                GL_Bundle_Draw_Op {
                     vertex_count = cmd.vertex_count,
                     instance_count = cmd.instance_count,
                     first_vertex = cmd.first_vertex,
@@ -1388,13 +1477,27 @@ gles_render_bundle_build_ops :: proc(
         case Draw_Indexed_Cmd:
             append(
                 &ops,
-                Gles_Bundle_Draw_Indexed_Op {
+                GL_Bundle_Draw_Indexed_Op {
                     index_count = cmd.index_count,
                     instance_count = cmd.instance_count,
                     first_index = cmd.first_index,
+                    base_vertex = cmd.base_vertex,
                     first_instance = cmd.first_instance,
                 },
             )
+        case Draw_Indirect_Cmd:
+            if cmd.buffer != {} {
+                impl := gl_buffer_get_impl(cmd.buffer, loc)
+                append(
+                    &ops,
+                    GL_Bundle_Draw_Indirect_Op {
+                        buffer_impl = impl,
+                        gl_buffer = impl.gl_buffer,
+                        offset = cmd.offset,
+                        family = cmd.family,
+                    },
+                )
+            }
         }
     }
     return ops
@@ -1419,12 +1522,12 @@ Note:
   marks the encoder finished; the label falls back to the encoder's own
   label when the descriptor does not provide one.
 */
-gles_render_bundle_encoder_finish :: proc(
+gl_render_bundle_encoder_finish :: proc(
     encoder: Render_Bundle_Encoder,
     descriptor: Render_Bundle_Descriptor = {},
     loc := #caller_location,
 ) -> Render_Bundle {
-    impl := gles_render_bundle_encoder_get_impl(encoder, loc)
+    impl := gl_render_bundle_encoder_get_impl(encoder, loc)
     // Reject encoders that are not open for recording.
     if !impl.is_encoding {
         gpu_report_validation_error(impl.device, "render bundle encoder has finished", loc)
@@ -1447,9 +1550,9 @@ gles_render_bundle_encoder_finish :: proc(
         impl.is_encoding = false
         return {}
     }
-    device_impl := gles_device_get_impl(impl.device, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Publish the bundle and move command/scope ownership into it.
-    bundle_impl, bundle_handle := add_impl(&device_impl.render_bundles, Gles_Render_Bundle_Impl {
+    bundle_impl, bundle_handle := add_impl(&device_impl.render_bundles, GL_Render_Bundle_Impl {
             base = _Render_Bundle_Impl {
                 device            = impl.device,
                 color_formats     = impl.color_formats,
@@ -1481,7 +1584,7 @@ gles_render_bundle_encoder_finish :: proc(
     bundle_impl.scope = impl.scope
     impl.scope = {}
     // Resolve handles once for the hot replay path.
-    bundle_impl.ops = gles_render_bundle_build_ops(device_impl, &bundle_impl.commands, loc)
+    bundle_impl.ops = gl_render_bundle_build_ops(device_impl, &bundle_impl.commands, loc)
     // Mark scope ownership as transferred and close the encoder.
     impl.scope_moved = true
     impl.is_encoding = false
@@ -1503,8 +1606,8 @@ Returns:
   compatible with the pass; `false` after reporting a validation error.
 */
 @(require_results)
-gles_render_bundle_compatible_with_pass :: proc(
-    pass_impl: ^Gles_Render_Pass_Impl,
+gl_render_bundle_compatible_with_pass :: proc(
+    pass_impl: ^GL_Render_Pass_Impl,
     bundle: Render_Bundle,
     loc := #caller_location,
 ) -> bool {
@@ -1523,7 +1626,7 @@ gles_render_bundle_compatible_with_pass :: proc(
         return false
     }
     // Resolve the live bundle, reporting stale handles.
-    bundle_impl, ok := gles_render_bundle_lookup(pass_impl.device, bundle, loc)
+    bundle_impl, ok := gl_render_bundle_lookup(pass_impl.device, bundle, loc)
     if !ok {
         return false
     }
@@ -1551,12 +1654,12 @@ Returns:
   is empty, stale or owned by another device.
 */
 @(require_results)
-gles_render_bundle_lookup :: proc(
+gl_render_bundle_lookup :: proc(
     device: Device,
     bundle: Render_Bundle,
     loc := #caller_location,
 ) -> (
-    ^Gles_Render_Bundle_Impl,
+    ^GL_Render_Bundle_Impl,
     bool,
 ) {
     // Empty handles cannot name a live bundle.
@@ -1564,11 +1667,11 @@ gles_render_bundle_lookup :: proc(
         gpu_report_validation_error(device, "render bundle is not live", loc)
         return nil, false
     }
-    device_impl := gles_device_get_impl(device, loc)
+    device_impl := gl_device_get_impl(device, loc)
     // Probe the table without panicking so stale handles fail cleanly.
     impl := dhm_get_if_valid(
         &device_impl.render_bundles,
-        unpack_handle(Gles_Render_Bundle_Handle, bundle.handle),
+        unpack_handle(GL_Render_Bundle_Handle, bundle.handle),
     )
     if impl == nil {
         gpu_report_validation_error(device, "render bundle is not live", loc)
@@ -1593,12 +1696,12 @@ Returns:
 
 - The stored label string.
 */
-gles_render_bundle_get_label :: proc(
+gl_render_bundle_get_label :: proc(
     render_bundle: Render_Bundle,
     loc := #caller_location,
 ) -> string {
     // Return the owned label stored on the bundle implementation.
-    return gles_render_bundle_get_impl(render_bundle, loc).label
+    return gl_render_bundle_get_impl(render_bundle, loc).label
 }
 
 /*
@@ -1614,16 +1717,16 @@ Note:
 - The previous label is freed before the new one is cloned, so `label`
   must not alias the bundle's current label.
 */
-gles_render_bundle_set_label :: proc(
+gl_render_bundle_set_label :: proc(
     render_bundle: Render_Bundle,
     label: string,
     loc := #caller_location,
 ) {
-    impl := gles_render_bundle_get_impl(render_bundle, loc)
+    impl := gl_render_bundle_get_impl(render_bundle, loc)
     // Resolve the allocator that owns the label text.
-    device_impl := gles_device_get_impl(impl.device, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
     // Free the old label and clone the replacement.
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -1633,8 +1736,8 @@ Inputs:
 
 - `render_bundle`: Bundle to retain.
 */
-gles_render_bundle_add_ref :: proc(render_bundle: Render_Bundle, loc := #caller_location) {
-    impl := gles_render_bundle_get_impl(render_bundle, loc)
+gl_render_bundle_add_ref :: proc(render_bundle: Render_Bundle, loc := #caller_location) {
+    impl := gl_render_bundle_get_impl(render_bundle, loc)
     // Retain the render-bundle implementation.
     add_ref(impl, loc)
 }
@@ -1652,16 +1755,16 @@ Note:
   retained command resources, destroys the command allocator and usage
   scope, frees the label and retires the device table entry.
 */
-gles_render_bundle_release :: proc(render_bundle: Render_Bundle, loc := #caller_location) {
+gl_render_bundle_release :: proc(render_bundle: Render_Bundle, loc := #caller_location) {
     // Empty handles name no live bundle.
     if render_bundle == {} {
         return
     }
-    device_impl := gles_device_get_impl(render_bundle.device, loc)
+    device_impl := gl_device_get_impl(render_bundle.device, loc)
     // Probe without panicking so stale handles are ignored.
     impl := dhm_get_if_valid(
         &device_impl.render_bundles,
-        unpack_handle(Gles_Render_Bundle_Handle, render_bundle.handle),
+        unpack_handle(GL_Render_Bundle_Handle, render_bundle.handle),
     )
     if impl == nil {
         return
@@ -1671,7 +1774,7 @@ gles_render_bundle_release :: proc(render_bundle: Render_Bundle, loc := #caller_
         context.allocator = device_impl.allocator
         render_bundle_scope_free(&impl.scope)
         delete(impl.ops)
-        gles_command_allocator_release_retained(device_impl, &impl.commands, true, loc)
+        gl_command_allocator_release_retained(device_impl, &impl.commands, true, loc)
         command_allocator_destroy(&impl.commands, loc)
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)

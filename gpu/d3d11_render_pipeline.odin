@@ -624,9 +624,10 @@ d3d11_create_render_pipeline :: proc(
         &device_impl.render_pipelines,
         D3D11_Render_Pipeline_Impl {
             base = _Render_Pipeline_Impl {
-                device          = device,
-                layout          = descriptor.layout,
-                is_empty_layout = is_empty_layout,
+                device                  = device,
+                layout                  = descriptor.layout,
+                is_empty_layout         = is_empty_layout,
+                requires_blend_constant = _render_pipeline_uses_blend_constant(descriptor),
             },
             vertex_shader = compiled_vs.vertex_shader,
             pixel_shader = compiled_ps != nil ? compiled_ps.pixel_shader : nil,

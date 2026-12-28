@@ -411,7 +411,7 @@ d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
         max_texture_array_layers                            =
             d3d11.REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION,
         max_bind_groups                                     = MAX_BIND_GROUPS,
-        max_bind_groups_plus_vertex_buffers                 = MAX_BIND_GROUPS + max_vertex_buffers,
+        max_bind_groups_plus_vertex_buffers                 = MAX_BIND_GROUPS_PLUS_VERTEX_BUFFERS,
         max_bindings_per_bind_group                         = MAX_BINDINGS_PER_BIND_GROUP,
         max_dynamic_uniform_buffers_per_pipeline_layout     = max_uniform_buffers_per_stage,
         max_dynamic_storage_buffers_per_pipeline_layout     = max_storage_buffers,

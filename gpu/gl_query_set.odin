@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -8,11 +8,11 @@ import "core:strings"
 import gl "lib/gl"
 
 /*
-WebGL2 query-set implementation, lazy GL query creation and lifetime management.
+GL query-set implementation, lazy GL query creation and lifetime management.
 
-Query sets support timestamp queries, lazily create one GL query per slot,
-reject occlusion and pipeline-statistics sets, and free native queries on
-destroy or final release.
+Query sets support occlusion and timestamp queries, lazily create one GL query
+per slot, reject unsupported query types, and free native queries on destroy or
+final release.
 */
 
 /*
@@ -21,12 +21,12 @@ State for one WebGL2 query set.
 Wraps the shared query-set metadata with the table handle, owned label and
 lazily allocated GL query objects.
 */
-Gles_Query_Set_Impl :: struct {
+GL_Query_Set_Impl :: struct {
     // Shared query-set metadata: device, type, count, results_per_query,
     // destroyed state and refcount.
     using base:        _Query_Set_Impl,
     // Key of this set in the device query-set table.
-    handle:            Gles_Query_Set_Handle,
+    handle:            GL_Query_Set_Handle,
     // Owned debug label text.
     label:             string,
     // Lazily allocated GL query objects, one per slot.
@@ -42,19 +42,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Query_Set_Impl`.
+- Pointer to the live `GL_Query_Set_Impl`.
 
 Note:
 
 - Panics when the device or handle is invalid or stale.
 */
 @(require_results)
-gles_query_set_get_impl :: #force_inline proc "contextless" (
+gl_query_set_get_impl :: #force_inline proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
-) -> ^Gles_Query_Set_Impl {
+) -> ^GL_Query_Set_Impl {
     // Resolve through the owning device's query-set table.
-    device_impl := gles_device_get_impl(query_set.device, loc)
+    device_impl := gl_device_get_impl(query_set.device, loc)
     return get_handle_impl(&device_impl.query_sets, query_set.handle, loc)
 }
 
@@ -70,12 +70,12 @@ Returns:
 - Pointer to the shared query-set header.
 */
 @(require_results)
-gles_query_set_get_internal_impl :: proc "contextless" (
+gl_query_set_get_internal_impl :: proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^_Query_Set_Impl {
     // The shared header is embedded in the GLES implementation.
-    return &gles_query_set_get_impl(query_set, loc).base
+    return &gl_query_set_get_impl(query_set, loc).base
 }
 
 /*
@@ -91,7 +91,7 @@ Returns:
 - The shared query-set header, or `nil` when the handle is not live.
 */
 @(require_results)
-gles_query_set_get_internal_impl_if_valid :: proc "contextless" (
+gl_query_set_get_internal_impl_if_valid :: proc "contextless" (
     query_set: Query_Set,
     loc := #caller_location,
 ) -> ^_Query_Set_Impl {
@@ -99,10 +99,10 @@ gles_query_set_get_internal_impl_if_valid :: proc "contextless" (
     if query_set == {} || query_set.device == nil {
         return nil
     }
-    device_impl := gles_device_get_impl(query_set.device, loc)
+    device_impl := gl_device_get_impl(query_set.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.query_sets,
-        unpack_handle(Gles_Query_Set_Handle, query_set.handle),
+        unpack_handle(GL_Query_Set_Handle, query_set.handle),
     )
     // Reject stale, destroyed and reference-less sets.
     if impl == nil ||
@@ -126,10 +126,10 @@ Returns:
 
 - The GL query object, or `0` when invalid/out-of-range/creation fails.
 */
-gles_query_set_get_or_create_query :: proc(
-    set_impl: ^Gles_Query_Set_Impl,
+gl_query_set_get_or_create_query :: proc(
+    set_impl: ^GL_Query_Set_Impl,
     index: u32,
-    device_impl: ^Gles_Device_Impl,
+    device_impl: ^GL_Device_Impl,
     loc := #caller_location,
 ) -> gl.Query {
     // Validate set/index and lazily allocate the query array.
@@ -152,7 +152,7 @@ gles_query_set_get_or_create_query :: proc(
 }
 
 /*
-Creates a WebGL2 query set for timestamp queries.
+Creates a query set for occlusion or timestamp queries.
 
 Inputs:
 
@@ -167,28 +167,29 @@ Returns:
 
 Note:
 
-- Occlusion and pipeline-statistics query sets are rejected by WebGL2; native
-  queries are created lazily per index.
+- Pipeline-statistics and acceleration-structure query sets are rejected; GL
+  query objects are created lazily per index.
 */
-gles_create_query_set :: proc(
+gl_create_query_set :: proc(
     device: Device,
     descriptor: Query_Set_Descriptor,
     resolved: _Query_Set_Descriptor_Impl,
     loc := #caller_location,
 ) -> Query_Set {
-    // WebGL2 rejects occlusion and pipeline-statistics query sets.
-    device_impl := gles_device_get_impl(device, loc)
-    if descriptor.type != .Timestamp {
+    // Only occlusion and timestamp query sets map to GL query objects.
+    device_impl := gl_device_get_impl(device, loc)
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    if descriptor.type != .Occlusion && descriptor.type != .Timestamp {
         gpu_report_validation_error(
             device,
-            "WebGL2 only supports timestamp query sets; " +
-            "occlusion and pipeline statistics queries are unavailable",
+            "the GL backend only supports occlusion and timestamp query sets",
             loc,
         )
         return {}
     }
     // Publish the query set with shared metadata and empty query storage.
-    impl, handle := add_impl(&device_impl.query_sets, Gles_Query_Set_Impl {
+    impl, handle := add_impl(&device_impl.query_sets, GL_Query_Set_Impl {
             base = _Query_Set_Impl {
                 device            = device,
                 type              = resolved.type,
@@ -220,20 +221,22 @@ Note:
 - Empty, stale and already-destroyed sets are ignored; the query array is freed
   without retiring the handle table entry.
 */
-gles_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
+gl_query_set_destroy :: proc(query_set: Query_Set, loc := #caller_location) {
     // Empty handles name no live query set.
     if query_set == {} {
         return
     }
-    device_impl := gles_device_get_impl(query_set.device, loc)
+    device_impl := gl_device_get_impl(query_set.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.query_sets,
-        unpack_handle(Gles_Query_Set_Handle, query_set.handle),
+        unpack_handle(GL_Query_Set_Handle, query_set.handle),
     )
     // Ignore stale/already-destroyed sets and delete allocated GL queries.
     if impl == nil || impl.destroyed {
         return
     }
+    inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
     impl.destroyed = true
     if impl.queries != nil {
         for query in impl.queries {
@@ -253,9 +256,9 @@ Inputs:
 
 - `query_set`: Query set to query.
 */
-gles_query_set_get_count :: proc(query_set: Query_Set, loc := #caller_location) -> u32 {
+gl_query_set_get_count :: proc(query_set: Query_Set, loc := #caller_location) -> u32 {
     // Return the configured query count.
-    return gles_query_set_get_impl(query_set, loc).count
+    return gl_query_set_get_impl(query_set, loc).count
 }
 
 /*
@@ -265,9 +268,9 @@ Inputs:
 
 - `query_set`: Query set to query.
 */
-gles_query_set_get_type :: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type {
+gl_query_set_get_type :: proc(query_set: Query_Set, loc := #caller_location) -> Query_Type {
     // Return the configured query type.
-    return gles_query_set_get_impl(query_set, loc).type
+    return gl_query_set_get_impl(query_set, loc).type
 }
 
 /*
@@ -277,9 +280,9 @@ Inputs:
 
 - `query_set`: Query set to query.
 */
-gles_query_set_get_label :: proc(query_set: Query_Set, loc := #caller_location) -> string {
+gl_query_set_get_label :: proc(query_set: Query_Set, loc := #caller_location) -> string {
     // Return the owned label stored on the implementation.
-    return gles_query_set_get_impl(query_set, loc).label
+    return gl_query_set_get_impl(query_set, loc).label
 }
 
 /*
@@ -290,10 +293,10 @@ Inputs:
 - `query_set`: Query set whose label is replaced.
 - `label`: New label text.
 */
-gles_query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #caller_location) {
-    impl := gles_query_set_get_impl(query_set, loc)
-    device_impl := gles_device_get_impl(impl.device, loc)
-    gles_replace_label(&impl.label, label, device_impl.allocator)
+gl_query_set_set_label :: proc(query_set: Query_Set, label: string, loc := #caller_location) {
+    impl := gl_query_set_get_impl(query_set, loc)
+    device_impl := gl_device_get_impl(impl.device, loc)
+    gl_replace_label(&impl.label, label, device_impl.allocator)
 }
 
 /*
@@ -303,8 +306,8 @@ Inputs:
 
 - `query_set`: Query set to retain.
 */
-gles_query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {
-    impl := gles_query_set_get_impl(query_set, loc)
+gl_query_set_add_ref :: proc(query_set: Query_Set, loc := #caller_location) {
+    impl := gl_query_set_get_impl(query_set, loc)
     // Retain the query-set implementation.
     add_ref(impl, loc)
 }
@@ -321,20 +324,23 @@ Note:
 - Empty/stale handles are ignored; the last reference deletes any remaining GL
   queries, frees the label and retires the table entry.
 */
-gles_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
+gl_query_set_release :: proc(query_set: Query_Set, loc := #caller_location) {
     if query_set == {} {
         return
     }
-    device_impl := gles_device_get_impl(query_set.device, loc)
+    device_impl := gl_device_get_impl(query_set.device, loc)
     impl := dhm_get_if_valid(
         &device_impl.query_sets,
-        unpack_handle(Gles_Query_Set_Handle, query_set.handle),
+        unpack_handle(GL_Query_Set_Handle, query_set.handle),
     )
     // Probe without panicking so stale handles are ignored.
     if impl == nil {
         return
     }
     if release_ref(impl, loc) {
+        // Make the context current before deleting the native queries.
+        inst_impl := gl_instance_get_impl(device_impl.instance, loc)
+        gl_platform_context_guard(&inst_impl.gl_context, loc)
         // Delete remaining native queries, free label and retire table entry.
         context.allocator = device_impl.allocator
         if !impl.destroyed && impl.queries != nil {

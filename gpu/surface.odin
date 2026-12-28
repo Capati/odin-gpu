@@ -565,6 +565,16 @@ surface_configure :: proc(
         impl.device = config.device
         // Mirror the active backend table on the common dispatch header.
         impl.object.api = api
+    } else if impl.active_backend == tag {
+        // A runtime configure failure may have torn down the previous
+        // swapchain; clear the stale core state so another backend can be
+        // configured and old frames cannot present.
+        impl.active_backend = .Undefined
+        impl.device = {}
+        impl.config = {}
+        impl.acquired_texture = {}
+        instance_impl := _instance_get_internal_impl(impl.instance, loc)
+        impl.object.api = instance_impl.api
     }
 }
 
@@ -641,7 +651,14 @@ surface_get_current_texture :: proc(
         return Surface_Texture{surface = surface, status = .Lost}
     }
     surface_api := &api.surface
-    return surface_api.get_current_texture(surface, loc)
+    surface_texture := surface_api.get_current_texture(surface, loc)
+    if (surface_texture.status == .Success || surface_texture.status == .Suboptimal) &&
+       surface_texture.texture != {} {
+        impl.acquired_texture = surface_texture.texture
+    } else {
+        impl.acquired_texture = {}
+    }
+    return surface_texture
 }
 
 /*
@@ -694,7 +711,9 @@ surface_present :: proc(surface: Surface, loc := #caller_location) -> Status {
         return .Error
     }
     surface_api := &api.surface
-    return surface_api.present(surface, loc)
+    status := surface_api.present(surface, loc)
+    impl.acquired_texture = {}
+    return status
 }
 
 /*
@@ -756,6 +775,7 @@ surface_unconfigure :: proc(surface: Surface, loc := #caller_location) {
     impl.active_backend = .Undefined
     impl.device = {}
     impl.config = {}
+    impl.acquired_texture = {}
     // Fall back to the primary backend table while unconfigured.
     instance_impl := _instance_get_internal_impl(impl.instance, loc)
     impl.object.api = instance_impl.api
@@ -822,7 +842,13 @@ Returns:
 - Presentation status from the surface.
 */
 surface_texture_present :: proc(texture: Surface_Texture, loc := #caller_location) -> Status {
-    if texture.surface == {} {
+    if texture.surface == {} ||
+       texture.texture == {} ||
+       (texture.status != .Success && texture.status != .Suboptimal) {
+        return .Error
+    }
+    impl := _surface_get_internal_impl(texture.surface, loc)
+    if impl.acquired_texture != texture.texture {
         return .Error
     }
     return surface_present(texture.surface, loc)
@@ -846,8 +872,25 @@ Returns:
 - Presentation status from the surface.
 */
 surface_texture_discard :: proc(texture: Surface_Texture, loc := #caller_location) -> Status {
-    if texture.surface == {} || (texture.status != .Success && texture.status != .Suboptimal) {
+    if texture.surface == {} ||
+       texture.texture == {} ||
+       (texture.status != .Success && texture.status != .Suboptimal) {
         return .Error
+    }
+    impl := _surface_get_internal_impl(texture.surface, loc)
+    if impl.acquired_texture != texture.texture {
+        return .Error
+    }
+    backend := _surface_active_backend(impl)
+    api := backend.api
+    if backend.native == nil || api == nil {
+        return .Error
+    }
+    surface_api := &api.surface
+    if surface_api.discard != nil {
+        status := surface_api.discard(texture.surface, loc)
+        impl.acquired_texture = {}
+        return status
     }
     return surface_present(texture.surface, loc)
 }
@@ -907,26 +950,29 @@ _Surface_Impl :: struct {
     // Common dispatch header; `api` is the active backend table after
     // configure and falls back to the instance's primary table while
     // unconfigured.
-    using object:   _Object_Impl,
+    using object:     _Object_Impl,
     // Instance that created this surface; the surface holds a reference to it.
-    instance:       Instance,
+    instance:         Instance,
     // Device pinned by the last successful configure, or nil while unconfigured.
-    device:         Device,
+    device:           Device,
     // Core-owned reference count; payloads are released when this hits zero.
-    ref:            Ref_Count_Type,
+    ref:              Ref_Count_Type,
     // Configuration from the last configure for backends that mirror it into
     // the core header; `view_formats` is borrowed from the caller.
-    config:         Surface_Configuration,
+    config:           Surface_Configuration,
+    // Texture handle returned by the most recent successful acquire, or zero
+    // when no frame is outstanding.
+    acquired_texture: Texture,
     // Allocator for the core header and per-backend payload allocations.
-    allocator:      runtime.Allocator,
+    allocator:        runtime.Allocator,
     // Core-owned debug label; forwarded to backend payloads by `set_label`.
-    label:          string,
+    label:            string,
     // Backend selected by the last successful configure, or `.Undefined` while
     // unconfigured.
-    active_backend: Backend_Type,
+    active_backend:   Backend_Type,
     // Native surface payload and backend table per active instance backend.
     // Entries for backends that rejected the source stay zero.
-    backends:       [Backend_Type]_Surface_Backend,
+    backends:         [Backend_Type]_Surface_Backend,
 }
 
 /*

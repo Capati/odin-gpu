@@ -223,8 +223,11 @@ test_vk_bind_group_layout_array_count_overflow_rejected :: proc(t: ^testing.T) {
     }
     testing.expectf(
         t,
-        strings.contains(vk_test_error_message, "too many samplers for a shader stage"),
-        "the wrapped stage budget should still be reported: %s",
+        strings.contains(
+            vk_test_error_message,
+            "too many sampler binding array elements for a shader stage",
+        ),
+        "the wrapped binding-array budget should still be reported: %s",
         vk_test_error_message,
     )
 }

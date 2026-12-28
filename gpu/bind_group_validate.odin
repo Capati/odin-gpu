@@ -458,12 +458,14 @@ _bind_group_layout_entries_validate :: proc(
                     loc,
                 )
             }
-            // Charge this entry to every stage that can see it.
+            // Arrays use the binding-array budget; single bindings count as
+            // storage textures toward the type-specific stage budget.
             for stage in 0 ..< 3 {
                 if _bind_group_stage_visible(entry.visibility, stage) {
-                    storage_texture_counts[stage] += array_count
                     if entry.count != 0 {
                         array_elements[stage] += array_count
+                    } else {
+                        storage_texture_counts[stage] += array_count
                     }
                 }
             }
@@ -493,12 +495,14 @@ _bind_group_layout_entries_validate :: proc(
                     loc,
                 )
             }
-            // Charge this entry to every stage that can see it.
+            // Arrays use the binding-array budget; single bindings count as
+            // sampled textures toward the type-specific stage budget.
             for stage in 0 ..< 3 {
                 if _bind_group_stage_visible(entry.visibility, stage) {
-                    sampled_counts[stage] += array_count
                     if entry.count != 0 {
                         array_elements[stage] += array_count
+                    } else {
+                        sampled_counts[stage] += array_count
                     }
                 }
             }
@@ -513,12 +517,14 @@ _bind_group_layout_entries_validate :: proc(
                     loc,
                 )
             }
-            // Sampler arrays count against the sampler-specific element budget.
+            // Arrays use the sampler binding-array budget; single samplers
+            // count toward the sampler-specific stage budget.
             for stage in 0 ..< 3 {
                 if _bind_group_stage_visible(entry.visibility, stage) {
-                    sampler_counts[stage] += array_count
                     if entry.count != 0 {
                         array_sampler_elements[stage] += array_count
+                    } else {
+                        sampler_counts[stage] += array_count
                     }
                 }
             }
@@ -575,24 +581,31 @@ _bind_group_layout_entries_validate :: proc(
                     )
                 }
             }
-            // Count dynamic offsets toward the pipeline-layout budget.
-            if t.has_dynamic_offset {
-                if t.type == .Uniform {
-                    dynamic_uniform += array_count
-                } else {
-                    dynamic_storage += array_count
-                }
-            }
-            // Charge uniform/storage buffers to every stage that can see them.
-            for stage in 0 ..< 3 {
-                if _bind_group_stage_visible(entry.visibility, stage) {
-                    if t.type == .Uniform {
-                        uniform_counts[stage] += array_count
-                    } else {
-                        storage_counts[stage] += array_count
-                    }
-                    if entry.count != 0 {
+            if entry.count != 0 {
+                // Arrays use the binding-array budget instead of the
+                // type-specific per-stage budgets.
+                for stage in 0 ..< 3 {
+                    if _bind_group_stage_visible(entry.visibility, stage) {
                         array_elements[stage] += array_count
+                    }
+                }
+            } else {
+                // Count dynamic offsets toward the pipeline-layout budget.
+                if t.has_dynamic_offset {
+                    if t.type == .Uniform {
+                        dynamic_uniform += array_count
+                    } else {
+                        dynamic_storage += array_count
+                    }
+                }
+                // Charge uniform/storage buffers to every stage that can see them.
+                for stage in 0 ..< 3 {
+                    if _bind_group_stage_visible(entry.visibility, stage) {
+                        if t.type == .Uniform {
+                            uniform_counts[stage] += array_count
+                        } else {
+                            storage_counts[stage] += array_count
+                        }
                     }
                 }
             }
@@ -670,63 +683,89 @@ _bind_group_layout_entries_validate :: proc(
 
     // Per-stage aggregate limits for array elements.
     for stage in 0 ..< 3 {
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            array_elements[stage] <= u64(limits.max_binding_array_elements_per_shader_stage),
+            array_elements[stage],
+            u64(limits.max_binding_array_elements_per_shader_stage),
             "too many binding array elements for a shader stage",
+            "max_binding_array_elements_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            array_sampler_elements[stage] <=
+            array_sampler_elements[stage],
             u64(limits.max_binding_array_sampler_elements_per_shader_stage),
             "too many sampler binding array elements for a shader stage",
+            "max_binding_array_sampler_elements_per_shader_stage",
+            stage,
             loc,
         )
     }
     // Per-stage aggregate limits for uniform, storage, sampled and storage textures.
     for stage in 0 ..< 3 {
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            uniform_counts[stage] <= u64(limits.max_uniform_buffers_per_shader_stage),
+            uniform_counts[stage],
+            u64(limits.max_uniform_buffers_per_shader_stage),
             "too many uniform buffers for a shader stage",
+            "max_uniform_buffers_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            storage_counts[stage] <= u64(limits.max_storage_buffers_per_shader_stage),
+            storage_counts[stage],
+            u64(limits.max_storage_buffers_per_shader_stage),
             "too many storage buffers for a shader stage",
+            "max_storage_buffers_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            sampled_counts[stage] <= u64(limits.max_sampled_textures_per_shader_stage),
+            sampled_counts[stage],
+            u64(limits.max_sampled_textures_per_shader_stage),
             "too many sampled textures for a shader stage",
+            "max_sampled_textures_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            sampler_counts[stage] <= u64(limits.max_samplers_per_shader_stage),
+            sampler_counts[stage],
+            u64(limits.max_samplers_per_shader_stage),
             "too many samplers for a shader stage",
+            "max_samplers_per_shader_stage",
+            stage,
             loc,
         )
-        valid &= gpu_validate(
+        valid &= gpu_validate_budget(
             device,
-            storage_texture_counts[stage] <= u64(limits.max_storage_textures_per_shader_stage),
+            storage_texture_counts[stage],
+            u64(limits.max_storage_textures_per_shader_stage),
             "too many storage textures for a shader stage",
+            "max_storage_textures_per_shader_stage",
+            stage,
             loc,
         )
     }
-    valid &= gpu_validate(
+    valid &= gpu_validate_budget(
         device,
-        dynamic_uniform <= u64(limits.max_dynamic_uniform_buffers_per_pipeline_layout),
+        dynamic_uniform,
+        u64(limits.max_dynamic_uniform_buffers_per_pipeline_layout),
         "too many dynamic uniform buffers",
+        "max_dynamic_uniform_buffers_per_pipeline_layout",
+        -1,
         loc,
     )
-    valid &= gpu_validate(
+    valid &= gpu_validate_budget(
         device,
-        dynamic_storage <= u64(limits.max_dynamic_storage_buffers_per_pipeline_layout),
+        dynamic_storage,
+        u64(limits.max_dynamic_storage_buffers_per_pipeline_layout),
         "too many dynamic storage buffers",
+        "max_dynamic_storage_buffers_per_pipeline_layout",
+        -1,
         loc,
     )
 

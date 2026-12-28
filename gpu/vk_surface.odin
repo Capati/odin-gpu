@@ -43,6 +43,14 @@ acquire semaphore and last-submit record.
 VK_MAX_ACQUIRE_SLOTS    :: VK_MAX_SWAPCHAIN_IMAGES
 
 /*
+Maximum time an acquire waits for an image or the slot's previous submission.
+
+Matches wgpu-core's one-second frame timeout so an occluded or stalled surface
+reports `Timeout` instead of hanging the caller indefinitely.
+*/
+VK_SURFACE_ACQUIRE_TIMEOUT_NS :: 1_000_000_000
+
+/*
 One per-image acquire slot, rotated each frame.
 
 `semaphore` is signaled by `vkAcquireNextImageKHR` and waited on by the first
@@ -1384,7 +1392,7 @@ vk_surface_get_current_texture :: proc(
         slot := &impl.acquire_slots[impl.acquire_cursor]
 
         // Wait on this slot's last submit; cursor moves only on success.
-        timeout_ns := max(u64)
+        timeout_ns := u64(VK_SURFACE_ACQUIRE_TIMEOUT_NS)
         if slot.submit_wait != {} {
             if !vk_submit_context_wait_timeout(
                 &device_impl.submitter,
@@ -1438,7 +1446,9 @@ vk_surface_get_current_texture :: proc(
             return
         }
 
-        // Windows: wait + reset the acquire fence.
+        // Windows: wait + reset the acquire fence. The image was already
+        // acquired, so wait without a timeout to avoid leaving a pending
+        // acquire on the bookkeeping path.
         when ODIN_OS == .Windows {
             vk_check(
                 device_impl.fp.WaitForFences(
@@ -1446,7 +1456,7 @@ vk_surface_get_current_texture :: proc(
                     1,
                     &impl.acquire_fence,
                     true,
-                    timeout_ns,
+                    max(u64),
                 ),
                 loc = loc,
             )

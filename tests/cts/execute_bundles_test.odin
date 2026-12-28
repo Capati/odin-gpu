@@ -13,7 +13,7 @@ import gpu "../../gpu"
 @(test)
 cts_execute_bundles_resets_pipeline_state :: proc(t: ^testing.T) {
     // Only the Vulkan backend clears render-pass state on executeBundles.
-    when ODIN_OS == .JS || CTS_USE_D3D11 {
+    when ODIN_OS == .JS || CTS_USE_D3D11 || CTS_USE_GL {
         return
     }
     f := cts_make_fixture()

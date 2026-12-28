@@ -1,12 +1,10 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
 // Core
 import "base:runtime"
-import "core:log"
 import "core:strings"
-import gl "lib/gl"
 
 /*
 WebGL2/GLES adapter objects.
@@ -24,11 +22,11 @@ The shared base carries the instance, allocator, features, limits, alignments
 and label; the GLES adapter caches the context capabilities it was built from
 so devices created from it reuse the same probed limits.
 */
-Gles_Adapter_Impl :: struct {
+GL_Adapter_Impl :: struct {
     // Shared adapter fields: instance, allocator, features, limits and label.
     using base: _Adapter_Impl,
     // Capabilities probed from the WebGL2 context at adapter creation.
-    caps:       Gles_Capabilities,
+    caps:       GL_Capabilities,
 }
 
 /*
@@ -40,19 +38,19 @@ Inputs:
 
 Returns:
 
-- Pointer to the live `Gles_Adapter_Impl`.
+- Pointer to the live `GL_Adapter_Impl`.
 
 Note:
 
 - Panics when the adapter is `nil`.
 */
 @(require_results)
-gles_adapter_get_impl :: #force_inline proc "contextless" (
+gl_adapter_get_impl :: #force_inline proc "contextless" (
     adapter: Adapter,
     loc := #caller_location,
-) -> ^Gles_Adapter_Impl {
+) -> ^GL_Adapter_Impl {
     assert_contextless(adapter != nil, "invalid adapter", loc)
-    return cast(^Gles_Adapter_Impl)adapter
+    return cast(^GL_Adapter_Impl)adapter
 }
 
 /*
@@ -68,7 +66,7 @@ Note:
 - Private file helper; the list is built once at adapter creation.
 */
 @(private = "file")
-gles_adapter_add_feature :: proc(adapter: ^Gles_Adapter_Impl, feature: Feature_Name) {
+gl_adapter_add_feature :: proc(adapter: ^GL_Adapter_Impl, feature: Feature_Name) {
     for existing in adapter.features {
         // Already advertised, so keep the list free of duplicates.
         if existing == feature {
@@ -94,7 +92,7 @@ Note:
 - Private file helper.
 */
 @(private = "file")
-gles_adapter_fill_features :: proc(adapter: ^Gles_Adapter_Impl) {
+gl_adapter_fill_features :: proc(adapter: ^GL_Adapter_Impl) {
     caps := &adapter.caps
 
     // We keep every buffer's contents in a CPU shadow copy and upload dirty
@@ -105,6 +103,20 @@ gles_adapter_fill_features :: proc(adapter: ^Gles_Adapter_Impl) {
         .Comparison_Samplers,
         .Non_Power_Of_Two_Mipmapped_Textures,
         .Full_Draw_Index_Uint32,
+        .Read_Only_Depth_Stencil,
+    }
+    // Native GL/GLES has no WebGL2 buffer-binding restrictions.
+    when ODIN_OS != .JS {
+        adapter.dl_features |= {
+            .Unrestricted_Index_Buffer,
+            .Buffer_Bindings_Not_16_Byte_Aligned,
+        }
+    }
+    if gl_indexed_base_vertex_supported(caps) {
+        adapter.dl_features |= {.Base_Vertex}
+    }
+    if gl_cube_map_array_supported(caps) {
+        adapter.dl_features |= {.Cube_Array_Textures}
     }
 
     // Optional downlevel features gated on probed capabilities.
@@ -123,54 +135,68 @@ gles_adapter_fill_features :: proc(adapter: ^Gles_Adapter_Impl) {
     if caps.has_polygon_offset_clamp {
         adapter.dl_features |= {.Depth_Bias_Clamp}
     }
+    // Compute and storage resources are exposed on GL 4.3+ / ES 3.1+.
+    if gl_caps_supports_compute(caps) {
+        adapter.dl_features |= {
+            .Compute_Shaders,
+            .Indirect_Execution,
+            .Vertex_Storage,
+            .Fragment_Storage,
+            .Fragment_Writable_Storage,
+        }
+    }
 
     // Public features available on every WebGL2 context.
-    gles_adapter_add_feature(adapter, .Mappable_Primary_Buffers)
-    gles_adapter_add_feature(adapter, .Clear_Texture)
-    gles_adapter_add_feature(adapter, .Depth32_Float_Stencil8)
-    gles_adapter_add_feature(adapter, .Texture_Adapter_Specific_Format_Features)
+    gl_adapter_add_feature(adapter, .Immediates)
+    gl_adapter_add_feature(adapter, .Mappable_Primary_Buffers)
+    gl_adapter_add_feature(adapter, .Clear_Texture)
+    gl_adapter_add_feature(adapter, .Depth32_Float_Stencil8)
+    gl_adapter_add_feature(adapter, .Texture_Adapter_Specific_Format_Features)
     // Format, sampling and addressing features follow the probed extensions.
     if caps.has_norm16 {
-        gles_adapter_add_feature(adapter, .Texture_Format_16Bit_Norm)
+        gl_adapter_add_feature(adapter, .Texture_Format_16Bit_Norm)
     }
     if caps.has_float_linear {
-        gles_adapter_add_feature(adapter, .Float32_Filterable)
+        gl_adapter_add_feature(adapter, .Float32_Filterable)
     }
     if caps.has_float_color && caps.has_float_blend {
-        gles_adapter_add_feature(adapter, .Float32_Blendable)
+        gl_adapter_add_feature(adapter, .Float32_Blendable)
     }
     if caps.has_border_clamp {
-        gles_adapter_add_feature(adapter, .Address_Mode_Clamp_To_Border)
-        gles_adapter_add_feature(adapter, .Address_Mode_Clamp_To_Zero)
+        gl_adapter_add_feature(adapter, .Address_Mode_Clamp_To_Border)
+        gl_adapter_add_feature(adapter, .Address_Mode_Clamp_To_Zero)
     }
     if caps.has_depth_clamp {
-        gles_adapter_add_feature(adapter, .Depth_Clip_Control)
+        gl_adapter_add_feature(adapter, .Depth_Clip_Control)
     }
     if caps.has_multiview && caps.max_multiview_views >= 2 {
-        gles_adapter_add_feature(adapter, .Multiview)
+        gl_adapter_add_feature(adapter, .Multiview)
     }
     // Timestamps need the extension and a non-zero counter width; Chrome
     // reports zero bits when `TIMESTAMP` queries are unavailable.
     if caps.has_timer_query && caps.timestamp_query_bits > 0 {
-        gles_adapter_add_feature(adapter, .Timestamp_Query)
-        gles_adapter_add_feature(adapter, .Timestamp_Query_Inside_Encoders)
-        gles_adapter_add_feature(adapter, .Timestamp_Query_Inside_Passes)
+        gl_adapter_add_feature(adapter, .Timestamp_Query)
+        gl_adapter_add_feature(adapter, .Timestamp_Query_Inside_Encoders)
+        gl_adapter_add_feature(adapter, .Timestamp_Query_Inside_Passes)
+    }
+    if gl_multi_draw_indirect_count_supported(caps) {
+        gl_adapter_add_feature(adapter, .Multi_Draw_Indirect_Count)
     }
     // Block-compression families each need their whole extension chain.
     bcn_exts := caps.has_s3tc && caps.has_s3tc_srgb && caps.has_rgtc && caps.has_bptc
     if bcn_exts {
-        gles_adapter_add_feature(adapter, .Texture_Compression_BC)
-        gles_adapter_add_feature(adapter, .Texture_Compression_BC_Sliced_3D)
+        gl_adapter_add_feature(adapter, .Texture_Compression_BC)
+        gl_adapter_add_feature(adapter, .Texture_Compression_BC_Sliced_3D)
     }
     if caps.has_etc {
-        gles_adapter_add_feature(adapter, .Texture_Compression_ETC2)
+        gl_adapter_add_feature(adapter, .Texture_Compression_ETC2)
     }
     if caps.has_astc_ldr {
-        gles_adapter_add_feature(adapter, .Texture_Compression_ASTC)
-        gles_adapter_add_feature(adapter, .Texture_Compression_ASTC_Sliced_3D)
+        gl_adapter_add_feature(adapter, .Texture_Compression_ASTC)
+        gl_adapter_add_feature(adapter, .Texture_Compression_ASTC_Sliced_3D)
     }
     if caps.has_astc_hdr {
-        gles_adapter_add_feature(adapter, .Texture_Compression_Astc_Hdr)
+        gl_adapter_add_feature(adapter, .Texture_Compression_Astc_Hdr)
     }
     if bcn_exts || caps.has_etc || caps.has_astc_ldr || caps.has_astc_hdr {
         adapter.dl_features |= {.Texture_Compression}
@@ -189,34 +215,42 @@ Inputs:
 
 Note:
 
-- Starts from `DEFAULT_DOWNLEVEL_WEBGL2_LIMITS` and only raises limits the
-  context reports above them, except color attachments which track the
+- Starts from `DEFAULT_DOWNLEVEL_WEBGL2_LIMITS` and replaces the limits the
+  context reports through `GL_MAX_*` queries; color attachments track the
   probed attachment count.
 - Private file helper.
 */
 @(private = "file")
-gles_adapter_fill_limits :: proc(adapter: ^Gles_Adapter_Impl) {
+gl_adapter_fill_limits :: proc(adapter: ^GL_Adapter_Impl) {
     limits := DEFAULT_DOWNLEVEL_WEBGL2_LIMITS
     caps := &adapter.caps
 
-    // Texture dimensions and array layers, capped to WebGL2-typical maxima.
-    limits.max_texture_dimension_2d = max(
-        limits.max_texture_dimension_2d,
-        min(caps.max_texture_size, 16384),
-    )
-    limits.max_texture_dimension_3d = max(
-        limits.max_texture_dimension_3d,
-        min(caps.max_3d_texture_size, 2048),
-    )
-    limits.max_texture_array_layers = max(
-        limits.max_texture_array_layers,
-        min(caps.max_array_texture_layers, 2048),
-    )
-    // Uniform blocks cannot be bound larger than the WebGL2 minimum block size.
-    limits.max_uniform_buffer_binding_size = max(
-        limits.max_uniform_buffer_binding_size,
-        u64(min(u32(max(caps.max_uniform_block_size, 16384)), 65536)),
-    )
+    // Texture dimensions and array layers come from the GL_MAX_* queries.
+    if caps.max_texture_size > 0 {
+        limits.max_texture_dimension_1d = caps.max_texture_size
+        limits.max_texture_dimension_2d = caps.max_texture_size
+    }
+    if caps.max_3d_texture_size > 0 {
+        limits.max_texture_dimension_3d = caps.max_3d_texture_size
+    }
+    if caps.max_array_texture_layers > 0 {
+        limits.max_texture_array_layers = caps.max_array_texture_layers
+    }
+    // Uniform blocks are bounded by GL_MAX_UNIFORM_BLOCK_SIZE.
+    if caps.max_uniform_block_size > 0 {
+        limits.max_uniform_buffer_binding_size = min(
+            u64(caps.max_uniform_block_size),
+            limits.max_buffer_size,
+        )
+    }
+    // Vertex attributes are bounded by GL_MAX_VERTEX_ATTRIBS and our slot table.
+    if caps.max_vertex_attribs > 0 {
+        limits.max_vertex_attributes = min(caps.max_vertex_attribs, u32(GL_MAX_VERTEX_ATTRIBUTES))
+    }
+    // Desktop GL supports the larger vertex attribute stride.
+    if !caps.version.is_embedded {
+        limits.max_vertex_buffer_array_stride = max(limits.max_vertex_buffer_array_stride, 2048)
+    }
     // Color attachments are limited by both the attachment and draw-buffer caps.
     max_color_attachments := min(caps.max_color_attachments, caps.max_draw_buffers)
     if max_color_attachments > 0 {
@@ -241,6 +275,39 @@ gles_adapter_fill_limits :: proc(adapter: ^Gles_Adapter_Impl) {
     if caps.has_multiview && caps.max_multiview_views > 0 {
         limits.max_multiview_view_count = caps.max_multiview_views
     }
+    // Immediate data is emulated through shader uniform variables.
+    limits.max_immediate_size = MAX_IMMEDIATE_DATA_BYTES
+    if gl_caps_supports_compute(caps) {
+        storage_buffers := max(caps.max_shader_storage_buffer_bindings, 4)
+        limits.max_storage_buffers_per_shader_stage = storage_buffers
+        limits.max_dynamic_storage_buffers_per_pipeline_layout = storage_buffers
+        limits.max_storage_textures_per_shader_stage = max(caps.max_image_units, 4)
+        if caps.max_shader_storage_block_size > 0 {
+            limits.max_storage_buffer_binding_size = min(
+                u64(caps.max_shader_storage_block_size),
+                limits.max_buffer_size,
+            )
+        }
+        if caps.shader_storage_buffer_offset_alignment > 0 {
+            limits.min_storage_buffer_offset_alignment = max(
+                caps.shader_storage_buffer_offset_alignment,
+                32,
+            )
+        }
+        limits.max_compute_workgroup_storage_size = max(caps.max_compute_shared_memory_size, 16352)
+        limits.max_compute_invocations_per_workgroup = max(
+            caps.max_compute_workgroup_invocations,
+            256,
+        )
+        limits.max_compute_workgroup_size_x = max(caps.max_compute_workgroup_size_x, 256)
+        limits.max_compute_workgroup_size_y = max(caps.max_compute_workgroup_size_y, 256)
+        limits.max_compute_workgroup_size_z = max(caps.max_compute_workgroup_size_z, 64)
+        max_workgroups := min(
+            caps.max_compute_workgroup_count_x,
+            min(caps.max_compute_workgroup_count_y, caps.max_compute_workgroup_count_z),
+        )
+        limits.max_compute_workgroups_per_dimension = max(max_workgroups, 65535)
+    }
     adapter.limits = limits
     // Copy offsets are 4-byte aligned and rows 256-byte aligned, matching the
     // texel-copy validation performed by the command encoder.
@@ -255,14 +322,14 @@ gles_adapter_fill_limits :: proc(adapter: ^Gles_Adapter_Impl) {
 Creates the GLES adapter with the shared header pointing at the GLES table.
 
 The adapter owns its feature and limit copies and holds one core instance
-reference, released by `gles_adapter_release`.
+reference, released by `gl_adapter_release`.
 */
-gles_create_adapter :: proc(instance: Instance, loc := #caller_location) -> Adapter {
-    inst_impl := gles_instance_get_impl(instance, loc)
+gl_create_adapter :: proc(instance: Instance, loc := #caller_location) -> Adapter {
+    inst_impl := gl_instance_get_impl(instance, loc)
     // Allocate the adapter from the instance allocator and copy capabilities.
-    impl := new_clone(Gles_Adapter_Impl {
+    impl := new_clone(GL_Adapter_Impl {
             base = _Adapter_Impl {
-                object      = _Object_Impl{api = &_gles_entry.api},
+                object      = _Object_Impl{api = &_gl_entry.api},
                 instance    = instance,
                 device_type = .Unknown,
                 allocator   = inst_impl.allocator,
@@ -273,8 +340,8 @@ gles_create_adapter :: proc(instance: Instance, loc := #caller_location) -> Adap
         return nil
     }
     // Derive features and limits, then publish the reference count.
-    gles_adapter_fill_features(impl)
-    gles_adapter_fill_limits(impl)
+    gl_adapter_fill_features(impl)
+    gl_adapter_fill_limits(impl)
     init_ref(impl)
     instance_add_ref(instance, loc)
     return Adapter(impl)
@@ -292,8 +359,8 @@ Returns:
 - A copy of the adapter's feature slice, owned by the adapter.
 */
 @(require_results)
-gles_adapter_get_features :: proc(adapter: Adapter, loc := #caller_location) -> Features {
-    impl := gles_adapter_get_impl(adapter, loc)
+gl_adapter_get_features :: proc(adapter: Adapter, loc := #caller_location) -> Features {
+    impl := gl_adapter_get_impl(adapter, loc)
     return impl.features
 }
 
@@ -311,23 +378,25 @@ Returns:
 
 Note:
 
-- Release the strings with `gles_adapter_info_free_members` using the same
+- Release the strings with `gl_adapter_info_free_members` using the same
   allocator.
 - Fields the WebGL2 backend cannot report (device id, PCI bus id, driver) are
   left zero or empty; subgroup sizes use the default values.
 */
 @(require_results)
-gles_adapter_get_info :: proc(
+gl_adapter_get_info :: proc(
     adapter: Adapter,
     allocator: runtime.Allocator,
     loc := #caller_location,
 ) -> Adapter_Info {
-    impl := gles_adapter_get_impl(adapter, loc)
+    impl := gl_adapter_get_impl(adapter, loc)
+    inst_impl := gl_instance_get_impl(impl.instance, loc)
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
     // Clone the context's identification strings into the caller allocator.
-    name, vendor, renderer, version := gles_web_adapter_info_strings(allocator, loc)
+    gl_platform_context_guard(&inst_impl.gl_context, loc)
+    name, vendor, renderer, version := gl_platform_adapter_info_strings(allocator, loc)
 
     // Map the reported vendor string onto a PCI-style vendor id.
     vendor_id: u32
@@ -363,12 +432,14 @@ gles_adapter_get_info :: proc(
     info.device_pci_bus_id = ""
     info.driver = ""
     info.driver_info = version
-    info.backend = .OpenGLES
+    info.backend = gl_backend_type(&impl.caps)
     info.subgroup_min_size = DEFAULT_SUBGROUP_MIN_SIZE
     info.subgroup_max_size = DEFAULT_SUBGROUP_MAX_SIZE
-    // `Adapter_Info` has no renderer field, so release the helper's separate
-    // clone instead of leaking it (`info.name` is its own allocation).
+    // `Adapter_Info` has no renderer or vendor-string field, so release the
+    // helper's separate clones (`info.name` and `info.driver_info` are their own
+    // allocations).
     delete(renderer, allocator)
+    delete(vendor, allocator)
     return info
 }
 
@@ -377,14 +448,14 @@ Frees the caller-owned strings inside an `Adapter_Info`.
 
 Inputs:
 
-- `adapter_info`: Information returned by `gles_adapter_get_info`.
+- `adapter_info`: Information returned by `gl_adapter_get_info`.
 - `allocator`: Allocator that created the strings.
 
 Note:
 
 - Empty strings are skipped, so partially populated info values are safe.
 */
-gles_adapter_info_free_members :: proc(
+gl_adapter_info_free_members :: proc(
     adapter_info: Adapter_Info,
     allocator: runtime.Allocator,
     loc := #caller_location,
@@ -416,8 +487,8 @@ Returns:
 - A copy of the adapter's `Limits`.
 */
 @(require_results)
-gles_adapter_get_limits :: proc(adapter: Adapter, loc := #caller_location) -> Limits {
-    impl := gles_adapter_get_impl(adapter, loc)
+gl_adapter_get_limits :: proc(adapter: Adapter, loc := #caller_location) -> Limits {
+    impl := gl_adapter_get_impl(adapter, loc)
     return impl.limits
 }
 
@@ -439,12 +510,12 @@ Note:
   listed in `Device_Descriptor.required_features`.
 */
 @(require_results)
-gles_adapter_has_feature :: proc(
+gl_adapter_has_feature :: proc(
     adapter: Adapter,
     feature: Feature_Name,
     loc := #caller_location,
 ) -> bool {
-    impl := gles_adapter_get_impl(adapter, loc)
+    impl := gl_adapter_get_impl(adapter, loc)
     // The advertised list is short, so a linear scan is the cheapest lookup.
     for f in impl.features {
         if f == feature {
@@ -467,12 +538,12 @@ Returns:
 - The new `Device`, or `nil` when required features or limits are unsupported.
 */
 @(require_results)
-gles_adapter_create_device :: proc(
+gl_adapter_create_device :: proc(
     adapter: Adapter,
     descriptor: Device_Descriptor = {},
     loc := #caller_location,
 ) -> Device {
-    return gles_create_device(adapter, descriptor, loc)
+    return gl_create_device(adapter, descriptor, loc)
 }
 
 /*
@@ -486,8 +557,8 @@ Returns:
 
 - The stored label string.
 */
-gles_adapter_get_label :: proc(adapter: Adapter, loc := #caller_location) -> string {
-    return gles_adapter_get_impl(adapter, loc).label
+gl_adapter_get_label :: proc(adapter: Adapter, loc := #caller_location) -> string {
+    return gl_adapter_get_impl(adapter, loc).label
 }
 
 /*
@@ -503,9 +574,9 @@ Note:
 - The replacement is cloned before the old label is freed, so passing the
   current label back in is safe.
 */
-gles_adapter_set_label :: proc(adapter: Adapter, label: string, loc := #caller_location) {
-    impl := gles_adapter_get_impl(adapter, loc)
-    gles_replace_label(&impl.label, label, impl.allocator)
+gl_adapter_set_label :: proc(adapter: Adapter, label: string, loc := #caller_location) {
+    impl := gl_adapter_get_impl(adapter, loc)
+    gl_replace_label(&impl.label, label, impl.allocator)
 }
 
 /*
@@ -517,10 +588,10 @@ Inputs:
 
 Note:
 
-- Balance with `gles_adapter_release`.
+- Balance with `gl_adapter_release`.
 */
-gles_adapter_add_ref :: proc(adapter: Adapter, loc := #caller_location) {
-    impl := gles_adapter_get_impl(adapter, loc)
+gl_adapter_add_ref :: proc(adapter: Adapter, loc := #caller_location) {
+    impl := gl_adapter_get_impl(adapter, loc)
     add_ref(impl, loc)
 }
 
@@ -535,14 +606,14 @@ Note:
 
 - `nil` adapters are ignored.
 - The last reference frees the label and implementation, then releases the
-  instance reference taken by `gles_create_adapter`.
+  instance reference taken by `gl_create_adapter`.
 */
-gles_adapter_release :: proc(adapter: Adapter, loc := #caller_location) {
+gl_adapter_release :: proc(adapter: Adapter, loc := #caller_location) {
     // A nil adapter names no live object.
     if adapter == nil {
         return
     }
-    impl := gles_adapter_get_impl(adapter, loc)
+    impl := gl_adapter_get_impl(adapter, loc)
     if release_ref(impl, loc) {
         // Free owned state, then drop the instance reference held by the adapter.
         context.allocator = impl.allocator
@@ -567,12 +638,12 @@ Returns:
 
 - Feature flags describing how the WebGL2 context can use `format`.
 */
-gles_adapter_texture_format_capabilities :: proc(
+gl_adapter_texture_format_capabilities :: proc(
     adapter: Adapter,
     format: Texture_Format,
     loc := #caller_location,
 ) -> Texture_Format_Capabilities {
-    impl := gles_adapter_get_impl(adapter, loc)
+    impl := gl_adapter_get_impl(adapter, loc)
     // Answer from the cached context capabilities and advertised features.
-    return gles_texture_format_capabilities(&impl.caps, impl.features, format, loc)
+    return gl_texture_format_capabilities(&impl.caps, impl.features, format, loc)
 }

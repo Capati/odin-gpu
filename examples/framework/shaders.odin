@@ -17,9 +17,10 @@ shader_errorf :: proc(format: string, args: ..any) {
 // any compute entry points live in the same module; pipelines select them by
 // name.
 //
-// Native builds compile the WGSL source to SPIR-V for Vulkan or hand it to
-// the D3D11 WGSL -> HLSL -> D3DCompile path. Browser builds hand the WGSL
-// source to WebGPU, or to the WebGL2 backend's WGSL -> GLSL ES translator.
+// Native builds compile the WGSL source to SPIR-V for Vulkan, hand it to the
+// D3D11 WGSL -> HLSL -> D3DCompile path, or to the GL backend's WGSL -> GLSL
+// translator. Browser builds hand the WGSL source to WebGPU, or to the WebGL2
+// backend's WGSL -> GLSL ES translator.
 @(require_results)
 load_shader :: proc(
     device: gpu.Device,
@@ -56,7 +57,7 @@ load_shader :: proc(
             // guard releases the words at procedure exit, and the descriptor
             // must stay valid for the create call.
             return gpu.device_create_shader_module(device, descriptor, loc)
-        } else if backend == .D3D11 {
+        } else if backend == .D3D11 || backend == .OpenGL || backend == .OpenGLES {
             descriptor.source = gpu.Shader_Source_WGSL {
                 code = source,
             }

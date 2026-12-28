@@ -687,7 +687,7 @@ test_vk_followup_bundle_finish_validates_draw_state :: proc(t: ^testing.T) {
             t,
             fixture.device,
             encoder,
-            "requires every vertex slot",
+            "requires vertex buffer slot",
         )
 
         vertex_buffer := gpu.device_create_buffer(fixture.device, {

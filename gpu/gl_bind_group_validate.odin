@@ -1,4 +1,4 @@
-#+build js
+#+build windows, linux, js
 #+vet explicit-allocators
 package gpu
 
@@ -27,7 +27,7 @@ Note:
 - A `nil` implementation matches only another `nil` implementation, or itself.
 */
 @(require_results)
-gles_bind_group_layout_equivalent_impls :: proc(a, b: ^Gles_Bind_Group_Layout_Impl) -> bool {
+gl_bind_group_layout_equivalent_impls :: proc(a, b: ^GL_Bind_Group_Layout_Impl) -> bool {
     // Missing layouts compare by identity only.
     if a == nil || b == nil {
         return a == b
@@ -58,15 +58,15 @@ Note:
   alive, and every dynamic offset must align and stay within its buffer.
 */
 @(require_results)
-gles_validate_bind_group_set :: proc(
+gl_validate_bind_group_set :: proc(
     device: Device,
-    device_impl: ^Gles_Device_Impl,
+    device_impl: ^GL_Device_Impl,
     group: Bind_Group,
     group_index: u32,
     offsets: []u32,
     loc := #caller_location,
 ) -> (
-    group_impl: ^Gles_Bind_Group_Impl,
+    group_impl: ^GL_Bind_Group_Impl,
     ok: bool,
 ) {
     limits := device_impl.limits
@@ -82,7 +82,7 @@ gles_validate_bind_group_set :: proc(
         return nil, true
     }
     // Resolve the live bind group implementation.
-    group_impl, ok = gles_lookup_bind_group(device, group, loc)
+    group_impl, ok = gl_lookup_bind_group(device, group, loc)
     if !ok {
         return nil, false
     }
@@ -99,7 +99,7 @@ gles_validate_bind_group_set :: proc(
     // Every referenced native resource must still be alive.
     for entry in group_impl.entries {
         switch raw in entry.raw {
-        case Gles_Raw_Buffer_Binding:
+        case GL_Raw_Buffer_Binding:
             if raw.buffer == {} || raw.buffer_impl == nil || raw.buffer_impl.destroyed {
                 gpu_report_validation_error(
                     device,
@@ -108,7 +108,7 @@ gles_validate_bind_group_set :: proc(
                 )
                 return nil, false
             }
-        case Gles_Raw_Texture_Binding:
+        case GL_Raw_Texture_Binding:
             if raw.texture == {} || raw.texture_impl == nil || raw.texture_impl.destroyed {
                 gpu_report_validation_error(
                     device,
@@ -117,7 +117,7 @@ gles_validate_bind_group_set :: proc(
                 )
                 return nil, false
             }
-        case Gles_Raw_Sampler_Binding:
+        case GL_Raw_Sampler_Binding:
             if raw.sampler == {} || raw.sampler_impl == nil {
                 gpu_report_validation_error(device, "bind group references a dead sampler", loc)
                 return nil, false
@@ -127,7 +127,7 @@ gles_validate_bind_group_set :: proc(
     // Walk dynamic buffer bindings in entry order and validate each offset.
     dyn_index := 0
     for entry in group_impl.entries {
-        raw, is_buffer := entry.raw.(Gles_Raw_Buffer_Binding)
+        raw, is_buffer := entry.raw.(GL_Raw_Buffer_Binding)
         if !is_buffer || !raw.is_dynamic {
             continue
         }
@@ -181,9 +181,9 @@ Note:
   required layout has entries.
 */
 @(require_results)
-gles_pipeline_bind_groups_validate :: proc(
+gl_pipeline_bind_groups_validate :: proc(
     device: Device,
-    layout: ^Gles_Pipeline_Layout_Impl,
+    layout: ^GL_Pipeline_Layout_Impl,
     bound_groups: [MAX_BIND_GROUPS]Bind_Group,
     loc := #caller_location,
 ) -> bool {
@@ -197,7 +197,7 @@ gles_pipeline_bind_groups_validate :: proc(
         if child == {} {
             continue
         }
-        child_impl := gles_bind_group_layout_get_impl(child, loc)
+        child_impl := gl_bind_group_layout_get_impl(child, loc)
         // An empty child layout leaves its slot optional.
         if len(child_impl.entries) == 0 {
             continue
@@ -214,7 +214,7 @@ gles_pipeline_bind_groups_validate :: proc(
             )
         }
         // Resolve the bound group and compare its layout against the requirement.
-        group_impl, ok := gles_lookup_bind_group(device, group, loc)
+        group_impl, ok := gl_lookup_bind_group(device, group, loc)
         if !ok {
             return false
         }
@@ -226,6 +226,83 @@ gles_pipeline_bind_groups_validate :: proc(
             loc,
         ) {
             return false
+        }
+    }
+    return true
+}
+
+/*
+Validates that bound texture views can be sampled or written by the GL context.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `layout`: Resolved GLES pipeline layout.
+- `bound_groups`: Bind group handles bound for each pipeline slot.
+
+Returns:
+
+- `true` when every bound sampled or storage texture view can be expressed.
+
+Note:
+
+- Bind groups stay creatable for WebGPU usage-tracking parity; a view whose
+  selector cannot be represented fails when a draw or dispatch would sample it.
+*/
+@(require_results)
+gl_bound_groups_texture_selectors_valid :: proc(
+    device: Device,
+    layout: ^GL_Pipeline_Layout_Impl,
+    bound_groups: [MAX_BIND_GROUPS]Bind_Group,
+    loc := #caller_location,
+) -> bool {
+    if layout == nil {
+        return true
+    }
+    limit := min(u32(layout.bind_group_layout_count), u32(MAX_BIND_GROUPS))
+    for group_index in 0 ..< limit {
+        group := bound_groups[group_index]
+        if group == {} {
+            continue
+        }
+        group_impl, ok := gl_lookup_bind_group(device, group, loc)
+        if !ok {
+            return false
+        }
+        for entry in group_impl.entries {
+            raw, is_texture := entry.raw.(GL_Raw_Texture_Binding)
+            if !is_texture || raw.view_impl == nil || raw.texture_impl == nil {
+                continue
+            }
+            switch entry.kind {
+            case .Texture:
+                if raw.view_impl.selector.layer_start != 0 {
+                    gpu_report_validation_error(
+                        device,
+                        "sampled texture views with a non-zero base array layer are not supported by the GL backend",
+                        loc,
+                    )
+                    return false
+                }
+                if !gl_sampled_texture_view_supported(raw.texture_impl, raw.view_impl) {
+                    gpu_report_validation_error(
+                        device,
+                        "sampled texture view subresource range is not supported by the GL backend",
+                        loc,
+                    )
+                    return false
+                }
+            case .Storage_Texture:
+                if !gl_storage_texture_view_supported(raw.texture_impl, raw.view_impl) {
+                    gpu_report_validation_error(
+                        device,
+                        "storage texture view subresource range is not supported by the GL backend",
+                        loc,
+                    )
+                    return false
+                }
+            case .Uniform_Buffer, .Storage_Buffer, .Sampler:
+            }
         }
     }
     return true

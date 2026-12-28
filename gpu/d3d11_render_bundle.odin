@@ -891,6 +891,11 @@ d3d11_rel_bundle_validate_draw :: proc(
         impl.device,
         &pipeline_impl.base,
         impl.vertex_buffers[:],
+        _render_pass_bind_groups_plus_vertex_buffers_exceeded(
+            impl.device,
+            _render_pass_bind_group_space_used(impl.bound_groups[:]),
+            _render_pass_vertex_buffer_space_used(impl.vertex_buffers[:]),
+        ),
         impl.has_index_buffer,
         impl.index_format,
         indexed,

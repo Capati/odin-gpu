@@ -654,13 +654,15 @@ Registers core pipeline-layout metadata for a JS-backed WebGPU layout handle.
 _webgpu_pipeline_layout_meta_add :: proc(
     device: Device,
     packed: Handle_Packed,
+    bind_group_layout_count: u32,
     loc := #caller_location,
 ) -> ^WebGPU_Pipeline_Layout_Impl {
     device_impl := _webgpu_device_impl(device, loc)
     // Pipeline layouts only need the owning device and reference count.
     impl := new_clone(WebGPU_Pipeline_Layout_Impl {
             base = _Pipeline_Layout_Impl{
-                device = device,
+                device                  = device,
+                bind_group_layout_count = bind_group_layout_count,
             },
         }, device_impl.allocator)
     if impl == nil {

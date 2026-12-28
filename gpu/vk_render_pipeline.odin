@@ -1050,12 +1050,13 @@ vk_create_render_pipeline :: proc(
     }
 
     pipeline_impl := VK_Render_Pipeline_Impl {
-        device          = device,
-        layout          = resolved_layout,
-        vk_pipeline     = vk_pipeline,
-        is_empty_layout = use_fallback,
-        owns_layout     = owns_layout,
-        multiview_mask  = descriptor.multiview_mask,
+        device                  = device,
+        layout                  = resolved_layout,
+        vk_pipeline             = vk_pipeline,
+        is_empty_layout         = use_fallback,
+        owns_layout             = owns_layout,
+        multiview_mask          = descriptor.multiview_mask,
+        requires_blend_constant = _render_pipeline_uses_blend_constant(descriptor),
     }
     // Mirror the target formats and depth/stencil metadata used by draw-time
     // compatibility checks in the render pass and bundle encoders.

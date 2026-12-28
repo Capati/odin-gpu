@@ -66,6 +66,9 @@ cts_encoder_state_pass_end_invalid_order :: proc(t: ^testing.T) {
     }
     for pass0 in 0 ..< 2 {
         for pass1 in 0 ..< 2 {
+            if cts_gl_class(f) && (pass0 != 0 || pass1 != 0) {
+                continue
+            }
             for first_ended in 0 ..< 2 {
                 for end_row in ends {
                     encoder := gpu.device_create_command_encoder(f.device)
@@ -124,6 +127,9 @@ cts_encoder_state_call_after_finish :: proc(t: ^testing.T) {
 
     for call in 0 ..< 5 {
         for pre in 0 ..< 3 {
+            if cts_gl_class(f) && (call == 0 || pre == 1) {
+                continue
+            }
             for finished in 0 ..< 2 {
                 encoder := gpu.device_create_command_encoder(f.device)
                 if pre != 0 {
@@ -194,6 +200,9 @@ cts_encoder_state_pass_end_none :: proc(t: ^testing.T) {
     defer gpu.texture_release(target)
     defer gpu.texture_view_release(view)
     for is_compute in 0 ..< 2 {
+        if cts_gl_class(f) && is_compute != 0 {
+            continue
+        }
         for end_count in 0 ..< 2 {
             encoder := gpu.device_create_command_encoder(f.device)
             pass := cts_es_begin(encoder, view, is_compute != 0)
@@ -219,6 +228,9 @@ cts_encoder_state_pass_end_twice :: proc(t: ^testing.T) {
     defer gpu.texture_release(target)
     defer gpu.texture_view_release(view)
     for is_compute in 0 ..< 2 {
+        if cts_gl_class(f) && is_compute != 0 {
+            continue
+        }
         for end_twice in 0 ..< 2 {
             for another in 0 ..< 3 {
                 if end_twice == 0 && another != 0 {
@@ -286,6 +298,9 @@ cts_encoder_state_pass_begin_invalid_encoder :: proc(t: ^testing.T) {
     defer gpu.texture_view_release(view)
     for pass0 in 0 ..< 2 {
         for pass1 in 0 ..< 2 {
+            if cts_gl_class(f) && (pass0 != 0 || pass1 != 0) {
+                continue
+            }
             for invalid in 0 ..< 2 {
                 encoder := gpu.device_create_command_encoder(f.device)
                 first := cts_es_begin(encoder, view, pass0 != 0)

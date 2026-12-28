@@ -28,7 +28,12 @@ defer gl.deinit_context()
 `init_context` loads only the requested version (`gl.load_up_to` for desktop,
 `gl.load_gles_up_to` for ES) plus the EXT/KHR entry points missing from
 `vendor:OpenGL` (`glDebugMessageCallbackKHR`, `glGenQueriesEXT`,
-`glBufferStorageEXT`, `glMaxShaderCompilerThreadsKHR/ARB`, etc.).
+`glBufferStorageEXT`, `glMaxShaderCompilerThreadsKHR/ARB`,
+`glTexStorage2D`/`glTexStorage3D` from `ARB_texture_storage` on a 3.3
+context, etc.). The entry-point table is process-global: when several native
+contexts coexist, initialize once (or serialize and reference-count
+`init_context`/`deinit_context`); the `gpu` GL backend does this for its
+WGL/EGL contexts.
 
 Where a function is not part of the loaded version, it either uses a classic
 fallback (for example DSA creation/buffer/framebuffer helpers) or traps through

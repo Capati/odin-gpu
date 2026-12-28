@@ -1524,6 +1524,11 @@ vk_queue_write_buffer_raw :: proc(
         gpu_report_validation_error(impl.device, "write buffer data is nil", loc)
         return
     }
+    vk_buffer_indirect_shadow_write(
+        buffer_impl,
+        offset,
+        ([^]u8)(data)[:size],
+    )
 
     if vk_queue_try_write_buffer_host_visible(
         device_impl,

@@ -110,6 +110,11 @@ cts_qq_timestamp_pass :: proc(
 
 @(test)
 cts_queue_destroyed_query_timestamps :: proc(t: ^testing.T) {
+    // The GL backend implements the WebGL2-parity subset and does not
+    // support this feature.
+    when ODIN_OS == .JS {
+        return
+    }
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
     device, have := cts_feature_device(f, .Timestamp_Query)

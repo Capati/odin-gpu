@@ -168,6 +168,11 @@ parity.
   longer probe/reject premultiplied alpha via an invalid
   `CreateSwapChainForHwnd` call, removing the DXGI `CreateSwapChain` debug error
   and matching wgpu's DXGI HWND surface capabilities.
+- `tests/tests.py`: focused non-CTS D3D11 test runs (`ODIN_TEST_NAMES` defined)
+  are automatically built with `-debug` and run under `cdb.exe`, failing on any
+  `D3D11`/`DXGI` `ERROR` or `WARNING` debug output; `--cdb` and `--cdb-timeout`
+  expose the same check for any package while full suites and the CTS stay on
+  the fast `odin test` path.
 
 ## [23/12/2026]
 

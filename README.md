@@ -130,6 +130,8 @@ odin-gpu builds on the work of these specifications and open-source projects:
   [EGL](https://www.khronos.org/egl/) and
   [ANGLE](https://chromium.googlesource.com/angle/angle) — graphics API and
   bindings reference
+- [Sascha Willems' Vulkan examples](https://github.com/SaschaWillems/Vulkan) —
+  reference examples ported to odin-gpu
 - [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator)
   and [D3D12 Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator)
 - [Dear ImGui](https://github.com/ocornut/imgui),

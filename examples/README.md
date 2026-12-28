@@ -34,6 +34,7 @@ python build.py <name> run
 - [Stencil Triangles](#stencil-triangles)
 - [Pristine Grid](#pristine-grid)
 - [Multisampling](#multisampling)
+- [Shadow Mapping](#shadow-mapping)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -202,6 +203,15 @@ Renders the Voyager glTF model with hardware 4x multisampling, resolving a
 multisampled colour target into the swapchain through
 `Render_Pass_Color_Attachment.resolve_target`. The ImGui overlay toggles MSAA on
 and off to compare against single-sample rendering.
+
+### Shadow Mapping
+
+Renders the scene from the light's point of view into a depth-only
+`Depth32_Float` shadow map, then samples that depth texture through a comparison
+sampler (`textureSampleCompareLevel`) with optional 3x3 PCF filtering. Covers a
+render pass with no colour attachments, polygon depth bias on the shadow
+pipeline, and two glTF scenes baked into world-space geometry. The ImGui overlay
+switches scenes, toggles PCF and displays the shadow map depth as a quad.
 
 ### Compute Shader
 

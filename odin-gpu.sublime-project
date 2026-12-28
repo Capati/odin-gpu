@@ -87,6 +87,38 @@
                 },
 
                 {
+                    "name": "Build Shadow Mapping",
+                    "cmd": ["python", "build.py", "shadow_mapping"]
+                },
+                {
+                    "name": "Build Shadow Mapping [release]",
+                    "cmd": ["python", "build.py", "shadow_mapping", "release"]
+                },
+                {
+                    "name": "Build Shadow Mapping (WebGPU)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "web"]
+                },
+                {
+                    "name": "Build Shadow Mapping (WebGL)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Shadow Mapping",
+                    "cmd": ["python", "build.py", "shadow_mapping", "run"]
+                },
+                {
+                    "name": "Run Shadow Mapping (GL)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Shadow Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

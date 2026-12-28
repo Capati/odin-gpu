@@ -10,6 +10,10 @@ runner may use as many threads as it likes:
 odin test tests/cts
 ```
 
+Select the D3D11 or unified GL backend with `-define:CTS_USE_D3D11=true` or
+`-define:CTS_USE_GL=true`. The GL configuration runs on native WGL/EGL contexts
+and also compiles the GL-only sidecar/layout validation tests.
+
 Add `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to turn tracked leaks into
 failures; that is the gate used here.
 
@@ -75,6 +79,11 @@ Ported so far:
 - `render_pipeline/` state files: depth/stencil format and aspect rules,
   depth-compare/optional-write rules, depth-bias topology, sample-count,
   alpha-to-coverage, float32 blending and unclipped depth.
+- `render_pipeline/inter_stage` rules: fragment inputs must be supplied by
+  vertex outputs at the same location with matching type, interpolation,
+  sampling and per-primitive mode; vertex/fragment entry points must exist,
+  `max_inter_stage_shader_variables` bounds are enforced, and draws whose
+  pipeline blends with the constant color must call `set_blend_constant`.
 - `bind_group/createBindGroup.spec.ts`: entry count/kind, buffer usage/
   alignment/range/min-size, texture usage/dimension/sample-type/multisampling,
   sampler comparison type, storage-texture shape, destroyed resources and
@@ -219,8 +228,10 @@ Upstream additions:
   rows need a shader frontend.
 - `api/validation/getBindGroupLayout.spec.ts`: bind-group index range on an
   explicit layout. Auto-layout and JS-object identity rows are not applicable.
-- `queue/copyToTexture/CopyExternalImageToTexture.spec.ts` is not applicable:
-  this port has no external-image source API.
+- `queue/copyToTexture/CopyExternalImageToTexture.spec.ts` is not applicable
+  on native targets: the external-image source API
+  (`queue_copy_external_image_to_texture`) is implemented only by the
+  WebGL2/JS backend.
 - `api/validation/error_scope.spec.ts`: matching/non-matching filters, empty
   stacks, parent/current scope resolution, and balanced sibling/nested stacks.
 - `api/validation/render_pipeline/{misc,shader_module}.spec.ts`: the attachment
@@ -242,3 +253,10 @@ Upstream additions:
 - `api/validation/capability_checks/features/query_types.spec.ts`: timestamp
   query sets and compute/render timestamp writes require the feature; occlusion
   sets do not.
+- Backend-facing additions: `render_first_instance_test.odin` (instance index
+  includes `first_instance` in direct draws and render bundles),
+  `cube_array_test.odin` (cube-array texture, view and sampler),
+  `bind_groups_plus_vertex_buffers_test.odin` (combined slot-limit validation),
+  `render_indirect_validation_test.odin` (CPU indirect argument validation), and
+  `render_gl_sidecar_validation_test.odin` (v2 GLSL sidecar metadata checked
+  against pipeline layouts, built only under `CTS_USE_GL`).

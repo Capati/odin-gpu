@@ -40,6 +40,7 @@ python build.py <name> run
 - [Vertex Attributes](#vertex-attributes)
 - [Texture Mapping](#texture-mapping)
 - [Texture Array](#texture-array)
+- [Texture Binding Arrays](#texture-binding-arrays)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -261,6 +262,15 @@ loader (`ktx_app`) and draws all layers with one indexed instanced draw call:
 each cube instance selects its own array layer from a per-instance uniform
 entry, and the fragment shader samples the `texture_2d_array<f32>` view with a
 clamp-to-edge linear sampler.
+
+### Texture Binding Arrays
+
+Binds arrays of separate textures and samplers (`binding_array<texture_2d<f32>>`
+and `binding_array<sampler>`) and indexes them at runtime, ported from wgpu's
+`texture_arrays` feature example. Shows uniform indexing through a
+dynamic-offset uniform buffer (two draws) and non-uniform indexing through a
+flat per-vertex index (one draw), switchable in ImGui. Requires Vulkan
+descriptor indexing with binding-array support. Native Vulkan-only example.
 
 ### Compute Shader
 

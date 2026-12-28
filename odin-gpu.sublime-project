@@ -299,6 +299,19 @@
                 },
 
                 {
+                    "name": "Build Texture Binding Arrays",
+                    "cmd": ["python", "build.py", "texture_binding_arrays"]
+                },
+                {
+                    "name": "Build Texture Binding Arrays [release]",
+                    "cmd": ["python", "build.py", "texture_binding_arrays", "release"]
+                },
+                {
+                    "name": "Run Texture Binding Arrays",
+                    "cmd": ["python", "build.py", "texture_binding_arrays", "run"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

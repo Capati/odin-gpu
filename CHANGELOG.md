@@ -20,6 +20,12 @@
   with a single indexed instanced draw call, and selects each cube instance's
   array layer through a flat integer varying and
   `textureSample(texture, sampler, uv, layer)`.
+- `examples/texture_binding_arrays/`: native Vulkan showcase of texture and
+  sampler binding arrays (ported from wgpu's `texture_arrays` feature example):
+  binds four 1x1 textures through `binding_array<texture_2d<f32>>` /
+  `binding_array<sampler>` and switches between uniform indexing (dynamic-offset
+  uniform buffer, two draws) and non-uniform indexing (flat per-vertex index,
+  one draw) in ImGui.
 
 ### Changed
 

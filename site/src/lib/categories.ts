@@ -39,6 +39,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   vertex_attributes: "Rendering",
   texture_mapping: "Rendering",
   texture_array: "Rendering",
+  texture_binding_arrays: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

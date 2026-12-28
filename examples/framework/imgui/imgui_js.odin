@@ -17,10 +17,16 @@ init :: proc(ctx: ^app.Application) {
     io.IniFilename = nil
 }
 
+// Fallback frame delta for web frames whose requestAnimationFrame timestamps
+// report zero elapsed time (the initial frame, repeated timestamps after a
+// refresh/tab restore, or coarse timer resolution). ImGui asserts
+// `IO.DeltaTime > 0` once the first frame has been submitted.
+DEFAULT_FRAME_DELTA :: 1.0 / 60.0
+
 new_frame :: proc(ctx: ^app.Application, dt: f32) {
     io := im.GetIO()
     io.DisplaySize = {f32(ctx.width), f32(ctx.height)}
-    io.DeltaTime = dt
+    io.DeltaTime = dt if dt > 0 else DEFAULT_FRAME_DELTA
 }
 
 shutdown :: proc() {

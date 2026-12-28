@@ -35,6 +35,7 @@ python build.py <name> run
 - [Pristine Grid](#pristine-grid)
 - [Multisampling](#multisampling)
 - [Shadow Mapping](#shadow-mapping)
+- [HDR Bloom](#hdr-bloom)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -212,6 +213,15 @@ sampler (`textureSampleCompareLevel`) with optional 3x3 PCF filtering. Covers a
 render pass with no colour attachments, polygon depth bias on the shadow
 pipeline, and two glTF scenes baked into world-space geometry. The ImGui overlay
 switches scenes, toggles PCF and displays the shadow map depth as a quad.
+
+### HDR Bloom
+
+Renders the scene into two `RGBA16_Float` targets (exposed HDR colour and the
+bright parts), blurs the bright target with a separable 25-tap Gaussian filter
+in a single `RGBA16_Float` target, then composites the scene and blends the
+blurred bloom additively over it. Four glTF objects reflect an HDR environment
+cube map (`uffizi_cube.ktx`), which is also drawn as the skybox. The ImGui
+overlay selects the object, exposure, bloom and skybox toggles.
 
 ### Compute Shader
 

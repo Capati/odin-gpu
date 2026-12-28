@@ -119,6 +119,38 @@
                 },
 
                 {
+                    "name": "Build HDR Bloom",
+                    "cmd": ["python", "build.py", "hdr_bloom"]
+                },
+                {
+                    "name": "Build HDR Bloom [release]",
+                    "cmd": ["python", "build.py", "hdr_bloom", "release"]
+                },
+                {
+                    "name": "Build HDR Bloom (WebGPU)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "web"]
+                },
+                {
+                    "name": "Build HDR Bloom (WebGL)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run HDR Bloom",
+                    "cmd": ["python", "build.py", "hdr_bloom", "run"]
+                },
+                {
+                    "name": "Run HDR Bloom (GL)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run HDR Bloom (D3D11)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

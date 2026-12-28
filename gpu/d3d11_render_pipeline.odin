@@ -260,11 +260,12 @@ d3d11_create_render_pipeline :: proc(
     }
 
     vertex_module := d3d11_shader_module_get_impl(descriptor.vertex.module, loc)
-    compiled_vs, vs_msg, vs_ok := d3d11_shader_module_get_compiled_shader(
+    compiled_vs, vs_msg, vs_ok := d3d11_shader_module_get_compiled_shader_with_constants(
         vertex_module,
         .Vertex,
         layout_impl,
         descriptor.vertex.entry_point,
+        descriptor.vertex.compilation_options.constants,
         loc,
     )
     if !vs_ok {
@@ -277,11 +278,12 @@ d3d11_create_render_pipeline :: proc(
     if descriptor.fragment != nil {
         fragment := descriptor.fragment
         fragment_module := d3d11_shader_module_get_impl(fragment.module, loc)
-        ps, ps_msg, ps_ok := d3d11_shader_module_get_compiled_shader(
+        ps, ps_msg, ps_ok := d3d11_shader_module_get_compiled_shader_with_constants(
             fragment_module,
             .Fragment,
             layout_impl,
             fragment.entry_point,
+            fragment.compilation_options.constants,
             loc,
         )
         if !ps_ok {

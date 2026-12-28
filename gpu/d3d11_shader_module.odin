@@ -171,6 +171,9 @@ D3D11_Compiled_Shader :: struct {
     resources:      [dynamic]D3D11_Resource_Binding,
     // Borrowed binding-map entries owned by the module/variant.
     bindings:       []D3D11_Shader_Binding,
+    // Owned binding-map copy for pipeline-constant specializations; nil when
+    // `bindings` borrows a module variant's slice.
+    owned_bindings: []D3D11_Shader_Binding,
 }
 
 /*
@@ -201,6 +204,23 @@ D3D11_Shader_Variant :: struct {
 }
 
 /*
+One compiled shader specialized for pipeline-overridable constant values.
+
+Cached on the shader module so repeated pipelines with the same stage, entry
+point and constants reuse the compiled DXBC/native shader.
+*/
+D3D11_Specialized_Shader :: struct {
+    // Stage of the compiled shader.
+    stage:       Shader_Stage,
+    // Requested entry point (may be empty for single-entry modules).
+    entry_point: string,
+    // Owned constant keys and requested values.
+    constants:   []Constant_Entry,
+    // Compiled shader with values baked into the HLSL.
+    compiled:    ^D3D11_Compiled_Shader,
+}
+
+/*
 State for one D3D11 shader module.
 
 Stores shared module metadata, owned label, DXBC reflection data, optional
@@ -213,6 +233,13 @@ D3D11_Shader_Module_Impl :: struct {
     handle:      D3D11_Shader_Module_Handle,
     // Owned debug label text.
     label:       string,
+    // Owned WGSL source, kept so pipeline-constant specializations can be
+    // compiled at pipeline creation; empty for precompiled DXBC modules.
+    wgsl_source: string,
+    // UAV slot budget used when recompiling WGSL specializations.
+    uav_slot_count: u32,
+    // Cached specializations compiled with non-empty pipeline constants.
+    specialized: [dynamic]D3D11_Specialized_Shader,
     // Single-stage DXBC shader stage.
     stage:       Shader_Stage,
     // Owned DXBC bytecode for single-stage modules.
@@ -1546,6 +1573,208 @@ d3d11_shader_module_get_compiled_shader :: proc(
 }
 
 /*
+Returns or compiles a shader specialized for pipeline-overridable constants.
+
+Inputs:
+
+- `module`: Shader module implementation; WGSL modules recompile their source
+  with the requested values while DXBC modules reject non-empty constants.
+- `stage`: Pipeline stage being created.
+- `layout`: Resolved pipeline layout used for binding validation, or `nil`.
+- `entry_point`: Entry point requested by the pipeline.
+- `constants`: Requested constant values; empty uses the regular cached
+  variant path.
+
+Returns:
+
+- `compiled`: Cached/created compiled shader, error message and success flag.
+
+Note:
+
+- Specializations are cached on the module by stage, entry point and constant
+  list, so their lifetime matches the module (which pipelines retain).
+- The module source is recompiled with the constants substituted into the
+  overrides, matching wgpu `naga::pipeline_constants::process_overrides` and
+  Dawn `SubstituteOverrides` for backends without native specialization
+  constants.
+*/
+d3d11_shader_module_get_compiled_shader_with_constants :: proc(
+    module: ^D3D11_Shader_Module_Impl,
+    stage: Shader_Stage,
+    layout: ^D3D11_Pipeline_Layout_Impl,
+    entry_point: string,
+    constants: []Constant_Entry,
+    loc := #caller_location,
+) -> (
+    compiled: ^D3D11_Compiled_Shader,
+    err_msg: string,
+    ok: bool,
+) {
+    if len(constants) == 0 {
+        return d3d11_shader_module_get_compiled_shader(module, stage, layout, entry_point, loc)
+    }
+    if len(module.wgsl_source) == 0 {
+        return nil, "pipeline constants require a WGSL shader module with reflection metadata", false
+    }
+
+    // Reuse a cached specialization with the same stage, entry point and
+    // requested constants.
+    for cached in module.specialized {
+        if cached.stage != stage ||
+           cached.entry_point != entry_point ||
+           len(cached.constants) != len(constants) {
+            continue
+        }
+        same := true
+        for constant, i in constants {
+            if cached.constants[i].key != constant.key ||
+               cached.constants[i].value != constant.value {
+                same = false
+                break
+            }
+        }
+        if !same {
+            continue
+        }
+        if binding_error, valid := d3d11_validate_dxbc_bindings(
+            module,
+            cached.compiled,
+            stage,
+            layout,
+            loc,
+        ); !valid {
+            return nil, binding_error, false
+        }
+        return cached.compiled, "", true
+    }
+
+    // Recompile the requested entry point with the constants applied.
+    entries, compile_err := wgsl_compile_to_hlsl_entries(
+        module.wgsl_source,
+        module.allocator,
+        module.uav_slot_count,
+        constants,
+        entry_point,
+    )
+    if len(compile_err) > 0 {
+        err_msg = strings.clone(compile_err, default_temp_allocator())
+        delete(compile_err, module.allocator)
+        return nil, err_msg, false
+    }
+    defer free_wgsl_hlsl_entries(entries, module.allocator)
+
+    entry_index := -1
+    for entry, i in entries {
+        if entry.stage == stage {
+            entry_index = i
+            break
+        }
+    }
+    if entry_index < 0 {
+        return nil, fmt.tprintf("shader module has no %v entry point '%s'", stage, entry_point), false
+    }
+    entry := &entries[entry_index]
+
+    metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
+        entry.bindings,
+        module.allocator,
+    )
+    if !bindings_ok {
+        return nil, bindings_err, false
+    }
+    if stage == .Vertex {
+        builtins := metadata.builtins
+        if (builtins.uses_vertex_id || builtins.uses_instance_id) &&
+           !builtins.has_offset_contract {
+            d3d11_free_variant_metadata(
+                metadata.bindings,
+                metadata.resources,
+                metadata.inputs,
+                module.allocator,
+            )
+            msg := "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
+                "D3D11 builtin-offset contract"
+            return nil, msg, false
+        }
+    }
+
+    device_impl := d3d11_device_get_impl(module.device, loc)
+    dxbc, dxbc_err, dxbc_ok := d3d11_compile_hlsl_to_dxbc(
+        device_impl,
+        entry.source,
+        entry.stage,
+        entry.entry_point,
+        loc,
+    )
+    if !dxbc_ok {
+        d3d11_free_variant_metadata(
+            metadata.bindings,
+            metadata.resources,
+            metadata.inputs,
+            module.allocator,
+        )
+        if len(dxbc_err) > 0 {
+            err_msg = strings.clone(dxbc_err, default_temp_allocator())
+            delete(dxbc_err, module.allocator)
+        }
+        return nil, err_msg, false
+    }
+
+    // Copy the binding slice because the compiled shader outlives the
+    // temporary HLSL entry metadata.
+    owned_bindings := make([]D3D11_Shader_Binding, len(metadata.bindings), module.allocator)
+    copy(owned_bindings, metadata.bindings)
+    created, created_err, created_ok := d3d11_create_compiled_shader_from(
+        module,
+        stage,
+        dxbc,
+        owned_bindings,
+        metadata.resources,
+        metadata.inputs,
+        loc,
+    )
+    delete(dxbc, module.allocator)
+    d3d11_free_variant_metadata(
+        metadata.bindings,
+        metadata.resources,
+        metadata.inputs,
+        module.allocator,
+    )
+    if !created_ok {
+        delete(owned_bindings, module.allocator)
+        return nil, created_err, false
+    }
+    created.owned_bindings = owned_bindings
+
+    if binding_error, valid := d3d11_validate_dxbc_bindings(
+        module,
+        created,
+        stage,
+        layout,
+        loc,
+    ); !valid {
+        d3d11_release_compiled_shader(module, created, loc)
+        return nil, binding_error, false
+    }
+
+    // Cache the specialization on the module.
+    stored_constants := make([]Constant_Entry, len(constants), module.allocator)
+    for constant, i in constants {
+        stored_constants[i] = Constant_Entry {
+            key   = strings.clone(constant.key, module.allocator),
+            value = constant.value,
+        }
+    }
+    append(&module.specialized, D3D11_Specialized_Shader {
+        stage       = stage,
+        entry_point = strings.clone(entry_point, module.allocator),
+        constants   = stored_constants,
+        compiled    = created,
+    })
+    return created, "", true
+}
+
+/*
 Compiles HLSL source to DXBC bytecode with D3DCompile.
 
 Inputs:
@@ -1839,6 +2068,9 @@ d3d11_create_shader_module_wgsl :: proc(
         variants = variants[:],
     })
     impl_ptr.label = strings.clone(descriptor.label, device_impl.allocator)
+    impl_ptr.wgsl_source = strings.clone(src.code, device_impl.allocator)
+    impl_ptr.uav_slot_count = uav_slots
+    impl_ptr.specialized = make([dynamic]D3D11_Specialized_Shader, 0, 0, device_impl.allocator)
     return new_handle(Shader_Module, device, module_handle)
 }
 
@@ -2141,6 +2373,26 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
         if impl.variants != nil {
             delete(impl.variants, impl.allocator)
         }
+        for &specialized in impl.specialized {
+            if specialized.compiled != nil {
+                d3d11_release_compiled_shader(impl, specialized.compiled, loc)
+            }
+            for constant in specialized.constants {
+                if len(constant.key) > 0 {
+                    delete(constant.key, impl.allocator)
+                }
+            }
+            if specialized.constants != nil {
+                delete(specialized.constants, impl.allocator)
+            }
+            if len(specialized.entry_point) > 0 {
+                delete(specialized.entry_point, impl.allocator)
+            }
+        }
+        delete(impl.specialized)
+        if len(impl.wgsl_source) > 0 {
+            delete(impl.wgsl_source, impl.allocator)
+        }
         for message in impl.messages {
             delete(message.message, impl.allocator)
         }
@@ -2201,6 +2453,10 @@ d3d11_release_compiled_shader :: proc(
     }
     delete(compiled.inputs)
     delete(compiled.resources)
+    if compiled.owned_bindings != nil {
+        delete(compiled.owned_bindings, module.allocator)
+        compiled.owned_bindings = nil
+    }
     if compiled.bytecode != nil {
         delete(compiled.bytecode, module.allocator)
     }

@@ -1512,15 +1512,14 @@ Inputs:
 Returns:
 
 - `true` when `value` is representable as `kind` and was appended; `false`
-  when the value is out of range, non-integral for an integer kind, or `kind`
-  is unsupported.
+  when the value is out of range, non-finite, or `kind` is unsupported.
 
 Note:
 
-- Booleans must be exactly `0` or `1` and are encoded as a `u32`.
-- Integer kinds require an exact integral value within their range.
-- `F32`, `F16` and `F64` cast and encode directly; unsupported kinds return
-  `false` without writing.
+- Conversion follows `shader.pipeline_constant_scalar_value`, matching wgpu and
+  Dawn: finite values are required, integer targets truncate fractional values
+  within range, and booleans accept any finite value as `value != 0`.
+- Booleans are encoded as a 32-bit zero/one specialization value.
 */
 @(private = "file")
 encode_specialization_value :: proc(
@@ -1528,62 +1527,31 @@ encode_specialization_value :: proc(
     kind: shader.Ir_Scalar_Kind,
     value: f64,
 ) -> bool {
-    switch kind {
-    case .Bool:
-        // Booleans are emitted as 32-bit zero/one specialization values.
-        if value != 0 && value != 1 {
-            return false
-        }
-        append_specialization_u32(bytes, value == 1 ? 1 : 0)
-        return true
-    case .I32:
-        // Reject non-integral values and values outside the i32 range.
-        if value != f64(i64(value)) {
-            return false
-        }
-        if value < f64(min(i32)) || value > f64(max(i32)) {
-            return false
-        }
-        append_specialization_u32(bytes, u32(i32(value)))
-        return true
-    case .U32:
-        // Reject negatives, non-integral values and values above u32.
-        if value != f64(u64(value)) {
-            return false
-        }
-        if value < 0 || value > f64(max(u32)) {
-            return false
-        }
-        append_specialization_u32(bytes, u32(value))
-        return true
-    case .F32:
-        // Floating values cast and encode directly at their target width.
-        append_specialization_u32(bytes, transmute(u32)f32(value))
-        return true
-    case .F16:
-        // F16 values encode as two bytes; the caller aligns the offset.
-        append_specialization_bytes(bytes, transmute(u16)f16(value))
-        return true
-    case .I64:
-        // Reject non-integral values before encoding the i64 payload.
-        if value != f64(i64(value)) {
-            return false
-        }
-        append_specialization_u64(bytes, u64(i64(value)))
-        return true
-    case .U64:
-        // Reject negatives and non-integral values before encoding u64.
-        if value < 0 || value != f64(u64(value)) {
-            return false
-        }
-        append_specialization_u64(bytes, u64(value))
-        return true
-    case .F64:
-        // F64 values encode directly as eight bytes.
-        append_specialization_u64(bytes, transmute(u64)value)
-        return true
+    converted, ok := shader.pipeline_constant_scalar_value(kind, value)
+    if !ok {
+        return false
     }
-    return false
+    #partial switch v in converted {
+    case bool:
+        append_specialization_u32(bytes, v ? 1 : 0)
+    case i32:
+        append_specialization_u32(bytes, u32(v))
+    case u32:
+        append_specialization_u32(bytes, v)
+    case f32:
+        append_specialization_u32(bytes, transmute(u32)v)
+    case f16:
+        append_specialization_bytes(bytes, transmute(u16)v)
+    case i64:
+        append_specialization_u64(bytes, u64(v))
+    case u64:
+        append_specialization_u64(bytes, v)
+    case f64:
+        append_specialization_u64(bytes, transmute(u64)v)
+    case:
+        return false
+    }
+    return true
 }
 
 /*

@@ -269,6 +269,28 @@ gl_create_compute_pipeline :: proc(
         )
         return {}
     }
+    // Pipeline constants recompile the compute stage with the requested values
+    // baked in; the temporary variant's shader is released after linking.
+    specialized_variant: GL_Shader_Variant
+    defer if specialized_variant.shader != 0 {
+        gl_free_shader_variant(&specialized_variant, device_impl.allocator)
+    }
+    if len(descriptor.compilation_options.constants) > 0 {
+        specialized, specialized_ok := gl_shader_module_compile_specialized_variant(
+            device,
+            device_impl,
+            module_impl,
+            .Compute,
+            descriptor.entry_point,
+            descriptor.compilation_options.constants,
+            loc,
+        )
+        if !specialized_ok {
+            return {}
+        }
+        specialized_variant = specialized
+        variant = &specialized_variant
+    }
     if !gl_validate_module_bindings_layout(
         device,
         layout_impl,

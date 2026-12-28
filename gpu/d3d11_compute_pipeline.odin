@@ -136,11 +136,12 @@ d3d11_create_compute_pipeline :: proc(
 
     // Compile or validate the compute shader against the resolved layout.
     module := d3d11_shader_module_get_impl(descriptor.module, loc)
-    compiled, msg, ok := d3d11_shader_module_get_compiled_shader(
+    compiled, msg, ok := d3d11_shader_module_get_compiled_shader_with_constants(
         module,
         .Compute,
         layout_impl,
         descriptor.entry_point,
+        descriptor.compilation_options.constants,
         loc,
     )
     if !ok {

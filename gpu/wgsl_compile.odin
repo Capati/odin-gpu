@@ -581,6 +581,9 @@ Inputs:
 - `allocator`: Allocator owning the returned entries and their strings.
 - `uav_slot_count`: Highest UAV register count available to D3D11; UAVs are
   allocated from the top down. Zero selects the HLSL backend default (8).
+- `constants`: Pipeline-overridable constant values applied to the module
+  before emission; empty keeps the declared defaults.
+- `entry_point`: When non-empty, only this WGSL entry point is compiled.
 
 Returns:
 
@@ -598,6 +601,8 @@ wgsl_compile_to_hlsl_entries :: proc(
     src: string,
     allocator: runtime.Allocator,
     uav_slot_count: u32 = 8,
+    constants: []Constant_Entry = nil,
+    entry_point := "",
 ) -> (
     entries: []Wgsl_HLSL_Entry,
     err: string,
@@ -637,6 +642,18 @@ wgsl_compile_to_hlsl_entries :: proc(
         return nil, strings.clone("WGSL module has no entry points", allocator)
     }
 
+    // Apply pipeline-overridable constants before emission so the HLSL
+    // backend bakes the per-pipeline values into the generated source.
+    if len(constants) > 0 {
+        requested := make([]shader.Pipeline_Constant, len(constants), ta)
+        for constant, i in constants {
+            requested[i] = shader.Pipeline_Constant{key = constant.key, value = constant.value}
+        }
+        if apply_err, applied := shader.apply_pipeline_constants(lowered.module, requested); !applied {
+            return nil, strings.clone(apply_err, allocator)
+        }
+    }
+
     // Reflect the module once so every emitted entry carries its stage IO.
     reflection := shader.reflect_module(lowered.module, ta)
     defer shader.reflect_destroy(reflection)
@@ -646,6 +663,9 @@ wgsl_compile_to_hlsl_entries :: proc(
     out: [dynamic]Wgsl_HLSL_Entry
     out.allocator = allocator
     for ep in lowered.module.entry_points {
+        if entry_point != "" && ep.name != entry_point {
+            continue
+        }
         compiled := shader.hlsl_compile(lowered.module, shader.Hlsl_Options {
             entry_point    = ep.name,
             shader_model   = .V5_0,

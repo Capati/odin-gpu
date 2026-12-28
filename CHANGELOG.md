@@ -101,6 +101,15 @@ parity.
   `hdr`): renders into two `RGBA16_Float` targets (scene and bright mask), runs a
   separable Gaussian bloom filter and blends it over the scene, with four glTF
   objects reflecting an HDR environment cubemap (`uffizi_cube.ktx`).
+- `gpu/shader`: `apply_pipeline_constants` / `pipeline_constant_scalar_value`
+  substitute requested pipeline-overridable constant values into a lowered IR
+  module for back ends without native specialization constants, matching wgpu
+  and Dawn value conversion. Vulkan specialization-value encoding now shares the
+  same conversion.
+- D3D11 and GL backends: pipeline creation applies
+  `Pipeline_Compilation_Options.constants` by recompiling the requested WGSL
+  entry point with the override values baked in (cached per module on D3D11),
+  so specialization constants work on native D3D11, OpenGL and WebGL2.
 
 ### Changed
 

@@ -623,6 +623,28 @@ gl_link_render_program :: proc(
         )
         return
     }
+    // Pipeline constants recompile the vertex stage with the requested values
+    // baked in; the temporary variant's shader is released after linking.
+    vertex_specialized: GL_Shader_Variant
+    defer if vertex_specialized.shader != 0 {
+        gl_free_shader_variant(&vertex_specialized, device_impl.allocator)
+    }
+    if len(descriptor.vertex.compilation_options.constants) > 0 {
+        specialized, specialized_ok := gl_shader_module_compile_specialized_variant(
+            device,
+            device_impl,
+            vertex_module,
+            .Vertex,
+            descriptor.vertex.entry_point,
+            descriptor.vertex.compilation_options.constants,
+            loc,
+        )
+        if !specialized_ok {
+            return
+        }
+        vertex_specialized = specialized
+        vertex_variant = &vertex_specialized
+    }
     if !gl_validate_module_bindings_layout(
         device,
         layout_impl,
@@ -636,6 +658,10 @@ gl_link_render_program :: proc(
 
     fragment_module: ^GL_Shader_Module_Impl
     fragment_variant: ^GL_Shader_Variant
+    fragment_specialized: GL_Shader_Variant
+    defer if fragment_specialized.shader != 0 {
+        gl_free_shader_variant(&fragment_specialized, device_impl.allocator)
+    }
     // The fragment stage is optional (depth-only pipelines).
     if frag := descriptor.fragment; frag != nil {
         fragment_module, ok = gl_lookup_shader_module(device, frag.module, loc)
@@ -662,6 +688,22 @@ gl_link_render_program :: proc(
                 loc,
             )
             return
+        }
+        if len(frag.compilation_options.constants) > 0 {
+            specialized, specialized_ok := gl_shader_module_compile_specialized_variant(
+                device,
+                device_impl,
+                fragment_module,
+                .Fragment,
+                frag.entry_point,
+                frag.compilation_options.constants,
+                loc,
+            )
+            if !specialized_ok {
+                return
+            }
+            fragment_specialized = specialized
+            fragment_variant = &fragment_specialized
         }
         if !gl_validate_module_bindings_layout(
             device,

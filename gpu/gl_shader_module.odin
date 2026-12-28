@@ -106,6 +106,9 @@ GL_Shader_Module_Impl :: struct {
     handle:     GL_Shader_Module_Handle,
     // Owned debug label text.
     label:      string,
+    // Owned WGSL source, kept so pipeline-constant specializations can be
+    // compiled at pipeline creation; empty for GLSL modules.
+    wgsl_source: string,
     // Compiled per-entry-point variants; cleared when the module is freed.
     variants:   []GL_Shader_Variant,
     // Owned compilation log messages reported to callers.
@@ -470,19 +473,37 @@ gl_free_shader_variants :: proc(
 ) {
     // Delete the GL shader object, the source text and the metadata.
     for &variant in variants {
-        if delete_shaders && variant.shader != 0 {
-            gl.delete_shader(variant.shader)
-        }
-        if variant.source != "" {
-            delete(variant.source, allocator)
-        }
-        shader_io_entry_destroy(&variant.io, allocator)
-        gl_free_shader_bindings(&variant.bindings, allocator)
+        gl_free_shader_variant(&variant, allocator, delete_shaders)
     }
     // Free the variant array itself.
     if variants != nil {
         delete(variants, allocator)
     }
+}
+
+/*
+Releases one shader variant and its owned metadata.
+
+Inputs:
+
+- `variant`: Variant to release; reset to the zero value.
+- `allocator`: Allocator that owns its strings and bindings.
+- `delete_shaders`: Delete the native GL shader object when true.
+*/
+gl_free_shader_variant :: proc(
+    variant: ^GL_Shader_Variant,
+    allocator: runtime.Allocator,
+    delete_shaders := true,
+) {
+    if delete_shaders && variant.shader != 0 {
+        gl.delete_shader(variant.shader)
+    }
+    if variant.source != "" {
+        delete(variant.source, allocator)
+    }
+    shader_io_entry_destroy(&variant.io, allocator)
+    gl_free_shader_bindings(&variant.bindings, allocator)
+    variant^ = {}
 }
 
 /*
@@ -1573,14 +1594,22 @@ gl_compile_shader_module :: proc(
     }
 
     // Publish the module and take ownership of the variant storage.
+    wgsl_source: string
+    if wgsl, is_wgsl := descriptor.source.(Shader_Source_WGSL); is_wgsl {
+        wgsl_source = strings.clone(wgsl.code, device_impl.allocator)
+    }
     impl, handle := add_impl(&device_impl.shader_modules, GL_Shader_Module_Impl {
         base = _Shader_Module_Impl{device = device},
         handle = {},
+        wgsl_source = wgsl_source,
         variants = variants[:],
         messages = messages[:],
         has_io_metadata = has_io_metadata,
     })
     if impl == nil {
+        if wgsl_source != "" {
+            delete(wgsl_source, device_impl.allocator)
+        }
         gl_free_shader_variants(variants[:], device_impl.allocator)
         gl_free_compilation_messages(messages[:], device_impl.allocator)
         return {}
@@ -1590,6 +1619,115 @@ gl_compile_shader_module :: proc(
         impl.label = strings.clone(descriptor.label, device_impl.allocator)
     }
     return new_handle(Shader_Module, device, handle)
+}
+
+/*
+Compiles one WGSL entry point with pipeline-overridable constants applied.
+
+Inputs:
+
+- `device`: Device used to report validation errors.
+- `device_impl`: GL device implementation owning the module.
+- `module`: WGSL shader module whose source is recompiled.
+- `stage`: Stage of the variant to compile.
+- `entry_point`: Requested entry point, or empty for the first of the stage.
+- `constants`: Non-empty pipeline constants to apply before emission.
+
+Returns:
+
+- The compiled variant (shader object, source, bindings and IO) and `true`,
+  or a zero variant and `false` after reporting a validation error.
+
+Note:
+
+- The WGSL source is recompiled into the context's GLSL dialect with the
+  requested override values baked in, matching the reference behavior of wgpu
+  (`naga::back::pipeline_constants::process_overrides`) and Dawn
+  (`SubstituteOverrides`).
+*/
+@(require_results)
+gl_shader_module_compile_specialized_variant :: proc(
+    device: Device,
+    device_impl: ^GL_Device_Impl,
+    module: ^GL_Shader_Module_Impl,
+    stage: Shader_Stage,
+    entry_point: string,
+    constants: []Constant_Entry,
+    loc := #caller_location,
+) -> (
+    variant: GL_Shader_Variant,
+    ok: bool,
+) {
+    if len(module.wgsl_source) == 0 {
+        gpu_report_validation_error(
+            device,
+            "pipeline constants require a WGSL shader module with reflection metadata",
+            loc,
+        )
+        return {}, false
+    }
+    target := gl_glsl_target_for_version(device_impl.caps.version)
+    entries, compile_error := wgsl_compile_to_glsl_entries(
+        module.wgsl_source,
+        device_impl.allocator,
+        target,
+        constants,
+        entry_point,
+    )
+    if len(compile_error) > 0 {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf("GLES: WGSL to GLSL ES compilation failed: %s", compile_error),
+            loc,
+        )
+        delete(compile_error, device_impl.allocator)
+        return {}, false
+    }
+    defer free_wgsl_glsl_entries(entries, device_impl.allocator)
+
+    entry_index := -1
+    for entry, i in entries {
+        if entry.stage == stage {
+            entry_index = i
+            break
+        }
+    }
+    if entry_index < 0 {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf("shader module has no %v entry point '%s'", stage, entry_point),
+            loc,
+        )
+        return {}, false
+    }
+
+    variants: [dynamic]GL_Shader_Variant
+    variants.allocator = device_impl.allocator
+    messages: [dynamic]Compilation_Message
+    messages.allocator = device_impl.allocator
+    defer gl_free_compilation_messages(messages[:], device_impl.allocator)
+    if !gl_compile_variant_into(
+        device,
+        entries[entry_index].source,
+        entries[entry_index].bindings,
+        entries[entry_index].stage,
+        nil,
+        device_impl.allocator,
+        &variants,
+        &messages,
+        loc,
+    ) {
+        gl_free_shader_variants(variants[:], device_impl.allocator)
+        return {}, false
+    }
+    variant = variants[0]
+    variants[0] = {}
+    delete(variants)
+    // Transfer the reflected IO snapshot out of the temporary entry list.
+    shader_io_entry_destroy(&variant.io, device_impl.allocator)
+    variant.io = entries[entry_index].io
+    entries[entry_index].io = {}
+    return variant, true
 }
 
 /*
@@ -1788,6 +1926,10 @@ gl_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_lo
         impl.variants = nil
         gl_free_compilation_messages(impl.messages, device_impl.allocator)
         impl.messages = nil
+        if impl.wgsl_source != "" {
+            delete(impl.wgsl_source, device_impl.allocator)
+            impl.wgsl_source = ""
+        }
         if impl.label != "" {
             delete(impl.label, device_impl.allocator)
         }

@@ -38,6 +38,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   specialization_constants: "Rendering",
   vertex_attributes: "Rendering",
   texture_mapping: "Rendering",
+  texture_array: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

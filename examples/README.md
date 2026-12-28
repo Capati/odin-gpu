@@ -39,6 +39,7 @@ python build.py <name> run
 - [Specialization Constants](#specialization-constants)
 - [Vertex Attributes](#vertex-attributes)
 - [Texture Mapping](#texture-mapping)
+- [Texture Array](#texture-array)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -252,6 +253,14 @@ Loads a mipmapped 512×512 RGBA8 KTX texture through the opt-in framework KTX
 loader (`ktx_app`), uploads all 10 mip levels, and renders it on a lit quad with
 a depth-tested pipeline. The ImGui overlay exposes a LOD-bias slider that feeds
 `textureSampleBias`, visibly selecting coarser mip levels as the bias rises.
+
+### Texture Array
+
+Loads a 7-layer 256×256 RGBA8 KTX texture array through the opt-in framework KTX
+loader (`ktx_app`) and draws all layers with one indexed instanced draw call:
+each cube instance selects its own array layer from a per-instance uniform
+entry, and the fragment shader samples the `texture_2d_array<f32>` view with a
+clamp-to-edge linear sampler.
 
 ### Compute Shader
 

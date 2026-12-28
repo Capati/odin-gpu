@@ -267,6 +267,38 @@
                 },
 
                 {
+                    "name": "Build Texture Array",
+                    "cmd": ["python", "build.py", "texture_array"]
+                },
+                {
+                    "name": "Build Texture Array [release]",
+                    "cmd": ["python", "build.py", "texture_array", "release"]
+                },
+                {
+                    "name": "Build Texture Array (WebGPU)",
+                    "cmd": ["python", "build.py", "texture_array", "web"]
+                },
+                {
+                    "name": "Build Texture Array (WebGL)",
+                    "cmd": ["python", "build.py", "texture_array", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Texture Array",
+                    "cmd": ["python", "build.py", "texture_array", "run"]
+                },
+                {
+                    "name": "Run Texture Array (GL)",
+                    "cmd": ["python", "build.py", "texture_array", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Texture Array (D3D11)",
+                    "cmd": ["python", "build.py", "texture_array", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

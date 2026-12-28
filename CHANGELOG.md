@@ -14,6 +14,12 @@
   10-level mip chain through the opt-in `ktx_app` framework loader, renders it
   on a lit depth-tested quad, and exposes an ImGui LOD-bias slider that feeds
   `textureSampleBias`.
+- `examples/texture_array/`: texture array example (ported from
+  SaschaWillems/Vulkan's `texturearray`): loads a 7-layer 256x256 RGBA8 KTX
+  texture array through the opt-in `ktx_app` framework loader, draws all layers
+  with a single indexed instanced draw call, and selects each cube instance's
+  array layer through a flat integer varying and
+  `textureSample(texture, sampler, uv, layer)`.
 
 ### Changed
 

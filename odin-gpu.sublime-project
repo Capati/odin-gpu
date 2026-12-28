@@ -55,6 +55,38 @@
                 },
 
                 {
+                    "name": "Build Multisampling",
+                    "cmd": ["python", "build.py", "msaa"]
+                },
+                {
+                    "name": "Build Multisampling [release]",
+                    "cmd": ["python", "build.py", "msaa", "release"]
+                },
+                {
+                    "name": "Build Multisampling (WebGPU)",
+                    "cmd": ["python", "build.py", "msaa", "web"]
+                },
+                {
+                    "name": "Build Multisampling (WebGL)",
+                    "cmd": ["python", "build.py", "msaa", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Multisampling",
+                    "cmd": ["python", "build.py", "msaa", "run"]
+                },
+                {
+                    "name": "Run Multisampling (GL)",
+                    "cmd": ["python", "build.py", "msaa", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Multisampling (D3D11)",
+                    "cmd": ["python", "build.py", "msaa", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

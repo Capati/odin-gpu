@@ -33,6 +33,7 @@ python build.py <name> run
 - [Out-of-bounds Viewport](#out-of-bounds-viewport)
 - [Stencil Triangles](#stencil-triangles)
 - [Pristine Grid](#pristine-grid)
+- [Multisampling](#multisampling)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -194,6 +195,13 @@ A simple WebGPU implementation of the "Pristine Grid" technique described in
 this wonderful little blog post:
 
 https://bgolus.medium.com/the-best-darn-grid-shader-yet-727f9278b9d8
+
+### Multisampling
+
+Renders the Voyager glTF model with hardware 4x multisampling, resolving a
+multisampled colour target into the swapchain through
+`Render_Pass_Color_Attachment.resolve_target`. The ImGui overlay toggles MSAA on
+and off to compare against single-sample rendering.
 
 ### Compute Shader
 

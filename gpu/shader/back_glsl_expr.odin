@@ -12,7 +12,7 @@ texture operations. Assignment targets go through `glsl_write_lvalue`, and
 uniform blocks need their own paths because std140 padding and `matCx2`
 columns mean a block member is not always one GLSL member.
 
-Everything the target cannot express reports `glsl-es-unsupported` through
+Everything the target cannot express reports `glsl-unsupported` through
 `glsl_emit_unsupported` instead of writing GLSL that would not compile.
 */
 
@@ -472,7 +472,7 @@ glsl_write_lvalue :: proc(e: ^Glsl_Emitter, handle: Ir_Expr_Handle) -> bool {
         // Only private globals and uniform blocks name a storage location.
         g := &e.m.globals[int(kind.global)]
         #partial switch g.address_space {
-        case .Private:
+        case .Private, .Immediate:
             strings.write_string(sb, e.global_names[kind.global])
             return true
         case .Uniform:
@@ -492,6 +492,14 @@ glsl_write_lvalue :: proc(e: ^Glsl_Emitter, handle: Ir_Expr_Handle) -> bool {
                 return false
             }
             strings.write_string(sb, ubo.instance_name)
+            return true
+        case .Storage:
+            ssbo_index, ok := e.ssbo_by_global[kind.global]
+            if !ok {
+                glsl_emit_error(e, expr.span, "internal error: missing storage buffer info")
+                return false
+            }
+            strings.write_string(sb, e.ssbos[ssbo_index].instance_name)
             return true
         case:
             glsl_emit_unsupported(e, expr.span, "unsupported global lvalue in GLSL ES 3.00")
@@ -640,6 +648,10 @@ glsl_write_expr :: proc(e: ^Glsl_Emitter, handle: Ir_Expr_Handle) {
         if g.address_space == .Handle {
             #partial switch _ in ir_type_get(e.m, g.ty).inner {
             case Ir_Image_Type:
+                if img_index, is_storage := e.image_by_global[kind.global]; is_storage {
+                    strings.write_string(sb, e.images[img_index].name)
+                    return
+                }
                 if name, ok := e.texture_sampler_name[kind.global]; ok {
                     strings.write_string(sb, name)
                 } else {
@@ -1918,6 +1930,12 @@ glsl_write_image_sampler_operand :: proc(e: ^Glsl_Emitter, image_handle: Ir_Expr
     sb := e.sb
     // The operand is a name, so its origin decides uniform vs. parameter.
     origin := glsl_resolve_image_origin(e, image_handle)
+    if origin.kind == .Global {
+        if img_index, is_storage := e.image_by_global[origin.global]; is_storage {
+            strings.write_string(sb, e.images[img_index].name)
+            return true
+        }
+    }
     switch origin.kind {
     case .Global:
         name, ok := e.texture_sampler_name[origin.global]
@@ -2094,7 +2112,9 @@ glsl_emit_image_sample_expr :: proc(
         coord_dims = 2
     case .D3, .Cube, .Cube_Array:
         coord_dims = 3
-    case .D1, .D2_Multisampled:
+    case .D1:
+        coord_dims = 1
+    case .D2_Multisampled:
         coord_dims = 2
     }
     _ = coord_shape
@@ -2201,12 +2221,59 @@ glsl_emit_image_sample_expr :: proc(
 }
 
 /*
+Writes an integer coordinate vector for an image load or store.
+*/
+glsl_write_image_integer_coord :: proc(
+    e: ^Glsl_Emitter,
+    image: Ir_Image_Type,
+    coordinate: Ir_Expr_Handle,
+    array_index: Maybe(Ir_Expr_Handle),
+) -> bool {
+    sb := e.sb
+    #partial switch image.dimension {
+    case .D1:
+        strings.write_string(sb, "int(")
+        glsl_write_expr(e, coordinate)
+        strings.write_byte(sb, ')')
+        return !e.failed
+    case .D2:
+        strings.write_string(sb, "ivec2(")
+        glsl_write_expr(e, coordinate)
+        strings.write_byte(sb, ')')
+        return !e.failed
+    case .D2_Array:
+        strings.write_string(sb, "ivec3(ivec2(")
+        glsl_write_expr(e, coordinate)
+        strings.write_string(sb, "), int(")
+        if idx, has := array_index.?; has {
+            glsl_write_expr(e, idx)
+        } else {
+            strings.write_string(sb, "0")
+        }
+        strings.write_string(sb, "))")
+        return !e.failed
+    case .D3:
+        strings.write_string(sb, "ivec3(")
+        glsl_write_expr(e, coordinate)
+        strings.write_byte(sb, ')')
+        return !e.failed
+    }
+    glsl_emit_unsupported(
+        e,
+        e.m.expressions[int(coordinate)].span,
+        "unsupported image coordinate dimension",
+    )
+    return false
+}
+
+/*
 Writes `textureLoad` as `texelFetch`.
 
 Note:
 
-- Storage, 1D, cube and multisampled textures are rejected earlier; depth
-  textures are wrapped in `(...).x` so the result stays a scalar.
+- Storage, cube and multisampled textures are rejected earlier; 1D textures
+  are rejected on ES targets. Depth textures are wrapped in `(...).x` so the
+  result stays a scalar.
 */
 glsl_emit_image_load_expr :: proc(
     e: ^Glsl_Emitter,
@@ -2226,17 +2293,29 @@ glsl_emit_image_load_expr :: proc(
         return
     }
     _ = result_ty
-    // Storage textures have no texelFetch form in GLSL ES 3.00.
     if image.class == .Storage {
-        glsl_emit_unsupported(
-            e,
-            e.m.expressions[int(handle)].span,
-            "GLSL ES 3.00 (WebGL2) does not support storage textures",
-        )
+        if !glsl_target_supports_compute(e.target) {
+            glsl_emit_unsupported(
+                e,
+                e.m.expressions[int(handle)].span,
+                "GLSL ES 3.00 (WebGL2) does not support storage textures",
+            )
+            return
+        }
+        strings.write_string(sb, "imageLoad(")
+        if !glsl_write_image_sampler_operand(e, kind.image) {
+            return
+        }
+        strings.write_string(sb, ", ")
+        if !glsl_write_image_integer_coord(e, image, kind.coordinate, kind.array_index) {
+            return
+        }
+        strings.write_byte(sb, ')')
         return
     }
-    if image.dimension == .D2_Multisampled ||
-       image.dimension == .D1 ||
+    if (image.dimension == .D2_Multisampled &&
+        !glsl_target_supports_multisampled_textures(e.target)) ||
+       (image.dimension == .D1 && glsl_target_is_es(e.target)) ||
        image.dimension == .Cube ||
        image.dimension == .Cube_Array {
         glsl_emit_unsupported(
@@ -2257,7 +2336,8 @@ glsl_emit_image_load_expr :: proc(
     strings.write_string(sb, ", ")
 
     coord_shape, coord_ok := glsl_get_type_shape(e.m, e.m.expressions[int(kind.coordinate)].ty)
-    // texelFetch takes an ivec coordinate; arrays add the layer as a component.
+    // texelFetch takes an ivec coordinate; arrays add the layer as a component
+    // and 1D takes a bare integer index.
     coord_size: u8 = 2
     #partial switch image.dimension {
     case .D2_Array:
@@ -2269,32 +2349,50 @@ glsl_emit_image_load_expr :: proc(
     }
     _ = coord_shape
     _ = coord_ok
-    fmt.sbprintf(sb, "ivec%d(", coord_size)
-    if image.dimension == .D2_Array {
-        // 2D array textures pack the layer next to the 2D coordinate.
-        strings.write_string(sb, "ivec2(")
+    if image.dimension == .D1 {
+        strings.write_string(sb, "int(")
         glsl_write_expr(e, kind.coordinate)
-        strings.write_string(sb, "), int(")
-        if idx, has := kind.array_index.?; has {
-            glsl_write_expr(e, idx)
+        strings.write_byte(sb, ')')
+    } else {
+        fmt.sbprintf(sb, "ivec%d(", coord_size)
+        if image.dimension == .D2_Array {
+            // 2D array textures pack the layer next to the 2D coordinate.
+            strings.write_string(sb, "ivec2(")
+            glsl_write_expr(e, kind.coordinate)
+            strings.write_string(sb, "), int(")
+            if idx, has := kind.array_index.?; has {
+                glsl_write_expr(e, idx)
+            } else {
+                strings.write_string(sb, "0")
+            }
+            strings.write_byte(sb, ')')
+        } else {
+            glsl_write_expr(e, kind.coordinate)
+        }
+        strings.write_byte(sb, ')')
+    }
+    strings.write_string(sb, ", ")
+    if image.dimension == .D2_Multisampled {
+        // Multisampled fetches take a sample index instead of a mip level.
+        if sample_index, has := kind.sample_index.?; has {
+            strings.write_string(sb, "int(")
+            glsl_write_expr(e, sample_index)
+            strings.write_byte(sb, ')')
         } else {
             strings.write_string(sb, "0")
         }
-        strings.write_byte(sb, ')')
     } else {
-        glsl_write_expr(e, kind.coordinate)
-    }
-    strings.write_string(sb, "), ")
-    // WGSL textureLoad has no explicit level, so a missing one stays 0.
-    level_text := false
-    if level, has := kind.level.?; has {
-        strings.write_string(sb, "int(")
-        glsl_write_expr(e, level)
-        strings.write_byte(sb, ')')
-        level_text = true
-    }
-    if !level_text {
-        strings.write_string(sb, "0")
+        // WGSL textureLoad has no explicit level, so a missing one stays 0.
+        level_text := false
+        if level, has := kind.level.?; has {
+            strings.write_string(sb, "int(")
+            glsl_write_expr(e, level)
+            strings.write_byte(sb, ')')
+            level_text = true
+        }
+        if !level_text {
+            strings.write_string(sb, "0")
+        }
     }
     strings.write_byte(sb, ')')
     if wrapped_depth {
@@ -2340,26 +2438,51 @@ glsl_emit_image_query_expr :: proc(
     }
     switch kind.kind {
     case .Size:
-        // `textureSize` needs an explicit level; arrays drop the layer again.
+        if image.class == .Storage {
+            if !glsl_target_supports_compute(e.target) {
+                glsl_emit_unsupported(
+                    e,
+                    e.m.expressions[int(handle)].span,
+                    "GLSL ES 3.00 (WebGL2) does not support storage textures",
+                )
+                return
+            }
+            glsl_write_shape_constructor_prefix(sb, res_shape, .U32)
+            strings.write_string(sb, "imageSize(")
+            if !glsl_write_image_sampler_operand(e, kind.image) {
+                return
+            }
+            strings.write_byte(sb, ')')
+            if image.dimension == .D2_Array {
+                strings.write_string(sb, ".xy")
+            }
+            strings.write_byte(sb, ')')
+            return
+        }
+        // `textureSize` needs an explicit level except for multisampled
+        // samplers; arrays drop the layer again.
         glsl_write_shape_constructor_prefix(sb, res_shape, .U32)
         strings.write_string(sb, "textureSize(")
         if !glsl_write_image_sampler_operand(e, kind.image) {
             return
         }
-        strings.write_string(sb, ", ")
+        is_multisample := image.dimension == .D2_Multisampled
+        if !is_multisample {
+            strings.write_string(sb, ", ")
+            if level, has := kind.level.?; has {
+                strings.write_string(sb, "int(")
+                glsl_write_expr(e, level)
+                strings.write_byte(sb, ')')
+            } else {
+                strings.write_string(sb, "0")
+            }
+        }
+        strings.write_byte(sb, ')')
         is_array := image.dimension == .D2_Array || image.dimension == .Cube_Array
-        if level, has := kind.level.?; has {
-            strings.write_string(sb, "int(")
-            glsl_write_expr(e, level)
-            strings.write_byte(sb, ')')
-        } else {
-            strings.write_string(sb, "0")
-        }
         if is_array {
-            strings.write_string(sb, ").xy)")
-        } else {
-            strings.write_string(sb, "))")
+            strings.write_string(sb, ".xy")
         }
+        strings.write_byte(sb, ')')
     case .Layers:
         // Layer counts only exist for array textures.
         if image.dimension != .D2_Array && image.dimension != .Cube_Array {
@@ -2370,16 +2493,47 @@ glsl_emit_image_query_expr :: proc(
             )
             return
         }
+        if image.class == .Storage {
+            strings.write_string(sb, "uint(imageSize(")
+            if !glsl_write_image_sampler_operand(e, kind.image) {
+                return
+            }
+            strings.write_string(sb, ").z)")
+            return
+        }
         strings.write_string(sb, "uint(textureSize(")
         if !glsl_write_image_sampler_operand(e, kind.image) {
             return
         }
         strings.write_string(sb, ", 0).z)")
-    case .Levels, .Samples:
-        glsl_emit_unsupported(
-            e,
-            e.m.expressions[int(handle)].span,
-            "GLSL ES 3.00 (WebGL2) does not support textureNumLevels/textureNumSamples",
-        )
+    case .Samples:
+        if image.dimension != .D2_Multisampled ||
+           !glsl_target_supports_texture_samples(e.target) {
+            glsl_emit_unsupported(
+                e,
+                e.m.expressions[int(handle)].span,
+                "GLSL ES 3.00 (WebGL2) does not support textureNumSamples",
+            )
+            return
+        }
+        strings.write_string(sb, "uint(textureSamples(")
+        if !glsl_write_image_sampler_operand(e, kind.image) {
+            return
+        }
+        strings.write_string(sb, "))")
+    case .Levels:
+        if !glsl_target_supports_texture_levels(e.target) {
+            glsl_emit_unsupported(
+                e,
+                e.m.expressions[int(handle)].span,
+                "GLSL ES 3.00 (WebGL2) does not support textureNumLevels",
+            )
+            return
+        }
+        strings.write_string(sb, "uint(textureQueryLevels(")
+        if !glsl_write_image_sampler_operand(e, kind.image) {
+            return
+        }
+        strings.write_string(sb, "))")
     }
 }

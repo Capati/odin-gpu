@@ -5,14 +5,15 @@ import "core:mem"
 import "core:strings"
 
 /*
-GLSL ES 3.00 (WebGL2) driver for the shader IR.
+GLSL driver for the shader IR.
 
-Compiles a typed `Ir_Module` into one GLSL ES 3.00 vertex or fragment shader per
-render entry point. Each variant is returned with a sidecar describing the
-sampler/uniform bindings that the GLES/WebGL2 runtime has to bind. Compute
-stages, storage textures, 64-bit scalars and other non-ES-3.00 features are
-rejected with `glsl-es-unsupported` diagnostics instead of emitting broken
-code.
+Compiles a typed `Ir_Module` into one GLSL vertex, fragment or compute shader
+per entry point for the selected `Glsl_Target` (GLSL ES for WebGL2/OpenGL ES
+and desktop GLSL for OpenGL 3.3+). Each variant is returned with a sidecar
+describing the sampler/uniform bindings that the GL/WebGL2 runtime has to bind.
+Features the selected target cannot express (for example compute on ES 3.00,
+storage textures on ES 3.00, or 64-bit scalars) are rejected with
+`glsl-unsupported` diagnostics instead of emitting broken code.
 
 Entry point: `glsl_compile`, which walks `glsl_compile_entry_point` ->
 `glsl_scan_and_validate` -> `glsl_emit_shader` ->
@@ -23,13 +24,184 @@ dies with `glsl_compile`.
 */
 
 /*
-`Glsl_Options` controls GLSL ES 3.00 generation.
+GLSL dialect `glsl_compile` emits for.
+
+- `OpenGL_ES_3_0`, `OpenGL_ES_3_1`, `OpenGL_ES_3_2`: GLSL ES 3.00/3.10/3.20
+  for WebGL2 and OpenGL ES 3.x contexts.
+- `OpenGL_3_3` .. `OpenGL_4_5`: GLSL 3.30-4.50 core for desktop OpenGL 3.3+
+  contexts (4.50 is also used for 4.6 contexts, matching naga's cap).
+*/
+Glsl_Target :: enum u8 {
+    OpenGL_ES_3_0,
+    OpenGL_ES_3_1,
+    OpenGL_ES_3_2,
+    OpenGL_3_3,
+    OpenGL_4_0,
+    OpenGL_4_1,
+    OpenGL_4_2,
+    OpenGL_4_3,
+    OpenGL_4_4,
+    OpenGL_4_5,
+}
+
+/*
+Reports whether `target` is a GLSL ES dialect.
+*/
+glsl_target_is_es :: proc "contextless" (target: Glsl_Target) -> bool {
+    return target == .OpenGL_ES_3_0 || target == .OpenGL_ES_3_1 || target == .OpenGL_ES_3_2
+}
+
+/*
+Returns the numeric GLSL version emitted for `target`.
+*/
+glsl_target_version :: proc "contextless" (target: Glsl_Target) -> (major, minor: u32) {
+    switch target {
+    case .OpenGL_ES_3_0:
+        return 3, 0
+    case .OpenGL_ES_3_1:
+        return 3, 1
+    case .OpenGL_ES_3_2:
+        return 3, 2
+    case .OpenGL_3_3:
+        return 3, 3
+    case .OpenGL_4_0:
+        return 4, 0
+    case .OpenGL_4_1:
+        return 4, 1
+    case .OpenGL_4_2:
+        return 4, 2
+    case .OpenGL_4_3:
+        return 4, 3
+    case .OpenGL_4_4:
+        return 4, 4
+    case .OpenGL_4_5:
+        return 4, 5
+    }
+    return 3, 0
+}
+
+/*
+Reports whether `target` is at least the given version within its dialect.
+*/
+glsl_target_at_least :: proc "contextless" (target: Glsl_Target, major, minor: u32) -> bool {
+    t_major, t_minor := glsl_target_version(target)
+    return t_major > major || (t_major == major && t_minor >= minor)
+}
+
+/*
+Reports whether `target` has multisampled sampler types (`sampler2DMS`).
+*/
+glsl_target_supports_multisampled_textures :: proc "contextless" (
+    target: Glsl_Target,
+) -> bool {
+    return target == .OpenGL_ES_3_1 || target == .OpenGL_ES_3_2 || !glsl_target_is_es(target)
+}
+
+/*
+Reports whether `target` has `textureSamples`.
+
+Note:
+
+- Desktop GLSL gets `textureSamples` from core 4.50 or from
+  `GL_ARB_shader_texture_image_samples` on older desktop targets.
+*/
+glsl_target_supports_texture_samples :: proc "contextless" (target: Glsl_Target) -> bool {
+    switch target {
+    case .OpenGL_ES_3_0:
+        return false
+    case .OpenGL_ES_3_1, .OpenGL_ES_3_2, .OpenGL_3_3, .OpenGL_4_0, .OpenGL_4_1, .OpenGL_4_2,
+         .OpenGL_4_3, .OpenGL_4_4, .OpenGL_4_5:
+        return true
+    }
+    return false
+}
+
+/*
+Reports whether `target` has `textureQueryLevels` for texture queries.
+
+Note:
+
+- Desktop GLSL gets `textureQueryLevels` from core 4.30 or from
+  `GL_ARB_texture_query_levels` on older desktop targets; GLSL ES has no
+  equivalent function.
+*/
+glsl_target_supports_texture_levels :: proc "contextless" (target: Glsl_Target) -> bool {
+    return !glsl_target_is_es(target)
+}
+
+/*
+Reports whether `target` has cube-array sampler types (`samplerCubeArray`).
+
+Note:
+
+- Desktop GLSL gets cube arrays from core 4.00 or from
+  `GL_ARB_texture_cube_map_array` on 3.30.
+- GLSL ES 3.10/3.20 get them through `GL_EXT_texture_cube_map_array`; GLSL ES
+  3.00 (WebGL2) cannot express cube arrays.
+- `GL_ARB_texture_cube_map_array` only works on 3.3/4.0, not ES 3.0. Keep the ES
+  3.1 minimum so WebGL2 (ES 3.00) rejects cube arrays instead of emitting
+  unparseable GLSL.
+*/
+glsl_target_supports_cube_array :: proc "contextless" (target: Glsl_Target) -> bool {
+    if glsl_target_is_es(target) {
+        return target == .OpenGL_ES_3_1 || target == .OpenGL_ES_3_2
+    }
+    return true
+}
+
+/*
+Reports whether `target` supports compute shaders.
+*/
+glsl_target_supports_compute :: proc "contextless" (target: Glsl_Target) -> bool {
+    switch target {
+    case .OpenGL_ES_3_0, .OpenGL_3_3, .OpenGL_4_0, .OpenGL_4_1, .OpenGL_4_2:
+        return false
+    case .OpenGL_ES_3_1, .OpenGL_ES_3_2, .OpenGL_4_3, .OpenGL_4_4, .OpenGL_4_5:
+        return true
+    }
+    return false
+}
+
+/*
+Returns the `#version` directive body for `target`, for example `300 es` or
+`330 core`.
+*/
+glsl_target_version_string :: proc "contextless" (target: Glsl_Target) -> string {
+    switch target {
+    case .OpenGL_ES_3_0:
+        return "300 es"
+    case .OpenGL_ES_3_1:
+        return "310 es"
+    case .OpenGL_ES_3_2:
+        return "320 es"
+    case .OpenGL_3_3:
+        return "330 core"
+    case .OpenGL_4_0:
+        return "400 core"
+    case .OpenGL_4_1:
+        return "410 core"
+    case .OpenGL_4_2:
+        return "420 core"
+    case .OpenGL_4_3:
+        return "430 core"
+    case .OpenGL_4_4:
+        return "440 core"
+    case .OpenGL_4_5:
+        return "450 core"
+    }
+    return "300 es"
+}
+
+/*
+`Glsl_Options` controls GLSL generation.
 */
 Glsl_Options :: struct {
     // When non-empty, only the named entry point is compiled. Otherwise all
     // render entry points of the module are compiled. Compute entry points are
     // rejected explicitly.
     entry_point: string,
+    // Dialect and version emitted. Defaults to GLSL ES 3.00 (`OpenGL_ES_3_0`).
+    target:      Glsl_Target,
 }
 
 /*
@@ -38,17 +210,17 @@ Default options for `glsl_compile`: compile every render entry point.
 GLSL_OPTIONS_DEFAULT :: Glsl_Options{}
 
 /*
-One GLSL ES shader variant (one entry point and one stage) together with the
-binding sidecar consumed by the GLES/WebGL2 backend.
+One GLSL shader variant (one entry point and one stage) together with the
+binding sidecar consumed by the GL/WebGL2 backend.
 */
 Glsl_Output :: struct {
     // Name of the compiled entry point.
     entry_point: string,
     // Pipeline stage the variant was compiled for.
     stage:       Ir_Shader_Stage,
-    // Generated GLSL ES 3.00 source text.
+    // Generated GLSL source text.
     source:      string,
-    // Binding sidecar text; starts with `GLSL_ES_SIDECAR_HEADER`.
+    // Binding sidecar text; starts with `GLSL_SIDECAR_HEADER`.
     bindings:    string,
 }
 
@@ -112,10 +284,24 @@ glsl_result_ok :: proc(result: ^Glsl_Result) -> bool {
 
 /*
 Magic first line of the binding sidecar produced by
-`glsl_build_binding_sidecar`; the GLES/WebGL2 runtime uses it to reject
+`glsl_build_binding_sidecar`; the GL/WebGL2 runtime uses it to reject
 sidecars written by an incompatible emitter version.
+
+Sidecar v2 adds trailing metadata tokens to `sampler`, `image` and `ssbo`
+records describing the shader-visible texture/sampler shape and storage
+access; the runtime uses them to validate pipeline layouts against the shader.
 */
-GLSL_ES_SIDECAR_HEADER :: "# oda glsl bindings v1"
+GLSL_SIDECAR_HEADER :: "# oda glsl bindings v2"
+
+/*
+Name of the internal uniform carrying the draw's `first_instance` value.
+
+The GLSL emitter declares it in vertex variants that read
+`@builtin(instance_index)` and the GL runtime sets it before direct draws, so
+`gl_InstanceID` (which never includes `first_instance` in GL) matches WebGPU
+semantics.
+*/
+GLSL_FIRST_INSTANCE_UNIFORM :: "oda_first_instance"
 
 /*
 Result of compiling a single entry point. Its strings are backed by the
@@ -141,6 +327,8 @@ Glsl_Emitter :: struct {
     entry_fn:    ^Ir_Function,
     sb:          ^strings.Builder,
     failed:      bool,
+    // GLSL dialect and version emitted for this variant.
+    target:      Glsl_Target,
 
     // Reachability and scan results.
     reachable:       []bool,
@@ -204,6 +392,17 @@ Glsl_Emitter :: struct {
     ubos:          [dynamic]Glsl_Ubo_Info,
     ubo_by_global: map[Ir_Global_Handle]int,
 
+    // Immediate-data uniform leaves exposed through the binding sidecar.
+    immediates:     [dynamic]Glsl_Immediate_Item,
+    // Total size in bytes of the shader's immediate data block.
+    immediate_size: u32,
+
+    // Storage buffers and storage images.
+    ssbos:          [dynamic]Glsl_Ssbo_Info,
+    ssbo_by_global: map[Ir_Global_Handle]int,
+    images:         [dynamic]Glsl_Image_Info,
+    image_by_global: map[Ir_Global_Handle]int,
+
     // Entry point IO state.
     io_has_position_out:   bool,
     io_has_point_size_out: bool,
@@ -214,6 +413,13 @@ Glsl_Emitter :: struct {
     need_sample_interpolation:        bool,
     need_noperspective_interpolation: bool,
     need_multiview:                   bool,
+
+    // Target feature demand recorded by the scan/expression passes.
+    need_first_instance:   bool,
+    need_cube_array:       bool,
+    need_packing:          bool,
+    need_texture_samples:  bool,
+    need_texture_levels:   bool,
 
     // Temporary names inside generated code.
     temp_counter: int,
@@ -257,6 +463,14 @@ Glsl_Sampler_Uniform :: struct {
     name:            string,
     // GLSL sampler type text, e.g. `sampler2DShadow`.
     glsl_type:       string,
+    // Shader texture dimension the sampler is declared with.
+    dimension:       Ir_Image_Dimension,
+    // True for depth textures.
+    is_depth:        bool,
+    // Element scalar kind for sampled textures.
+    scalar:          Ir_Scalar_Kind,
+    // True when the uniform uses the paired comparison sampler.
+    comparison:      bool,
 }
 
 /*
@@ -311,7 +525,69 @@ Glsl_Ubo_Info :: struct {
 }
 
 /*
-Records the first "feature not supported by GLSL ES 3.00" error and marks the
+One emitted storage buffer block, matching a `var<storage>` global.
+
+Every block exposes a single member path used by lvalues: a struct block
+declares its fields inline and uses the block instance name, while other
+storage globals declare one anonymous member named after the global.
+*/
+Glsl_Ssbo_Info :: struct {
+    // Global handle of the storage-buffer variable.
+    global:           Ir_Global_Handle,
+    // Name of the emitted buffer block.
+    block_name:       string,
+    // Instance or member name used to address the storage global.
+    instance_name:    string,
+    // True when the block ends with an instance name.
+    has_instance:     bool,
+    // True when the block content is a struct emitted field by field.
+    is_struct:        bool,
+    // True when the block ends with a runtime-sized array.
+    has_runtime_array: bool,
+}
+
+/*
+One immediate-data leaf uniform, emitted as a plain GLSL uniform variable.
+
+The runtime resolves its location and updates it with the matching
+`glUniform*` call from the command's immediate bytes.
+*/
+Glsl_Immediate_Item :: struct {
+    // Byte offset inside the immediate data block.
+    offset:     u32,
+    // Bytes covered by this leaf in the WGSL immediate layout.
+    size_bytes: u32,
+    // Sidecar type token such as `f32x4` or `mat4x4`.
+    kind:       string,
+    // GLSL access path, e.g. `u_params.f_color`.
+    path:       string,
+}
+
+/*
+One emitted storage image uniform, matching a `texture_storage_*` global.
+*/
+Glsl_Image_Info :: struct {
+    // Global handle of the storage texture.
+    global:          Ir_Global_Handle,
+    // Group and binding of the storage texture.
+    group:           u32,
+    binding:         u32,
+    // Mangled GLSL image uniform name.
+    name:            string,
+    // GLSL image type, e.g. `image2D`.
+    glsl_type:       string,
+    // GLSL image format layout qualifier, e.g. `rgba8`.
+    glsl_format:     string,
+    // GLSL access qualifier (`readonly`, `writeonly` or empty).
+    access_qualifier: string,
+    // Storage texture dimension.
+    dimension:        Ir_Image_Dimension,
+    // Storage texture access mode.
+    access:           Ir_Access_Mode,
+}
+
+/*
+Records the first "feature not supported by the GLSL target" error and marks the
 emitter as failed.
 
 Inputs:
@@ -333,14 +609,14 @@ glsl_emit_unsupported :: proc(e: ^Glsl_Emitter, span: Diag_Span, format: string,
     message := fmt.aprintf(format, ..args, allocator = e.result.allocator)
     append(&e.result.diagnostics, Diag_Diagnostic {
         severity = .Error,
-        code     = "glsl-es-unsupported",
+        code     = "glsl-unsupported",
         span     = span,
         message  = message,
     })
 }
 
 /*
-Records the first internal/validation error (code `glsl-es-error`) and marks
+Records the first internal/validation error (code `glsl-error`) and marks
 the emitter as failed.
 
 Inputs:
@@ -357,14 +633,14 @@ glsl_emit_error :: proc(e: ^Glsl_Emitter, span: Diag_Span, format: string, args:
     message := fmt.aprintf(format, ..args, allocator = e.result.allocator)
     append(&e.result.diagnostics, Diag_Diagnostic {
         severity = .Error,
-        code     = "glsl-es-error",
+        code     = "glsl-error",
         span     = span,
         message  = message,
     })
 }
 
 /*
-Compiles a module into GLSL ES 3.00 variants, one per selected entry point.
+Compiles a module into GLSL variants, one per selected entry point.
 
 Inputs:
 
@@ -394,7 +670,7 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
         message := fmt.aprintf("%s", "module is null", allocator = result.allocator)
         append(&result.diagnostics, Diag_Diagnostic {
             severity = .Error,
-            code     = "glsl-es-error",
+            code     = "glsl-error",
             message  = message,
         })
         return result
@@ -422,7 +698,7 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
             )
             append(&result.diagnostics, Diag_Diagnostic {
                 severity = .Error,
-                code     = "glsl-es-error",
+                code     = "glsl-error",
                 message  = message,
             })
             return result
@@ -431,27 +707,28 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
         // Without a selection every entry point is compiled.
         if len(m.entry_points) == 0 {
             message := fmt.aprintf(
-                "module has no entry points to glsl_compile to GLSL ES",
+                "module has no entry points to compile to GLSL",
                 allocator = context.allocator,
             )
             append(&result.diagnostics, Diag_Diagnostic {
                 severity = .Error,
-                code     = "glsl-es-error",
+                code     = "glsl-error",
                 message  = message,
             })
             return result
         }
         for ep, i in m.entry_points {
-            // Compute has no GLSL ES 3.00 equivalent: reject the module.
-            if ep.stage == .Compute {
+            // Compute needs a target with compute shader support.
+            if ep.stage == .Compute && !glsl_target_supports_compute(options.target) {
                 message := fmt.aprintf(
-                    "GLSL ES 3.00 (WebGL2) does not support compute shaders (entry point '%s')",
+                    "GLSL %s does not support compute shaders (entry point '%s')",
+                    glsl_target_version_string(options.target),
                     ep.name,
                     allocator = context.allocator,
                 )
                 append(&result.diagnostics, Diag_Diagnostic {
                     severity = .Error,
-                    code     = "glsl-es-unsupported",
+                    code     = "glsl-unsupported",
                     span     = ep.span,
                     message  = message,
                 })
@@ -468,15 +745,16 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
     for entry_index in entry_indices {
         ep := &m.entry_points[entry_index]
         // Same rejection for the explicitly selected entry point.
-        if ep.stage == .Compute {
+        if ep.stage == .Compute && !glsl_target_supports_compute(options.target) {
             message := fmt.aprintf(
-                "GLSL ES 3.00 (WebGL2) does not support compute shaders (entry point '%s')",
+                "GLSL %s does not support compute shaders (entry point '%s')",
+                glsl_target_version_string(options.target),
                 ep.name,
                 allocator = result.allocator,
             )
             append(&result.diagnostics, Diag_Diagnostic {
                 severity = .Error,
-                code     = "glsl-es-unsupported",
+                code     = "glsl-unsupported",
                 span     = ep.span,
                 message  = message,
             })
@@ -484,7 +762,7 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
         }
 
         source_sb := strings.builder_make(context.temp_allocator)
-        output, ok := glsl_compile_entry_point(m, &result, ep, &source_sb)
+        output, ok := glsl_compile_entry_point(m, &result, ep, &source_sb, options.target)
         if !ok {
             return result
         }
@@ -504,7 +782,7 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
 }
 
 /*
-Compiles one entry point and its reachable helpers into a GLSL ES variant.
+Compiles one entry point and its reachable helpers into a GLSL variant.
 
 Inputs:
 
@@ -512,6 +790,7 @@ Inputs:
 - `result`: result receiving diagnostics.
 - `ep`: entry point.
 - `sb`: temp-allocated builder receiving the shader text.
+- `target`: GLSL dialect and version to emit.
 
 Returns:
 
@@ -523,12 +802,14 @@ glsl_compile_entry_point :: proc(
     result: ^Glsl_Result,
     ep: ^Ir_Entry_Point,
     sb: ^strings.Builder,
+    target: Glsl_Target,
 ) -> (
     output: Glsl_Temp_Output,
     ok: bool,
 ) {
     e: Glsl_Emitter
     glsl_init_emitter(&e, m, result, ep, sb)
+    e.target = target
 
     // Scan and validate first: unsupported features stop before any emission.
     if !glsl_scan_and_validate(&e) {
@@ -633,4 +914,11 @@ glsl_init_emitter :: proc(
     // Uniform block state.
     e.ubos.allocator = ta
     e.ubo_by_global = make(map[Ir_Global_Handle]int, ta)
+    e.immediates.allocator = ta
+
+    // Storage buffer and storage image state.
+    e.ssbos.allocator = ta
+    e.ssbo_by_global = make(map[Ir_Global_Handle]int, ta)
+    e.images.allocator = ta
+    e.image_by_global = make(map[Ir_Global_Handle]int, ta)
 }

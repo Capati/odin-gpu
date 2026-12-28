@@ -58,7 +58,13 @@ validate_glsl :: proc(t: ^testing.T, ctx: ^glsl_Val_Context, output: Glsl_Output
     if !ctx.available {
         return true
     }
-    ext := output.stage == .Vertex ? "vert" : "frag"
+    ext := "frag"
+    #partial switch output.stage {
+    case .Vertex:
+        ext = "vert"
+    case .Compute:
+        ext = "comp"
+    }
     path := fmt.aprintf("%s/test.%s", ctx.dir, ext, allocator = context.temp_allocator)
     if err := os.write_entire_file(path, transmute([]u8)output.source); err != nil {
         testing.expectf(t, false, "%s: failed to write GLSL", label)
@@ -144,7 +150,7 @@ glsl_compile_source :: proc(
 }
 
 @(test)
-test_glsl_es_basic_vertex_fragment :: proc(t: ^testing.T) {
+test_glsl_basic_vertex_fragment :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -203,7 +209,7 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
         testing.expect(t, strings.contains(output.source, "#version 300 es"))
         testing.expect(t, strings.contains(output.source, "void main()"))
         testing.expect(t, !strings.contains(output.source, "layout(binding"))
-        testing.expect(t, strings.contains(output.bindings, GLSL_ES_SIDECAR_HEADER))
+        testing.expect(t, strings.contains(output.bindings, GLSL_SIDECAR_HEADER))
         testing.expect(t, strings.contains(output.bindings, "block 0 0 oda_ubo"))
         if output.stage == .Fragment {
             testing.expectf(
@@ -218,6 +224,7 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
         if output.stage == .Vertex {
             testing.expect(t, strings.contains(output.source, "layout(location = 0) in vec3"))
             testing.expect(t, strings.contains(output.source, "oda_varying_0"))
+            testing.expect(t, strings.contains(output.source, "gl_Position.y = -gl_Position.y;"))
             testing.expect(t, strings.contains(output.source, "gl_Position.z ="))
             testing.expect(t, !strings.contains(output.source, "layout(location = 0) out"))
         } else {
@@ -234,7 +241,7 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
 }
 
 @(test)
-test_glsl_es_packed_4x8_integer_dot_product :: proc(t: ^testing.T) {
+test_glsl_packed_4x8_integer_dot_product :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -288,7 +295,7 @@ glsl_collect_wgsl_files :: proc(dir: string, out: ^[dynamic]string) {
 }
 
 @(test)
-test_glsl_es_compile_examples :: proc(t: ^testing.T) {
+test_glsl_compile_examples :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
 
@@ -363,7 +370,7 @@ test_glsl_es_compile_examples :: proc(t: ^testing.T) {
             }
         } else {
             code := len(result.diagnostics) > 0 ? result.diagnostics[0].code : ""
-            if code != "glsl-es-unsupported" {
+            if code != "glsl-unsupported" {
                 message :=
                     len(result.diagnostics) > 0 ? result.diagnostics[0].message : "unknown error"
                 testing.expectf(t, false, "%s: unexpected GLSL ES error: %s", path, message)
@@ -398,7 +405,7 @@ test_glsl_es_compile_examples :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_glsl_es_math_helpers_and_control_flow :: proc(t: ^testing.T) {
+test_glsl_math_helpers_and_control_flow :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -574,7 +581,7 @@ fn fs_main(
 }
 
 @(test)
-test_glsl_es_texture_helper_argument :: proc(t: ^testing.T) {
+test_glsl_texture_helper_argument :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -608,7 +615,7 @@ fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @(test)
-test_glsl_es_uniform_layout :: proc(t: ^testing.T) {
+test_glsl_uniform_layout :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -677,7 +684,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @(test)
-test_glsl_es_constants_overrides_private_globals :: proc(t: ^testing.T) {
+test_glsl_constants_overrides_private_globals :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -733,7 +740,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @(test)
-test_glsl_es_aggregate_values :: proc(t: ^testing.T) {
+test_glsl_aggregate_values :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -825,7 +832,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @(test)
-test_glsl_es_entry_points_and_io :: proc(t: ^testing.T) {
+test_glsl_entry_points_and_io :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -927,6 +934,10 @@ fn fs_main(input: FSIn) -> FSOut {
             testing.expect(t, strings.contains(output.source, "gl_PointSize = 1.0;"))
             testing.expect(
                 t,
+                strings.contains(output.source, "gl_Position.y = -gl_Position.y;"),
+            )
+            testing.expect(
+                t,
                 strings.contains(
                     output.source,
                     "gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;",
@@ -978,13 +989,13 @@ fn fs_main(input: FSIn) -> FSOut {
     defer glsl_result_destroy(&missing)
     testing.expect(t, !glsl_result_ok(&missing))
     if len(missing.diagnostics) > 0 {
-        testing.expect_value(t, missing.diagnostics[0].code, "glsl-es-error")
+        testing.expect_value(t, missing.diagnostics[0].code, "glsl-error")
         testing.expect(t, strings.contains(missing.diagnostics[0].message, "not found"))
     }
 }
 
 @(test)
-test_glsl_es_naga_corpus :: proc(t: ^testing.T) {
+test_glsl_naga_corpus :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     root := strings.concatenate({#directory, "/../../tests/testdata/corpus/naga/"})
@@ -1063,7 +1074,7 @@ test_glsl_es_naga_corpus :: proc(t: ^testing.T) {
             }
         } else {
             code := len(result.diagnostics) > 0 ? result.diagnostics[0].code : ""
-            if code == "glsl-es-unsupported" {
+            if code == "glsl-unsupported" {
                 unsupported += 1
             } else {
                 message :=
@@ -1095,7 +1106,7 @@ test_glsl_es_naga_corpus :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_glsl_es_math_builtins :: proc(t: ^testing.T) {
+test_glsl_math_builtins :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -1166,7 +1177,7 @@ fn fs_main(
 }
 
 @(test)
-test_glsl_es_textures_and_queries :: proc(t: ^testing.T) {
+test_glsl_textures_and_queries :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
     src := `
@@ -1313,7 +1324,7 @@ glsl_expect_unsupported :: proc(
     diag := result.diagnostics[0]
     testing.expectf(
         t,
-        diag.code == "glsl-es-unsupported",
+        diag.code == "glsl-unsupported",
         "%s: expected unsupported diagnostic, got '%s': %s",
         label,
         diag.code,
@@ -1330,7 +1341,7 @@ glsl_expect_unsupported :: proc(
 }
 
 @(test)
-test_glsl_es_webgl2_sample_and_interpolation_extensions :: proc(t: ^testing.T) {
+test_glsl_webgl2_sample_and_interpolation_extensions :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)
 
@@ -1436,7 +1447,7 @@ fn fs_main(
 }
 
 @(test)
-test_glsl_es_rejects_unsupported_features :: proc(t: ^testing.T) {
+test_glsl_rejects_unsupported_features :: proc(t: ^testing.T) {
     glsl_expect_unsupported(t, `@compute @workgroup_size(1) fn cs_main() {}`, "compute", "compute")
     glsl_expect_unsupported(
         t,
@@ -1458,16 +1469,6 @@ test_glsl_es_rejects_unsupported_features :: proc(t: ^testing.T) {
 `,
         "storage texture",
         "storage textures",
-    )
-    glsl_expect_unsupported(
-        t,
-        `
-enable immediates;
-var<immediate> params: vec4<f32>;
-@fragment fn fs_main() -> @location(0) vec4<f32> { return params; }
-`,
-        "immediates",
-        "immediates",
     )
     glsl_expect_unsupported(
         t,
@@ -1618,7 +1619,7 @@ var<private> value: f64 = 1.0;
     return vec4<f32>(f32(d.x));
 }
 `,
-        "cube array texture",
+        "cube array texture (ES 3.00)",
         "cube array textures",
     )
     glsl_expect_unsupported(
@@ -1762,7 +1763,7 @@ struct Uniforms { data: array<mat2x2<f32>, 2> };
 }
 
 @(test)
-test_glsl_es_rejects_compute :: proc(t: ^testing.T) {
+test_glsl_rejects_compute :: proc(t: ^testing.T) {
     src := `
 @compute @workgroup_size(1)
 fn cs_main() {}
@@ -1781,7 +1782,7 @@ fn cs_main() {}
     defer glsl_result_destroy(&result)
     testing.expect(t, !glsl_result_ok(&result))
     if len(result.diagnostics) > 0 {
-        testing.expect_value(t, result.diagnostics[0].code, "glsl-es-unsupported")
+        testing.expect_value(t, result.diagnostics[0].code, "glsl-unsupported")
         testing.expect(t, strings.contains(result.diagnostics[0].message, "compute"))
     }
 }
@@ -1818,7 +1819,7 @@ expect_unsupported_compile_only :: proc(
     diag := result.diagnostics[0]
     testing.expectf(
         t,
-        diag.code == "glsl-es-unsupported",
+        diag.code == "glsl-unsupported",
         "%s: expected unsupported diagnostic, got '%s': %s",
         label,
         diag.code,
@@ -1835,7 +1836,7 @@ expect_unsupported_compile_only :: proc(
 }
 
 @(test)
-test_glsl_es_rejects_f7_extensions :: proc(t: ^testing.T) {
+test_glsl_rejects_f7_extensions :: proc(t: ^testing.T) {
     glsl_expect_unsupported(
         t,
         `
@@ -1911,7 +1912,7 @@ fn fs_main() -> @location(0) vec4<f32> {
 
 
 @(test)
-test_glsl_es_f8_extensions :: proc(t: ^testing.T) {
+test_glsl_f8_extensions :: proc(t: ^testing.T) {
     render_src := `
 requires uniform_buffer_standard_layout;
 requires texture_and_sampler_let;
@@ -2028,4 +2029,636 @@ fn fs() -> @location(0) vec4<f32> {
         "f8 uniform standard layout",
         "uniform layout mismatch",
     )
+}
+
+@(test)
+test_glsl_immediates :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+enable immediates;
+
+struct PushConsts {
+    color: vec4<f32>,
+    position: vec4<f32>,
+};
+
+var<immediate> push_consts: PushConsts;
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return push_consts.position + push_consts.color * f32(index);
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return push_consts.color;
+}
+`
+    result, ok := glsl_compile_source(t, src, "immediates")
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 2)
+    for output in result.outputs {
+        testing.expect(t, strings.contains(output.source, "uniform "))
+        testing.expect(t, strings.contains(output.source, "u_push_consts"))
+        testing.expect(t, strings.contains(output.bindings, "immediate_size 32"))
+        testing.expect(t, strings.contains(output.bindings, "immediate 0 16 f32x4 "))
+        testing.expect(t, strings.contains(output.bindings, "immediate 16 16 f32x4 "))
+        testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+    }
+
+    layout_src := `
+enable immediates;
+
+struct Layout {
+    scale: f32,
+    offset: vec3<f32>,
+    linear: mat2x3<f32>,
+};
+
+var<immediate> data: Layout;
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(data.offset, data.scale) +
+        vec4<f32>(data.linear * vec2<f32>(data.scale, 1.0), 0.0);
+}
+`
+    layout_result, layout_ok := glsl_compile_source(t, layout_src, "immediates layout")
+    if !layout_ok {
+        return
+    }
+    defer glsl_result_destroy(&layout_result)
+    testing.expect_value(t, len(layout_result.outputs), 1)
+    if len(layout_result.outputs) == 1 {
+        output := layout_result.outputs[0]
+        testing.expect(t, strings.contains(output.bindings, "immediate_size 64"))
+        testing.expect(t, strings.contains(output.bindings, "immediate 0 4 f32 "))
+        testing.expect(t, strings.contains(output.bindings, "immediate 16 12 f32x3 "))
+        testing.expect(t, strings.contains(output.bindings, "immediate 32 32 mat2x3 "))
+        testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+    }
+}
+
+@(test)
+test_glsl_desktop_330_target :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+struct Uniforms {
+    mvp: mat4x4<f32>,
+    tint: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+struct FragmentInput {
+    @location(0) uv: vec2<f32>,
+};
+
+struct FragmentOutput {
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = u.mvp * vec4<f32>(input.position, 1.0);
+    output.uv = input.uv;
+    return output;
+}
+
+@fragment
+fn fs_main(input: FragmentInput) -> FragmentOutput {
+    var output: FragmentOutput;
+    output.color = textureSample(tex, samp, input.uv) * u.tint;
+    return output;
+}
+`
+    result, ok := glsl_compile_source(t, src, "desktop330", Glsl_Options{target = .OpenGL_3_3})
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 2)
+    for output in result.outputs {
+        testing.expect(t, strings.contains(output.source, "#version 330 core"))
+        testing.expect(t, !strings.contains(output.source, "#version 300 es"))
+        testing.expect(t, !strings.contains(output.source, "precision highp"))
+        testing.expect(t, !strings.contains(output.source, "uniform highp"))
+        testing.expect(t, !strings.contains(output.source, "#extension GL_OES"))
+        if output.stage == .Fragment {
+            testing.expect(t, strings.contains(output.source, "uniform sampler2D"))
+        } else {
+            testing.expect(t, !strings.contains(output.source, "uniform sampler2D"))
+        }
+        testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+    }
+}
+
+@(test)
+test_glsl_desktop_1d_multisample_target :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var t1: texture_1d<f32>;
+@group(0) @binding(1) var tms: texture_multisampled_2d<f32>;
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let a = textureLoad(t1, i32(pos.x), 0);
+    let b = textureLoad(tms, vec2<i32>(i32(pos.x), i32(pos.y)), 0);
+    let dims = textureDimensions(tms);
+    let samples = textureNumSamples(tms);
+    return a + b + vec4<f32>(f32(dims.x), f32(samples), 0.0, 0.0);
+}
+`
+    result, ok := glsl_compile_source(
+        t,
+        src,
+        "desktop450",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) == 0 {
+        return
+    }
+    output := result.outputs[0]
+    testing.expect(t, strings.contains(output.source, "#version 450 core"))
+    testing.expect(t, strings.contains(output.source, "uniform sampler1D "))
+    testing.expect(t, strings.contains(output.source, "uniform sampler2DMS "))
+    testing.expect(t, strings.contains(output.source, "texelFetch(oda_tex_t0_0, int("))
+    testing.expect(t, strings.contains(output.source, "texelFetch(oda_tex_t0_1, ivec2("))
+    testing.expect(t, strings.contains(output.source, "textureSize(oda_tex_t0_1)"))
+    testing.expect(t, strings.contains(output.source, "textureSamples(oda_tex_t0_1)"))
+    testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+}
+
+@(test)
+test_glsl_desktop_compute_storage_buffer :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+struct Params {
+    count: u32,
+    scale: f32,
+};
+
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@group(0) @binding(1) var<storage, read> params: Params;
+
+@compute @workgroup_size(64)
+fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (i < params.count) {
+        data[i] = data[i] + u32(params.scale);
+    }
+}
+`
+    result, ok := glsl_compile_source(
+        t,
+        src,
+        "desktop_compute",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) == 0 {
+        return
+    }
+    output := result.outputs[0]
+    testing.expect_value(t, output.stage, .Compute)
+    testing.expect(t, strings.contains(output.source, "#version 450 core"))
+    testing.expect(t, strings.contains(output.source, "layout(local_size_x = 64"))
+    testing.expect(t, strings.contains(output.source, "layout(std430) buffer oda_ssbo_0_0"))
+    testing.expect(t, strings.contains(output.source, "uint u_data[];"))
+    testing.expect(t, strings.contains(output.source, "gl_GlobalInvocationID"))
+    testing.expect(t, strings.contains(output.bindings, "stage compute"))
+    testing.expect(t, strings.contains(output.bindings, "ssbo 0 0 oda_ssbo_0_0"))
+    testing.expect(t, strings.contains(output.bindings, "ssbo 0 1 oda_ssbo_0_1"))
+    testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+}
+
+@(test)
+test_glsl_desktop_compute_storage_texture :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var dst: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(1) var src: texture_storage_2d<r32uint, read>;
+
+@compute @workgroup_size(8, 8)
+fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let v = textureLoad(src, vec2<i32>(i32(id.x), i32(id.y)));
+    let dims = textureDimensions(src);
+    textureStore(dst, vec2<i32>(i32(id.x), i32(id.y)), vec4<f32>(f32(v.x + dims.x), 0.0, 0.0, 1.0));
+}
+`
+    result, ok := glsl_compile_source(
+        t,
+        src,
+        "desktop_compute_storage_texture",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) == 0 {
+        return
+    }
+    output := result.outputs[0]
+    testing.expect_value(t, output.stage, .Compute)
+    testing.expect(t, strings.contains(output.source, "layout(rgba8) uniform writeonly image2D"))
+    testing.expect(t, strings.contains(output.source, "layout(r32ui) uniform readonly uimage2D"))
+    testing.expect(t, strings.contains(output.source, "imageLoad("))
+    testing.expect(t, strings.contains(output.source, "imageSize("))
+    testing.expect(t, strings.contains(output.source, "imageStore("))
+    testing.expect(t, strings.contains(output.bindings, "image 0 0"))
+    testing.expect(t, strings.contains(output.bindings, "image 0 1"))
+    testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+}
+
+@(test)
+test_glsl_first_instance_uniform :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+};
+
+@vertex
+fn vs_main(
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) instance_index: u32,
+) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4<f32>(f32(vertex_index + instance_index) * 0.001, 0.0, 0.0, 1.0);
+    return out;
+}
+`
+    es, es_ok := glsl_compile_source(t, src, "first_instance es")
+    if es_ok {
+        defer glsl_result_destroy(&es)
+        if len(es.outputs) > 0 {
+            out := es.outputs[0]
+            testing.expect(
+                t,
+                strings.contains(out.source, "uniform highp uint oda_first_instance;"),
+            )
+            testing.expect(
+                t,
+                strings.contains(out.source, "(uint(gl_InstanceID) + oda_first_instance)"),
+            )
+            testing.expect(t, validate_glsl(t, &vc, out, "first_instance es"))
+        }
+    }
+    desktop, desktop_ok := glsl_compile_source(
+        t,
+        src,
+        "first_instance desktop",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !desktop_ok {
+        return
+    }
+    defer glsl_result_destroy(&desktop)
+    if len(desktop.outputs) == 0 {
+        return
+    }
+    out := desktop.outputs[0]
+    testing.expect(t, strings.contains(out.source, "uniform uint oda_first_instance;"))
+    testing.expect(t, !strings.contains(out.source, "uniform highp uint oda_first_instance;"))
+    testing.expect(
+        t,
+        strings.contains(out.source, "(uint(gl_InstanceID) + oda_first_instance)"),
+    )
+    testing.expect(t, validate_glsl(t, &vc, out, "first_instance desktop"))
+}
+
+@(test)
+test_glsl_desktop_extension_gating :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    packing_src := `
+@fragment
+fn fs_main(@location(0) v: vec2<f32>) -> @location(0) vec4<f32> {
+    let packed = pack2x16float(v);
+    let unpacked = unpack2x16float(packed);
+    let quantized = quantizeToF16(v.x);
+    return vec4<f32>(unpacked, quantized, 1.0);
+}
+`
+    packed330, ok330 := glsl_compile_source(
+        t,
+        packing_src,
+        "packing 330",
+        Glsl_Options{target = .OpenGL_3_3, entry_point = "fs_main"},
+    )
+    if ok330 {
+        defer glsl_result_destroy(&packed330)
+        if len(packed330.outputs) > 0 {
+            out := packed330.outputs[0]
+            testing.expect(
+                t,
+                strings.contains(out.source, "#extension GL_ARB_shading_language_packing : require"),
+            )
+            testing.expect(t, validate_glsl(t, &vc, out, "packing 330"))
+        }
+    }
+    packed420, ok420 := glsl_compile_source(
+        t,
+        packing_src,
+        "packing 420",
+        Glsl_Options{target = .OpenGL_4_2, entry_point = "fs_main"},
+    )
+    if ok420 {
+        defer glsl_result_destroy(&packed420)
+        if len(packed420.outputs) > 0 {
+            out := packed420.outputs[0]
+            testing.expect(
+                t,
+                !strings.contains(out.source, "GL_ARB_shading_language_packing"),
+            )
+            testing.expect(t, validate_glsl(t, &vc, out, "packing 420"))
+        }
+    }
+
+    sample_src := `
+@fragment
+fn fs_main(
+    @builtin(sample_index) sample_index: u32,
+    @builtin(position) position: vec4<f32>,
+) -> @location(0) vec4<f32> {
+    return vec4<f32>(f32(sample_index), position.x, 0.0, 1.0);
+}
+`
+    samples330, samples_ok := glsl_compile_source(
+        t,
+        sample_src,
+        "sample variables 330",
+        Glsl_Options{target = .OpenGL_3_3, entry_point = "fs_main"},
+    )
+    if samples_ok {
+        defer glsl_result_destroy(&samples330)
+        if len(samples330.outputs) > 0 {
+            out := samples330.outputs[0]
+            testing.expect(
+                t,
+                strings.contains(out.source, "#extension GL_ARB_sample_shading : require"),
+            )
+            testing.expect(
+                t,
+                strings.contains(out.source, "#extension GL_ARB_gpu_shader5 : require"),
+            )
+            testing.expect(t, validate_glsl(t, &vc, out, "sample variables 330"))
+        }
+    }
+    samples400, samples400_ok := glsl_compile_source(
+        t,
+        sample_src,
+        "sample variables 400",
+        Glsl_Options{target = .OpenGL_4_0, entry_point = "fs_main"},
+    )
+    if samples400_ok {
+        defer glsl_result_destroy(&samples400)
+        if len(samples400.outputs) > 0 {
+            out := samples400.outputs[0]
+            testing.expect(t, !strings.contains(out.source, "GL_ARB_sample_shading"))
+            testing.expect(t, !strings.contains(out.source, "GL_ARB_gpu_shader5"))
+            testing.expect(t, validate_glsl(t, &vc, out, "sample variables 400"))
+        }
+    }
+}
+
+@(test)
+test_glsl_cube_array_targets :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var cube_tex: texture_cube_array<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(1) @binding(0) var depth_cube_tex: texture_depth_cube_array;
+@group(1) @binding(1) var cmp: sampler_comparison;
+
+@fragment
+fn fs_main(
+    @location(0) dir: vec3<f32>,
+    @location(1) @interpolate(flat) layer: i32,
+    @builtin(position) position: vec4<f32>,
+) -> @location(0) vec4<f32> {
+    let color = textureSample(cube_tex, samp, dir, layer);
+    let depth = textureSampleCompare(depth_cube_tex, cmp, dir, layer, 0.5);
+    return color + vec4<f32>(depth, position.x, 0.0, 0.0);
+}
+`
+    desktop330, ok330 := glsl_compile_source(
+        t,
+        src,
+        "cube array 330",
+        Glsl_Options{target = .OpenGL_3_3, entry_point = "fs_main"},
+    )
+    if ok330 {
+        defer glsl_result_destroy(&desktop330)
+        if len(desktop330.outputs) > 0 {
+            out := desktop330.outputs[0]
+            testing.expect(
+                t,
+                strings.contains(out.source, "#extension GL_ARB_texture_cube_map_array : require"),
+            )
+            testing.expect(t, strings.contains(out.source, "uniform samplerCubeArray "))
+            testing.expect(t, strings.contains(out.source, "uniform samplerCubeArrayShadow "))
+            testing.expect(t, validate_glsl(t, &vc, out, "cube array 330"))
+        }
+    }
+    desktop450, ok450 := glsl_compile_source(
+        t,
+        src,
+        "cube array 450",
+        Glsl_Options{target = .OpenGL_4_5, entry_point = "fs_main"},
+    )
+    if ok450 {
+        defer glsl_result_destroy(&desktop450)
+        if len(desktop450.outputs) > 0 {
+            out := desktop450.outputs[0]
+            testing.expect(t, !strings.contains(out.source, "GL_ARB_texture_cube_map_array"))
+            testing.expect(t, strings.contains(out.source, "uniform samplerCubeArray "))
+            testing.expect(t, validate_glsl(t, &vc, out, "cube array 450"))
+        }
+    }
+    es310, es_ok := glsl_compile_source(
+        t,
+        src,
+        "cube array es 310",
+        Glsl_Options{target = .OpenGL_ES_3_1, entry_point = "fs_main"},
+    )
+    if es_ok {
+        defer glsl_result_destroy(&es310)
+        if len(es310.outputs) > 0 {
+            out := es310.outputs[0]
+            testing.expect(
+                t,
+                strings.contains(out.source, "#extension GL_EXT_texture_cube_map_array : require"),
+            )
+            testing.expect(t, strings.contains(out.source, "uniform highp samplerCubeArray "))
+            testing.expect(t, validate_glsl(t, &vc, out, "cube array es 310"))
+        }
+    }
+}
+
+@(test)
+test_glsl_desktop_texture_query_gating :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var sample_tex: texture_multisampled_2d<f32>;
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(
+        f32(textureNumLevels(tex)),
+        f32(textureNumSamples(sample_tex)),
+        0.0,
+        1.0,
+    );
+}
+`
+    desktop430, ok430 := glsl_compile_source(
+        t,
+        src,
+        "texture query 430",
+        Glsl_Options{target = .OpenGL_4_3, entry_point = "fs_main"},
+    )
+    if ok430 {
+        defer glsl_result_destroy(&desktop430)
+        if len(desktop430.outputs) > 0 {
+            out := desktop430.outputs[0]
+            testing.expect(
+                t,
+                strings.contains(out.source, "#extension GL_ARB_shader_texture_image_samples : require"),
+            )
+            testing.expect(t, !strings.contains(out.source, "GL_ARB_texture_query_levels"))
+            testing.expect(t, strings.contains(out.source, "uint(textureQueryLevels("))
+            testing.expect(t, strings.contains(out.source, "uint(textureSamples("))
+            testing.expect(t, validate_glsl(t, &vc, out, "texture query 430"))
+        }
+    }
+    desktop450, ok450 := glsl_compile_source(
+        t,
+        src,
+        "texture query 450",
+        Glsl_Options{target = .OpenGL_4_5, entry_point = "fs_main"},
+    )
+    if ok450 {
+        defer glsl_result_destroy(&desktop450)
+        if len(desktop450.outputs) > 0 {
+            out := desktop450.outputs[0]
+            testing.expect(
+                t,
+                !strings.contains(out.source, "GL_ARB_shader_texture_image_samples"),
+            )
+            testing.expect(t, validate_glsl(t, &vc, out, "texture query 450"))
+        }
+    }
+}
+
+@(test)
+test_glsl_sidecar_v2_metadata :: proc(t: ^testing.T) {
+    sampler_src := `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var depth_tex: texture_depth_2d;
+@group(0) @binding(3) var cmp: sampler_comparison;
+
+@fragment
+fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let color = textureSample(tex, samp, position.xy);
+    let depth = textureSampleCompare(depth_tex, cmp, position.xy, 0.5);
+    return color + vec4<f32>(depth, 1.0, 1.0, 1.0);
+}
+`
+    result, ok := glsl_compile_source(
+        t,
+        sampler_src,
+        "sidecar samplers",
+        Glsl_Options{entry_point = "fs_main"},
+    )
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    if len(result.outputs) == 0 {
+        return
+    }
+    out := result.outputs[0]
+    testing.expect(t, strings.has_prefix(out.bindings, "# oda glsl bindings v2"))
+    testing.expect(
+        t,
+        strings.contains(out.bindings, "sampler 0 0 0 1 oda_tex_t0_0_s0_1 2d f32 -"),
+    )
+    testing.expect(
+        t,
+        strings.contains(
+            out.bindings,
+            "sampler 0 2 0 3 oda_tex_t0_2_s0_3 2d depth comparison",
+        ),
+    )
+
+    storage_src := `
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@group(0) @binding(1) var<storage, read> source: array<u32>;
+@group(0) @binding(2) var image: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(1)
+fn cs_main() {
+    data[0] = source[0];
+    textureStore(image, vec2<i32>(0, 0), vec4<f32>(1.0));
+}
+`
+    storage_result, storage_ok := glsl_compile_source(
+        t,
+        storage_src,
+        "sidecar storage",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !storage_ok {
+        return
+    }
+    defer glsl_result_destroy(&storage_result)
+    if len(storage_result.outputs) == 0 {
+        return
+    }
+    storage_out := storage_result.outputs[0]
+    testing.expect(
+        t,
+        strings.contains(storage_out.bindings, "ssbo 0 0 oda_ssbo_0_0 read-write"),
+    )
+    testing.expect(t, strings.contains(storage_out.bindings, "ssbo 0 1 oda_ssbo_0_1 read"))
+    testing.expect(t, strings.contains(storage_out.bindings, "image 0 2 "))
+    testing.expect(t, strings.contains(storage_out.bindings, " 2d rgba8 write"))
 }

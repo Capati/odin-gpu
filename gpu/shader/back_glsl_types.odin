@@ -510,7 +510,7 @@ Inputs:
 Returns:
 
 - True when the suffix was written. Runtime-sized arrays are reported as
-  unsupported (`glsl-es-unsupported`) and yield false.
+  unsupported (`glsl-unsupported`) and yield false.
 */
 glsl_write_array_size_suffix :: proc(
     e: ^Glsl_Emitter,
@@ -817,18 +817,31 @@ glsl_write_sampler_type :: proc(
     case .Cube:
         dim_name = "Cube"
     case .D1:
-        glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support 1D textures")
-        return false
+        if glsl_target_is_es(e.target) {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support 1D textures")
+            return false
+        }
+        dim_name = "1D"
     case .Cube_Array:
-        glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support cube array textures")
-        return false
+        if !glsl_target_supports_cube_array(e.target) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 (WebGL2) does not support cube array textures",
+            )
+            return false
+        }
+        dim_name = "CubeArray"
     case .D2_Multisampled:
-        glsl_emit_unsupported(
-            e,
-            span,
-            "GLSL ES 3.00 (WebGL2) does not support multisampled textures",
-        )
-        return false
+        if !glsl_target_supports_multisampled_textures(e.target) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 (WebGL2) does not support multisampled textures",
+            )
+            return false
+        }
+        dim_name = "2DMS"
     }
 
     // `i`/`u` prefixes select integer samplers.

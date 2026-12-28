@@ -15,7 +15,7 @@ understands (`flat`, `centroid`, `sample`, `invariant`, `noperspective`).
 
 The layout validation functions here are the contract with the IR: whenever
 std140 cannot reproduce an offset, a stride or a size, emission stops with a
-`glsl-es-unsupported` diagnostic instead of silently reading the wrong bytes.
+`glsl-unsupported` diagnostic instead of silently reading the wrong bytes.
 All scratch strings are temp allocated; nothing here survives the variant.
 */
 
@@ -376,6 +376,530 @@ glsl_validate_top_uniform_struct :: proc(
 }
 
 /*
+Reports whether an array type is runtime-sized.
+*/
+glsl_storage_array_dynamic :: proc(m: ^Ir_Module, ty: Ir_Type_Handle) -> bool {
+    if int(ty) >= len(m.types) {
+        return false
+    }
+    arr, is_arr := ir_type_get(m, ty).inner.(Ir_Array_Type)
+    if !is_arr {
+        return false
+    }
+    _, is_dynamic := arr.size.(Ir_Array_Dynamic)
+    return is_dynamic
+}
+
+/*
+Computes the std430 size and alignment of a storage-buffer type.
+*/
+glsl_std430_type_info :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    span: Diag_Span,
+) -> (
+    info: Glsl_Uniform_Type_Info,
+    ok: bool,
+) {
+    if int(ty) >= len(e.m.types) {
+        glsl_emit_error(e, span, "invalid type handle in storage buffer")
+        return {}, false
+    }
+    t := ir_type_get(e.m, ty)
+    #partial switch inner in t.inner {
+    case Ir_Scalar_Type:
+        if inner.kind == .Bool || !glsl_scalar_kind_supported_glsl(inner.kind) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "storage buffers do not support scalar type '%s'",
+                glsl_scalar_kind_name_text(inner.kind),
+            )
+            return {}, false
+        }
+        return Glsl_Uniform_Type_Info{size = 4, align = 4}, true
+    case Ir_Vector_Type:
+        if inner.scalar == .Bool || !glsl_scalar_kind_supported_glsl(inner.scalar) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "storage buffers do not support vector element type '%s'",
+                glsl_scalar_kind_name_text(inner.scalar),
+            )
+            return {}, false
+        }
+        align: u32 = 16
+        if inner.size == 2 {
+            align = 8
+        }
+        return Glsl_Uniform_Type_Info{size = u32(inner.size) * 4, align = align}, true
+    case Ir_Matrix_Type:
+        if inner.scalar != .F32 {
+            glsl_emit_unsupported(e, span, "storage buffers only support f32 matrices")
+            return {}, false
+        }
+        if inner.rows < 2 || inner.rows > 4 {
+            glsl_emit_unsupported(e, span, "storage buffers do not support this matrix shape")
+            return {}, false
+        }
+        col_size := u32(inner.rows) * 4
+        col_align: u32 = 16
+        if inner.rows == 2 {
+            col_align = 8
+        }
+        col_stride := glsl_round_up_glsl(col_size, col_align)
+        return Glsl_Uniform_Type_Info {
+                size  = u32(inner.columns) * col_stride,
+                align = col_align,
+            }, true
+    case Ir_Array_Type:
+        if _, base_is_array := ir_type_get(e.m, inner.base).inner.(Ir_Array_Type); base_is_array {
+            glsl_emit_unsupported(e, span, "storage buffers do not support arrays of arrays")
+            return {}, false
+        }
+        if _, is_dynamic := inner.size.(Ir_Array_Dynamic); is_dynamic {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "runtime-sized arrays are only supported as the last member of a storage buffer",
+            )
+            return {}, false
+        }
+        count, count_ok := glsl_array_count(e.m, ty)
+        if !count_ok || count == 0 {
+            glsl_emit_unsupported(e, span, "storage buffer array size is unresolved or zero")
+            return {}, false
+        }
+        base_info, base_ok := glsl_std430_type_info(e, inner.base, t.span)
+        if !base_ok {
+            return {}, false
+        }
+        expected_stride := glsl_round_up_glsl(base_info.size, base_info.align)
+        if inner.stride != 0 && inner.stride != expected_stride {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "storage buffer array stride is %d bytes, but std430 requires %d bytes",
+                inner.stride,
+                expected_stride,
+            )
+            return {}, false
+        }
+        return Glsl_Uniform_Type_Info {
+                size  = count * expected_stride,
+                align = base_info.align,
+            }, true
+    case Ir_Struct_Type:
+        struct_info, _, struct_ok := glsl_storage_struct_layout(e, ty, false, t.span)
+        return struct_info, struct_ok
+    }
+    glsl_emit_unsupported(e, span, "unsupported type in storage buffer")
+    return {}, false
+}
+
+/*
+Validates a struct used in a storage buffer against std430 offsets.
+*/
+glsl_storage_struct_layout :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    allow_runtime_tail: bool,
+    span: Diag_Span,
+) -> (
+    info: Glsl_Uniform_Type_Info,
+    has_runtime_array: bool,
+    ok: bool,
+) {
+    t := ir_type_get(e.m, ty)
+    st, is_struct := t.inner.(Ir_Struct_Type)
+    if !is_struct {
+        glsl_emit_error(e, span, "internal error: expected struct type")
+        return {}, false, false
+    }
+    cursor: u32 = 0
+    max_align: u32 = 1
+    runtime := false
+    for member, idx in st.members {
+        if glsl_storage_array_dynamic(e.m, member.ty) {
+            if !allow_runtime_tail || idx != len(st.members) - 1 {
+                glsl_emit_unsupported(
+                    e,
+                    member.span,
+                    "runtime-sized arrays are only supported as the last member of a storage buffer",
+                )
+                return {}, false, false
+            }
+            arr := ir_type_get(e.m, member.ty).inner.(Ir_Array_Type)
+            base_info, base_ok := glsl_std430_type_info(e, arr.base, member.span)
+            if !base_ok {
+                return {}, false, false
+            }
+            aligned := glsl_round_up_glsl(cursor, base_info.align)
+            if member.offset != aligned {
+                glsl_emit_unsupported(
+                    e,
+                    member.span,
+                    "storage layout of struct '%s' cannot preserve member '%s' offset %d (std430 places it at %d)",
+                    st.name,
+                    member.name,
+                    member.offset,
+                    aligned,
+                )
+                return {}, false, false
+            }
+            cursor = member.offset + base_info.size
+            if base_info.align > max_align {
+                max_align = base_info.align
+            }
+            runtime = true
+            continue
+        }
+        mi, member_ok := glsl_std430_type_info(e, member.ty, member.span)
+        if !member_ok {
+            return {}, false, false
+        }
+        aligned := glsl_round_up_glsl(cursor, mi.align)
+        if member.offset != aligned {
+            glsl_emit_unsupported(
+                e,
+                member.span,
+                "storage layout of struct '%s' cannot preserve member '%s' offset %d (std430 places it at %d)",
+                st.name,
+                member.name,
+                member.offset,
+                aligned,
+            )
+            return {}, false, false
+        }
+        cursor = member.offset + mi.size
+        if mi.align > max_align {
+            max_align = mi.align
+        }
+    }
+    size := glsl_round_up_glsl(cursor, max_align)
+    if !runtime && st.size != 0 && st.size != size {
+        glsl_emit_unsupported(
+            e,
+            span,
+            "storage layout of struct '%s' does not match std430 size (%d vs %d)",
+            st.name,
+            size,
+            st.size,
+        )
+        return {}, false, false
+    }
+    return Glsl_Uniform_Type_Info{size = size, align = max_align}, runtime, true
+}
+
+/*
+Collects, validates and orders the storage buffer blocks of the variant.
+*/
+glsl_prepare_storage_buffers :: proc(e: ^Glsl_Emitter) -> bool {
+    if !glsl_target_supports_compute(e.target) {
+        return true
+    }
+    for i in 0 ..< len(e.m.globals) {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] {
+            continue
+        }
+        g := &e.m.globals[i]
+        if g.address_space != .Storage {
+            continue
+        }
+        rb, rb_ok := glsl_binding_for_global(g^)
+        if !rb_ok {
+            glsl_emit_error(e, g.span, "storage buffer '%s' has no binding", g.name)
+            return false
+        }
+        info := Glsl_Ssbo_Info {
+            global = gh,
+        }
+        info.block_name = fmt.aprintf(
+            "oda_ssbo_%d_%d",
+            rb.group,
+            rb.binding,
+            allocator = context.temp_allocator,
+        )
+        info.instance_name = glsl_ensure_global_name(e, gh)
+        if _, is_struct := ir_type_get(e.m, g.ty).inner.(Ir_Struct_Type); is_struct {
+            _, runtime, layout_ok := glsl_storage_struct_layout(e, g.ty, true, g.span)
+            if !layout_ok {
+                return false
+            }
+            info.is_struct = true
+            info.has_instance = true
+            info.has_runtime_array = runtime
+        } else if glsl_storage_array_dynamic(e.m, g.ty) {
+            arr := ir_type_get(e.m, g.ty).inner.(Ir_Array_Type)
+            if _, array_of_struct := ir_type_get(e.m, arr.base).inner.(Ir_Struct_Type);
+               array_of_struct {
+                if _, _, ok := glsl_storage_struct_layout(e, arr.base, false, g.span); !ok {
+                    return false
+                }
+            } else if _, ok := glsl_std430_type_info(e, arr.base, g.span); !ok {
+                return false
+            }
+            info.has_instance = false
+            info.has_runtime_array = true
+        } else {
+            if _, ok := glsl_std430_type_info(e, g.ty, g.span); !ok {
+                return false
+            }
+            info.has_instance = false
+        }
+        e.ssbo_by_global[gh] = len(e.ssbos)
+        append(&e.ssbos, info)
+    }
+    // Insertion sort by (group, binding).
+    for i in 1 ..< len(e.ssbos) {
+        key := e.ssbos[i]
+        key_g := e.m.globals[int(key.global)]
+        key_binding := key_g.binding.? or_else Ir_Resource_Binding{}
+        j := i
+        for j > 0 {
+            prev := e.ssbos[j - 1]
+            prev_g := e.m.globals[int(prev.global)]
+            prev_binding := prev_g.binding.? or_else Ir_Resource_Binding{}
+            if prev_binding.group < key_binding.group ||
+               (prev_binding.group == key_binding.group &&
+                       prev_binding.binding <= key_binding.binding) {
+                break
+            }
+            e.ssbos[j] = prev
+            j -= 1
+        }
+        e.ssbos[j] = key
+    }
+    for ssbo, i in e.ssbos {
+        e.ssbo_by_global[ssbo.global] = i
+    }
+    return true
+}
+
+/*
+Returns the GLSL image format layout qualifier for a storage texel format.
+*/
+glsl_image_format_name :: proc(format: Ir_Texel_Format) -> (string, bool) {
+    #partial switch format {
+    case .R32_Float:
+        return "r32f", true
+    case .R32_Sint:
+        return "r32i", true
+    case .R32_Uint:
+        return "r32ui", true
+    case .Rg32_Float:
+        return "rg32f", true
+    case .Rg32_Sint:
+        return "rg32i", true
+    case .Rg32_Uint:
+        return "rg32ui", true
+    case .Rgba8_Unorm:
+        return "rgba8", true
+    case .Rgba8_Snorm:
+        return "rgba8_snorm", true
+    case .Rgba8_Uint:
+        return "rgba8ui", true
+    case .Rgba8_Sint:
+        return "rgba8i", true
+    case .Rgba16_Float:
+        return "rgba16f", true
+    case .Rgba16_Unorm:
+        return "rgba16", true
+    case .Rgba16_Snorm:
+        return "rgba16_snorm", true
+    case .Rgba16_Uint:
+        return "rgba16ui", true
+    case .Rgba16_Sint:
+        return "rgba16i", true
+    case .Rgba32_Float:
+        return "rgba32f", true
+    case .Rgba32_Uint:
+        return "rgba32ui", true
+    case .Rgba32_Sint:
+        return "rgba32i", true
+    case .R8_Unorm:
+        return "r8", true
+    case .R8_Snorm:
+        return "r8_snorm", true
+    case .R8_Uint:
+        return "r8ui", true
+    case .R8_Sint:
+        return "r8i", true
+    case .R16_Float:
+        return "r16f", true
+    case .R16_Unorm:
+        return "r16", true
+    case .R16_Snorm:
+        return "r16_snorm", true
+    case .R16_Uint:
+        return "r16ui", true
+    case .R16_Sint:
+        return "r16i", true
+    case .Rg8_Unorm:
+        return "rg8", true
+    case .Rg8_Snorm:
+        return "rg8_snorm", true
+    case .Rg8_Uint:
+        return "rg8ui", true
+    case .Rg8_Sint:
+        return "rg8i", true
+    case .Rg16_Float:
+        return "rg16f", true
+    case .Rg16_Unorm:
+        return "rg16", true
+    case .Rg16_Snorm:
+        return "rg16_snorm", true
+    case .Rg16_Uint:
+        return "rg16ui", true
+    case .Rg16_Sint:
+        return "rg16i", true
+    case .Rgb10a2_Unorm:
+        return "rgb10_a2", true
+    case .Rgb10a2_Uint:
+        return "rgb10_a2ui", true
+    case .Rg11b10_Ufloat:
+        return "r11f_g11f_b10f", true
+    }
+    return "", false
+}
+
+/*
+Returns the GLSL image base keyword for a storage texel format.
+*/
+glsl_image_type_prefix :: proc(format: Ir_Texel_Format) -> string {
+    #partial switch format {
+    case .R32_Uint,
+         .Rg32_Uint,
+         .Rgba8_Uint,
+         .Rgba16_Uint,
+         .Rgba32_Uint,
+         .R8_Uint,
+         .R16_Uint,
+         .Rg8_Uint,
+         .Rg16_Uint,
+         .Rgb10a2_Uint:
+        return "uimage"
+    case .R32_Sint,
+         .Rg32_Sint,
+         .Rgba8_Sint,
+         .Rgba16_Sint,
+         .Rgba32_Sint,
+         .R8_Sint,
+         .R16_Sint,
+         .Rg8_Sint,
+         .Rg16_Sint:
+        return "iimage"
+    }
+    return "image"
+}
+
+/*
+Collects, validates and orders the storage image uniforms of the variant.
+*/
+glsl_prepare_storage_images :: proc(e: ^Glsl_Emitter) -> bool {
+    if !glsl_target_supports_compute(e.target) {
+        return true
+    }
+    for i in 0 ..< len(e.m.globals) {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] {
+            continue
+        }
+        g := &e.m.globals[i]
+        if g.address_space != .Handle {
+            continue
+        }
+        image, is_image := ir_type_get(e.m, g.ty).inner.(Ir_Image_Type)
+        if !is_image || image.class != .Storage {
+            continue
+        }
+        if image.access == .Atomic {
+            glsl_emit_unsupported(e, g.span, "atomic storage images are not supported")
+            return false
+        }
+        if image.access == .Read || image.access == .Read_Write ||
+           image.access == .Write {
+        } else {
+            glsl_emit_unsupported(e, g.span, "unsupported storage image access mode")
+            return false
+        }
+        rb, rb_ok := glsl_binding_for_global(g^)
+        if !rb_ok {
+            glsl_emit_error(e, g.span, "storage image '%s' has no binding", g.name)
+            return false
+        }
+        format_text, format_ok := glsl_image_format_name(image.format)
+        if !format_ok {
+            glsl_emit_unsupported(
+                e,
+                g.span,
+                "storage texture format is not supported by desktop GLSL",
+            )
+            return false
+        }
+        glsl_type := ""
+        prefix := glsl_image_type_prefix(image.format)
+        #partial switch image.dimension {
+        case .D2:
+            glsl_type = fmt.aprintf("%s2D", prefix, allocator = context.temp_allocator)
+        case .D2_Array:
+            glsl_type = fmt.aprintf("%s2DArray", prefix, allocator = context.temp_allocator)
+        case .D3:
+            glsl_type = fmt.aprintf("%s3D", prefix, allocator = context.temp_allocator)
+        case .D1:
+            glsl_type = fmt.aprintf("%s1D", prefix, allocator = context.temp_allocator)
+        case:
+            glsl_emit_unsupported(
+                e,
+                g.span,
+                "storage texture dimension is not supported by desktop GLSL",
+            )
+            return false
+        }
+        access_qualifier := ""
+        #partial switch image.access {
+        case .Read:
+            access_qualifier = "readonly"
+        case .Write:
+            access_qualifier = "writeonly"
+        }
+        info := Glsl_Image_Info {
+            global           = gh,
+            group            = rb.group,
+            binding          = rb.binding,
+            name             = glsl_ensure_global_name(e, gh),
+            glsl_type        = glsl_type,
+            glsl_format      = format_text,
+            access_qualifier = access_qualifier,
+            dimension        = image.dimension,
+            access           = image.access,
+        }
+        e.image_by_global[gh] = len(e.images)
+        append(&e.images, info)
+    }
+    // Insertion sort by (group, binding).
+    for i in 1 ..< len(e.images) {
+        key := e.images[i]
+        j := i
+        for j > 0 {
+            prev := e.images[j - 1]
+            if prev.group < key.group ||
+               (prev.group == key.group && prev.binding <= key.binding) {
+                break
+            }
+            e.images[j] = prev
+            j -= 1
+        }
+        e.images[j] = key
+    }
+    for img, i in e.images {
+        e.image_by_global[img.global] = i
+    }
+    return true
+}
+
+/*
 Collects, validates and orders the uniform blocks of the variant.
 
 Inputs:
@@ -475,6 +999,309 @@ glsl_prepare_uniform_buffers :: proc(e: ^Glsl_Emitter) -> bool {
         e.ubo_by_global[ubo.global] = i
     }
     return true
+}
+
+/*
+Returns the sidecar scalar token for an immediate leaf.
+
+Inputs:
+
+- `kind`: IR scalar kind.
+
+Returns:
+
+- `"f32"`, `"i32"`, `"u32"`, or `""` when the kind has no GLSL uniform
+  representation.
+*/
+glsl_immediate_scalar_token :: proc(kind: Ir_Scalar_Kind) -> string {
+    switch kind {
+    case .F32:
+        return "f32"
+    case .I32:
+        return "i32"
+    case .U32:
+        return "u32"
+    case .Bool, .F16, .I64, .U64, .F64:
+    }
+    return ""
+}
+
+/*
+Collects the leaf uniforms of one immediate-data type.
+
+Inputs:
+
+- `e`: emitter receiving the leaf list.
+- `ty`: type of the immediate global or nested member.
+- `base_offset`: byte offset of `ty` inside the immediate data block.
+- `path`: GLSL access path of `ty`.
+- `span`: source location for diagnostics.
+
+Returns:
+
+- True when every leaf is representable by a GLSL uniform; false after an
+  unsupported-type diagnostic.
+*/
+glsl_collect_immediate_items :: proc(
+    e: ^Glsl_Emitter,
+    ty: Ir_Type_Handle,
+    base_offset: u32,
+    path: string,
+    span: Diag_Span,
+) -> bool {
+    if int(ty) >= len(e.m.types) {
+        glsl_emit_error(e, span, "invalid type handle in immediate data")
+        return false
+    }
+    t := ir_type_get(e.m, ty)
+    #partial switch inner in t.inner {
+    case Ir_Scalar_Type:
+        token := glsl_immediate_scalar_token(inner.kind)
+        if token == "" {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 immediates do not support scalar type '%s'",
+                glsl_scalar_kind_name_text(inner.kind),
+            )
+            return false
+        }
+        append(&e.immediates, Glsl_Immediate_Item {
+            offset     = base_offset,
+            size_bytes = 4,
+            kind       = token,
+            path       = path,
+        })
+        return true
+    case Ir_Vector_Type:
+        token := glsl_immediate_scalar_token(inner.scalar)
+        if token == "" {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 immediates do not support vector element type '%s'",
+                glsl_scalar_kind_name_text(inner.scalar),
+            )
+            return false
+        }
+        append(&e.immediates, Glsl_Immediate_Item {
+            offset     = base_offset,
+            size_bytes = u32(inner.size) * 4,
+            kind       = fmt.aprintf("%sx%d", token, inner.size, allocator = context.temp_allocator),
+            path       = path,
+        })
+        return true
+    case Ir_Matrix_Type:
+        if inner.scalar != .F32 {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 immediates only support f32 matrices",
+            )
+            return false
+        }
+        if inner.columns < 2 || inner.columns > 4 || inner.rows < 2 || inner.rows > 4 {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 immediates do not support this matrix shape")
+            return false
+        }
+        // Immediate matrices use WGSL column padding: two-row columns are
+        // 8 bytes, three- and four-row columns are 16 bytes.
+        col_stride: u32 = 8 if inner.rows == 2 else 16
+        append(&e.immediates, Glsl_Immediate_Item {
+            offset     = base_offset,
+            size_bytes = u32(inner.columns) * col_stride,
+            kind       = fmt.aprintf("mat%dx%d", inner.columns, inner.rows, allocator = context.temp_allocator),
+            path       = path,
+        })
+        return true
+    case Ir_Array_Type:
+        if _, nested := ir_type_get(e.m, inner.base).inner.(Ir_Array_Type); nested {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 does not support arrays of arrays")
+            return false
+        }
+        count, count_ok := glsl_array_count(e.m, ty)
+        if !count_ok || count == 0 {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 immediates require a fixed array size")
+            return false
+        }
+        stride := inner.stride
+        if stride == 0 {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 immediate array has no element stride")
+            return false
+        }
+        for i in 0 ..< count {
+            element_path := fmt.aprintf(
+                "%s[%d]",
+                path,
+                i,
+                allocator = context.temp_allocator,
+            )
+            if !glsl_collect_immediate_items(
+                e,
+                inner.base,
+                base_offset + i * stride,
+                element_path,
+                span,
+            ) {
+                return false
+            }
+        }
+        return true
+    case Ir_Struct_Type:
+        for member, idx in inner.members {
+            member_path := fmt.aprintf(
+                "%s.%s",
+                path,
+                glsl_struct_field_name(e, ty, idx),
+                allocator = context.temp_allocator,
+            )
+            if !glsl_collect_immediate_items(
+                e,
+                member.ty,
+                base_offset + member.offset,
+                member_path,
+                member.span,
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+    glsl_emit_unsupported(e, span, "unsupported type in immediate data")
+    return false
+}
+
+/*
+Returns the total byte size of an immediate-data type.
+
+Inputs:
+
+- `e`: emitter holding the module.
+- `ty`: type to measure.
+
+Returns:
+
+- The size in bytes and `true`, or `0` and `false` for a type that has no
+  fixed immediate layout.
+*/
+glsl_immediate_type_size :: proc(e: ^Glsl_Emitter, ty: Ir_Type_Handle) -> (u32, bool) {
+    if int(ty) >= len(e.m.types) {
+        return 0, false
+    }
+    #partial switch inner in ir_type_get(e.m, ty).inner {
+    case Ir_Scalar_Type:
+        if inner.kind == .Bool || !glsl_scalar_kind_supported_glsl(inner.kind) {
+            return 0, false
+        }
+        return 4, true
+    case Ir_Vector_Type:
+        if inner.scalar == .Bool || !glsl_scalar_kind_supported_glsl(inner.scalar) {
+            return 0, false
+        }
+        return u32(inner.size) * 4, true
+    case Ir_Matrix_Type:
+        if inner.scalar != .F32 || inner.rows < 2 || inner.rows > 4 {
+            return 0, false
+        }
+        col_stride: u32 = 8 if inner.rows == 2 else 16
+        return u32(inner.columns) * col_stride, true
+    case Ir_Array_Type:
+        count, count_ok := glsl_array_count(e.m, ty)
+        if !count_ok || count == 0 || inner.stride == 0 {
+            return 0, false
+        }
+        return count * inner.stride, true
+    case Ir_Struct_Type:
+        return inner.size, true
+    }
+    return 0, false
+}
+
+/*
+Collects and validates the immediate-data leaves of the variant.
+
+Inputs:
+
+- `e`: emitter whose module names are already prepared.
+
+Returns:
+
+- False after the first unsupported immediate type or when more than one
+  immediate global is used by the entry point.
+*/
+glsl_prepare_immediates :: proc(e: ^Glsl_Emitter) -> bool {
+    for i in 0 ..< len(e.m.globals) {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] {
+            continue
+        }
+        g := &e.m.globals[i]
+        if g.address_space != .Immediate {
+            continue
+        }
+        if e.immediate_size != 0 {
+            glsl_emit_unsupported(
+                e,
+                g.span,
+                "GLSL ES supports at most one immediate variable per entry point",
+            )
+            return false
+        }
+        name := e.global_names[gh]
+        if name == "" {
+            name = glsl_ensure_global_name(e, gh)
+        }
+        if !glsl_collect_immediate_items(e, g.ty, 0, name, g.span) {
+            return false
+        }
+        size, size_ok := glsl_immediate_type_size(e, g.ty)
+        if !size_ok {
+            glsl_emit_unsupported(
+                e,
+                g.span,
+                "GLSL ES cannot compute the layout of immediate variable '%s'",
+                g.name,
+            )
+            return false
+        }
+        e.immediate_size = size
+    }
+    return true
+}
+
+/*
+Emits immediate-data globals as plain GLSL uniform variables.
+
+Inputs:
+
+- `e`: emitter whose immediate globals were validated.
+*/
+glsl_emit_immediate_uniforms :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    wrote := false
+    for i in 0 ..< len(e.m.globals) {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] {
+            continue
+        }
+        g := &e.m.globals[i]
+        if g.address_space != .Immediate {
+            continue
+        }
+        name := e.global_names[gh]
+        if name == "" {
+            name = glsl_ensure_global_name(e, gh)
+        }
+        strings.write_string(sb, "uniform ")
+        if !glsl_write_type_decl(e, sb, g.ty, name) {
+            return
+        }
+        strings.write_string(sb, ";\n")
+        wrote = true
+    }
+    if wrote {
+        strings.write_byte(sb, '\n')
+    }
 }
 
 /*
@@ -667,6 +1494,99 @@ glsl_emit_uniform_blocks :: proc(e: ^Glsl_Emitter) {
 }
 
 /*
+Emits the storage buffer blocks of the variant.
+*/
+glsl_emit_storage_blocks :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    for &ssbo in e.ssbos {
+        if e.failed {
+            return
+        }
+        fmt.sbprintf(sb, "layout(std430) buffer %s {{\n", ssbo.block_name)
+        g := &e.m.globals[int(ssbo.global)]
+        if ssbo.is_struct {
+            st := ir_type_get(e.m, g.ty).inner.(Ir_Struct_Type)
+            cursor: u32 = 0
+            for member, idx in st.members {
+                field_name := glsl_struct_field_name(e, g.ty, idx)
+                if glsl_storage_array_dynamic(e.m, member.ty) {
+                    if !glsl_write_padding_fields(sb, cursor, member.offset) {
+                        glsl_emit_unsupported(
+                            e,
+                            member.span,
+                            "storage layout cannot represent padding before member '%s'",
+                            member.name,
+                        )
+                        return
+                    }
+                    arr := ir_type_get(e.m, member.ty).inner.(Ir_Array_Type)
+                    strings.write_string(sb, "    ")
+                    if !glsl_write_value_type_name(e, sb, arr.base) {
+                        return
+                    }
+                    fmt.sbprintf(sb, " %s[];\n", field_name)
+                    continue
+                }
+                mi, ok := glsl_std430_type_info(e, member.ty, member.span)
+                if !ok {
+                    return
+                }
+                if !glsl_write_padding_fields(sb, cursor, member.offset) {
+                    glsl_emit_unsupported(
+                        e,
+                        member.span,
+                        "storage layout cannot represent padding before member '%s'",
+                        member.name,
+                    )
+                    return
+                }
+                strings.write_string(sb, "    ")
+                if !glsl_write_type_decl(e, sb, member.ty, field_name) {
+                    return
+                }
+                strings.write_string(sb, ";\n")
+                cursor = member.offset + mi.size
+            }
+        } else if ssbo.has_runtime_array {
+            arr := ir_type_get(e.m, g.ty).inner.(Ir_Array_Type)
+            strings.write_string(sb, "    ")
+            if !glsl_write_value_type_name(e, sb, arr.base) {
+                return
+            }
+            fmt.sbprintf(sb, " %s[];\n", ssbo.instance_name)
+        } else {
+            strings.write_string(sb, "    ")
+            if !glsl_write_type_decl(e, sb, g.ty, ssbo.instance_name) {
+                return
+            }
+            strings.write_string(sb, ";\n")
+        }
+        if ssbo.has_instance {
+            fmt.sbprintf(sb, "} %s;\n\n", ssbo.instance_name)
+        } else {
+            strings.write_string(sb, "};\n\n")
+        }
+    }
+}
+
+/*
+Emits the storage image uniforms of the variant.
+*/
+glsl_emit_storage_images :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    for img in e.images {
+        fmt.sbprintf(sb, "layout(%s) uniform ", img.glsl_format)
+        if img.access_qualifier != "" {
+            fmt.sbprintf(sb, "%s ", img.access_qualifier)
+        }
+        fmt.sbprintf(sb, "%s %s;\n", img.glsl_type, img.name)
+    }
+    if len(e.images) > 0 {
+        strings.write_byte(sb, '\n')
+    }
+}
+
+/*
 Emits the combined sampler uniforms of the variant.
 
 Inputs:
@@ -680,9 +1600,16 @@ Note:
 */
 glsl_emit_sampler_uniforms :: proc(e: ^Glsl_Emitter) {
     sb := e.sb
-    // One combined sampler uniform per texture/sampler pair.
-    for su in e.sampler_uniforms {
-        fmt.sbprintf(sb, "uniform highp %s %s;\n", su.glsl_type, su.name)
+    // One combined sampler uniform per texture/sampler pair. `highp` is only
+    // valid on GLSL ES; desktop GLSL has no sampler precision qualifiers.
+    if glsl_target_is_es(e.target) {
+        for su in e.sampler_uniforms {
+            fmt.sbprintf(sb, "uniform highp %s %s;\n", su.glsl_type, su.name)
+        }
+    } else {
+        for su in e.sampler_uniforms {
+            fmt.sbprintf(sb, "uniform %s %s;\n", su.glsl_type, su.name)
+        }
     }
     if len(e.sampler_uniforms) > 0 {
         strings.write_byte(sb, '\n')
@@ -1221,21 +2148,64 @@ Inputs:
 
 Note:
 
-- WebGL2 extensions are emitted before `precision`, and every declaration
-  group bails out as soon as the emitter fails so the first diagnostic wins.
+- ES-only extensions are emitted for GLSL ES versions that lack the feature in
+  core; desktop targets emit `#extension ARB_*` directives only below the
+  version that promoted the feature to core. Extensions precede `precision`,
+  and every declaration group bails out as soon as the emitter fails so the
+  first diagnostic wins.
 */
 glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
     sb := e.sb
-    // Version and extension directives come first.
-    strings.write_string(sb, "#version 300 es\n")
-    if e.need_sample_variables {
-        strings.write_string(sb, "#extension GL_OES_sample_variables : require\n")
-    }
-    if e.need_sample_interpolation {
-        strings.write_string(sb, "#extension GL_OES_shader_multisample_interpolation : require\n")
-    }
-    if e.need_noperspective_interpolation {
-        strings.write_string(sb, "#extension GL_NV_shader_noperspective_interpolation : require\n")
+    es := glsl_target_is_es(e.target)
+    // Version and extension directives come first. Desktop GLSL has no
+    // default precision statements and core `noperspective`; ES-only
+    // extensions are emitted only for GLSL ES versions that lack them in core.
+    strings.write_string(sb, "#version ")
+    strings.write_string(sb, glsl_target_version_string(e.target))
+    strings.write_byte(sb, '\n')
+    if es {
+        es_core_samples := e.target == .OpenGL_ES_3_2
+        if e.need_cube_array {
+            strings.write_string(sb, "#extension GL_EXT_texture_cube_map_array : require\n")
+        }
+        if e.need_sample_variables && !es_core_samples {
+            strings.write_string(sb, "#extension GL_OES_sample_variables : require\n")
+        }
+        if e.need_sample_interpolation && !es_core_samples {
+            strings.write_string(
+                sb,
+                "#extension GL_OES_shader_multisample_interpolation : require\n",
+            )
+        }
+        if e.need_noperspective_interpolation {
+            strings.write_string(
+                sb,
+                "#extension GL_NV_shader_noperspective_interpolation : require\n",
+            )
+        }
+    } else {
+        // Desktop extensions are requested only below the core version that
+        // provides the feature.
+        if e.need_cube_array && !glsl_target_at_least(e.target, 4, 0) {
+            strings.write_string(sb, "#extension GL_ARB_texture_cube_map_array : require\n")
+        }
+        if e.need_packing && !glsl_target_at_least(e.target, 4, 2) {
+            strings.write_string(sb, "#extension GL_ARB_shading_language_packing : require\n")
+        }
+        if !glsl_target_at_least(e.target, 4, 0) {
+            if e.need_sample_variables {
+                strings.write_string(sb, "#extension GL_ARB_sample_shading : require\n")
+            }
+            if e.need_sample_variables || e.need_sample_interpolation {
+                strings.write_string(sb, "#extension GL_ARB_gpu_shader5 : require\n")
+            }
+        }
+        if e.need_texture_samples && !glsl_target_at_least(e.target, 4, 5) {
+            strings.write_string(sb, "#extension GL_ARB_shader_texture_image_samples : require\n")
+        }
+        if e.need_texture_levels && !glsl_target_at_least(e.target, 4, 3) {
+            strings.write_string(sb, "#extension GL_ARB_texture_query_levels : require\n")
+        }
     }
     if e.need_multiview {
         strings.write_string(sb, "#extension GL_OVR_multiview2 : require\n")
@@ -1246,9 +2216,32 @@ glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
             strings.write_string(sb, "layout(num_views = ODA_MULTIVIEW_VIEW_COUNT) in;\n")
         }
     }
-    // Default float/int precision for the whole shader.
-    strings.write_string(sb, "precision highp float;\n")
-    strings.write_string(sb, "precision highp int;\n\n")
+    if es {
+        // Default float/int precision for the whole shader.
+        strings.write_string(sb, "precision highp float;\n")
+        strings.write_string(sb, "precision highp int;\n\n")
+    } else if e.need_multiview {
+        strings.write_byte(sb, '\n')
+    }
+    if e.ep.stage == .Compute {
+        size_x := max(e.ep.workgroup_size[0], 1)
+        size_y := max(e.ep.workgroup_size[1], 1)
+        size_z := max(e.ep.workgroup_size[2], 1)
+        fmt.sbprintf(
+            sb,
+            "layout(local_size_x = %d, local_size_y = %d, local_size_z = %d) in;\n",
+            size_x,
+            size_y,
+            size_z,
+        )
+    }
+    if e.need_first_instance {
+        if es {
+            fmt.sbprintf(sb, "uniform highp uint %s;\n\n", GLSL_FIRST_INSTANCE_UNIFORM)
+        } else {
+            fmt.sbprintf(sb, "uniform uint %s;\n\n", GLSL_FIRST_INSTANCE_UNIFORM)
+        }
+    }
 
     // Structs first: constants, blocks and IO can all reference them.
     glsl_emit_struct_declarations(e)
@@ -1267,7 +2260,16 @@ glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
     if e.failed {
         return
     }
+    glsl_emit_immediate_uniforms(e)
+    if e.failed {
+        return
+    }
+    glsl_emit_storage_blocks(e)
+    if e.failed {
+        return
+    }
     glsl_emit_sampler_uniforms(e)
+    glsl_emit_storage_images(e)
     glsl_emit_private_globals(e)
     if e.failed {
         return
@@ -1277,13 +2279,75 @@ glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
     if e.failed {
         return
     }
-    if len(e.m.globals) > 0 || len(e.sampler_uniforms) > 0 || len(e.ubos) > 0 {
+    if len(e.m.globals) > 0 ||
+       len(e.sampler_uniforms) > 0 ||
+       len(e.ubos) > 0 ||
+       len(e.immediates) > 0 ||
+       len(e.ssbos) > 0 ||
+       len(e.images) > 0 {
         strings.write_byte(sb, '\n')
     }
 }
 
 /*
-Builds the binding sidecar consumed by the GLES/WebGL2 runtime.
+Returns the sidecar dimension token for an image dimension.
+*/
+glsl_sidecar_dimension_token :: proc(dimension: Ir_Image_Dimension) -> string {
+    switch dimension {
+    case .D1:
+        return "1d"
+    case .D2:
+        return "2d"
+    case .D2_Array:
+        return "2d-array"
+    case .D3:
+        return "3d"
+    case .Cube:
+        return "cube"
+    case .Cube_Array:
+        return "cube-array"
+    case .D2_Multisampled:
+        return "2d-ms"
+    }
+    return "undefined"
+}
+
+/*
+Returns the sidecar sample-type token for a combined sampler uniform:
+`depth`, `i32`, `u32` or `f32`.
+*/
+glsl_sidecar_sample_token :: proc(su: Glsl_Sampler_Uniform) -> string {
+    if su.is_depth {
+        return "depth"
+    }
+    #partial switch su.scalar {
+    case .I32:
+        return "i32"
+    case .U32:
+        return "u32"
+    }
+    return "f32"
+}
+
+/*
+Returns the sidecar token for a storage texture or storage buffer access mode.
+*/
+glsl_sidecar_access_token :: proc(access: Ir_Access_Mode) -> string {
+    switch access {
+    case .Read:
+        return "read"
+    case .Write:
+        return "write"
+    case .Read_Write:
+        return "read-write"
+    case .Atomic:
+        return "atomic"
+    }
+    return "read-write"
+}
+
+/*
+Builds the binding sidecar consumed by the GL/WebGL2 runtime.
 
 Inputs:
 
@@ -1291,19 +2355,32 @@ Inputs:
 
 Returns:
 
-- Temp-allocated text: the `GLSL_ES_SIDECAR_HEADER` line, `stage`/`entry`
-  lines, one `block group binding name` line per uniform block and one
-  `sampler tex_group tex_binding smp_group smp_binding name` line per sampler
-  uniform (`-` when the texture has no sampler).
+- Temp-allocated text: the `GLSL_SIDECAR_HEADER` line, `stage`/`entry`
+  lines, one `block group binding name` line per uniform block, one
+  `ssbo group binding name access` line per storage block, one
+  `image group binding name dimension format access` line per storage image and
+  one `sampler tex_group tex_binding smp_group smp_binding name dimension sample
+  comparison` line per sampler uniform (`-` when the texture has no sampler).
 */
 glsl_build_binding_sidecar :: proc(e: ^Glsl_Emitter) -> string {
     // Header line plus one record per binding.
     sb := strings.builder_make(context.temp_allocator)
-    strings.write_string(&sb, GLSL_ES_SIDECAR_HEADER)
+    strings.write_string(&sb, GLSL_SIDECAR_HEADER)
     strings.write_byte(&sb, '\n')
-    ir_stage_name := e.ep.stage == .Vertex ? "vertex" : "fragment"
+    ir_stage_name := "fragment"
+    #partial switch e.ep.stage {
+    case .Vertex:
+        ir_stage_name = "vertex"
+    case .Fragment:
+        ir_stage_name = "fragment"
+    case .Compute:
+        ir_stage_name = "compute"
+    }
     fmt.sbprintf(&sb, "stage %s\n", ir_stage_name)
     fmt.sbprintf(&sb, "entry %s\n", e.ep.name)
+    if e.immediate_size > 0 {
+        fmt.sbprintf(&sb, "immediate_size %d\n", e.immediate_size)
+    }
 
     // Uniform blocks in emit order (already sorted).
     for ubo in e.ubos {
@@ -1311,25 +2388,71 @@ glsl_build_binding_sidecar :: proc(e: ^Glsl_Emitter) -> string {
         rb := g.binding.? or_else Ir_Resource_Binding{}
         fmt.sbprintf(&sb, "block %d %d %s\n", rb.group, rb.binding, ubo.block_name)
     }
+    // Immediate-data uniform leaves in declaration order.
+    for item in e.immediates {
+        fmt.sbprintf(
+            &sb,
+            "immediate %d %d %s %s\n",
+            item.offset,
+            item.size_bytes,
+            item.kind,
+            item.path,
+        )
+    }
+    // Storage buffer blocks in emit order (already sorted).
+    for ssbo in e.ssbos {
+        g := e.m.globals[int(ssbo.global)]
+        rb := g.binding.? or_else Ir_Resource_Binding{}
+        fmt.sbprintf(
+            &sb,
+            "ssbo %d %d %s %s\n",
+            rb.group,
+            rb.binding,
+            ssbo.block_name,
+            glsl_sidecar_access_token(g.access),
+        )
+    }
+    // Storage image uniforms in emit order.
+    for img in e.images {
+        fmt.sbprintf(
+            &sb,
+            "image %d %d %s %s %s %s\n",
+            img.group,
+            img.binding,
+            img.name,
+            glsl_sidecar_dimension_token(img.dimension),
+            img.glsl_format,
+            glsl_sidecar_access_token(img.access),
+        )
+    }
     // Sampler bindings; standalone textures use `-` for the sampler.
     for su in e.sampler_uniforms {
+        dimension := glsl_sidecar_dimension_token(su.dimension)
+        sample := glsl_sidecar_sample_token(su)
+        comparison := su.has_sampler && su.comparison ? "comparison" : "-"
         if su.has_sampler {
             fmt.sbprintf(
                 &sb,
-                "sampler %d %d %d %d %s\n",
+                "sampler %d %d %d %d %s %s %s %s\n",
                 su.texture_group,
                 su.texture_binding,
                 su.sampler_group,
                 su.sampler_binding,
                 su.name,
+                dimension,
+                sample,
+                comparison,
             )
         } else {
             fmt.sbprintf(
                 &sb,
-                "sampler %d %d - - %s\n",
+                "sampler %d %d - - %s %s %s %s\n",
                 su.texture_group,
                 su.texture_binding,
                 su.name,
+                dimension,
+                sample,
+                comparison,
             )
         }
     }

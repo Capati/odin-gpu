@@ -13,7 +13,7 @@ model, so sampler pairs and uniform blocks can only be named once every use is
 known.
 
 Anything the target cannot express is rejected here with a
-`glsl-es-unsupported` diagnostic, which keeps the emitters free of feature
+`glsl-unsupported` diagnostic, which keeps the emitters free of feature
 checks. All scratch state lives in temp memory and dies with the variant.
 */
 
@@ -116,6 +116,15 @@ glsl_scan_and_validate :: proc(e: ^Glsl_Emitter) -> bool {
 
     glsl_prepare_module_names(e)
     if !glsl_prepare_uniform_buffers(e) {
+        return false
+    }
+    if !glsl_prepare_immediates(e) {
+        return false
+    }
+    if !glsl_prepare_storage_buffers(e) {
+        return false
+    }
+    if !glsl_prepare_storage_images(e) {
         return false
     }
     return !e.failed
@@ -372,12 +381,23 @@ glsl_scan_stmt :: proc(ctx: ^Glsl_Scan_Ctx, sh: Ir_Stmt_Handle) -> bool {
         }
         return true
     case Ir_Stmt_Image_Store:
-        glsl_emit_unsupported(
-            e,
-            stmt.span,
-            "GLSL ES 3.00 (WebGL2) does not support storage textures",
-        )
-        return false
+        if !glsl_target_supports_compute(e.target) {
+            glsl_emit_unsupported(
+                e,
+                stmt.span,
+                "GLSL ES 3.00 (WebGL2) does not support storage textures",
+            )
+            return false
+        }
+        if !glsl_scan_expr(ctx, kind.image) ||
+           !glsl_scan_expr(ctx, kind.coordinate) ||
+           !glsl_scan_expr(ctx, kind.value) {
+            return false
+        }
+        if ai, has := kind.array_index.?; has && !glsl_scan_expr(ctx, ai) {
+            return false
+        }
+        return true
     case Ir_Stmt_Image_Atomic:
         glsl_emit_unsupported(
             e,
@@ -426,14 +446,17 @@ glsl_scan_stmt :: proc(ctx: ^Glsl_Scan_Ctx, sh: Ir_Stmt_Handle) -> bool {
                 stmt.span,
                 "GLSL ES 3.00 (WebGL2) does not support subgroup barriers",
             )
-        } else {
+            return false
+        }
+        if !glsl_target_supports_compute(e.target) {
             glsl_emit_unsupported(
                 e,
                 stmt.span,
                 "GLSL ES 3.00 (WebGL2) does not support shader barriers",
             )
+            return false
         }
-        return false
+        return true
     case Ir_Stmt_Atomic:
         glsl_emit_unsupported(
             e,
@@ -618,6 +641,10 @@ glsl_scan_expr :: proc(ctx: ^Glsl_Scan_Ctx, handle: Ir_Expr_Handle) -> bool {
             e.need_dot4_i8_packed = true
         case .Dot4_U8_Packed:
             e.need_dot4_u8_packed = true
+        case .Pack2x16_Snorm, .Pack2x16_Unorm, .Pack2x16_Float, .Unpack2x16_Snorm,
+             .Unpack2x16_Unorm, .Unpack2x16_Float, .Quantize_To_F16:
+            // Desktop GLSL before 4.20 needs the packing extension.
+            e.need_packing = true
         case .Frexp:
             if !e.frexp_seen[expr.ty] {
                 e.frexp_seen[expr.ty] = true
@@ -689,6 +716,11 @@ glsl_scan_expr :: proc(ctx: ^Glsl_Scan_Ctx, handle: Ir_Expr_Handle) -> bool {
             )
             return false
         }
+        image_expr := &e.m.expressions[int(kind.image)]
+        if image, is_image := ir_type_get(e.m, image_expr.ty).inner.(Ir_Image_Type);
+           is_image && image.class == .Storage && glsl_target_supports_compute(e.target) {
+            return true
+        }
         return glsl_record_standalone_usage(ctx, kind.image, expr.span, true)
     case Ir_Expr_Image_Query:
         // Queries use the texture without a sampler, so they stand alone.
@@ -698,14 +730,40 @@ glsl_scan_expr :: proc(ctx: ^Glsl_Scan_Ctx, handle: Ir_Expr_Handle) -> bool {
         if level, has := kind.level.?; has && !glsl_scan_expr(ctx, level) {
             return false
         }
-        if kind.kind == .Levels || kind.kind == .Samples {
+        image_expr := &e.m.expressions[int(kind.image)]
+        if image, is_image := ir_type_get(e.m, image_expr.ty).inner.(Ir_Image_Type);
+           is_image && image.class == .Storage && glsl_target_supports_compute(e.target) {
+            if kind.kind != .Size && kind.kind != .Layers {
+                glsl_emit_unsupported(
+                    e,
+                    expr.span,
+                    "storage textures only support textureDimensions queries",
+                )
+                return false
+            }
+            return true
+        }
+        if kind.kind == .Levels && !glsl_target_supports_texture_levels(e.target) {
             glsl_emit_unsupported(
                 e,
                 expr.span,
-                "GLSL ES 3.00 (WebGL2) does not support %s",
-                kind.kind == .Levels ? "textureNumLevels" : "textureNumSamples",
+                "GLSL ES 3.00 (WebGL2) does not support textureNumLevels",
             )
             return false
+        }
+        if kind.kind == .Samples && !glsl_target_supports_texture_samples(e.target) {
+            glsl_emit_unsupported(
+                e,
+                expr.span,
+                "GLSL ES 3.00 (WebGL2) does not support textureNumSamples",
+            )
+            return false
+        }
+        if kind.kind == .Levels {
+            e.need_texture_levels = true
+        }
+        if kind.kind == .Samples {
+            e.need_texture_samples = true
         }
         return glsl_record_standalone_usage(ctx, kind.image, expr.span, false)
     case Ir_Expr_Workgroup_Uniform_Load:
@@ -1267,21 +1325,43 @@ Returns:
 Note:
 
 - Storage, external, sampled textures with an unsupported element type, 3D
-  depth, 1D, cube array and multisampled textures all fail here.
+  depth, 1D on ES and multisampled textures without target support all fail
+  here; cube-array textures are accepted and record `need_cube_array`.
 */
 glsl_validate_image_type :: proc(e: ^Glsl_Emitter, image: Ir_Image_Type, span: Diag_Span) -> bool {
-    // Storage and external textures have no sampler type in GLSL ES 3.00.
+    // Storage images need desktop-GLSL compute/image-load-store support.
     if image.class == .Storage {
+        if !glsl_target_supports_compute(e.target) {
+            if image.access == .Atomic {
+                glsl_emit_unsupported(
+                    e,
+                    span,
+                    "GLSL ES 3.00 (WebGL2) does not support atomic textures",
+                )
+            } else {
+                glsl_emit_unsupported(
+                    e,
+                    span,
+                    "GLSL ES 3.00 (WebGL2) does not support storage textures",
+                )
+            }
+            return false
+        }
         if image.access == .Atomic {
-            glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support atomic textures")
-        } else {
+            glsl_emit_unsupported(e, span, "atomic storage images are not supported")
+            return false
+        }
+        #partial switch image.dimension {
+        case .D1, .D2, .D2_Array, .D3:
+        case:
             glsl_emit_unsupported(
                 e,
                 span,
-                "GLSL ES 3.00 (WebGL2) does not support storage textures",
+                "storage texture dimension is not supported by desktop GLSL",
             )
+            return false
         }
-        return false
+        return true
     }
     if image.class == .External {
         glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support external textures")
@@ -1300,21 +1380,34 @@ glsl_validate_image_type :: proc(e: ^Glsl_Emitter, image: Ir_Image_Type, span: D
         glsl_emit_unsupported(e, span, "GLSL ES 3.00 does not support 3D depth textures")
         return false
     }
-    // Dimensions GLSL ES 3.00 has no sampler for are rejected by name.
+    // Dimensions the target has no sampler for are rejected by name.
     #partial switch image.dimension {
     case .D1:
-        glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support 1D textures")
-        return false
+        if glsl_target_is_es(e.target) {
+            glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support 1D textures")
+            return false
+        }
     case .Cube_Array:
-        glsl_emit_unsupported(e, span, "GLSL ES 3.00 (WebGL2) does not support cube array textures")
-        return false
+        // Cube-array samplers need desktop GL 3.3+ or GLSL ES 3.10+; the
+        // preamble emits the matching extension directive on older targets.
+        if !glsl_target_supports_cube_array(e.target) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 (WebGL2) does not support cube array textures",
+            )
+            return false
+        }
+        e.need_cube_array = true
     case .D2_Multisampled:
-        glsl_emit_unsupported(
-            e,
-            span,
-            "GLSL ES 3.00 (WebGL2) does not support multisampled textures",
-        )
-        return false
+        if !glsl_target_supports_multisampled_textures(e.target) {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "GLSL ES 3.00 (WebGL2) does not support multisampled textures",
+            )
+            return false
+        }
     }
     return true
 }
@@ -1493,7 +1586,8 @@ glsl_validate_required_types :: proc(e: ^Glsl_Emitter) -> bool {
             glsl_emit_unsupported(e, t.span, "GLSL ES 3.00 does not support arrays of arrays")
             return false
         }
-        if glsl_type_contains_runtime_array(e.m, ty) {
+        if glsl_type_contains_runtime_array(e.m, ty) &&
+           !glsl_target_supports_compute(e.target) {
             glsl_emit_unsupported(e, t.span, "GLSL ES 3.00 does not support runtime-sized arrays")
             return false
         }
@@ -1504,6 +1598,10 @@ glsl_validate_required_types :: proc(e: ^Glsl_Emitter) -> bool {
                 return false
             }
         case Ir_Array_Type:
+            if _, is_dynamic := inner.size.(Ir_Array_Dynamic); is_dynamic &&
+               glsl_target_supports_compute(e.target) {
+                break
+            }
             if count, ok := glsl_array_count(e.m, ty); !ok {
                 glsl_emit_unsupported(
                     e,
@@ -1554,21 +1652,22 @@ glsl_validate_used_globals :: proc(e: ^Glsl_Emitter) -> bool {
                 return false
             }
         case .Storage:
-            glsl_emit_unsupported(
-                e,
-                g.span,
-                "GLSL ES 3.00 (WebGL2) does not support storage buffers (global '%s')",
-                g.name,
-            )
-            return false
+            if !glsl_target_supports_compute(e.target) {
+                glsl_emit_unsupported(
+                    e,
+                    g.span,
+                    "GLSL ES 3.00 (WebGL2) does not support storage buffers (global '%s')",
+                    g.name,
+                )
+                return false
+            }
+            if g.binding == nil {
+                glsl_emit_error(e, g.span, "storage buffer '%s' has no binding", g.name)
+                return false
+            }
         case .Immediate:
-            glsl_emit_unsupported(
-                e,
-                g.span,
-                "GLSL ES 3.00 (WebGL2) does not support push constants/immediates (global '%s')",
-                g.name,
-            )
-            return false
+            // Validated and emitted as uniform variables by
+            // `glsl_prepare_immediates` and `glsl_emit_immediate_uniforms`.
         case .Work_Group:
             glsl_emit_unsupported(
                 e,
@@ -1681,7 +1780,7 @@ glsl_validate_reachable_functions :: proc(e: ^Glsl_Emitter) -> bool {
                 #partial switch inner in ir_type_get(e.m, arg.ty).inner {
                 case Ir_Pointer_Type:
                     #partial switch inner.address_space {
-                    case .Ir_Function, .Private, .Uniform:
+                    case .Ir_Function, .Private, .Uniform, .Immediate:
                     case .Storage:
                         glsl_emit_unsupported(
                             e,
@@ -1696,7 +1795,7 @@ glsl_validate_reachable_functions :: proc(e: ^Glsl_Emitter) -> bool {
                             "GLSL ES 3.00 does not support workgroup pointer parameters",
                         )
                         return false
-                    case .Handle, .Immediate:
+                    case .Handle:
                         glsl_emit_unsupported(
                             e,
                             arg.span,
@@ -1867,11 +1966,22 @@ glsl_validate_builtin_binding :: proc(
             supported = b == .Frag_Depth || b == .Sample_Mask
         }
     case .Compute:
+        if !is_output {
+            supported =
+                b == .Local_Invocation_Id ||
+                b == .Local_Invocation_Index ||
+                b == .Global_Invocation_Id ||
+                b == .Workgroup_Id ||
+                b == .Num_Workgroups
+        }
     case .Task, .Mesh, .Ray_Generation, .Miss, .Any_Hit, .Closest_Hit:
     }
     // Record the declarations and extensions the emitter has to emit.
     if supported {
         e.io_builtin_seen[b] = true
+        if b == .Instance_Index {
+            e.need_first_instance = true
+        }
         if b == .Sample_Index || b == .Sample_Mask {
             e.need_sample_variables = true
         }
@@ -2223,7 +2333,7 @@ glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
             continue
         }
         image, is_image := ir_type_get(e.m, g.ty).inner.(Ir_Image_Type)
-        if !is_image {
+        if !is_image || image.class == .Storage {
             continue
         }
         tb, tb_ok := glsl_binding_for_global(g^)
@@ -2288,6 +2398,10 @@ glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
                 sampler_binding = sb_binding.binding,
                 name            = name,
                 glsl_type       = glsl_type,
+                dimension       = image.dimension,
+                is_depth        = image.class == .Depth,
+                scalar          = image.scalar,
+                comparison      = sampler_info.comparison,
             })
         }
         if !paired && e.texture_standalone[tex] {
@@ -2303,6 +2417,9 @@ glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
                 has_sampler     = false,
                 name            = name,
                 glsl_type       = glsl_type,
+                dimension       = image.dimension,
+                is_depth        = image.class == .Depth,
+                scalar          = image.scalar,
             })
         }
     }

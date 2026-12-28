@@ -17,7 +17,7 @@ written to the IO outputs (or builtins such as `gl_Position`) and a `return`
 inside WGSL becomes "write outputs, run the epilogue, `return;`".
 
 WGSL constructs without a GLSL ES 3.00 equivalent (storage textures, atomics,
-barriers, debugPrintf) fail with `glsl-es-unsupported` instead of emitting
+barriers, debugPrintf) fail with `glsl-unsupported` instead of emitting
 something that would not compile.
 */
 
@@ -456,9 +456,10 @@ Returns:
 Note:
 
 - Locations read the emitted `in` variable (or the shared varying), builtins
-  map to `gl_VertexID`, `gl_InstanceID`, `gl_FragCoord`, `gl_FrontFacing`,
-  `gl_PointCoord`, `gl_SampleID`, `gl_SampleMaskIn[0]` and `gl_ViewID_OVR`;
-  struct inputs are assembled into a constructor of per-member reads.
+  map to `gl_VertexID`, `gl_InstanceID` plus the `first_instance` uniform,
+  `gl_FragCoord`, `gl_FrontFacing`, `gl_PointCoord`, `gl_SampleID`,
+  `gl_SampleMaskIn[0]` and `gl_ViewID_OVR`; struct inputs are assembled into a
+  constructor of per-member reads.
 */
 glsl_write_entry_input_value :: proc(
     e: ^Glsl_Emitter,
@@ -476,7 +477,10 @@ glsl_write_entry_input_value :: proc(
             case .Vertex_Index:
                 strings.write_string(e.sb, "uint(gl_VertexID)")
             case .Instance_Index:
-                strings.write_string(e.sb, "uint(gl_InstanceID)")
+                // GL's `gl_InstanceID` never includes the draw's
+                // `first_instance`, so the runtime supplies it through a
+                // uniform (matching Dawn/Tint's immediate offset).
+                strings.write_string(e.sb, "(uint(gl_InstanceID) + oda_first_instance)")
             case .Position, .Frag_Coord:
                 strings.write_string(e.sb, "gl_FragCoord")
             case .Front_Facing:
@@ -489,6 +493,16 @@ glsl_write_entry_input_value :: proc(
                 strings.write_string(e.sb, "uint(gl_SampleMaskIn[0])")
             case .View_Index:
                 strings.write_string(e.sb, "uint(gl_ViewID_OVR)")
+            case .Local_Invocation_Id:
+                strings.write_string(e.sb, "gl_LocalInvocationID")
+            case .Local_Invocation_Index:
+                strings.write_string(e.sb, "gl_LocalInvocationIndex")
+            case .Global_Invocation_Id:
+                strings.write_string(e.sb, "gl_GlobalInvocationID")
+            case .Workgroup_Id:
+                strings.write_string(e.sb, "gl_WorkGroupID")
+            case .Num_Workgroups:
+                strings.write_string(e.sb, "gl_NumWorkGroups")
             case:
                 glsl_emit_unsupported(e, e.ep.span, "unsupported entry point input builtin")
                 return false
@@ -529,6 +543,11 @@ Inputs:
 
 Note:
 
+- WebGPU clip space has Y pointing up from a top-left framebuffer origin while
+  GL window coordinates start at the bottom-left, so `gl_Position.y` is
+  negated (matching Dawn/Tint and Naga's `ADJUST_COORDINATE_SPACE`). This
+  stores WebGPU row 0 at GL texture row 0, keeping offscreen attachments
+  aligned with sampled texture coordinates.
 - WebGPU clip space has z in [0, 1] while GL uses [-1, 1], so `gl_Position.z`
   is remapped; `gl_PointSize` defaults to 1.0 when the shader does not write
   it. Fragment shaders need nothing here.
@@ -537,6 +556,9 @@ glsl_emit_entry_epilogue :: proc(e: ^Glsl_Emitter, indent: int) {
     // Only vertex shaders need clip-space and point-size fixups.
     if e.ep.stage == .Vertex {
         if e.io_has_position_out {
+            glsl_write_indent_n(e.sb, indent)
+            // WebGPU's top-left framebuffer origin to GL's bottom-left origin.
+            strings.write_string(e.sb, "gl_Position.y = -gl_Position.y;\n")
             glsl_write_indent_n(e.sb, indent)
             // [0, 1] depth to GL's [-1, 1].
             strings.write_string(e.sb, "gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;\n")
@@ -866,12 +888,33 @@ glsl_emit_stmt :: proc(e: ^Glsl_Emitter, sh: Ir_Stmt_Handle, indent: int) -> boo
         strings.write_string(sb, "continue;\n")
         return true
     case Ir_Stmt_Image_Store:
-        glsl_emit_unsupported(
-            e,
-            stmt.span,
-            "GLSL ES 3.00 (WebGL2) does not support storage textures",
-        )
-        return false
+        if !glsl_target_supports_compute(e.target) {
+            glsl_emit_unsupported(
+                e,
+                stmt.span,
+                "GLSL ES 3.00 (WebGL2) does not support storage textures",
+            )
+            return false
+        }
+        image_expr := &e.m.expressions[int(kind.image)]
+        image, is_image := ir_type_get(e.m, image_expr.ty).inner.(Ir_Image_Type)
+        if !is_image || image.class != .Storage {
+            glsl_emit_error(e, stmt.span, "textureStore operand is not a storage texture")
+            return false
+        }
+        glsl_write_indent_n(sb, indent)
+        strings.write_string(sb, "imageStore(")
+        if !glsl_write_image_sampler_operand(e, kind.image) {
+            return false
+        }
+        strings.write_string(sb, ", ")
+        if !glsl_write_image_integer_coord(e, image, kind.coordinate, kind.array_index) {
+            return false
+        }
+        strings.write_string(sb, ", ")
+        glsl_write_expr(e, kind.value)
+        strings.write_string(sb, ");\n")
+        return !e.failed
     case Ir_Stmt_Image_Atomic:
         glsl_emit_unsupported(
             e,
@@ -883,12 +926,25 @@ glsl_emit_stmt :: proc(e: ^Glsl_Emitter, sh: Ir_Stmt_Handle, indent: int) -> boo
         glsl_emit_unsupported(e, stmt.span, "GLSL ES 3.00 (WebGL2) does not support debugPrintf")
         return false
     case Ir_Stmt_Barrier:
-        glsl_emit_unsupported(
-            e,
-            stmt.span,
-            "GLSL ES 3.00 (WebGL2) does not support shader barriers",
-        )
-        return false
+        if !glsl_target_supports_compute(e.target) || kind.kind == .Subgroup {
+            glsl_emit_unsupported(
+                e,
+                stmt.span,
+                "GLSL ES 3.00 (WebGL2) does not support shader barriers",
+            )
+            return false
+        }
+        glsl_write_indent_n(sb, indent)
+        switch kind.kind {
+        case .Workgroup:
+            strings.write_string(sb, "barrier();\n")
+        case .Storage:
+            strings.write_string(sb, "memoryBarrierBuffer();\n")
+        case .Texture:
+            strings.write_string(sb, "memoryBarrierImage();\n")
+        case .Subgroup:
+        }
+        return true
     case Ir_Stmt_Atomic:
         glsl_emit_unsupported(e, stmt.span, "GLSL ES 3.00 (WebGL2) does not support atomics")
         return false

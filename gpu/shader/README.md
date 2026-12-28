@@ -14,7 +14,7 @@ messages and reflection data (what a shader expects to be bound).
 |---|---|
 | SPIR-V | Vulkan |
 | HLSL | D3D11 (ready for D3D12) |
-| GLSL ES 3.00 | WebGL2 |
+| GLSL ES 3.00-3.20 / desktop GLSL 3.30-4.50 | OpenGL, OpenGL ES, WebGL2 |
 | WGSL | Round-trip from the compiler's internal representation |
 
 In the browser, WebGPU receives the WGSL directly. On native builds,
@@ -22,7 +22,9 @@ In the browser, WebGPU receives the WGSL directly. On native builds,
 example loaders (`gpu.compile_wgsl_to_spirv` and
 `gpu.wgsl_compile_to_hlsl_entries`); the Vulkan shader module path compiles WGSL
 in-process to SPIR-V with reflection, the D3D11 path compiles the emitted HLSL
-with `D3DCompile`, and WebGL2 uses the GLSL ES backend.
+with `D3DCompile`, and the unified GL/WebGL2 backend emits GLSL for the context
+version with a v2 `.glsl.bindings` sidecar describing sampler and storage shape
+alongside the binding table.
 
 The shader package is standalone: it does not import the `gpu` package.
 
@@ -38,7 +40,7 @@ gpu/shader/               package shader (files grouped by filename prefix)
   reflect.odin            reflection data extracted from the IR
   back_wgsl_*.odin        WGSL round-trip generator
   back_spirv_*.odin       SPIR-V generator
-  back_glsl_*.odin        GLSL ES generator
+  back_glsl_*.odin        GLSL ES / desktop GLSL generator
   back_hlsl_*.odin        HLSL generator
   cmd/wgslc/              command line driver (separate `main` package)
 ```
@@ -50,7 +52,7 @@ odin build gpu/shader/cmd/wgslc
 
 wgslc --check shader.wgsl    # validate only (default)
 wgslc --spirv shader.wgsl    # SPIR-V (.spv)
-wgslc --glsl shader.wgsl     # GLSL ES + .glsl.bindings sidecars
+wgslc --glsl shader.wgsl     # GLSL ES + .glsl.bindings v2 sidecars
 wgslc --hlsl shader.wgsl     # HLSL + .bindings metadata
 ```
 
@@ -72,7 +74,7 @@ git submodule update --init tests/testdata
 odin test gpu/shader -vet
 ```
 
-The SPIR-V tests use `spirv-val` when it is on `PATH`; the GLSL ES and HLSL
+The SPIR-V tests use `spirv-val` when it is on `PATH`; the GLSL and HLSL
 tests use `glslangValidator` and FXC/DXC respectively. `odin test tests/d3d11
 -vet` covers the D3D11 runtime path that consumes the HLSL output, and
 `tools/check.py` runs the release, debug and JS strict checks.
@@ -119,10 +121,12 @@ generator, so expect to need both that and the runtime backend.
 - **64-bit floats with FXC.** Math functions on `f64` may silently run at
   `float` precision.
 
-### Shader features missing from HLSL and GLSL ES
+### Shader features missing from HLSL and GLSL
 
-These work through SPIR-V (Vulkan). HLSL and GLSL ES report a clear error
-instead.
+These work through SPIR-V (Vulkan). HLSL and GLSL report a clear error
+instead. GLSL ES 3.00 on WebGL2 also rejects cube-array samplers, while desktop
+GLSL and GLSL ES 3.10+ support them through the target's extension or core
+version.
 
 - Subgroup operations and built-ins, including `subgroup_id`
 - Subgroup size control

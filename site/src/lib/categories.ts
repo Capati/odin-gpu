@@ -17,6 +17,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   square: "Basics",
   blend: "Basics",
   vertex_buffer: "Basics",
+  immediates: "Basics",
   coordinate_system: "Basics",
 
   cube: "Rendering",
@@ -31,6 +32,9 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   out_of_bounds_viewport: "Rendering",
   stencil_triangles: "Rendering",
   pristine_grid: "Rendering",
+  msaa: "Rendering",
+  shadow_mapping: "Rendering",
+  hdr_bloom: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

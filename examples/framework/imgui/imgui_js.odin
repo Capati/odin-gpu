@@ -71,6 +71,12 @@ handle_events :: proc(event: app.Event) {
     case app.Mouse_Wheel_Event:
         // Framework wheel events are already normalized to GLFW's sign.
         im.IO_AddMouseWheelEvent(io, ev.x, ev.y)
+
+    case app.Restored_Event:
+        // Focus loss clears latched modifiers/mouse buttons in ImGui; this is
+        // essential after browser shortcuts move focus to DevTools before the
+        // matching key-up event can reach the page.
+        im.IO_AddFocusEvent(io, ev.restored)
     }
 }
 

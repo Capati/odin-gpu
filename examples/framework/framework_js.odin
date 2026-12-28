@@ -24,6 +24,9 @@ os_init :: proc(title: string, width, height: u32) {
 	ensure(js.add_event_listener(id, .Mouse_Move, nil, mouse_move_callback))
 	ensure(js.add_window_event_listener(.Wheel, nil, scroll_callback))
 	ensure(js.add_window_event_listener(.Resize, nil, size_callback))
+	ensure(js.add_window_event_listener(.Blur, nil, focus_callback))
+	ensure(js.add_window_event_listener(.Focus, nil, focus_callback))
+	ensure(js.add_document_event_listener(.Visibility_Change, nil, visibility_callback))
 }
 
 os_quit :: proc() {
@@ -35,6 +38,9 @@ os_quit :: proc() {
 	js.remove_event_listener(id, .Mouse_Move, nil, mouse_move_callback)
 	js.remove_window_event_listener(.Wheel, nil, scroll_callback)
 	js.remove_window_event_listener(.Resize, nil, size_callback)
+	js.remove_window_event_listener(.Blur, nil, focus_callback)
+	js.remove_window_event_listener(.Focus, nil, focus_callback)
+	js.remove_document_event_listener(.Visibility_Change, nil, visibility_callback)
 }
 
 // NOTE: frame loop is done by the runtime.js repeatedly calling `step`.
@@ -188,4 +194,19 @@ size_callback :: proc(event: js.Event) {
     g_ctx.width = w
     g_ctx.height = h
     dispatch_event(Resize_Event{ w, h })
+}
+
+// Window focus loss (opening DevTools, switching apps or tabs) must reach the
+// ImGui backend so it can clear held modifiers and mouse buttons. Otherwise a
+// shortcut such as Ctrl+Shift+I can leave Ctrl latched when focus moves to
+// DevTools and the matching keyup is delivered there instead of the page;
+// ImGui then treats the next slider click as Ctrl+click text entry.
+@(private="file")
+focus_callback :: proc(event: js.Event) {
+    dispatch_event(Restored_Event{event.kind == .Focus})
+}
+
+@(private="file")
+visibility_callback :: proc(event: js.Event) {
+    dispatch_event(Restored_Event{event.visibility_change.is_visible})
 }

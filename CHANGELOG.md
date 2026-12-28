@@ -151,6 +151,14 @@ parity.
   whole-subresource `CopySubresourceRegion(..., nil)` calls, since D3D11
   requires whole-subresource copies for those resources and silently dropped
   the previous boxed copies.
+- D3D11 backend: depth clears only use `ClearView` when the mapped DXGI DSV
+  format is depth-only (`D16_UNORM`/`D32_FLOAT`); `Depth24Plus` maps to
+  `D24_UNORM_S8_UINT` and now falls back to `ClearDepthStencilView` instead of
+  emitting `DEVICE_CLEARVIEW_INVALIDVIEW` debug-layer errors.
+- D3D11 surface: HWND swapchains report opaque-only alpha capabilities and no
+  longer probe/reject premultiplied alpha via an invalid
+  `CreateSwapChainForHwnd` call, removing the DXGI `CreateSwapChain` debug error
+  and matching wgpu's DXGI HWND surface capabilities.
 
 ## [23/12/2026]
 

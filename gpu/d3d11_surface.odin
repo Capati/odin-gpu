@@ -23,49 +23,41 @@ and deferred device work on reconfigure, unconfigure and release.
 /*
 State for one D3D11 surface payload.
 
-Stores the core surface link, native window handles, current DXGI swapchain and
-format, tracked swapchain textures, present/sync flags, acquire state,
-frame-latency waitable and cached premultiplied-alpha probe result.
+Stores the core surface link, native window handle, current DXGI swapchain and
+format, tracked swapchain textures, present/sync flags, acquire state and
+frame-latency waitable.
 */
 D3D11_Surface_Impl :: struct {
     // Core surface header link (owned by the core surface).
-    using base:              ^_Surface_Impl,
+    using base:             ^_Surface_Impl,
     // Native window handle target for the swapchain.
-    hwnd:                    win32.HWND,
-    // Application instance used for the premultiplied-alpha probe window.
-    hinstance:               win32.HINSTANCE,
+    hwnd:                   win32.HWND,
     // Active DXGI swapchain, or nil while unconfigured.
-    swapchain:               ^dxgi.ISwapChain3,
+    swapchain:              ^dxgi.ISwapChain3,
     // DXGI format used to create the swapchain back buffers.
-    swapchain_format:        dxgi.FORMAT,
+    swapchain_format:       dxgi.FORMAT,
     // Tracked back-buffer textures (flip-model exposes one).
-    swapchain_textures:      []Texture,
+    swapchain_textures:     []Texture,
     // Number of swapchain buffers requested by the configuration.
-    buffer_count:            u32,
+    buffer_count:           u32,
     // Present sync interval (1 for Fifo, 0 for immediate/mailbox).
-    sync_interval:           u32,
+    sync_interval:          u32,
     // DXGI present flags including ALLOW_TEARING when enabled.
-    present_flags:           dxgi.PRESENT,
+    present_flags:          dxgi.PRESENT,
     // DXGI swapchain creation flags.
-    swapchain_flags:         dxgi.SWAP_CHAIN,
+    swapchain_flags:        dxgi.SWAP_CHAIN,
     // Whether tearing presentation was supported at configure time.
-    tearing_supported:       bool,
+    tearing_supported:      bool,
     // Whether a swapchain configuration is currently active.
-    configured:              bool,
+    configured:             bool,
     // Whether a frame has been acquired and not yet presented.
-    acquired:                bool,
+    acquired:               bool,
     // Swapchain buffer index of the acquired frame.
-    acquired_index:          u32,
+    acquired_index:         u32,
     // Frame-latency waitable object when the swapchain provides one.
-    frame_latency_waitable:  win32.HANDLE,
+    frame_latency_waitable: win32.HANDLE,
     // Whether the frame-latency waitable was already waited for this acquire.
-    frame_waited:            bool,
-    // Whether premultiplied-alpha support was already probed.
-    premultiplied_probed:    bool,
-    // Cached premultiplied-alpha probe result.
-    premultiplied_supported: bool,
-    // Adapter for which the cached premultiplied probe result applies.
-    premultiplied_adapter:   Adapter,
+    frame_waited:           bool,
 }
 
 /*
@@ -125,11 +117,9 @@ d3d11_create_surface :: proc(
 ) {
     // Only Windows HWND sources are accepted by the D3D11 surface.
     hwnd: rawptr
-    hinstance: rawptr
     #partial switch src in descriptor.source {
     case Surface_Source_Windows_HWND:
         hwnd = src.hwnd
-        hinstance = src.hinstance
     case:
         log.error("Direct3D 11 surface source must be a Windows HWND")
         return nil, false
@@ -146,7 +136,6 @@ d3d11_create_surface :: proc(
     }
     impl.base = core
     impl.hwnd = win32.HWND(hwnd)
-    impl.hinstance = win32.HINSTANCE(hinstance)
     return rawptr(impl), true
 }
 
@@ -179,100 +168,6 @@ d3d11_surface_tearing_supported :: proc(
         return false
     }
     return bool(allow)
-}
-
-/*
-Probes and caches whether premultiplied-alpha swapchains are supported.
-
-Inputs:
-
-- `impl`: Surface payload caching the probe result per adapter.
-- `adapter`: Adapter whose support is probed.
-- `adapter_impl`: Adapter implementation providing the probe device.
-
-Returns:
-
-- `true` when a 1x1 premultiplied flip-discard swapchain can be created.
-
-Note:
-
-- Probe creation uses a temporary `STATIC` window and the adapter probe device,
-  flushes its immediate context, and destroys the window.
-- Results are cached until the adapter handle changes.
-*/
-@(private = "file")
-d3d11_surface_premultiplied_supported :: proc(
-    impl: ^D3D11_Surface_Impl,
-    adapter: Adapter,
-    adapter_impl: ^D3D11_Adapter_Impl,
-    loc := #caller_location,
-) -> bool {
-    // Reuse the cached probe result when the adapter is unchanged.
-    if impl.premultiplied_probed && impl.premultiplied_adapter == adapter {
-        return impl.premultiplied_supported
-    }
-    supported := false
-    if adapter_impl.probe_device != nil {
-        class_buf: [16]u16
-        class_name := win32.utf8_to_utf16_buf(class_buf[:], "STATIC")
-        probe_hwnd := win32.CreateWindowExW(
-            dwExStyle    = 0,
-            lpClassName  = cast(win32.LPCWSTR)raw_data(class_name),
-            lpWindowName = nil,
-            dwStyle      = win32.DWORD(win32.WS_POPUP),
-            X            = 0,
-            Y            = 0,
-            nWidth       = 1,
-            nHeight      = 1,
-            hWndParent   = nil,
-            hMenu        = nil,
-            hInstance    = impl.hinstance,
-            lpParam      = nil,
-        )
-        // Probe with a tiny hidden window and premultiplied flip swapchain.
-        if probe_hwnd != nil {
-            desc := dxgi.SWAP_CHAIN_DESC1 {
-                Width = 1,
-                Height = 1,
-                Format = .B8G8R8A8_UNORM,
-                Stereo = false,
-                SampleDesc = {Count = 1, Quality = 0},
-                BufferUsage = {.RENDER_TARGET_OUTPUT},
-                BufferCount = 2,
-                Scaling = .STRETCH,
-                SwapEffect = .FLIP_DISCARD,
-                AlphaMode = .PREMULTIPLIED,
-                Flags = {.ALLOW_MODE_SWITCH},
-            }
-            inst_impl := d3d11_instance_get_impl(impl.base.instance, loc)
-            swapchain: ^dxgi.ISwapChain1
-            hr := inst_impl.dxgi_factory->CreateSwapChainForHwnd(
-                cast(^dxgi.IUnknown)adapter_impl.probe_device,
-                probe_hwnd,
-                &desc,
-                nil,
-                nil,
-                &swapchain,
-            )
-            // Success proves premultiplied support; flush the probe context.
-            if win32.SUCCEEDED(hr) && swapchain != nil {
-                supported = true
-                swapchain->Release()
-                ctx: ^d3d11.IDeviceContext
-                adapter_impl.probe_device->GetImmediateContext(&ctx)
-                if ctx != nil {
-                    ctx->Flush()
-                    ctx->Release()
-                }
-            }
-            win32.DestroyWindow(probe_hwnd)
-        }
-    }
-    // Cache the result keyed by the adapter handle.
-    impl.premultiplied_probed = true
-    impl.premultiplied_adapter = adapter
-    impl.premultiplied_supported = supported
-    return supported
 }
 
 /*
@@ -337,16 +232,10 @@ d3d11_surface_get_capabilities :: proc(
     present_modes[0] = .Fifo
     present_modes[1] = .Immediate
     present_modes[2] = .Mailbox
-    // Add premultiplied alpha only when the probe reports support.
-    alpha_count := 1
-    if d3d11_surface_premultiplied_supported(impl, adapter, adapter_impl, loc) {
-        alpha_count = 2
-    }
-    alpha_modes := make([]Composite_Alpha_Mode, alpha_count, allocator)
+    // HWND flip-model swapchains cannot be alpha blended on Windows, so the
+    // surface is opaque-only (matching wgpu's DXGI WndHandle capabilities).
+    alpha_modes := make([]Composite_Alpha_Mode, 1, allocator)
     alpha_modes[0] = .Opaque
-    if alpha_count > 1 {
-        alpha_modes[1] = .Premultiplied
-    }
 
     caps.formats = formats
     caps.format_capabilities = format_caps
@@ -640,17 +529,7 @@ d3d11_surface_configure :: proc(
         gpu_report_validation_error(device, "surface color space is not supported", loc)
         valid = false
     }
-    alpha_mode: dxgi.ALPHA_MODE = .IGNORE
-    if config.alpha_mode == .Premultiplied {
-        adapter := device_impl.adapter
-        adapter_impl := d3d11_adapter_get_impl(adapter, loc)
-        if !d3d11_surface_premultiplied_supported(impl, adapter, adapter_impl, loc) {
-            gpu_report_validation_error(device, "surface alpha mode is not supported", loc)
-            valid = false
-        } else {
-            alpha_mode = .PREMULTIPLIED
-        }
-    } else if config.alpha_mode != .Opaque {
+    if config.alpha_mode != .Opaque {
         gpu_report_validation_error(device, "surface alpha mode is not supported", loc)
         valid = false
     }
@@ -725,7 +604,9 @@ d3d11_surface_configure :: proc(
         BufferCount = buffer_count,
         Scaling = .STRETCH,
         SwapEffect = .FLIP_DISCARD,
-        AlphaMode = alpha_mode,
+        // HWND swapchains always use IGNORE; premultiplied alpha is rejected
+        // during validation above.
+        AlphaMode = .IGNORE,
         Flags = swapchain_flags,
     }
     fullscreen := dxgi.SWAP_CHAIN_FULLSCREEN_DESC {

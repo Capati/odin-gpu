@@ -6,6 +6,7 @@ import "core:mem"
 import win32 "core:sys/windows"
 
 import "vendor:directx/d3d11"
+import "vendor:directx/dxgi"
 
 /*
 D3D11 clear helpers.
@@ -528,9 +529,12 @@ Inputs:
 
 Note:
 
-- Uses `ID3D11DeviceContext1.ClearView` only for depth-only formats with a
-  depth-only clear when the path and context support it; otherwise calls
-  `ClearDepthStencilView`.
+- Uses `ID3D11DeviceContext1.ClearView` only for depth-only DXGI view formats
+  (`D16_UNORM`/`D32_FLOAT`) with a depth-only clear when the path and context
+  support it; otherwise calls `ClearDepthStencilView`.
+- `Depth24Plus` maps to `D24_UNORM_S8_UINT` on D3D11 (matching wgpu), so it has
+  a stencil component on the DSV and must not take the ClearView path even though
+  the WebGPU format is depth-only.
 - Caller must hold the device context lock; internal helper.
 */
 d3d11_clear_depth_view_locked :: proc(
@@ -542,10 +546,12 @@ d3d11_clear_depth_view_locked :: proc(
     stencil: u8,
     loc := #caller_location,
 ) {
-    // ClearView supports DSVs only on depth-only resources (no stencil aspect).
-    depth_only :=
-        texture_format_has_depth_aspect(format) && !texture_format_has_stencil_aspect(format)
-    if depth_only &&
+    // ClearView supports DSVs only for DXGI formats that contain depth and no
+    // stencil; check the actual view format because Depth24Plus maps to
+    // D24_UNORM_S8_UINT.
+    dxgi_format := d3d11_conv_to_dxgi_format(format, loc)
+    dxgi_depth_only := dxgi_format == .D16_UNORM || dxgi_format == .D32_FLOAT
+    if dxgi_depth_only &&
        .DEPTH in flags &&
        .STENCIL not_in flags &&
        impl.paths.use_clear_view_depth_only &&

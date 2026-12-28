@@ -398,6 +398,8 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
     // Because we merged all buffers into one, we track our own running offset.
     global_vtx_offset := 0
     global_idx_offset := 0
+    vtx_binding_offset: u64
+    vtx_binding_dirty := false
     clip_scale := draw_data.FramebufferScale
     clip_off := draw_data.DisplayPos
 
@@ -408,8 +410,11 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
                 // User callback, registered via ImDrawList::AddCallback()
                 if pcmd.UserCallback == draw_callback_reset_render_state {
                     setup_render_state(bd, draw_data, pass_encoder, fr)
+                    vtx_binding_offset = 0
+                    vtx_binding_dirty = false
                 } else {
                     pcmd.UserCallback(draw_list, &pcmd)
+                    vtx_binding_dirty = true
                 }
             } else {
                 // Bind custom texture
@@ -455,12 +460,28 @@ render_draw_data :: proc(draw_data: ^im.DrawData, pass_encoder: gpu.Render_Pass)
                     u32(clip_max.x - clip_min.x),
                     u32(clip_max.y - clip_min.y),
                 )
+                // Bind the vertex buffer at this command's slice instead of
+                // using `base_vertex`, which WebGL2/GLES 3.0 cannot express.
+                draw_vertex_offset :=
+                    u64(global_vtx_offset + int(pcmd.VtxOffset)) * size_of(im.DrawVert)
+                if vtx_binding_dirty || draw_vertex_offset != vtx_binding_offset {
+                    total_vertex_bytes := u64(fr.vertex_buffer_size * size_of(im.DrawVert))
+                    gpu.render_pass_set_vertex_buffer(
+                        pass_encoder,
+                        0,
+                        fr.vertex_buffer,
+                        draw_vertex_offset,
+                        total_vertex_bytes - draw_vertex_offset,
+                    )
+                    vtx_binding_offset = draw_vertex_offset
+                    vtx_binding_dirty = false
+                }
                 gpu.render_pass_draw_indexed(
                     pass_encoder,
                     u32(pcmd.ElemCount),
                     1,
                     u32(pcmd.IdxOffset) + u32(global_idx_offset),
-                    i32(pcmd.VtxOffset) + i32(global_vtx_offset),
+                    0,
                     0,
                 )
             }

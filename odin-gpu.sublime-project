@@ -203,6 +203,38 @@
                 },
 
                 {
+                    "name": "Build Vertex Attributes",
+                    "cmd": ["python", "build.py", "vertex_attributes"]
+                },
+                {
+                    "name": "Build Vertex Attributes [release]",
+                    "cmd": ["python", "build.py", "vertex_attributes", "release"]
+                },
+                {
+                    "name": "Build Vertex Attributes (WebGPU)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "web"]
+                },
+                {
+                    "name": "Build Vertex Attributes (WebGL)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Vertex Attributes",
+                    "cmd": ["python", "build.py", "vertex_attributes", "run"]
+                },
+                {
+                    "name": "Run Vertex Attributes (GL)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Vertex Attributes (D3D11)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

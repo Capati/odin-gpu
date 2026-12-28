@@ -37,6 +37,7 @@ python build.py <name> run
 - [Shadow Mapping](#shadow-mapping)
 - [HDR Bloom](#hdr-bloom)
 - [Specialization Constants](#specialization-constants)
+- [Vertex Attributes](#vertex-attributes)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -234,6 +235,15 @@ textured); the ImGui overlay lets the toon desaturation constant be edited,
 recompiling only the toon pipeline. Model transforms/material colours are baked
 from `color_teapot_spheres.gltf` and the textured pass samples
 `metalplate_nomips_rgba.ktx`.
+
+### Vertex Attributes
+
+Renders the Sponza glTF scene through two pipelines built from the same shader
+module: one uses a single interleaved vertex buffer holding position, normal,
+UV and tangent data, while the other uses four separate per-attribute buffers.
+The model's node transform and materials are baked/uploaded with their color
+and normal maps, and the ImGui overlay switches between the interleaved and
+separate layouts (separate selected initially, matching the reference sample).
 
 ### Compute Shader
 

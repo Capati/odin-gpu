@@ -107,6 +107,11 @@ parity.
   `Pipeline_Compilation_Options.constants`, rendered side by side with an ImGui
   overlay that recreates the toon pipeline when its desaturation constant
   changes.
+- `examples/vertex_attributes/`: vertex attribute example (ported from
+  SaschaWillems/Vulkan's `vertexattributes`): renders the Sponza glTF scene
+  through two pipelines built from one shader module, using either a single
+  interleaved vertex buffer or four separate per-attribute buffers, with
+  per-material color/normal maps and an ImGui radio to switch layouts.
 - `gpu/shader`: `apply_pipeline_constants` / `pipeline_constant_scalar_value`
   substitute requested pipeline-overridable constant values into a lowered IR
   module for back ends without native specialization constants, matching wgpu

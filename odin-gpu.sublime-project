@@ -31,6 +31,16 @@
                     "name": "Run Clear Screen",
                     "cmd": ["python", "build.py", "clear_screen", "run"]
                 },
+                {
+                    "name": "Run Clear Screen (GL)",
+                    "cmd": ["python", "build.py", "clear_screen", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Clear Screen (D3D11)",
+                    "cmd": ["python", "build.py", "clear_screen", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Pristine Grid",
@@ -52,6 +62,16 @@
                 {
                     "name": "Run Pristine Grid",
                     "cmd": ["python", "build.py", "pristine_grid", "run"]
+                },
+                {
+                    "name": "Run Pristine Grid (GL)",
+                    "cmd": ["python", "build.py", "pristine_grid", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Pristine Grid (D3D11)",
+                    "cmd": ["python", "build.py", "pristine_grid", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -171,6 +191,16 @@
                     "name": "Run Minimal",
                     "cmd": ["python", "build.py", "minimal", "run"]
                 },
+                {
+                    "name": "Run Minimal (GL)",
+                    "cmd": ["python", "build.py", "minimal", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Minimal (D3D11)",
+                    "cmd": ["python", "build.py", "minimal", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Triangle",
@@ -192,6 +222,16 @@
                 {
                     "name": "Run Triangle",
                     "cmd": ["python", "build.py", "triangle", "run"]
+                },
+                {
+                    "name": "Run Triangle (D3D11)",
+                    "cmd": ["python", "build.py", "triangle", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
+                    "name": "Run Triangle (GL)",
+                    "cmd": ["python", "build.py", "triangle", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
 
                 {
@@ -215,6 +255,16 @@
                     "name": "Run Square",
                     "cmd": ["python", "build.py", "square", "run"]
                 },
+                {
+                    "name": "Run Square (GL)",
+                    "cmd": ["python", "build.py", "square", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Square (D3D11)",
+                    "cmd": ["python", "build.py", "square", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Blend",
@@ -237,6 +287,16 @@
                     "name": "Run Blend",
                     "cmd": ["python", "build.py", "blend", "run"]
                 },
+                {
+                    "name": "Run Blend (GL)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Blend (D3D11)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Blend sRGB",
@@ -254,6 +314,16 @@
                 {
                     "name": "Run Blend sRGB",
                     "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true"]
+                },
+                {
+                    "name": "Run Blend sRGB (GL)",
+                    "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Blend sRGB (D3D11)",
+                    "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -277,6 +347,48 @@
                     "name": "Run Vertex Buffer",
                     "cmd": ["python", "build.py", "vertex_buffer", "run"]
                 },
+                {
+                    "name": "Run Vertex Buffer (GL)",
+                    "cmd": ["python", "build.py", "vertex_buffer", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Vertex Buffer (D3D11)",
+                    "cmd": ["python", "build.py", "vertex_buffer", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
+                    "name": "Build Immediates",
+                    "cmd": ["python", "build.py", "immediates"]
+                },
+                {
+                    "name": "Build Immediates [release]",
+                    "cmd": ["python", "build.py", "immediates", "release"]
+                },
+                {
+                    "name": "Build Immediates (WebGPU)",
+                    "cmd": ["python", "build.py", "immediates", "web"]
+                },
+                {
+                    "name": "Build Immediates (WebGL)",
+                    "cmd": ["python", "build.py", "immediates", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Immediates",
+                    "cmd": ["python", "build.py", "immediates", "run"]
+                },
+                {
+                    "name": "Run Immediates (D3D11)",
+                    "cmd": ["python", "build.py", "immediates", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
+                    "name": "Run Immediates (GL)",
+                    "cmd": ["python", "build.py", "immediates", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
 
                 {
                     "name": "Build Coordinate System",
@@ -298,6 +410,16 @@
                 {
                     "name": "Run Coordinate System",
                     "cmd": ["python", "build.py", "coordinate_system", "run"]
+                },
+                {
+                    "name": "Run Coordinate System (GL)",
+                    "cmd": ["python", "build.py", "coordinate_system", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Coordinate System (D3D11)",
+                    "cmd": ["python", "build.py", "coordinate_system", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -321,6 +443,16 @@
                     "name": "Run Out-of-bounds Viewport",
                     "cmd": ["python", "build.py", "out_of_bounds_viewport", "run"]
                 },
+                {
+                    "name": "Run Out-of-bounds Viewport (GL)",
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Out-of-bounds Viewport (D3D11)",
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Pseudorandom Number Generation",
@@ -342,6 +474,16 @@
                 {
                     "name": "Run Pseudorandom Number Generation",
                     "cmd": ["python", "build.py", "prng", "run"]
+                },
+                {
+                    "name": "Run Pseudorandom Number Generation (GL)",
+                    "cmd": ["python", "build.py", "prng", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Pseudorandom Number Generation (D3D11)",
+                    "cmd": ["python", "build.py", "prng", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -365,6 +507,16 @@
                     "name": "Run Textured Cube",
                     "cmd": ["python", "build.py", "textured_cube", "run"]
                 },
+                {
+                    "name": "Run Textured Cube (GL)",
+                    "cmd": ["python", "build.py", "textured_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Textured Cube (D3D11)",
+                    "cmd": ["python", "build.py", "textured_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Rotating Cube",
@@ -386,6 +538,16 @@
                 {
                     "name": "Run Rotating Cube",
                     "cmd": ["python", "build.py", "rotating_cube", "run"]
+                },
+                {
+                    "name": "Run Rotating Cube (GL)",
+                    "cmd": ["python", "build.py", "rotating_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Rotating Cube (D3D11)",
+                    "cmd": ["python", "build.py", "rotating_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -409,6 +571,16 @@
                     "name": "Run Two Cubes",
                     "cmd": ["python", "build.py", "two_cubes", "run"]
                 },
+                {
+                    "name": "Run Two Cubes (GL)",
+                    "cmd": ["python", "build.py", "two_cubes", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Two Cubes (D3D11)",
+                    "cmd": ["python", "build.py", "two_cubes", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Instanced Cube",
@@ -430,6 +602,16 @@
                 {
                     "name": "Run Instanced Cube",
                     "cmd": ["python", "build.py", "instanced_cube", "run"]
+                },
+                {
+                    "name": "Run Instanced Cube (GL)",
+                    "cmd": ["python", "build.py", "instanced_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Instanced Cube (D3D11)",
+                    "cmd": ["python", "build.py", "instanced_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -453,6 +635,16 @@
                     "name": "Run Cubemap",
                     "cmd": ["python", "build.py", "cubemap", "run"]
                 },
+                {
+                    "name": "Run Cubemap (GL)",
+                    "cmd": ["python", "build.py", "cubemap", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Cubemap (D3D11)",
+                    "cmd": ["python", "build.py", "cubemap", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build 3D Texture",
@@ -474,6 +666,16 @@
                 {
                     "name": "Run 3D Texture",
                     "cmd": ["python", "build.py", "texture_3d", "run"]
+                },
+                {
+                    "name": "Run 3D Texture (GL)",
+                    "cmd": ["python", "build.py", "texture_3d", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run 3D Texture (D3D11)",
+                    "cmd": ["python", "build.py", "texture_3d", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -497,6 +699,16 @@
                     "name": "Run Points",
                     "cmd": ["python", "build.py", "points", "run"]
                 },
+                {
+                    "name": "Run Points (GL)",
+                    "cmd": ["python", "build.py", "points", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Points (D3D11)",
+                    "cmd": ["python", "build.py", "points", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build GLTF Cube",
@@ -518,6 +730,16 @@
                 {
                     "name": "Run GLTF Cube",
                     "cmd": ["python", "build.py", "gltf_cube", "run"]
+                },
+                {
+                    "name": "Run GLTF Cube (GL)",
+                    "cmd": ["python", "build.py", "gltf_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run GLTF Cube (D3D11)",
+                    "cmd": ["python", "build.py", "gltf_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -541,6 +763,16 @@
                     "name": "Run GLTF Viewer",
                     "cmd": ["python", "build.py", "gltf_viewer", "run"]
                 },
+                {
+                    "name": "Run GLTF Viewer (GL)",
+                    "cmd": ["python", "build.py", "gltf_viewer", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run GLTF Viewer (D3D11)",
+                    "cmd": ["python", "build.py", "gltf_viewer", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Stencil Triangles",
@@ -562,6 +794,16 @@
                 {
                     "name": "Run Stencil Triangles",
                     "cmd": ["python", "build.py", "stencil_triangles", "run"]
+                },
+                {
+                    "name": "Run Stencil Triangles (GL)",
+                    "cmd": ["python", "build.py", "stencil_triangles", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Stencil Triangles (D3D11)",
+                    "cmd": ["python", "build.py", "stencil_triangles", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -585,6 +827,16 @@
                     "name": "Run Cube",
                     "cmd": ["python", "build.py", "cube", "run"]
                 },
+                {
+                    "name": "Run Cube (GL)",
+                    "cmd": ["python", "build.py", "cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Cube (D3D11)",
+                    "cmd": ["python", "build.py", "cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build MicroUI",
@@ -606,6 +858,16 @@
                 {
                     "name": "Run MicroUI",
                     "cmd": ["python", "build.py", "microui", "run"]
+                },
+                {
+                    "name": "Run MicroUI (GL)",
+                    "cmd": ["python", "build.py", "microui", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run MicroUI (D3D11)",
+                    "cmd": ["python", "build.py", "microui", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -652,6 +914,16 @@
                     "cmd": ["python", "build.py", "probe", "run"]
                 },
                 {
+                    "name": "Run Probe (GL)",
+                    "cmd": ["python", "build.py", "probe", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Probe (D3D11)",
+                    "cmd": ["python", "build.py", "probe", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Build OBJ Model",
                     "cmd": ["python", "build.py", "obj_model"]
                 },
@@ -671,6 +943,16 @@
                 {
                     "name": "Run OBJ Model",
                     "cmd": ["python", "build.py", "obj_model", "run"]
+                },
+                {
+                    "name": "Run OBJ Model (GL)",
+                    "cmd": ["python", "build.py", "obj_model", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run OBJ Model (D3D11)",
+                    "cmd": ["python", "build.py", "obj_model", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
                 {
                     "name": "Build Info",
@@ -694,6 +976,16 @@
                     "cmd": ["python", "build.py", "info", "run"]
                 },
                 {
+                    "name": "Run Info (GL)",
+                    "cmd": ["python", "build.py", "info", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Info (D3D11)",
+                    "cmd": ["python", "build.py", "info", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Build Fractal Cube",
                     "cmd": ["python", "build.py", "fractal_cube"]
                 },
@@ -714,6 +1006,16 @@
                     "name": "Run Fractal Cube",
                     "cmd": ["python", "build.py", "fractal_cube", "run"]
                 },
+                {
+                    "name": "Run Fractal Cube (GL)",
+                    "cmd": ["python", "build.py", "fractal_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Fractal Cube (D3D11)",
+                    "cmd": ["python", "build.py", "fractal_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Compute Shader",
@@ -730,6 +1032,16 @@
                 {
                     "name": "Run Compute Shader",
                     "cmd": ["python", "build.py", "compute_shader", "run"]
+                },
+                {
+                    "name": "Run Compute Shader (GL)",
+                    "cmd": ["python", "build.py", "compute_shader", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute Shader (D3D11)",
+                    "cmd": ["python", "build.py", "compute_shader", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -748,6 +1060,16 @@
                     "name": "Run Game of Life",
                     "cmd": ["python", "build.py", "game_of_life", "run"]
                 },
+                {
+                    "name": "Run Game of Life (GL)",
+                    "cmd": ["python", "build.py", "game_of_life", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Game of Life (D3D11)",
+                    "cmd": ["python", "build.py", "game_of_life", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Timestamp Query",
@@ -764,6 +1086,16 @@
                 {
                     "name": "Run Timestamp Query",
                     "cmd": ["python", "build.py", "timestamp_query", "run"]
+                },
+                {
+                    "name": "Run Timestamp Query (GL)",
+                    "cmd": ["python", "build.py", "timestamp_query", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Timestamp Query (D3D11)",
+                    "cmd": ["python", "build.py", "timestamp_query", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -787,6 +1119,16 @@
                     "name": "Run Occlusion Query",
                     "cmd": ["python", "build.py", "occlusion_query", "run"]
                 },
+                {
+                    "name": "Run Occlusion Query (GL)",
+                    "cmd": ["python", "build.py", "occlusion_query", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Occlusion Query (D3D11)",
+                    "cmd": ["python", "build.py", "occlusion_query", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Render Bundles",
@@ -809,6 +1151,16 @@
                     "name": "Run Render Bundles",
                     "cmd": ["python", "build.py", "render_bundles", "run"]
                 },
+                {
+                    "name": "Run Render Bundles (GL)",
+                    "cmd": ["python", "build.py", "render_bundles", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Render Bundles (D3D11)",
+                    "cmd": ["python", "build.py", "render_bundles", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Mesh Shader",
@@ -821,6 +1173,16 @@
                 {
                     "name": "Run Mesh Shader",
                     "cmd": ["python", "build.py", "mesh_shader", "run"]
+                },
+                {
+                    "name": "Run Mesh Shader (GL)",
+                    "cmd": ["python", "build.py", "mesh_shader", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Mesh Shader (D3D11)",
+                    "cmd": ["python", "build.py", "mesh_shader", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -835,6 +1197,16 @@
                     "name": "Run Ray Traced Triangle",
                     "cmd": ["python", "build.py", "ray_traced_triangle", "run"]
                 },
+                {
+                    "name": "Run Ray Traced Triangle (GL)",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Ray Traced Triangle (D3D11)",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Threaded Upload",
@@ -847,6 +1219,16 @@
                 {
                     "name": "Run Threaded Upload",
                     "cmd": ["python", "build.py", "threaded_upload", "run"]
+                },
+                {
+                    "name": "Run Threaded Upload (GL)",
+                    "cmd": ["python", "build.py", "threaded_upload", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Threaded Upload (D3D11)",
+                    "cmd": ["python", "build.py", "threaded_upload", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
@@ -869,6 +1251,16 @@
                 {
                     "name": "Run Tappy Plane",
                     "cmd": ["python", "build.py", "games/flappy_bird", "run"]
+                },
+                {
+                    "name": "Run Tappy Plane (GL)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Tappy Plane (D3D11)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 }
             ]
         }

@@ -1,8 +1,21 @@
-package application
+/*
+Opt-in GPU upload helper for `utils/libktx` textures.
 
-// Vendor / local packages
-import "../../gpu"
-import ktx "../../utils/libktx"
+This lives in its own `ktx_app` package (like `../framework/imgui`) so examples
+that do not use KTX files do not compile or link the KTX reader. Examples opt in
+by importing it directly:
+
+	import ktx_app "../framework/ktx"
+
+	ktx_app.ktx_texture_init_from_file(&texture, ctx.device, ctx.queue, path)
+	ktx_app.ktx_texture_uninit(&texture)
+*/
+package ktx_app
+
+// Local packages
+import "../../../gpu"
+import ktx "../../../utils/libktx"
+import app ".."
 
 /*
 Options for creating a GPU texture from a `utils/libktx` texture.
@@ -538,7 +551,7 @@ ktx_texture_init_from_file :: proc(
     if result == nil || path == "" {
         return .Invalid_Value
     }
-    data, ok := load_file(path, allocator)
+    data, ok := app.load_file(path, allocator)
     if !ok {
         return .File_Open_Failed
     }

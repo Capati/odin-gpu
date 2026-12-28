@@ -36,6 +36,7 @@ import imr "../../utils/imgui/renderer"
 import "../../gpu"
 import app "../framework"
 import im_app "../framework/imgui"
+import ktx_app "../framework/ktx"
 
 TITLE :: "HDR Bloom"
 
@@ -100,7 +101,7 @@ State :: struct {
     objects:            [4]Model,
 
     // HDR environment cube map and the shared linear/clamp sampler.
-    environment:        app.Ktx_Texture,
+    environment:        ktx_app.Ktx_Texture,
     linear_sampler:     gpu.Sampler,
 
     // Frame uniform buffer and its bind group layout.
@@ -246,7 +247,7 @@ Also creates the shared linear, clamp-to-edge sampler used by both the
 environment map and the post-processing passes.
 */
 init_environment :: proc(ctx: ^app.Application) -> bool {
-    load_err := app.ktx_texture_init_from_file(
+    load_err := ktx_app.ktx_texture_init_from_file(
         result  = &state.environment,
         device  = ctx.device,
         queue   = ctx.queue,
@@ -865,7 +866,7 @@ quit :: proc(ctx: ^app.Application) {
     gpu.buffer_release(state.frame_buffer)
 
     gpu.sampler_release(state.linear_sampler)
-    app.ktx_texture_uninit(&state.environment)
+    ktx_app.ktx_texture_uninit(&state.environment)
 
     for &object in state.objects {
         gpu.buffer_release(object.index_buffer)

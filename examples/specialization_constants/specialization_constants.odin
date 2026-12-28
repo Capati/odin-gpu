@@ -43,6 +43,7 @@ import imr "../../utils/imgui/renderer"
 import "../../gpu"
 import app "../framework"
 import im_app "../framework/imgui"
+import ktx_app "../framework/ktx"
 
 TITLE :: "Specialization Constants"
 
@@ -104,7 +105,7 @@ State :: struct {
     shader_module:    gpu.Shader_Module,
 
     // Metal plate colormap and the sampler matching the reference texture.
-    colormap:         app.Ktx_Texture,
+    colormap:         ktx_app.Ktx_Texture,
     colormap_sampler: gpu.Sampler,
 
     // Frame uniform buffer, bind group layout and bind group.
@@ -237,7 +238,7 @@ linear min/mag/mipmap filtering with repeat addressing, so the sampler is
 configured the same way.
 */
 init_colormap :: proc(ctx: ^app.Application) -> bool {
-    load_err := app.ktx_texture_init_from_file(
+    load_err := ktx_app.ktx_texture_init_from_file(
         &state.colormap,
         ctx.device,
         ctx.queue,
@@ -660,7 +661,7 @@ quit :: proc(ctx: ^app.Application) {
     gpu.buffer_release(state.frame_buffer)
 
     gpu.sampler_release(state.colormap_sampler)
-    app.ktx_texture_uninit(&state.colormap)
+    ktx_app.ktx_texture_uninit(&state.colormap)
 
     gpu.buffer_release(state.model.index_buffer)
     gpu.buffer_release(state.model.vertex_buffer)

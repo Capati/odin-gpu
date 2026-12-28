@@ -69,8 +69,8 @@ handle_events :: proc(event: app.Event) {
         }
 
     case app.Mouse_Wheel_Event:
-        // DOM deltaY is positive scrolling down; ImGui expects positive scrolling up.
-        im.IO_AddMouseWheelEvent(io, ev.x, -ev.y)
+        // Framework wheel events are already normalized to GLFW's sign.
+        im.IO_AddMouseWheelEvent(io, ev.x, ev.y)
     }
 }
 

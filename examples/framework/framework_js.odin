@@ -157,7 +157,9 @@ mouse_move_callback :: proc(event: js.Event) {
 
 // DOM wheel deltas arrive in pixels, lines or pages depending on the browser
 // and device; normalize them to wheel notches, the unit GLFW reports natively,
-// so the camera and UI see the same scroll scale on native and the web.
+// so the camera and UI see the same scroll scale and sign on native and the
+// web. DOM deltaY is positive scrolling down while GLFW yoffset is positive
+// scrolling up, so the vertical delta is negated.
 WHEEL_PIXELS_PER_NOTCH :: 100.0
 WHEEL_LINES_PER_NOTCH  :: 3.0
 
@@ -173,7 +175,7 @@ scroll_callback :: proc(event: js.Event) {
     }
     dispatch_event(Mouse_Wheel_Event({
         f32(delta.x * scale),
-        f32(delta.y * scale),
+        f32(-delta.y * scale),
     }))
 }
 

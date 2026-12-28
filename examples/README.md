@@ -38,6 +38,7 @@ python build.py <name> run
 - [HDR Bloom](#hdr-bloom)
 - [Specialization Constants](#specialization-constants)
 - [Vertex Attributes](#vertex-attributes)
+- [Texture Mapping](#texture-mapping)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -244,6 +245,13 @@ UV and tangent data, while the other uses four separate per-attribute buffers.
 The model's node transform and materials are baked/uploaded with their color
 and normal maps, and the ImGui overlay switches between the interleaved and
 separate layouts (separate selected initially, matching the reference sample).
+
+### Texture Mapping
+
+Loads a mipmapped 512×512 RGBA8 KTX texture through the opt-in framework KTX
+loader (`ktx_app`), uploads all 10 mip levels, and renders it on a lit quad with
+a depth-tested pipeline. The ImGui overlay exposes a LOD-bias slider that feeds
+`textureSampleBias`, visibly selecting coarser mip levels as the bias rises.
 
 ### Compute Shader
 

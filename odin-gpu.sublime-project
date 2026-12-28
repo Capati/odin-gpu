@@ -235,6 +235,38 @@
                 },
 
                 {
+                    "name": "Build Texture Mapping",
+                    "cmd": ["python", "build.py", "texture_mapping"]
+                },
+                {
+                    "name": "Build Texture Mapping [release]",
+                    "cmd": ["python", "build.py", "texture_mapping", "release"]
+                },
+                {
+                    "name": "Build Texture Mapping (WebGPU)",
+                    "cmd": ["python", "build.py", "texture_mapping", "web"]
+                },
+                {
+                    "name": "Build Texture Mapping (WebGL)",
+                    "cmd": ["python", "build.py", "texture_mapping", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Texture Mapping",
+                    "cmd": ["python", "build.py", "texture_mapping", "run"]
+                },
+                {
+                    "name": "Run Texture Mapping (GL)",
+                    "cmd": ["python", "build.py", "texture_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Texture Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "texture_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

@@ -9,6 +9,11 @@
   pure-Odin zstd supercompression decoding, `ktx info` text/JSON builders,
   leak-tracked fixture tests and CTS `ktx info` golden comparisons (tracked via
   the KTX-Software-CTS submodule); added to `tests/tests.py` default targets.
+- `examples/texture_mapping/`: texture mapping example (ported from
+  SaschaWillems/Vulkan's `texture`): loads a 512x512 RGBA8 KTX with a full
+  10-level mip chain through the opt-in `ktx_app` framework loader, renders it
+  on a lit depth-tested quad, and exposes an ImGui LOD-bias slider that feeds
+  `textureSampleBias`.
 
 ## [27/12/2026]
 

@@ -43,6 +43,10 @@ MODEL_PATH :: "assets/models/Sponza.glb"
 // Default light position from the reference example.
 LIGHT_POSITION :: [4]f32{0, 2.5, 0, 1}
 
+// First-person WASD speed in world units per second (the framework default is
+// 1.0, which feels slow inside the scaled Sponza scene).
+CAMERA_MOVEMENT_SPEED :: 4.0
+
 /*
 Frame uniform block shared by both pipelines. Must match `FrameUniforms` in
 vertex_attributes.wgsl: two column-major 4x4 matrices followed by lightPos and
@@ -793,6 +797,7 @@ unflipped and lets `camera_set_position` put the eye at world (0, 1, 0).
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
     state.camera.type = .First_Person
+    app.camera_set_movement_speed(&state.camera, CAMERA_MOVEMENT_SPEED)
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
     app.camera_set_position(&state.camera, {0, 1, 0})

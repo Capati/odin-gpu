@@ -587,6 +587,29 @@ resize_surface :: proc(width, height: u32) {
     gpu.surface_configure(g_ctx.surface, g_ctx.config)
 }
 
+backend_display_name :: proc(backend: gpu.Backend_Type) -> string {
+    #partial switch backend {
+    case .Null:
+        return "Dummy backend"
+    case .WebGPU:
+        return "WebGPU"
+    case .D3D11:
+        return "Direct3D-11"
+    case .D3D12:
+        return "Direct3D-12"
+    case .Metal:
+        return "Metal"
+    case .Vulkan:
+        return "Vulkan"
+    case .OpenGL:
+        return "OpenGL"
+    case .OpenGLES:
+        return "OpenGLES"
+    case:
+        return "Unknown"
+    }
+}
+
 log_adapter_info :: proc(info: gpu.Adapter_Info) {
     buf: [512]u8
     sb := strings.builder_from_bytes(buf[:])
@@ -623,29 +646,8 @@ log_adapter_info :: proc(info: gpu.Adapter_Info) {
     strings.write_string(&sb, device_type)
     strings.write_byte(&sb, '\n')
 
-    backend: string
-    #partial switch info.backend {
-    case .Null:
-        backend = "Dummy backend"
-    case .WebGPU:
-        backend = "WebGPU"
-    case .D3D11:
-        backend = "Direct3D-11"
-    case .D3D12:
-        backend = "Direct3D-12"
-    case .Metal:
-        backend = "Metal"
-    case .Vulkan:
-        backend = "Vulkan"
-    case .OpenGL:
-        backend = "OpenGL"
-    case .OpenGLES:
-        backend = "OpenGLES"
-    case:
-        backend = "Unknown"
-    }
     strings.write_string(&sb, "  - Backend: ")
-    strings.write_string(&sb, backend)
+    strings.write_string(&sb, backend_display_name(info.backend))
 
     log.info(strings.to_string(sb))
 }

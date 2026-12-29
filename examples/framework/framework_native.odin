@@ -3,6 +3,7 @@ package application
 
 // Core
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -77,6 +78,10 @@ os_run :: proc() {
         delta := f32(time.duration_seconds(time.tick_since(last_tick)))
         last_tick = time.tick_now()
 
+        when ODIN_DEBUG {
+            update_window_title(delta)
+        }
+
         if !iterate_frame(delta) {
             glfw.SetWindowShouldClose(g_ctx.os.window, true)
             break
@@ -90,6 +95,58 @@ os_run :: proc() {
                 wait = budget - time.tick_since(frame_start)
             }
         }
+    }
+}
+
+when ODIN_DEBUG {
+    // Window title stats are refreshed at most four times a second so the
+    // title stays readable and SetWindowTitle stays off the per-frame hot path.
+    TITLE_STATS_INTERVAL :: 0.25
+
+    // Match Dear ImGui's Framerate estimate: rolling average over the last
+    // 60 frames, which keeps the title stable at vsync.
+    TITLE_STATS_WINDOW :: 60
+
+    @(private = "file")
+    title_stats: struct {
+        elapsed: f32,
+        samples: [TITLE_STATS_WINDOW]f32,
+        index:   int,
+        count:   int,
+        sum:     f32,
+    }
+
+    @(private = "file")
+    update_window_title :: proc(delta: f32) {
+        if delta <= 0 {
+            return
+        }
+
+        stats := &title_stats
+        stats.sum += delta - stats.samples[stats.index]
+        stats.samples[stats.index] = delta
+        stats.index = (stats.index + 1) % TITLE_STATS_WINDOW
+        stats.count = min(stats.count + 1, TITLE_STATS_WINDOW)
+
+        stats.elapsed += delta
+        if stats.elapsed < TITLE_STATS_INTERVAL {
+            return
+        }
+        stats.elapsed -= TITLE_STATS_INTERVAL
+
+        avg_ms := stats.sum * 1000 / f32(stats.count)
+        fps := 1000 / avg_ms
+        buf: [256]u8
+        title := fmt.bprintf(
+            buf[:len(buf) - 1],
+            "%s - %.3f ms/frame (%.1f fps) %s",
+            g_ctx.desc.title,
+            avg_ms,
+            fps,
+            backend_display_name(g_ctx.info.backend),
+        )
+        buf[len(title)] = 0
+        glfw.SetWindowTitle(g_ctx.os.window, cstring(raw_data(buf[:])))
     }
 }
 

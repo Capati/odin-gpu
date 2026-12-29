@@ -65,6 +65,13 @@
 
 ### Fixed
 
+- The WebGPU shim now implements the `Immediates` feature (via the browser's
+  WGSL `immediate_address_space` extension), pipeline-layout `immediateSize`,
+  and `setImmediates` on render passes, compute passes and render bundles.
+  The showcase also falls back to WebGL2 when a WebGPU variant fails to start
+  in Auto mode and a WebGL2 build exists.
+- `examples/immediates`: the WGSL shader now uses the standard
+  `requires immediate_address_space;` directive so it compiles on WebGPU.
 - GL/WebGL2 texture creation now chooses the storage target from the resolved
   `texture_binding_view_dimension` instead of treating every square six-layer
   2D texture as a cube map. Six-layer 2D arrays such as `spherical_env_mapping`'s

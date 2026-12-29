@@ -16,7 +16,8 @@ variables.
 Immediate data is capped at `gpu.MAX_IMMEDIATE_DATA_BYTES` (64 bytes) per
 pipeline layout, so `Immediates` has to stay small; it is 32 bytes here. The
 `Immediates` feature is available on native Vulkan, Direct3D 11 and OpenGL, and
-on the web through WebGPU and WebGL2.
+on the web through WebGPU (browsers exposing the `immediate_address_space` WGSL
+extension) and WebGL2.
 
 The sphere mesh is generated procedurally (a UV sphere) so the example does not
 depend on the asset submodule. An ImGui overlay toggles ring rotation and

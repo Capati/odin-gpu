@@ -2,7 +2,7 @@
 // through the immediate block, while `ubo` holds the camera matrices shared by
 // every draw.
 
-enable immediates;
+requires immediate_address_space;
 
 /*
 Camera matrices shared by every sphere. Matches `Uniforms` in immediates.odin:
@@ -28,7 +28,7 @@ struct Immediates {
 };
 
 // The single immediate variable used by the entry points; requires the
-// `enable immediates;` directive above.
+// `requires immediate_address_space;` directive above.
 var<immediate> immediates: Immediates;
 
 // Vertex attributes of the generated UV sphere.

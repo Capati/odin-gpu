@@ -337,7 +337,6 @@ Feature_Name :: enum i32 {
     // This is a native only feature.
     Subgroup_Size_Control,
 
-    // Native
     // Allows the use of immediate data: small, fast blocks of memory that can
     // be updated inside a render pass, compute pass, or render bundle encoder.
     //
@@ -352,7 +351,8 @@ Feature_Name :: enum i32 {
     // - Vulkan
     // - Metal
     // - OpenGL (emulated with uniforms)
-    // - WebGPU
+    // - WebGPU (when the browser exposes the WGSL `immediate_address_space`
+    //   extension; WebGL2 emulates it with uniforms)
     //
     // This is a web and native feature.
     Immediates,

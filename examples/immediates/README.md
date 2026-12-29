@@ -4,7 +4,8 @@ Renders a ring of spheres, passing each sphere's color and position to the
 vertex shader as immediate data (`var<immediate>`) instead of a per-object
 uniform buffer or bind group. Requires the `Immediates` feature and adapter
 limits; supported natively on Vulkan, Direct3D 11 and OpenGL, and on the web
-through WebGPU and WebGL2.
+through WebGPU (browsers exposing the `immediate_address_space` WGSL extension)
+and WebGL2.
 
 Immediate data is the WebGPU term for a small per-draw block recorded in the
 command stream with `render_pass_set_immediates`. Vulkan implements it with push

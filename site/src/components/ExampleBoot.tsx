@@ -177,7 +177,11 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
         (res) => res.ok,
         () => true,
       );
-    const startVariant = async (wasmPath: string, useWebGpu: boolean) => {
+    const startVariant = async (
+      wasmPath: string,
+      useWebGpu: boolean,
+      allowWebglFallback: boolean,
+    ) => {
       if (!(await exists(wasmPath))) {
         fail(
           `Missing ${wasmPath} for this example. Build it first with site/tools/build_web_all.py, or wait for the Pages CI deploy.`,
@@ -187,6 +191,17 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
       try {
         await boot(wasmPath, useWebGpu, finish);
       } catch (e) {
+        // Some examples use WebGPU capabilities newer than the browser. In
+        // auto mode prefer the working WebGL2 build over a broken canvas.
+        if (useWebGpu && allowWebglFallback) {
+          const fallbackPath = wasmFilename("webgl2", name);
+          if (await exists(fallbackPath)) {
+            const url = new URL(window.location.href);
+            url.searchParams.set("backend", "webgl2");
+            window.location.replace(url.toString());
+            return;
+          }
+        }
         fail(`Failed to start: ${e instanceof Error ? e.message : String(e)}`);
       }
     };
@@ -216,7 +231,12 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
       }
 
       setActiveBackend(backend);
-      await startVariant(wasmFilename(backend, name), backend === "webgpu");
+      const autoFallback = effective === "auto" && webgl && caps.webgl2;
+      await startVariant(
+        wasmFilename(backend, name),
+        backend === "webgpu",
+        autoFallback,
+      );
     };
     void start();
     return () => window.clearTimeout(fallbackTimer);

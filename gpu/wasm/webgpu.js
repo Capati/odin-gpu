@@ -210,6 +210,9 @@
       'unorm10-10-10-2',
       'unorm8x4-bgra',
     ],
+    // Ordinal 22 is `gpu.Feature_Name.Immediates`. WebGPU treats immediates as
+    // a core capability instead of a `GPUFeatureName`, so the shim maps it to
+    // the WGSL `immediate_address_space` extension and tracks it per device.
     FeatureName: [
       'depth-clip-control',
       'depth32float-stencil8',
@@ -233,6 +236,7 @@
       'primitive-index',
       'texture-component-swizzle',
       'subgroup-size-control',
+      'immediates',
     ],
     // `gpu.Instance_Feature_Name` has no `Undefined` sentinel, so `Timed_Wait_Any`
     // is ordinal 0. The shim only advertises the one feature it implements.
@@ -403,6 +407,29 @@
     [null, 4], // max_ray_dispatch_count
     [null, 4], // max_ray_recursion_depth
   ];
+
+  /** `gpu.Feature_Name.Immediates` ordinal. */
+  const FEATURE_IMMEDIATES = 22;
+
+  /**
+   * Returns whether the browser implements WebGPU immediate data.
+   *
+   * Immediates are a core WebGPU capability rather than an optional
+   * `GPUFeatureName`. Chrome 149+ exposes the WGSL `immediate_address_space`
+   * extension; future browsers may advertise it solely through the encoder API.
+   */
+  function webgpuSupportsImmediates() {
+    const gpu = globalThis.navigator?.gpu;
+    const hasLanguageFeature =
+      typeof gpu?.wgslLanguageFeatures?.has === 'function' &&
+      gpu.wgslLanguageFeatures.has('immediate_address_space');
+    const encoder = globalThis.GPURenderPassEncoder;
+    const hasEncoderApi =
+      typeof encoder === 'function' &&
+      typeof encoder.prototype.setImmediates === 'function';
+    return (hasLanguageFeature && (typeof encoder !== 'function' || hasEncoderApi)) ||
+      hasEncoderApi;
+  }
 
   /**
    * `gpu.Shader_Source` is a union: a 28-byte payload followed by the tag byte
@@ -805,8 +832,9 @@
      *
      * @param {GPUSupportedFeatures} features
      * @param {number} ptr
+     * @param {boolean} includeImmediates Whether the immediates feature applies.
      */
-    genericGetFeatures(features, ptr) {
+    genericGetFeatures(features, ptr, includeImmediates = false) {
       this.assert(ptr != 0);
 
       const LEN_OFFSET = this.sizes.Features[0] - this.mem.intSize;
@@ -814,7 +842,11 @@
 
       let count = 0;
       ENUMS.FeatureName.forEach((feature, ordinal) => {
-        if (feature && features.has(feature) && count < CAPACITY) {
+        const supported =
+          ordinal === FEATURE_IMMEDIATES
+            ? includeImmediates
+            : feature !== undefined && features.has(feature);
+        if (supported && count < CAPACITY) {
           this.mem.storeI32(ptr + count * 4, ordinal);
           count += 1;
         }
@@ -885,30 +917,6 @@
       this.mem.storeI32(off(4), info.subgroupMaxSize);
 
       return STATUS_SUCCESS;
-    }
-
-    /**
-     * @param {number} ptr
-     * @returns {GPUFeatureName}
-     */
-    FeatureNamePtr(ptr) {
-      const ordinal = this.mem.loadI32(ptr);
-      const name = ENUMS.FeatureName[ordinal];
-      if (name === undefined) {
-        // Native-only feature: WebGPU has no name to request, and dropping it
-        // silently would create a device without a capability the caller asked
-        // for. Fail the request instead.
-        throw new Error(`feature ordinal ${ordinal} has no WebGPU equivalent`);
-      }
-      return name;
-    }
-
-    /**
-     * @param {number} featureInt
-     * @returns {GPUFeatureName}
-     */
-    FeatureName(featureInt) {
-      return ENUMS.FeatureName[featureInt];
     }
 
     /**
@@ -1960,7 +1968,11 @@
          */
         webgpuAdapterGetFeatures: (adapterIdx, featuresPtr) => {
           const adapter = this.adapters.get(adapterIdx);
-          this.genericGetFeatures(adapter.features, featuresPtr);
+          this.genericGetFeatures(
+            adapter.features,
+            featuresPtr,
+            webgpuSupportsImmediates(),
+          );
         },
 
         /**
@@ -1990,6 +2002,7 @@
          * @returns {boolean}
          */
         webgpuAdapterHasFeature: (adapterIdx, featureInt) => {
+          if (featureInt === FEATURE_IMMEDIATES) return webgpuSupportsImmediates();
           const adapter = this.adapters.get(adapterIdx);
           return adapter.features.has(ENUMS.FeatureName[featureInt]);
         },
@@ -2033,6 +2046,30 @@
             const requiredFeaturesData = this.mem.loadPtr(off(4));
             const requiredFeaturesLen = this.mem.loadUint(off(this.mem.intSize));
 
+            const requiredFeatures = [];
+            let immediatesRequested = false;
+            for (let i = 0; i < requiredFeaturesLen; i += 1) {
+              const ordinal = this.mem.loadI32(requiredFeaturesData + i * 4);
+              if (ordinal === FEATURE_IMMEDIATES) {
+                if (!webgpuSupportsImmediates()) {
+                  throw new Error(
+                    'WebGPU immediates are not supported by this browser ' +
+                      '(WGSL immediate_address_space is unavailable)',
+                  );
+                }
+                immediatesRequested = true;
+                continue;
+              }
+              const name = ENUMS.FeatureName[ordinal];
+              if (name === undefined) {
+                // Native-only feature: WebGPU has no name to request, and
+                // dropping it silently would create a device without a
+                // capability the caller asked for. Fail the request instead.
+                throw new Error(`feature ordinal ${ordinal} has no WebGPU equivalent`);
+              }
+              requiredFeatures.push(name);
+            }
+
             // Inline struct: read from the shared cursor, which advances past it.
             const limits = this.LimitsInline(off);
 
@@ -2049,12 +2086,7 @@
             /** @type {GPUDeviceDescriptor} */
             const descriptor = {
               label,
-              requiredFeatures: this.array(
-                requiredFeaturesLen,
-                requiredFeaturesData,
-                this.FeatureNamePtr,
-                4,
-              ),
+              requiredFeatures,
               requiredLimits,
               defaultQueue,
             };
@@ -2074,6 +2106,10 @@
             // accessors.
             device.__adapterIdx = adapterIdx;
             device.__instanceIdx = adapter.__instanceIdx ?? 0;
+            // Immediates is core in WebGPU, so it is omitted from
+            // `requiredFeatures` but still needs to appear in the device's
+            // reported feature set when the caller enabled it.
+            device.__odinImmediates = immediatesRequested;
 
             if (deviceLostCallbackInfo.callback !== null) {
               device.lost.then((info) => {
@@ -2808,7 +2844,8 @@
         },
 
         webgpuComputePassEncoderSetImmediates: (computePassEncoderIdx, offset, data, size) => {
-          //
+          const computePassEncoder = this.computePassEncoders.getPacked(computePassEncoderIdx);
+          computePassEncoder.setImmediates(offset, this.mem.loadBytes(data, size));
         },
 
         /**
@@ -2996,7 +3033,7 @@
           const off = this.struct(descriptorPtr);
           const { ptr: lp, len: ll } = this.readSlice(off); // 0 label
           const { ptr: bp, len: bl } = this.readSlice(off); // 8 bind_group_layouts
-          off(4); // 16 immediate_size (no web equivalent)
+          const immediateSize = this.mem.loadU32(off(4)); // 16 immediate_size
 
           /** @type {GPUPipelineLayoutDescriptor} */
           const descriptor = {
@@ -3008,9 +3045,8 @@
               16,
             ),
           };
-
-          if (this.mem.loadU32(descriptorPtr + 16) !== 0) {
-            console.warn('immediate_size is not supported on the web, ignoring');
+          if (immediateSize !== 0) {
+            descriptor.immediateSize = immediateSize;
           }
 
           const pipelineLayout = device.createPipelineLayout(descriptor);
@@ -3276,7 +3312,11 @@
          */
         webgpuDeviceGetFeatures: (deviceIdx, featuresPtr) => {
           const device = this.devices.get(deviceIdx);
-          this.genericGetFeatures(device.features, featuresPtr);
+          this.genericGetFeatures(
+            device.features,
+            featuresPtr,
+            device.__odinImmediates === true,
+          );
         },
 
         /**
@@ -3316,6 +3356,7 @@
          */
         webgpuDeviceHasFeature: (deviceIdx, featureInt) => {
           const device = this.devices.get(deviceIdx);
+          if (featureInt === FEATURE_IMMEDIATES) return device.__odinImmediates === true;
           return device.features.has(ENUMS.FeatureName[featureInt]);
         },
 
@@ -3872,7 +3913,8 @@
         },
 
         webgpuRenderBundleEncoderSetImmediates: (renderBundleEncoderIdx, offset, data, size) => {
-          //
+          const renderBundleEncoder = this.renderBundleEncoders.getPacked(renderBundleEncoderIdx);
+          renderBundleEncoder.setImmediates(offset, this.mem.loadBytes(data, size));
         },
 
         /**
@@ -4128,7 +4170,8 @@
         },
 
         webgpuRenderPassEncoderSetImmediates: (renderPassEncoderIdx, offset, data, size) => {
-          //
+          const renderPassEncoder = this.renderPassEncoders.getPacked(renderPassEncoderIdx);
+          renderPassEncoder.setImmediates(offset, this.mem.loadBytes(data, size));
         },
 
         /**

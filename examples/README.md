@@ -96,7 +96,8 @@ Renders a ring of spheres, passing each sphere's color and position to the
 vertex shader as immediate data (`var<immediate>`) instead of a per-object
 uniform buffer or bind group. Vulkan implements immediates with push constants
 and Direct3D 12 with root constants; Direct3D 11 and OpenGL emulate them.
-Requires the `Immediates` feature; runs natively and on WebGPU/WebGL2.
+Requires the `Immediates` feature; runs natively and on WebGPU/WebGL2 (WebGPU
+needs browser support for the WGSL `immediate_address_space` extension).
 
 ### Coordinate System
 

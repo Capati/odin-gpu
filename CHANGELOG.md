@@ -40,6 +40,23 @@
   renders the selected cubemap as a skybox and shades a reflective glTF object
   (sphere/teapot/torusknot/venus) with `texture_cube_array<f32>`, with ImGui
   controls for cube-map index, LOD bias, object type and skybox visibility.
+- `examples/spherical_env_mapping/`: spherical environment mapping example
+  (ported from SaschaWillems/Vulkan's `sphericalenvmapping`): loads a 6-layer
+  256x256 RGBA8 matcap KTX texture array as a `.D2_Array` view, bakes
+  `chinesedragon.gltf` node transforms and material base colors into vertex
+  color, and shades the dragon with a view-space spherical matcap lookup
+  sampled from `texture_2d_array<f32>`; ImGui "Material cap" slider switches
+  layers, and the sphere-map V coordinate is flipped to keep the reference
+  matcap lighting orientation in the Y-up port.
+- `gpu`: `Texture_Descriptor.texture_binding_view_dimension` selects the
+  resolved default binding view dimension and GL/WebGL2 storage target
+  (`.D2`, `.D2_Array`, `.Cube` or `.Cube_Array`). `.Undefined` infers the
+  WebGPU dimension/layer default (`.D2_Array` for layered 2D textures), Cube
+  storage is explicit, cubes require square textures with 6 or a multiple of
+  6 layers, and cube arrays require the `.Cube_Array_Textures` downlevel
+  feature. The KTX/framework texture loaders pass their view dimension through
+  it; CTS covers default/explicit validation and sampling square six-layer
+  `.D2_Array`, `.Cube` and cube-array storage.
 
 ### Changed
 
@@ -48,6 +65,12 @@
 
 ### Fixed
 
+- GL/WebGL2 texture creation now chooses the storage target from the resolved
+  `texture_binding_view_dimension` instead of treating every square six-layer
+  2D texture as a cube map. Six-layer 2D arrays such as `spherical_env_mapping`'s
+  matcap texture now bind as `texture_2d_array` on the GL backend instead of
+  failing sampled-view validation, while explicit `.Cube`/`.Cube_Array` storage
+  still selects cube targets.
 - Windows WGL presentation now paces vsync with `DwmFlush` instead of
   `SwapBuffers`/`wglMakeCurrent`, avoiding the NVIDIA driver's busy-spin wait
   and stabilizing native GL frame pacing.

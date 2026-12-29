@@ -56,12 +56,13 @@ cts_cube_array_sampling :: proc(t: ^testing.T) {
     height :: 4
     layers :: 12
     texture := gpu.device_create_texture(f.device, {
-        usage           = {.Texture_Binding, .Copy_Dst},
-        dimension       = .D2,
-        format          = .RGBA8_Unorm,
-        size            = {width = width, height = height, depth_or_array_layers = layers},
-        mip_level_count = 1,
-        sample_count    = 1,
+        usage                           = {.Texture_Binding, .Copy_Dst},
+        dimension                       = .D2,
+        format                          = .RGBA8_Unorm,
+        size                            = {width = width, height = height, depth_or_array_layers = layers},
+        mip_level_count                 = 1,
+        sample_count                    = 1,
+        texture_binding_view_dimension = .Cube_Array,
     })
     defer gpu.texture_release(texture)
     if texture == {} {

@@ -344,6 +344,38 @@
                 },
 
                 {
+                    "name": "Build Spherical Environment Mapping",
+                    "cmd": ["python", "build.py", "spherical_env_mapping"]
+                },
+                {
+                    "name": "Build Spherical Environment Mapping [release]",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "release"]
+                },
+                {
+                    "name": "Build Spherical Environment Mapping (WebGPU)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "web"]
+                },
+                {
+                    "name": "Build Spherical Environment Mapping (WebGL)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Spherical Environment Mapping",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "run"]
+                },
+                {
+                    "name": "Run Spherical Environment Mapping (GL)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Spherical Environment Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

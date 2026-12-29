@@ -43,6 +43,7 @@ python build.py <name> run
 - [Texture Array](#texture-array)
 - [Texture Binding Arrays](#texture-binding-arrays)
 - [Runtime Mip Map Generation](#runtime-mip-map-generation)
+- [Spherical Environment Mapping](#spherical-environment-mapping)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -289,6 +290,15 @@ the full 10-level mip chain on the GPU at runtime by rendering each level from
 the previous one, and draws it on a lit tunnel mesh. The ImGui overlay switches
 between no mipmaps, bilinear mipmapping and anisotropic mipmapping, and exposes
 a LOD-bias slider that feeds `textureSampleBias`.
+
+### Spherical Environment Mapping
+
+Shades a glTF Chinese dragon with spherical environment mapping (matcaps)
+stored in a 6-layer 256×256 RGBA8 2D texture array. The fragment shader reflects
+the view-space eye vector around the view normal and samples the selected
+matcap layer, while material base colors baked into vertex color reproduce the
+reference's bright green body and dimmer secondary material. The ImGui overlay
+switches between the six material captures.
 
 ### Compute Shader
 

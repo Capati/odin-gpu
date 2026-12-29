@@ -504,6 +504,38 @@
                 },
 
                 {
+                    "name": "Build Text Overlay",
+                    "cmd": ["python", "build.py", "text_overlay"]
+                },
+                {
+                    "name": "Build Text Overlay [release]",
+                    "cmd": ["python", "build.py", "text_overlay", "release"]
+                },
+                {
+                    "name": "Build Text Overlay (WebGPU)",
+                    "cmd": ["python", "build.py", "text_overlay", "web"]
+                },
+                {
+                    "name": "Build Text Overlay (WebGL)",
+                    "cmd": ["python", "build.py", "text_overlay", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Text Overlay",
+                    "cmd": ["python", "build.py", "text_overlay", "run"]
+                },
+                {
+                    "name": "Run Text Overlay (GL)",
+                    "cmd": ["python", "build.py", "text_overlay", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Text Overlay (D3D11)",
+                    "cmd": ["python", "build.py", "text_overlay", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

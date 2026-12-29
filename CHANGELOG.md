@@ -4,6 +4,14 @@
 
 ### Added
 
+- `examples/text_overlay/`: text overlay example (ported from
+  SaschaWillems/Vulkan's `textoverlay`): renders a lit `torusknot.gltf` scene
+  and a self-contained bitmap-font overlay in the same render pass. Builds the
+  reference 256x170 R8 stb Consolas atlas from embedded glyph data, generates
+  one quad per character, draws the title/frame-time/GPU/view-matrix/projected
+  label text with an alpha-blended second pipeline (depth test/write disabled),
+  and toggles the overlay with Space. Mirrors the reference Y-down camera to
+  standard Y-up coordinates.
 - `examples/gears/`: Vulkan gears example (ported from SaschaWillems/Vulkan's
   `gears`): generates three procedural animated gears into one shared vertex
   buffer and one shared index buffer, draws each gear with its own index range

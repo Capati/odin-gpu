@@ -48,6 +48,7 @@ python build.py <name> run
 - [Screenshot](#screenshot)
 - [Physical Based Shading Basics](#physical-based-shading-basics)
 - [Gears](#gears)
+- [Text Overlay](#text-overlay)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -338,6 +339,14 @@ buffer and one shared index buffer. Each gear is drawn with its own index range
 and a non-zero `first_instance`; the vertex shader uses `@builtin(instance_index)`
 to select the gear's model matrix from a uniform array. The fragment stage adds
 ambient, diffuse and specular lighting to the per-vertex colors.
+
+### Text Overlay
+
+Draws a lit torus knot and a self-contained bitmap-font overlay in the same
+render pass. The overlay builds a 256x170 R8 font atlas from embedded stb
+Consolas glyph data, generates one textured quad per character, and draws the
+title, frame time/FPS, GPU name, view matrix and a projected world-space label
+with a second alpha-blended pipeline. Space toggles the overlay.
 
 ### Compute Shader
 

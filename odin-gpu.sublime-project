@@ -312,6 +312,38 @@
                 },
 
                 {
+                    "name": "Build Runtime Mip Map Generation",
+                    "cmd": ["python", "build.py", "mipmap_generation"]
+                },
+                {
+                    "name": "Build Runtime Mip Map Generation [release]",
+                    "cmd": ["python", "build.py", "mipmap_generation", "release"]
+                },
+                {
+                    "name": "Build Runtime Mip Map Generation (WebGPU)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "web"]
+                },
+                {
+                    "name": "Build Runtime Mip Map Generation (WebGL)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Runtime Mip Map Generation",
+                    "cmd": ["python", "build.py", "mipmap_generation", "run"]
+                },
+                {
+                    "name": "Run Runtime Mip Map Generation (GL)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Runtime Mip Map Generation (D3D11)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

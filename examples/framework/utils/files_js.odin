@@ -1,11 +1,19 @@
 #+build js
-package application
+/*
+Platform file loading shared by the example framework and opt-in helper
+packages such as `ktx_app`.
+
+On the web `js_utils.js_load_file` fetches the file (async JSPI or sync XHR
+fallback) and allocates the bytes inside wasm; this package copies them into
+the caller's allocator and returns the wasm allocation with `gpu.js_free`.
+*/
+package utils
 
 // Core
 import "core:log"
 
 // Local packages
-import "../../gpu"
+import "../../../gpu"
 
 /*
 Result channel written by the JavaScript file loader: `ptr` is a `js_alloc`

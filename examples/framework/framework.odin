@@ -257,6 +257,9 @@ run :: proc(
         return
     }
     defer if !ok {gpu.device_release(g_ctx.device)}
+    // Release any lazily created framework helpers that own GPU resources
+    // (such as the mipmap generator) before the device goes away.
+    defer if !ok {mipmap_generator_shutdown()}
 
     // Get the default queue
     g_ctx.queue = gpu.device_get_queue(g_ctx.device)
@@ -469,6 +472,9 @@ quit :: proc() {
     if g_ctx.desc.quit_cb != nil {
         g_ctx.desc.quit_cb(&g_ctx)
     }
+
+    // Release framework-owned GPU helpers before the device.
+    mipmap_generator_shutdown()
 
     // Release GPU context
     gpu.surface_capabilities_free_members(g_ctx.caps, g_ctx.allocator)

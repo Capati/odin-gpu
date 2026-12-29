@@ -41,6 +41,7 @@ python build.py <name> run
 - [Texture Mapping](#texture-mapping)
 - [Texture Array](#texture-array)
 - [Texture Binding Arrays](#texture-binding-arrays)
+- [Runtime Mip Map Generation](#runtime-mip-map-generation)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -271,6 +272,14 @@ and `binding_array<sampler>`) and indexes them at runtime, ported from wgpu's
 dynamic-offset uniform buffer (two draws) and non-uniform indexing through a
 flat per-vertex index (one draw), switchable in ImGui. Requires Vulkan
 descriptor indexing with binding-array support. Native Vulkan-only example.
+
+### Runtime Mip Map Generation
+
+Loads a 512×512 RGBA8 metal plate KTX that stores only its base level, builds
+the full 10-level mip chain on the GPU at runtime by rendering each level from
+the previous one, and draws it on a lit tunnel mesh. The ImGui overlay switches
+between no mipmaps, bilinear mipmapping and anisotropic mipmapping, and exposes
+a LOD-bias slider that feeds `textureSampleBias`.
 
 ### Compute Shader
 

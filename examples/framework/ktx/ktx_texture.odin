@@ -15,7 +15,7 @@ package ktx_app
 // Local packages
 import "../../../gpu"
 import ktx "../../../utils/libktx"
-import app ".."
+import fw_utils "../utils"
 
 /*
 Options for creating a GPU texture from a `utils/libktx` texture.
@@ -23,11 +23,18 @@ Options for creating a GPU texture from a `utils/libktx` texture.
 `usage` defaults to `{.Texture_Binding, .Copy_Dst}` and `Copy_Dst` is always
 added because the upload writes through `gpu.queue_write_texture`. Leave
 `view_dimension` as `.Undefined` to derive it from the KTX shape.
+
+When `generate_mipmaps` is true, the source must be a 2D single-layer texture
+with only its base level (the metalplate_nomips asset case): the GPU texture is
+allocated with `gpu.max_mip_levels(width, height)` levels, level 0 is uploaded,
+and the `framework/utils` mipmap generator builds the remaining levels with
+render passes.
 */
 Ktx_Texture_Options :: struct {
-    label:          string,
-    usage:          gpu.Texture_Usages,
-    view_dimension: gpu.Texture_View_Dimension,
+    label:            string,
+    usage:            gpu.Texture_Usages,
+    view_dimension:   gpu.Texture_View_Dimension,
+    generate_mipmaps: bool,
 }
 
 /*
@@ -307,7 +314,8 @@ ktx_texture_init :: proc(
     num_layers := max(u32(1), source.num_layers)
     num_faces := max(u32(1), source.num_faces)
     is_cube := source.is_cubemap && num_faces == 6
-    mip_levels := max(u32(1), source.num_levels)
+    source_mip_levels := max(u32(1), source.num_levels)
+    mip_levels := source_mip_levels
 
     dimension := gpu.Texture_Dimension.D2
     view_dimension := gpu.Texture_View_Dimension.D2
@@ -340,11 +348,24 @@ ktx_texture_init :: proc(
         view_dimension = .D1
     }
 
+    if options.generate_mipmaps {
+        // The runtime mipmap generator renders into per-level views and samples
+        // per-level source views of the same texture.
+        if dimension != .D2 || source.num_dimensions != 2 ||
+           source.is_array || is_cube || source_mip_levels > 1 {
+            return .Unsupported_Feature
+        }
+        mip_levels = gpu.max_mip_levels(source.base_width, source.base_height)
+    }
+
     usage := options.usage
     if usage == {} {
         usage = {.Texture_Binding, .Copy_Dst}
     } else {
         usage |= {.Copy_Dst}
+    }
+    if options.generate_mipmaps {
+        usage |= {.Render_Attachment, .Texture_Binding}
     }
 
     handle := gpu.device_create_texture(
@@ -391,7 +412,7 @@ ktx_texture_init :: proc(
         return .Invalid_Value
     }
 
-    for level in 0 ..< mip_levels {
+    for level in 0 ..< source_mip_levels {
         level_width := max(u32(1), source.base_width >> level)
         level_height := max(u32(1), source.base_height >> level)
         if dimension == .D3 {
@@ -500,6 +521,23 @@ ktx_texture_init :: proc(
         }
     }
 
+    if options.generate_mipmaps && mip_levels > 1 {
+        if !fw_utils.generate_mipmaps(
+            device,
+            queue,
+            handle,
+            source.base_width,
+            source.base_height,
+            mip_levels,
+            texture_format,
+            loc = loc,
+        ) {
+            gpu.texture_view_release(view, loc)
+            gpu.texture_release(handle, loc)
+            return .Invalid_Value
+        }
+    }
+
     result^ = {
         handle = handle,
         view = view,
@@ -551,7 +589,7 @@ ktx_texture_init_from_file :: proc(
     if result == nil || path == "" {
         return .Invalid_Value
     }
-    data, ok := app.load_file(path, allocator)
+    data, ok := fw_utils.load_file(path, allocator)
     if !ok {
         return .File_Open_Failed
     }

@@ -26,6 +26,14 @@
   `binding_array<sampler>` and switches between uniform indexing (dynamic-offset
   uniform buffer, two draws) and non-uniform indexing (flat per-vertex index,
   one draw) in ImGui.
+- `examples/mipmap_generation/`: runtime mipmap generation example (ported from
+  SaschaWillems/Vulkan's `texturemipmapgen`): loads a single-level 512x512 RGBA8
+  KTX, builds its full 10-level mip chain on the GPU with the new shared
+  `framework/utils` mipmap generator (`ktx_app` gained a `generate_mipmaps`
+  option, `app.texture_init` now uses the cached wrapper, and the shared file
+  loader moved to `framework/utils` so `ktx_app` no longer imports the parent
+  application package), and renders a lit tunnel with no-mipmap, bilinear and
+  anisotropic sampler modes plus an ImGui LOD-bias slider.
 
 ### Changed
 

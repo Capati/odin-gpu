@@ -1,5 +1,8 @@
 package application
 
+// Core
+import "core:log"
+
 // Vendor
 import "../../gpu"
 
@@ -97,9 +100,18 @@ texture_init :: proc(texture: ^Texture, desc: Texture_Descriptor, loc := #caller
         }
     }
 
-    // Generate mipmaps if requested
+    // Generate the remaining mip levels on the GPU from the uploaded level 0.
     if desc.generate_mipmaps && mip_level_count > 1 && len(desc.pixels) > 0 {
-        // generate_mipmaps(texture.handle, desc.mipmap_view_dimension, loc)
+        if !generate_mipmaps(
+            texture.handle,
+            width,
+            height,
+            mip_level_count,
+            format,
+            loc,
+        ) {
+            log.errorf("Failed to generate mipmaps for texture '%s'", desc.label, location = loc)
+        }
     }
 
     // Texture view

@@ -632,6 +632,38 @@
                 },
 
                 {
+                    "name": "Build Deferred Shading",
+                    "cmd": ["python", "build.py", "deferred"]
+                },
+                {
+                    "name": "Build Deferred Shading [release]",
+                    "cmd": ["python", "build.py", "deferred", "release"]
+                },
+                {
+                    "name": "Build Deferred Shading (WebGPU)",
+                    "cmd": ["python", "build.py", "deferred", "web"]
+                },
+                {
+                    "name": "Build Deferred Shading (WebGL)",
+                    "cmd": ["python", "build.py", "deferred", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Deferred Shading",
+                    "cmd": ["python", "build.py", "deferred", "run"]
+                },
+                {
+                    "name": "Run Deferred Shading (GL)",
+                    "cmd": ["python", "build.py", "deferred", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Deferred Shading (D3D11)",
+                    "cmd": ["python", "build.py", "deferred", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

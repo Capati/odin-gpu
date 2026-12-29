@@ -4,6 +4,15 @@
 
 ### Added
 
+- `examples/deferred/`: deferred shading example (ported from
+  SaschaWillems/Vulkan's `deferred`): renders armor (three instances) and a
+  stone floor into a fixed 2048x2048 three-attachment G-buffer (`RGBA16_Float`
+  position/normal, `RGBA8_Unorm` albedo with specular alpha) plus depth, then
+  lights the scene in a fullscreen composition pass with six animated point
+  lights. Uses separate scene and composition bind group layouts and a Display
+  combo for the final composition or Position/Normals/Albedo/Specular debug
+  targets; loads four `1024x1024` KTX material textures and includes a Pause
+  (P) toggle for the light timer.
 - `examples/particle_system/`: CPU based particle system example (ported from
   SaschaWillems/Vulkan's `particlesystem`): simulates 512 flame/smoke particles
   on the host, uploads the `Particle` struct as a 68-byte per-instance vertex

@@ -51,6 +51,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   offscreen: "Rendering",
   radial_blur: "Rendering",
   particle_system: "Rendering",
+  deferred: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

@@ -52,6 +52,7 @@ python build.py <name> run
 - [Offscreen Rendering](#offscreen-rendering)
 - [Full Screen Radial Blur Effect](#full-screen-radial-blur-effect)
 - [CPU Based Particle System](#cpu-based-particle-system)
+- [Deferred Shading](#deferred-shading)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -375,6 +376,15 @@ reference point-sprite size without `gl_PointSize`, blended with premultiplied
 alpha over a normal-mapped fireplace environment lit by an orbiting
 view-space light. The **Pause (P)** checkbox or `P` key freezes the simulation
 and light timer.
+
+### Deferred Shading
+
+Renders armor and a stone floor into a fixed 2048x2048 three-attachment G-buffer
+(`RGBA16_Float` position and normal, `RGBA8_Unorm` albedo/specular) plus depth,
+then lights the scene from those textures in a fullscreen composition pass with
+six animated point lights. The ImGui **Display** combo switches between the
+final composition and the Position, Normals, Albedo and Specular G-buffer
+channels; `P` or the **Pause (P)** checkbox freezes the light timer.
 
 ### Compute Shader
 

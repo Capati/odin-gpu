@@ -4,6 +4,15 @@
 
 ### Added
 
+- `examples/pbr_basic/`: physical based shading basics example (ported from
+  SaschaWillems/Vulkan's `pbrbasic`): renders a 7x7 grid of the selected
+  `sphere`/`teapot`/`torusknot`/`venus` glTF model with a Cook-Torrance
+  specular BRDF (GGX D, Schlick-GGX G, Schlick Fresnel) and four animated point
+  lights; grid positions and metallic/roughness/material color are supplied
+  through per-instance vertex attributes in one instanced draw call, with ImGui
+  Material and Object type combos. Baked models are centered and uniformly fit
+  to their grid cell (sphere/torusknot/venus at extent 2.0, teapot at 3.0) to
+  avoid the upstream grid's oversized overlapping teapots.
 - `examples/screenshot/`: screenshot readback example (ported from
   SaschaWillems/Vulkan's `screenshot`): bakes and renders `chinesedragon.gltf`,
   copies the swapchain texture into a 256-byte-row-aligned `Map_Read` buffer

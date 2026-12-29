@@ -46,6 +46,7 @@ python build.py <name> run
 - [Runtime Mip Map Generation](#runtime-mip-map-generation)
 - [Spherical Environment Mapping](#spherical-environment-mapping)
 - [Screenshot](#screenshot)
+- [Physical Based Shading Basics](#physical-based-shading-basics)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -320,6 +321,14 @@ binary PPM image when the ImGui **Take screenshot** button is clicked. The
 example copies the swapchain texture into a 256-byte-row-aligned `Map_Read`
 buffer, maps it synchronously, converts BGRA/RGBA pixels to P6 PPM, and saves
 `screenshot.ppm` natively or triggers a browser download on the web.
+
+### Physical Based Shading Basics
+
+Renders a 7x7 grid of the selected glTF model with a Cook-Torrance specular BRDF
+driven by four point lights. The grid varies metallic left-to-right and
+roughness top-to-bottom, and the ImGui overlay selects the base material color
+and object type. Grid positions and PBR parameters are supplied through
+per-instance vertex attributes, so all 49 cells draw in one instanced call.
 
 ### Compute Shader
 

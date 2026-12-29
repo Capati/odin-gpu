@@ -440,6 +440,38 @@
                 },
 
                 {
+                    "name": "Build Physical Based Shading Basics",
+                    "cmd": ["python", "build.py", "pbr_basic"]
+                },
+                {
+                    "name": "Build Physical Based Shading Basics [release]",
+                    "cmd": ["python", "build.py", "pbr_basic", "release"]
+                },
+                {
+                    "name": "Build Physical Based Shading Basics (WebGPU)",
+                    "cmd": ["python", "build.py", "pbr_basic", "web"]
+                },
+                {
+                    "name": "Build Physical Based Shading Basics (WebGL)",
+                    "cmd": ["python", "build.py", "pbr_basic", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Physical Based Shading Basics",
+                    "cmd": ["python", "build.py", "pbr_basic", "run"]
+                },
+                {
+                    "name": "Run Physical Based Shading Basics (GL)",
+                    "cmd": ["python", "build.py", "pbr_basic", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Physical Based Shading Basics (D3D11)",
+                    "cmd": ["python", "build.py", "pbr_basic", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

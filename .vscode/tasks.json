@@ -2,9 +2,9 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Run",
+            "label": "Build / Run Example",
             "type": "shell",
-            "command": "python build.py ${input:exampleName} run",
+            "command": "python build.py ${input:exampleName} ${input:exampleAction} ${input:exampleBackend}",
             "options": {
                 "cwd": "${workspaceFolder}/examples"
             },
@@ -17,45 +17,13 @@
                 "panel": "shared"
             },
             "problemMatcher": []
-        },
-        {
-            "label": "Build",
-            "type": "shell",
-            "command": "python build.py ${input:exampleName}",
-            "options": {
-                "cwd": "${workspaceFolder}/examples"
-            },
-            "group": {
-                "kind": "build",
-            },
-            "presentation": {
-                "reveal": "always",
-                "panel": "shared"
-            },
-            "problemMatcher": []
-        },
-        {
-            "label": "Build (release)",
-            "type": "shell",
-            "command": "python build.py ${input:exampleName} release",
-            "options": {
-                "cwd": "${workspaceFolder}/examples"
-            },
-            "group": {
-                "kind": "build",
-            },
-            "presentation": {
-                "reveal": "always",
-                "panel": "shared"
-            },
-            "problemMatcher": []
         }
     ],
     "inputs": [
         {
             "id": "exampleName",
             "type": "pickString",
-            "description": "Select the example to run",
+            "description": "Select the example",
             "options": [
                 "blend",
                 "clear_screen",
@@ -67,28 +35,117 @@
                 "game_of_life",
                 "gltf_cube",
                 "gltf_viewer",
+                "hdr_bloom",
                 "imgui",
+                "immediates",
                 "info",
                 "instanced_cube",
+                "mesh_shader",
                 "microui",
                 "minimal",
+                "msaa",
                 "obj_model",
                 "occlusion_query",
                 "out_of_bounds_viewport",
                 "points",
                 "pristine_grid",
                 "prng",
+                "ray_traced_triangle",
                 "render_bundles",
                 "rotating_cube",
+                "shadow_mapping",
+                "specialization_constants",
                 "square",
                 "stencil_triangles",
                 "texture_3d",
+                "texture_array",
+                "texture_binding_arrays",
+                "texture_mapping",
                 "textured_cube",
                 "threaded_upload",
                 "timestamp_query",
                 "triangle",
                 "two_cubes",
-                "vertex_buffer",
+                "vertex_attributes",
+                "vertex_buffer"
+            ]
+        },
+        {
+            "id": "exampleAction",
+            "type": "pickString",
+            "description": "Build/run mode",
+            "options": [
+                {
+                    "label": "Run (debug)",
+                    "value": "run"
+                },
+                {
+                    "label": "Build (debug)",
+                    "value": ""
+                },
+                {
+                    "label": "Build (release)",
+                    "value": "release"
+                },
+                {
+                    "label": "Run (release)",
+                    "value": "release run"
+                },
+                {
+                    "label": "Build (web / WebGPU)",
+                    "value": "web"
+                },
+                {
+                    "label": "Build (web / WebGPU, release)",
+                    "value": "web release"
+                },
+                {
+                    "label": "Run (debug, measure frame time)",
+                    "value": "run measure"
+                },
+                {
+                    "label": "Run (release, measure frame time)",
+                    "value": "release run measure"
+                },
+                {
+                    "label": "Clean + Build (debug)",
+                    "value": "clean"
+                },
+                {
+                    "label": "Clean + Run (debug)",
+                    "value": "clean run"
+                }
+            ]
+        },
+        {
+            "id": "exampleBackend",
+            "type": "pickString",
+            "description": "GPU backend (GL also selects WebGL for web builds)",
+            "options": [
+                {
+                    "label": "Default (auto)",
+                    "value": ""
+                },
+                {
+                    "label": "Vulkan",
+                    "value": "-define:GPU_DEFAULT_BACKEND=Vulkan"
+                },
+                {
+                    "label": "OpenGL / WebGL (GL)",
+                    "value": "-define:GPU_DEFAULT_BACKEND=GL"
+                },
+                {
+                    "label": "Direct3D 11 (DX11)",
+                    "value": "-define:GPU_DEFAULT_BACKEND=DX11"
+                },
+                {
+                    "label": "Direct3D 12 (DX12)",
+                    "value": "-define:GPU_DEFAULT_BACKEND=DX12"
+                },
+                {
+                    "label": "Metal",
+                    "value": "-define:GPU_DEFAULT_BACKEND=Metal"
+                }
             ]
         }
     ]

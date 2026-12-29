@@ -17,8 +17,9 @@ What this example teaches:
     ImGui slider. The fragment shader passes it to `textureSampleBias`, so
     raising the slider selects coarser mip levels and visibly blurs the plate.
   - Basic 3D rendering. A 4-vertex, 6-index quad is drawn with a depth-tested
-    pipeline from a camera at (0, 0, -2.5), rotated 15 degrees around Y, with a
-    60-degree FOV and a 0.1..256 depth range, matching the reference sample.
+    pipeline from an orbit camera at radius 2.5 around the origin with view
+    rotation (0, 15, 0), a 60-degree FOV and a 0.1..256 depth range, preserving
+    the reference sample's view matrix.
 
 Resource flow:
 
@@ -373,17 +374,15 @@ init_pipeline :: proc(ctx: ^app.Application) {
 /*
 Frames the quad with the reference camera.
 
-Look-at camera at (0, 0, -2.5), rotated 15 degrees around Y, 60-degree vertical
-FOV and a 0.1..256 depth range. The reference sample does not flip Y, so the
-same world-space Y-up camera values apply directly on this port.
+Orbit radius 2.5 around the origin with view rotation (0, 15, 0), 60-degree
+vertical FOV and a 0.1..256 depth range. The reference sample does not flip Y,
+so the Y-up port uses the same view rotation.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -2.5})
-    app.camera_set_rotation(&state.camera, {0, 15, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 2.5, {0, 15, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 256)
 }
 
@@ -426,12 +425,33 @@ init_imgui :: proc(ctx: ^app.Application) -> bool {
 }
 
 /*
+Returns the reference-compatible `ubo.viewPos` vector for the current camera.
+
+The reference texture sample's vertex shader computes
+`outViewVec = ubo.viewPos.xyz - view_position.xyz`, where `view_position` is
+already in view space (`ubo.model` holds the camera view matrix). Its camera
+fills `viewPos` from the negated view-matrix translation with the reference's
+Y-up port sign handling and `w = 0`, not from the world-space eye. Keeping that
+legacy-derived value here preserves the reference screenshot's specular
+highlight; the framework camera exposes the actual world-space eye separately
+as `camera.view_pos`.
+*/
+reference_view_pos :: proc(camera: ^app.Camera) -> [4]f32 {
+    translation := la.matrix_mul_vector(
+        camera.matrices.view,
+        la.Vector4f32{0, 0, 0, 1},
+    )
+    return {-translation.x, translation.y, -translation.z, 0}
+}
+
+/*
 Advances the camera, converts the projection to the [0, 1] clip-depth range and
 uploads the frame uniform block.
 
-`camera.view_pos` is the world-space eye position used by the reference shader's
-`outViewVec = ubo.viewPos.xyz - pos.xyz` calculation. `model_view` receives the
-camera view matrix directly, matching the reference's `ubo.model` upload.
+`model_view` receives the standard camera view matrix, matching the reference's
+`ubo.model` upload. `view_pos` keeps the reference sample's legacy `viewPos`
+formula via `reference_view_pos` so the mixed view-space lighting matches the
+reference image.
 */
 update_uniforms :: proc(ctx: ^app.Application, dt: f32) {
     app.camera_update(&state.camera, dt)
@@ -448,7 +468,7 @@ update_uniforms :: proc(ctx: ^app.Application, dt: f32) {
     state.frame_uniforms = {
         projection = projection,
         model_view = state.camera.matrices.view,
-        view_pos = state.camera.view_pos,
+        view_pos = reference_view_pos(&state.camera),
         lod_bias = state.settings.lod_bias,
     }
     gpu.queue_write_buffer(

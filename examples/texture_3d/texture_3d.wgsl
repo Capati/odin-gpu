@@ -1,6 +1,8 @@
 struct Uniforms {
     projection: mat4x4<f32>,
     model_view: mat4x4<f32>,
+    // Reference-compatible legacy viewPos; see reference_view_pos in the Odin
+    // example. Lighting below uses the reference's mixed view-space formula.
     view_pos: vec4<f32>,
     depth: f32,
 };

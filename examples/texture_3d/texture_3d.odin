@@ -14,7 +14,7 @@ Features:
 - Animated depth slice through the 3D volume
 - Phong lighting (diffuse + specular)
 - GUI button to regenerate the noise texture
-- Camera interaction (LookAt orbit) via mouse
+- Camera interaction (orbit) via mouse
 
 Ref:
 
@@ -303,9 +303,7 @@ init_microui :: proc(ctx: ^app.Application) {
 
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
-    app.camera_set_position(&state.camera, {0, 0, -2.5})
-    app.camera_set_rotation(&state.camera, {0, 15, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 2.5, {0, 15, 0})
     app.camera_set_perspective(&state.camera, 60, f32(ctx.width) / f32(ctx.height), 0.1, 256)
 }
 
@@ -320,10 +318,29 @@ update_projection :: proc(ctx: ^app.Application, width, height: u32) {
     )
 }
 
+/*
+Returns the reference-compatible `viewPos` vector for the current camera.
+
+The reference `texture3d` vertex shader computes
+`outViewVec = ubo.viewPos.xyz - pos.xyz`, where `pos` is the view-space vertex
+position from `ubo.model` (the camera view matrix). Its camera fills `viewPos`
+from the negated view-matrix translation with the reference's Y-up port sign
+handling and `w = 0`, not from the world-space eye. Preserving that value keeps
+the specular highlight matched to the reference screenshot; the framework
+camera exposes the actual world-space eye separately as `camera.view_pos`.
+*/
+reference_view_pos :: proc(camera: ^app.Camera) -> [4]f32 {
+    translation := la.matrix_mul_vector(
+        camera.matrices.view,
+        la.Vector4f32{0, 0, 0, 1},
+    )
+    return {-translation.x, translation.y, -translation.z, 0}
+}
+
 update_uniform_buffer :: proc(ctx: ^app.Application, dt: f32) {
     app.camera_update(&state.camera, dt)
     state.uniforms.model_view = state.camera.matrices.view
-    state.uniforms.view_pos = state.camera.view_pos
+    state.uniforms.view_pos = reference_view_pos(&state.camera)
     state.uniforms.depth += dt * 0.15
     if state.uniforms.depth > 1 {
         state.uniforms.depth -= 1

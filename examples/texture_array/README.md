@@ -147,10 +147,10 @@ until after the bind group itself is released.
 
 ## Camera and frame loop
 
-The reference camera is a look-at camera at `(0, 0, -7.5)` with rotation
-`(-35, 0, 0)`, 45-degree vertical FOV and a `0.1..256` depth range. The
-projection is converted from the framework's OpenGL depth convention to `[0, 1]`
-clip depth.
+The camera orbits the origin at radius 7.5 with view rotation `(-35, 0, 0)`,
+45-degree vertical FOV and a `0.1..256` depth range, preserving the reference
+view matrix. The projection is converted from the framework's OpenGL depth
+convention to `[0, 1]` clip depth.
 
 Each frame:
 

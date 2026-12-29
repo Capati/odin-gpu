@@ -36,8 +36,9 @@ Y-up adaptation:
     mirrors the Y-dependent shader terms: the cube-array lookup keeps only the
     reference's X flip in the skybox and Z flip in the reflection direction
     (undoing the Y flips) so the cubemap faces stay upright, and the fixed
-    view-space light moves from (0, -5, 5) to (0, 5, 5). The camera stays at
-    (0, 0, -4) with zero rotation, matching the reference view matrix.
+    view-space light moves from (0, -5, 5) to (0, 5, 5). The orbit camera has
+    radius 4 around the origin and zero view rotation (world-space eye
+    (0, 0, 4)), matching the reference view matrix.
 
 Resource flow:
 
@@ -54,8 +55,9 @@ Resource flow:
   5. `init_pipelines` creates the skybox (cull front, depth test disabled) and
      reflection (cull back, depth test/write) pipelines from the same WGSL
      module.
-  6. `init_camera` sets up the look-at camera at (0, 0, -4), 60-degree FOV,
-     0.1..256 depth range, and the window depth target/ImGui overlay.
+  6. `init_camera` sets up the orbit camera at radius 4 around the origin with
+     zero view rotation, 60-degree FOV, 0.1..256 depth range, and the window
+     depth target/ImGui overlay.
   7. `iterate` updates the camera, uploads projection/view/inverse-view, LOD
      bias and cube-map index, draws the optional skybox then the object, and
      renders the ImGui overlay.
@@ -563,18 +565,16 @@ init_pipelines :: proc(ctx: ^app.Application) {
 /*
 Sets up the reference camera.
 
-The sample uses a look-at camera at (0, 0, -4) with the default zero rotation
-(so it looks at the object at the origin), a 60-degree vertical FOV, a
-0.1..256 depth range and a 0.25 rotation speed. Mouse drag orbits; the skybox
-view uses only the view matrix's rotation, so the camera stays inside it.
+The sample orbits the object at the origin at radius 4 with the default zero
+view rotation, a 60-degree vertical FOV, a 0.1..256 depth range and a 0.25
+rotation speed. Mouse drag orbits; the skybox view uses only the view matrix's
+rotation, so the camera stays inside it.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -4})
-    app.camera_set_rotation(&state.camera, {0, 0, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 4, {0, 0, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 256)
     app.camera_set_rotation_speed(&state.camera, 0.25)
 }

@@ -60,6 +60,14 @@
 
 ### Changed
 
+- `examples/framework`: redesigned the shared camera around standard Y-up
+  world-space semantics (`Camera.position` is the world-space eye, `rotation`
+  is Y-up Euler degrees, `target` is the orbit pivot, `view = R *
+  translate(-position)`, `view_pos` mirrors the eye with `w = 1`). Renamed
+  `.Look_At` to `.Orbit`, removed `flip_y`/hidden Y negations, added
+  `camera_set_orbit`, `camera_look_at` and forward/right/up basis accessors,
+  and migrated all examples and camera tests while preserving their initial
+  view matrices.
 - Moved the backend performance checklist from `tools/PERFORMANCE.md` to
   `docs/PERFORMANCE.md`, alongside the formatting guidelines.
 
@@ -69,6 +77,13 @@
   payloads and keep `Document.json` as the BOM-free JSON text. Blender's glTF
   exporter emits a BOM, which previously made the `animated_cube_cam.gltf`
   framework load test fail with `Invalid_Json`.
+- `examples/texture_mapping` and `examples/texture_3d` now compute the
+  reference-compatible legacy `viewPos` locally (negated view-matrix
+  translation) so their mixed view-space shading matches the reference
+  screenshots with the standard camera; `vertex_attributes` uploads
+  `camera.view_pos` directly. First-person movement now follows the
+  view-consistent forward/right basis, inverted mouse axes apply to their
+  matching screen axis, and gamepad rotation uses `rotation_speed`.
 - The WebGPU shim now implements the `Immediates` feature (via the browser's
   WGSL `immediate_address_space` extension), pipeline-layout `immediateSize`,
   and `setImmediates` on render passes, compute passes and render bundles.

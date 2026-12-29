@@ -13,7 +13,7 @@ Features:
 - Animated depth slice through the 3D volume
 - Phong lighting (diffuse + specular)
 - GUI button to regenerate the noise texture
-- Camera interaction (LookAt orbit) via mouse
+- Camera interaction (orbit) via mouse
 
 Ref:
 

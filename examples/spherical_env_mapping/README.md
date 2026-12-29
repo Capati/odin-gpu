@@ -117,10 +117,10 @@ combines both meshes into one vertex/index buffer. The interleaved layout is
 ### Y-up adaptation
 
 The reference loads the model with `FlipY` (Y-down world). This port keeps
-glTF's Y-up geometry and node transforms, keeps the reference camera position
-`(0, 0, -3.5)`, and mirrors the pitch from `-25` to `+25` degrees (rotation
-`(25, 23.75, 0)`), following the `shadow_mapping` convention. Because the
-camera/geometry adaptation mirrors view-space Y relative to the reference, the
+glTF's Y-up geometry and node transforms, orbits the origin at radius 3.5, and
+mirrors the pitch from `-25` to `+25` degrees (view rotation `(25, 23.75, 0)`),
+following the `shadow_mapping` convention. Because the camera/geometry
+adaptation mirrors view-space Y relative to the reference, the
 matcap sphere-map lookup flips V (`0.5 - r.y / m`) so the lighting highlights
 keep the same screen orientation as the reference image. The matcap lookup uses
 view-space eye position/normal and the view-space normal matrix, so the rest of
@@ -133,8 +133,9 @@ depth testing/writing with `.Less_Equal` against a window-sized
 `DEFAULT_DEPTH_FORMAT` target, no blending and one swapchain color target. The
 scene pass clears to `(0.025, 0.025, 0.025, 1.0)`.
 
-The look-at camera sits at `(0, 0, -3.5)`, rotation `(25, 23.75, 0)`, 60° FOV,
-0.1..256 depth range and 0.75 rotation speed. Mouse drag orbits the dragon.
+The camera orbits the origin at radius 3.5 with view rotation `(25, 23.75, 0)`,
+60° FOV, 0.1..256 depth range and 0.75 rotation speed. Mouse drag orbits the
+dragon.
 
 Each frame:
 
@@ -150,7 +151,7 @@ Each frame:
 ## Controls
 
 - **Material cap** slider: selects matcap layer 0..5 (default 0).
-- **Mouse drag**: orbit the look-at camera.
+- **Mouse drag**: orbit the camera.
 
 ## Resource lifetime
 

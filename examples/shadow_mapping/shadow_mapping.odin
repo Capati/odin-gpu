@@ -15,9 +15,9 @@ The example loads two glTF scenes (`vulkanscene_shadow.gltf` and
 and each primitive is tinted with its material's base color, matching the
 reference loader's `PreTransformVertices` and `PreMultiplyVertexColors` flags.
 The reference also flips model geometry in Y (`FlipY`) to compensate for
-Vulkan's Y-down clip space; this port keeps the scenes Y-up and mirrors the
-camera pitch and light position in Y instead, which renders the same image in
-WebGPU's Y-up convention.
+Vulkan's Y-down clip space; this port keeps the scenes Y-up and uses a standard
+Y-up orbit camera (mirroring the pitch) and light position instead, which
+renders the same image in WebGPU's Y-up convention.
 
 The ImGui overlay switches scenes, toggles PCF filtering, and displays the
 shadow map depth as a full-screen quad. Runs natively (Vulkan, Direct3D 11,
@@ -599,17 +599,15 @@ init_pipelines :: proc(ctx: ^app.Application) {
 
 /*
 Frames the scene with the reference camera. The reference loads its models
-Y-flipped, so the Y-up equivalent keeps the position and mirrors the pitch:
-rotation (-25, -390, 0) becomes (25, -390, 0). The reference camera uses the
-same 60-degree FOV and 1..256 depth range.
+Y-flipped, so the Y-up equivalent uses orbit radius 12.5 around the origin and
+mirrors the pitch: rotation (-25, -390, 0) becomes (25, -390, 0). The
+reference camera uses the same 60-degree FOV and 1..256 depth range.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -12.5})
-    app.camera_set_rotation(&state.camera, {25, -390, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 12.5, {25, -390, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 1, 256)
 }
 

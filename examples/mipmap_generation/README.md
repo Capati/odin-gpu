@@ -127,7 +127,7 @@ attributes. The example bakes the glTF node transform (a −90° Z rotation and
 non-uniform scale) into world-space positions and inverse-transpose
 world-space normals, keeping glTF's Y-up convention rather than mirroring
 vertices like the reference's `FlipY` loader. The cylinder becomes a tunnel
-along X from −50 to 50, and the camera sits inside it at `(40.75, 0, 0)`.
+along X from −50 to 50, and the camera sits inside it at `(-40.75, 0, 0)`.
 
 The interleaved vertex layout is 32 bytes:
 
@@ -174,10 +174,11 @@ The render pipeline uses:
 - one swapchain color target in `ctx.render_format` and no blending;
 - a `(0.025, 0.025, 0.025, 1.0)` clear color.
 
-The camera is the reference first-person camera with the framework's Y-up
-convention: position `(40.75, 0, 0)`, rotation `(0, 90, 0)` (looking along −X
-down the tunnel), 60° vertical FOV, 0.1..1024 depth range, movement speed 2.5
-and rotation speed 0.5. The model rotates about X by `timer * 360°`; the
+The camera is the reference first-person camera with the framework's standard
+Y-up convention: world-space eye `(-40.75, 0, 0)`, rotation `(0, 90, 0)`
+(looking along +X down the tunnel), 60° vertical FOV, 0.1..1024 depth range,
+movement speed 2.5 and rotation speed 0.5. The model rotates about X by
+`timer * 360°`; the
 reference timer advances at `0.25 * 0.05 = 0.0125` cycles/s, so one rotation
 takes 80 seconds. WASD/mouse first-person controls are active.
 

@@ -37,8 +37,9 @@ Resource flow:
   4. `init_uniforms` fills one instance entry per layer:
        x = i * -1.5 - center, scale = 0.5, arrayIndex = i
      and creates the uniform buffer/bind group.
-  5. `init_camera` places the look-at camera at (0, 0, -7.5), pitch -35 degrees,
-     45-degree FOV and 0.1..256 depth range, matching the reference screenshot.
+  5. `init_camera` orbits the origin at radius 7.5 with view rotation
+     (-35, 0, 0), 45-degree FOV and 0.1..256 depth range, matching the reference
+     screenshot.
   6. `iterate` updates projection/view uniforms and records one render pass with
      one indexed instanced draw (`index_count`, `layer_count`).
 
@@ -434,17 +435,15 @@ init_pipeline :: proc(ctx: ^app.Application) {
 /*
 Frames the row of cubes with the reference camera:
 
-Look-at camera at (0, 0, -7.5), rotation (-35, 0, 0), 45-degree vertical FOV
-and 0.1..256 depth range. The reference does not flip Y, so the same camera
-values apply directly in the Y-up port.
+orbit radius 7.5 around the origin with view rotation (-35, 0, 0), a
+45-degree vertical FOV and 0.1..256 depth range. The reference does not flip
+Y, so the Y-up port uses the same view rotation.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -7.5})
-    app.camera_set_rotation(&state.camera, {-35, 0, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 7.5, {-35, 0, 0})
     app.camera_set_perspective(&state.camera, 45, state.aspect, 0.1, 256)
 }
 
@@ -618,7 +617,7 @@ resize :: proc(ctx: ^app.Application, width, height: u32) {
     init_depth_texture(ctx)
 }
 
-// Forwards mouse/keyboard input to the look-at camera and handles resizes.
+// Forwards mouse/keyboard input to the orbit camera and handles resizes.
 event :: proc(ctx: ^app.Application, event: app.Event) {
     app.camera_on_input_event(&state.camera, event)
 

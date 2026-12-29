@@ -17,8 +17,8 @@ The model's node transforms and material base colours are baked into
 world-space vertices, mirroring the reference loader's `PreTransformVertices`
 and `PreMultiplyVertexColors` flags. The reference also flips model geometry in
 Y (`FlipY`) to compensate for Vulkan's Y-down clip space; this port keeps the
-scene Y-up and mirrors the camera pitch and light position in Y instead, which
-renders the same image in WebGPU's Y-up convention.
+scene Y-up and uses a standard Y-up orbit camera (mirroring the pitch) and light
+position instead, which renders the same image in WebGPU's Y-up convention.
 
 The ImGui overlay shows the active lighting models and lets the toon
 desaturation constant be changed; changing it recreates only the toon pipeline
@@ -468,18 +468,16 @@ init_pipelines :: proc(ctx: ^app.Application) -> bool {
 }
 
 /*
-Frames the scene with the reference camera: position (0, 0, -2), rotation
-(-40, -90, 0) in the reference's Y-down world, mirrored to pitch +40 for the
-Y-up port, and a 60-degree FOV over one third of the window width. The
-reference's light position (0, -2, 1) is mirrored to (0, 2, 1).
+Frames the scene with the reference camera: orbit radius 2 around the origin
+with view rotation (40, -90, 0), mirrored to pitch +40 for the Y-up port, and
+a 60-degree FOV over one third of the window width. The reference's light
+position (0, -2, 1) is mirrored to (0, 2, 1).
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = (f32(ctx.width) / 3.0) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -2})
-    app.camera_set_rotation(&state.camera, {40, -90, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 2, {40, -90, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 512)
 }
 

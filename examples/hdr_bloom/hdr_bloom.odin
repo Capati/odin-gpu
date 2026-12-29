@@ -610,17 +610,16 @@ init_pipelines :: proc(ctx: ^app.Application) {
 }
 
 /*
-Frames the scene with the reference camera: position (0, 0, -6), no rotation,
-60-degree FOV and a 0.1..256 depth range. The reference loads models Y-flipped
-to compensate for Vulkan's clip space; the port keeps geometry and camera Y-up.
+Frames the scene with the reference camera as an orbit at radius 6 around the
+origin with zero view rotation, 60-degree FOV and a 0.1..256 depth range. The
+reference loads models Y-flipped to compensate for Vulkan's clip space; the
+port keeps geometry and camera Y-up.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -6})
-    app.camera_set_rotation(&state.camera, {0, 0, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 6, {0, 0, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 256)
 }
 

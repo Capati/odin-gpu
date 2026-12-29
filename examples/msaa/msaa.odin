@@ -479,23 +479,20 @@ init_pipelines :: proc(ctx: ^app.Application) {
 
 /*
 Places the camera at the 3/4 framing captured from the reference screenshot,
-with the Voyager model filling the frame. The framework view matrix is
-`translate(position) * rotate(rotation)`, matching the reference camera's
-convention; the fields are set directly because `camera_set_position` flips Y.
-Perspective matches the reference: 60-degree FOV, near 0.1, far 256.
+with the Voyager model filling the frame.
+
+The reference uses camera translation (2.5, 2.5, -7.5) and view rotation
+(0, -90, 0), but loads the model Y-flipped (`FlipY`) to cancel Vulkan's Y-down
+NDC. On this Y-up port the equivalent standard view keeps rotation (0, -90, 0)
+and places the world-space eye at (7.5, 2.5, 2.5), looking toward
+(0, 2.5, 2.5). Perspective matches the reference: 60-degree FOV, near 0.1,
+far 256.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    // The reference uses position (2.5, 2.5, -7.5) and rotation (0, -90, 0),
-    // but loads the model Y-flipped (`FlipY`) to cancel Vulkan's Y-down NDC.
-    // Our pipeline is Y-up and the model is unflipped, so the equivalent camera
-    // has the Y negation on the position instead; `camera_set_position` stores
-    // (2.5, -2.5, -7.5).
-    app.camera_set_position(&state.camera, {2.5, 2.5, -7.5})
-    app.camera_set_rotation(&state.camera, {0, -90, 0})
+    app.camera_look_at(&state.camera, {7.5, 2.5, 2.5}, {0, 2.5, 2.5})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 256)
 }
 

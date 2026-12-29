@@ -45,7 +45,7 @@ The sampler and texture view are separate resources bound to one group:
 
 | Binding | Resource | Stage | Purpose |
 | --- | --- | --- | --- |
-| 0 | `Frame_Uniforms` uniform buffer | Vertex | Projection, view matrix, camera position, LOD bias |
+| 0 | `Frame_Uniforms` uniform buffer | Vertex | Projection, view matrix, reference-compatible `viewPos`, LOD bias |
 | 1 | Filtering sampler | Fragment | Linear min/mag/mipmap filtering, repeat, anisotropy |
 | 2 | `texture_2d<f32>` | Fragment | Metal plate texture view |
 
@@ -74,7 +74,10 @@ let color = textureSampleBias(color_texture, color_sampler, input.uv, input.lod_
 A bias of `0` samples the base mip; increasing the ImGui slider picks smaller
 mips and blurs the result. Lighting follows the reference shader: Lambert
 diffuse plus a 16-exponent specular highlight scaled by `color.a`, written with
-opaque alpha.
+opaque alpha. Because the reference shader mixes its legacy `viewPos` vector
+with view-space positions, the Odin example uses a local `reference_view_pos`
+helper (the negated view-matrix translation, not the world-space eye) to keep
+the specular highlight matched to the reference screenshot.
 
 ## Frame loop
 
@@ -89,7 +92,7 @@ Each frame:
 ## Controls
 
 - **LOD bias** slider in the ImGui overlay changes the mip level bias.
-- Mouse drag / wheel controls the framework look-at camera.
+- Mouse drag / wheel controls the framework orbit camera.
 
 ## Running
 

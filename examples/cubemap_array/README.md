@@ -93,8 +93,9 @@ geometry, matching the other ports:
   keeps only the reference's Z negation (`direction = (r.x, r.y, -r.z)`).
 - The fixed view-space light moves from `(0, -5, 5)` to `(0, 5, 5)`, so the
   diffuse/specular lighting matches the reference.
-- The camera stays at `(0, 0, -4)` with zero rotation; the reference view matrix
-  is the same because the camera lies on the Y=0 plane.
+- The orbit camera has radius 4 around the origin and zero view rotation
+  (world-space eye `(0, 0, 4)`); the view matrix matches the reference because
+  the pose lies on the Y=0 plane.
 
 This follows the same Y-up convention adaptation used by `hdr_bloom`'s
 environment cubemap.
@@ -143,9 +144,9 @@ The scene pass clears color to `(0.025, 0.025, 0.025, 1.0)` and depth to 1.0.
 
 ## Camera and frame loop
 
-The reference look-at camera sits at `(0, 0, -4)` with zero rotation, 60° FOV,
-0.1..256 depth range and a 0.25 rotation speed. Mouse drag orbits the camera;
-WASD/movement is available through the framework camera.
+The camera orbits the origin at radius 4 with zero view rotation (world-space
+eye `(0, 0, 4)`), 60° FOV, 0.1..256 depth range and a 0.25 rotation speed. Mouse
+drag orbits the camera, middle drag pans, and the wheel or right drag zooms.
 
 Each frame:
 
@@ -165,7 +166,7 @@ Each frame:
   reflections (higher values blur toward coarser mips).
 - **Object type** combo: Sphere, Teapot, Torusknot or Venus (default Sphere).
 - **Skybox** checkbox: toggles the background cube (default on).
-- **Mouse drag**: orbit the look-at camera.
+- **Mouse drag**: orbit the camera.
 
 ## Resource lifetime
 

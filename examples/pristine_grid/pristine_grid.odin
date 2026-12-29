@@ -370,9 +370,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 
     app.camera_init(&state.camera)
     app.camera_set_rotation_speed(&state.camera, 0.57)
-    state.camera.position = {0, 0, -1}
-    state.camera.rotation = {0, 0, 0}
-    app.camera_update_view_matrix(&state.camera)
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 1, {0, 0, 0})
 
     // Editable grid options start at the defaults.
     state.settings.clear_color = unit_to_u8(CLEAR_COLOR)

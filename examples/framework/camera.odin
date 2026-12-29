@@ -5,7 +5,10 @@ import "core:math"
 import la "core:math/linalg"
 
 Camera_Type :: enum {
-    Look_At,
+    // Orbit around `target`: rotation changes orbit the eye at a fixed
+    // distance, and panning moves both the eye and target.
+    Orbit,
+    // Free camera: movement follows the camera's forward/right basis.
     First_Person,
 }
 
@@ -17,14 +20,27 @@ Camera_Mouse_Buttons :: struct {
     left, middle, right: bool,
 }
 
-// Basic look-at/orbit or first-person camera. Matrix/vector storage uses
-// core:math/linalg so examples can pass the matrices directly to GPU uniforms.
+/*
+A Y-up camera using standard world-space coordinates.
+
+- `position` is the world-space eye (glTF/WebGPU Y-up units).
+- `rotation` is a Y-up view rotation in degrees: x = pitch around X,
+  y = yaw around Y, z = roll around Z. The matching world-to-view rotation is
+  `Rx(pitch) * Ry(yaw) * Rz(roll)`.
+- `target` is the orbit pivot used by `.Orbit` input handling (default origin).
+- `view_pos` mirrors `position` as a vec4 with w = 1 for shader uploads.
+
+The view matrix is always `rotation * translate(-position)`. There are no
+implicit axis flips or hidden Y negations; renderers use WebGPU-style Y-up clip
+space on every backend, matching glTF geometry directly.
+*/
 Camera :: struct {
-    rotation:       la.Vector3f32,
     position:       la.Vector3f32,
+    rotation:       la.Vector3f32,
+    target:         la.Vector3f32,
     view_pos:       la.Vector4f32,
     type:           Camera_Type,
-    fov:            f32, // degrees, matching the C camera API
+    fov:            f32, // degrees
     znear:          f32,
     zfar:           f32,
     rotation_speed: f32, // orbit degrees per pixel (mouse left-drag)
@@ -38,7 +54,6 @@ Camera :: struct {
     // frame-independently each frame.
     smoothing_tau:  f32,
     updated:        bool,
-    flip_y:         bool,
     invert_dx:      bool,
     invert_dy:      bool,
     matrices: struct {
@@ -50,7 +65,7 @@ Camera :: struct {
     last_mouse_position: [2]f32,
     has_mouse_position:  bool,
     // Accumulated mouse deltas not yet applied by camera_update (see
-    // smoothing_tau).
+    // smoothing_tau). Rotation is in degrees; translation is world-space.
     pending_rotate:      la.Vector3f32,
     pending_translate:   la.Vector3f32,
 }
@@ -63,7 +78,7 @@ Camera_Clip_Space_Near_Z :: enum {
 camera_init :: proc(camera: ^Camera) {
     assert(camera != nil)
     camera^ = {
-        type           = .Look_At,
+        type           = .Orbit,
         rotation_speed = 0.25,
         movement_speed = 1,
         pan_speed      = 0.003,
@@ -71,8 +86,59 @@ camera_init :: proc(camera: ^Camera) {
         wheel_speed    = 0.5,
         smoothing_tau  = 0.1,
         updated        = false,
-        flip_y         = false,
     }
+}
+
+/*
+Returns the world-to-view rotation matrix for Y-up Euler angles in degrees.
+
+The rotation order is X (pitch), then Y (yaw), then Z (roll):
+`Rx(rotation.x) * Ry(rotation.y) * Rz(rotation.z)`.
+*/
+camera_rotation_matrix :: proc "contextless" (
+    rotation: la.Vector3f32,
+) -> la.Matrix4f32 {
+    result := la.MATRIX4F32_IDENTITY
+    result = result * la.matrix4_rotate_f32(
+        camera_degrees_to_radians(rotation.x), {1, 0, 0})
+    result = result * la.matrix4_rotate_f32(
+        camera_degrees_to_radians(rotation.y), {0, 1, 0})
+    result = result * la.matrix4_rotate_f32(
+        camera_degrees_to_radians(rotation.z), {0, 0, 1})
+    return result
+}
+
+// Converts a direction in view space (right +X, up +Y, forward -Z) to world
+// space using the camera's view rotation.
+@(private = "file")
+camera_view_to_world_direction :: proc "contextless" (
+    rotation: la.Vector3f32,
+    local: la.Vector3f32,
+) -> la.Vector3f32 {
+    rotation_matrix := camera_rotation_matrix(rotation)
+    world := la.matrix_mul_vector(
+        la.transpose(rotation_matrix),
+        la.Vector4f32{local.x, local.y, local.z, 0},
+    )
+    return {world.x, world.y, world.z}
+}
+
+// World-space unit vector pointing from the camera toward the scene (-Z view).
+camera_forward :: proc (camera: ^Camera) -> la.Vector3f32 {
+    assert(camera != nil)
+    return camera_view_to_world_direction(camera.rotation, {0, 0, -1})
+}
+
+// World-space unit vector pointing to the camera's right (+X view).
+camera_right :: proc (camera: ^Camera) -> la.Vector3f32 {
+    assert(camera != nil)
+    return camera_view_to_world_direction(camera.rotation, {1, 0, 0})
+}
+
+// World-space unit vector pointing up in the camera frame (+Y view).
+camera_up :: proc (camera: ^Camera) -> la.Vector3f32 {
+    assert(camera != nil)
+    return camera_view_to_world_direction(camera.rotation, {0, 1, 0})
 }
 
 // Handles mouse gestures and WASD/arrow-key movement. Mouse positions in the
@@ -116,35 +182,47 @@ camera_on_input_event :: proc(camera: ^Camera, event: Event) {
         inv_dx: f32 = 1.0 if !camera.invert_dx else -1.0
         inv_dy: f32 = 1.0 if !camera.invert_dy else -1.0
 
+        // Rotation deltas are in degrees around the Y-up camera axes. Keep the
+        // framework's established drag mapping: dragging right adds yaw
+        // (positive Y rotation), dragging down adds pitch (positive X).
         rotate := la.Vector3f32{0, 0, 0}
         translate := la.Vector3f32{0, 0, 0}
         if camera.mouse_buttons.left {
-            // Orbit: 1 full degree per pixel is the old aggressive default;
-            // rotation_speed now defaults to a calmer 0.25.
             rotate = {
-                delta.y * inv_dx * camera.rotation_speed,
-                -delta.x * inv_dy * camera.rotation_speed,
+                delta.y * inv_dy * camera.rotation_speed,
+                delta.x * inv_dx * camera.rotation_speed,
                 0,
             }
         } else if camera.mouse_buttons.middle {
-            translate = {
-                -delta.x * inv_dx * camera.pan_speed,
-                -delta.y * inv_dy * camera.pan_speed,
-                0,
-            }
+            // Pan in the camera's screen plane: dragging right moves the eye
+            // left (the scene follows the cursor), dragging down moves the eye
+            // up.
+            right := camera_right(camera)
+            up := camera_up(camera)
+            translate += right * (-delta.x * inv_dx * camera.pan_speed)
+            translate += up * (delta.y * inv_dy * camera.pan_speed)
         }
         if camera.mouse_buttons.right {
-            translate += {0, 0, delta.y * inv_dy * camera.zoom_speed}
+            // Right-drag zooms along the view direction.
+            forward := camera_forward(camera)
+            translate += forward * (-delta.y * inv_dy * camera.zoom_speed)
         }
         camera_apply_mouse_delta(camera, rotate, translate)
 
     case Mouse_Wheel_Event:
-        camera_apply_mouse_delta(camera, {}, {0, 0, -ev[1] * camera.wheel_speed})
+        // Positive wheel motion moves the eye forward (zoom in).
+        forward := camera_forward(camera)
+        camera_apply_mouse_delta(
+            camera,
+            {},
+            forward * (ev[1] * camera.wheel_speed),
+        )
     }
 }
 
 // Applies mouse deltas immediately when smoothing is disabled, or accumulates
-// them for camera_update to ease in otherwise.
+// them for camera_update to ease in otherwise. `rotate` is in degrees;
+// `translate` is a world-space offset.
 camera_apply_mouse_delta :: proc(camera: ^Camera, rotate, translate: la.Vector3f32) {
     assert(camera != nil)
     if camera.smoothing_tau > 0 {
@@ -168,7 +246,7 @@ camera_update :: proc(camera: ^Camera, delta_time: f32) {
         return
     }
 
-    front := camera_front(camera.rotation)
+    front := camera_forward(camera)
     right := la.normalize(la.cross(front, la.Vector3f32{0, 1, 0}))
     move_speed := delta_time * camera.movement_speed
 
@@ -207,8 +285,8 @@ apply_smoothed_mouse_input :: proc(camera: ^Camera, delta_time: f32) {
     camera.pending_translate -= translate
 }
 
-// Gamepad layout: left stick
-// moves, right stick rotates. Returns true when the camera changed.
+// Gamepad layout: left stick moves, right stick rotates. Returns true when the
+// camera changed.
 camera_update_pad :: proc(
     camera: ^Camera,
     axis_left, axis_right: [2]f32,
@@ -221,10 +299,10 @@ camera_update_pad :: proc(
 
     dead_zone: f32 = 0.0015
     range: f32 = 1.0 - dead_zone
-    front := camera_front(camera.rotation)
+    front := camera_forward(camera)
     changed := false
     move_speed := delta_time * camera.movement_speed * 2.0
-    rotation_speed := delta_time * camera.movement_speed * 50.0
+    rotation_speed := delta_time * camera.rotation_speed * 50.0
 
     if math.abs(axis_left[1]) > dead_zone {
         amount := (math.abs(axis_left[1]) - dead_zone) / range
@@ -258,66 +336,143 @@ camera_update_pad :: proc(
     return changed
 }
 
+/*
+Rebuilds the view matrix and shader-facing eye vector from `position` and
+`rotation`.
+
+The view matrix is `camera_rotation_matrix(rotation) * translate(-position)`.
+`view_pos` is the world-space eye as a vec4 with w = 1. No renderer-specific
+Y flip is applied here; every backend consumes WebGPU-style Y-up clip space.
+*/
 camera_update_view_matrix :: proc(camera: ^Camera) {
     assert(camera != nil)
-
-    flip: f32 = -1.0 if camera.flip_y else 1.0
-    rotation := la.MATRIX4F32_IDENTITY
-    rotation = rotation * la.matrix4_rotate_f32(
-        camera_degrees_to_radians(camera.rotation.x * flip), {1, 0, 0})
-    rotation = rotation * la.matrix4_rotate_f32(
-        camera_degrees_to_radians(camera.rotation.y), {0, 1, 0})
-    rotation = rotation * la.matrix4_rotate_f32(
-        camera_degrees_to_radians(camera.rotation.z), {0, 0, 1})
-
-    translation := camera.position
-    if camera.flip_y {
-        translation.y *= -1
-    }
-    translation_matrix := la.matrix4_translate_f32(translation)
-
-    if camera.type == .First_Person {
-        camera.matrices.view = rotation * translation_matrix
-    } else {
-        camera.matrices.view = translation_matrix * rotation
-    }
-
-    camera.view_pos = {
-        -camera.position.x,
-        camera.position.y,
-        -camera.position.z,
-        0,
-    }
+    rotation := camera_rotation_matrix(camera.rotation)
+    translation := la.matrix4_translate_f32(-camera.position)
+    camera.matrices.view = rotation * translation
+    camera.view_pos = {camera.position.x, camera.position.y, camera.position.z, 1}
     camera.updated = true
 }
 
+/*
+Sets the world-space eye position, updates the view matrix and marks the
+camera changed.
+
+For an orbit camera whose target should remain on the view axis, prefer
+`camera_set_orbit()` or `camera_look_at()`.
+*/
 camera_set_position :: proc(camera: ^Camera, position: la.Vector3f32) {
     assert(camera != nil)
-    camera.position = {position.x, -position.y, position.z}
+    camera.position = position
     camera_update_view_matrix(camera)
 }
 
+/*
+Sets the Y-up view rotation in degrees (pitch, yaw, roll) and updates the view
+matrix.
+
+This only changes the view orientation; it does not reposition an orbit eye.
+Use `camera_rotate()` for orbit input or `camera_set_orbit()` / `camera_look_at()`
+to establish a tracked orbit pose.
+*/
 camera_set_rotation :: proc(camera: ^Camera, rotation: la.Vector3f32) {
     assert(camera != nil)
     camera.rotation = rotation
     camera_update_view_matrix(camera)
 }
 
+/*
+Places the camera in orbit mode around `target`.
+
+The eye is placed `radius` units behind `target` along the negative forward
+axis of `rotation`, so `target` stays centered on the view axis:
+
+    position = target - camera_forward_from_rotation(rotation) * radius
+
+Inputs:
+
+- `camera`: Camera to configure.
+- `target`: World-space orbit pivot.
+- `radius`: Non-negative distance from target to eye.
+- `rotation`: Y-up view rotation in degrees.
+*/
+camera_set_orbit :: proc(
+    camera: ^Camera,
+    target: la.Vector3f32,
+    radius: f32,
+    rotation: la.Vector3f32,
+) {
+    assert(camera != nil)
+    camera.type = .Orbit
+    camera.target = target
+    camera.rotation = rotation
+    forward := camera_view_to_world_direction(rotation, {0, 0, -1})
+    camera.position = target - forward * radius
+    camera_update_view_matrix(camera)
+}
+
+/*
+Aims the camera at `target` from world-space `eye` with +Y up.
+
+Sets `position`, `target` and the roll-free Y-up `rotation` (pitch/yaw), then
+updates the view matrix. The camera type is left unchanged.
+*/
+camera_look_at :: proc(
+    camera: ^Camera,
+    eye, target: la.Vector3f32,
+) {
+    assert(camera != nil)
+    forward := la.normalize(target - eye)
+    pitch := math.asin(clamp(-forward.y, -1, 1))
+    yaw := math.atan2(forward.x, -forward.z)
+    camera.position = eye
+    camera.target = target
+    camera.rotation = {
+        pitch * (180.0 / math.PI),
+        yaw * (180.0 / math.PI),
+        0,
+    }
+    camera_update_view_matrix(camera)
+}
+
+/*
+Rotates the camera by an Euler delta in degrees.
+
+In `.First_Person` mode this only changes orientation. In `.Orbit` mode the
+eye is repositioned around `target` at the current distance so the orbit pivot
+stays centered.
+*/
 camera_rotate :: proc(camera: ^Camera, delta: la.Vector3f32) {
     assert(camera != nil)
-    camera.rotation += {delta.x, -delta.y, delta.z}
+    if camera.type == .Orbit {
+        offset := camera.position - camera.target
+        distance := la.length(offset)
+        camera.rotation += delta
+        if distance > 0 {
+            forward := camera_view_to_world_direction(camera.rotation, {0, 0, -1})
+            camera.position = camera.target - forward * distance
+        }
+    } else {
+        camera.rotation += delta
+    }
     camera_update_view_matrix(camera)
 }
 
-camera_set_translation :: proc(camera: ^Camera, translation: la.Vector3f32) {
-    assert(camera != nil)
-    camera.position = translation
-    camera_update_view_matrix(camera)
-}
+/*
+Translates the camera by a world-space offset.
 
+The eye moves by the full offset. In `.Orbit` mode the component of the offset
+perpendicular to the view direction also moves `target` (screen-plane panning),
+while the component along the view direction only changes the eye-to-target
+distance (zoom/dolly).
+*/
 camera_translate :: proc(camera: ^Camera, delta: la.Vector3f32) {
     assert(camera != nil)
-    camera.position += {-delta.x, delta.y, -delta.z}
+    camera.position += delta
+    if camera.type == .Orbit {
+        forward := camera_view_to_world_direction(camera.rotation, {0, 0, -1})
+        parallel := forward * la.dot(delta, forward)
+        camera.target += delta - parallel
+    }
     camera_update_view_matrix(camera)
 }
 
@@ -349,18 +504,12 @@ camera_set_perspective :: proc(camera: ^Camera, fov, aspect, znear, zfar: f32) {
     camera.zfar = zfar
     camera.matrices.perspective = la.matrix4_perspective_f32(
         camera_degrees_to_radians(fov), aspect, znear, zfar)
-    if camera.flip_y {
-        camera.matrices.perspective[1, 1] *= -1
-    }
 }
 
 camera_update_aspect_ratio :: proc(camera: ^Camera, aspect: f32) {
     assert(camera != nil)
     camera.matrices.perspective = la.matrix4_perspective_f32(
         camera_degrees_to_radians(camera.fov), aspect, camera.znear, camera.zfar)
-    if camera.flip_y {
-        camera.matrices.perspective[1, 1] *= -1
-    }
 }
 
 camera_moving :: proc(camera: ^Camera) -> bool {
@@ -467,18 +616,6 @@ camera_set_key :: proc(camera: ^Camera, key: Key, pressed: bool) {
 }
 
 @(private="file")
-camera_front :: proc(rotation: la.Vector3f32) -> la.Vector3f32 {
-    pitch := camera_degrees_to_radians(rotation.x)
-    yaw := camera_degrees_to_radians(rotation.y)
-    front := la.Vector3f32{
-        -math.cos(pitch) * math.sin(yaw),
-         math.sin(pitch),
-         math.cos(pitch) * math.cos(yaw),
-    }
-    return la.normalize(front)
-}
-
-@(private="file")
-camera_degrees_to_radians :: #force_inline proc(degrees: f32) -> f32 {
+camera_degrees_to_radians :: #force_inline proc "contextless" (degrees: f32) -> f32 {
     return degrees * (math.PI / 180)
 }

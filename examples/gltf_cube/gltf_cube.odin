@@ -110,9 +110,7 @@ update_mvp :: proc(ctx: ^app.Application, dt: f32) {
 
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
-    app.camera_set_position(&state.camera, {0, 0, -4})
-    app.camera_set_rotation(&state.camera, {20, 20, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 4, {20, 20, 0})
     app.camera_set_perspective(&state.camera, 55, f32(ctx.width) / f32(ctx.height), 0.1, 100)
 
     state.uniform_buffer = gpu.device_create_buffer(ctx.device, {

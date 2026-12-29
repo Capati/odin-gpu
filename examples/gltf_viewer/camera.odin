@@ -1,7 +1,7 @@
 /* -------------------------------------------------------------------------- *
  * Camera resources and per-frame updates.
  *
- * The user camera is the framework's orbit `Look_At` camera. The preset
+ * The user camera is the framework's orbit `Orbit` camera. The preset
  * cameras come from the model's `cameras` + node structure and trail the node
  * transforms, so an animated camera node follows its animation.
  * -------------------------------------------------------------------------- */
@@ -71,15 +71,13 @@ release_camera_resources :: proc(state: ^State) {
 }
 
 // Frames the loaded model: the orbit camera looks at the scene centre from
-// `radius` units away along +Z (so the internal position is the negated
-// point). Directly writing `camera.position` bypasses the setter's y-negation.
+// `radius` units away along +Z with zero view rotation.
 frame_user_camera :: proc(ctx: ^app.Application) {
     app.camera_reset_mouse_input(&state.camera)
     scene := &state.scene
     radius := max(scene.model.radius, 1e-3)
 
-    state.camera.position = -(scene.model.center + {0, 0, radius})
-    app.camera_update_view_matrix(&state.camera)
+    app.camera_set_orbit(&state.camera, scene.model.center, radius, {0, 0, 0})
     app.camera_set_perspective(
         &state.camera,
         60,

@@ -16,7 +16,7 @@
 struct FrameUniforms {
     projection: mat4x4<f32>, // [0, 1] clip-depth projection
     model_view: mat4x4<f32>, // camera view matrix (reference ubo.model)
-    view_pos: vec4<f32>,     // world-space camera eye position from the reference
+    view_pos: vec4<f32>,     // reference-compatible legacy viewPos (see Odin)
     lod_bias: f32,           // mip LOD bias from the ImGui slider
     _pad0: f32,
     _pad1: f32,

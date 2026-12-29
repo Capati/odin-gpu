@@ -142,7 +142,7 @@ init :: proc(ctx: ^app.Application) -> bool {
     state.camera_index = 0
 
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
+    state.camera.type = .Orbit
 
     create_layouts(ctx)
     create_camera_resources(ctx)

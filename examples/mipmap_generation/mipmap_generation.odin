@@ -38,7 +38,7 @@ What this example teaches:
     indices) is baked from glTF mesh space into world space, rotated about X
     each frame with the reference's slow timer (one rotation per 80 seconds),
     and drawn with a depth-tested, back-face-culled pipeline from a first-person
-    camera inside the tunnel at (40.75, 0, 0), looking along -X with a 60-degree
+    camera inside the tunnel at (-40.75, 0, 0), looking along +X with a 60-degree
     FOV and 0.1..1024 depth range.
 
 Resource flow:
@@ -561,16 +561,16 @@ init_pipeline :: proc(ctx: ^app.Application) {
 /*
 Frames the tunnel with the reference first-person camera.
 
-The camera sits inside the cylinder at (40.75, 0, 0), rotated 90 degrees around
-Y so it looks along -X down the tunnel, with a 60-degree FOV, 0.1..1024 depth
-range and first-person speed settings of 2.5 (movement) and 0.5 (rotation).
+The world-space eye sits at (-40.75, 0, 0), rotated 90 degrees around Y so it
+looks along +X down the tunnel, with a 60-degree FOV, 0.1..1024 depth range and
+first-person speed settings of 2.5 (movement) and 0.5 (rotation).
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
     state.camera.type = .First_Person
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {40.75, 0, 0})
+    app.camera_set_position(&state.camera, {-40.75, 0, 0})
     app.camera_set_rotation(&state.camera, {0, 90, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 1024)
     app.camera_set_movement_speed(&state.camera, 2.5)

@@ -234,14 +234,12 @@ init_sphere_mesh :: proc(ctx: ^app.Application) {
 }
 
 /*
-Places the camera at (0, 0, -10) looking down +Z at the ring's centre, with the
+Orbits the ring at radius 10 around the origin with zero view rotation and the
 60-degree vertical FOV of the reference sample.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
-    app.camera_set_position(&state.camera, {0, 0, -10})
-    app.camera_set_rotation(&state.camera, {0, 0, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 10, {0, 0, 0})
     app.camera_set_perspective(
         &state.camera,
         60,

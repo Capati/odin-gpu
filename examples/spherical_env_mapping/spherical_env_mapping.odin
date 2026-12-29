@@ -35,9 +35,9 @@ What this example teaches:
 Y-up adaptation:
 
   - The reference loader uses `FlipY` (Y-down world). This port keeps glTF's
-    Y-up geometry and node transforms as-is; the look-at camera keeps its
-    reference position `(0, 0, -3.5)` but mirrors the pitch to `(+25, 23.75, 0)`
-    instead of `(-25, 23.75, 0)`, matching the `shadow_mapping` convention.
+    Y-up geometry and node transforms as-is; the orbit camera uses radius 3.5
+    around the origin and mirrors the pitch to `(+25, 23.75, 0)` instead of
+    `(-25, 23.75, 0)`, matching the `shadow_mapping` convention.
     That Y-up adaptation mirrors the view-space coordinates relative to the
     reference, so the matcap lookup flips the sphere-map V coordinate
     (`0.5 - r.y / m` instead of `0.5 + r.y / m`) to keep the shading upright
@@ -56,7 +56,7 @@ Resource flow:
        binding 2 = texture_2d_array<f32> matcap view (fragment stage)
   4. `init_uniforms` creates the frame uniform buffer and bind group.
   5. `init_pipeline` builds the lit/depth-tested matcap pipeline.
-  6. `init_camera` sets up the look-at camera, depth attachment and ImGui.
+  6. `init_camera` sets up the orbit camera, depth attachment and ImGui.
   7. `iterate` updates projection/view/normal-matrix uniforms, draws the dragon
      and renders the ImGui "Material cap" slider.
 
@@ -484,18 +484,17 @@ init_pipeline :: proc(ctx: ^app.Application) {
 }
 
 /*
-Frames the dragon with the reference camera: look-at position (0, 0, -3.5),
-60-degree vertical FOV, 0.1..256 depth range and 0.75 rotation speed. The
-reference loads models Y-flipped, so the Y-up port mirrors the pitch from
--25 to +25 degrees while keeping yaw 23.75 and roll 0.
+Frames the dragon with the reference camera: orbit radius 3.5 around the
+origin with view rotation (25, 23.75, 0), 60-degree vertical FOV, 0.1..256
+depth range and 0.75 rotation speed. The reference loads models Y-flipped, so
+the Y-up port mirrors the pitch from -25 to +25 degrees while keeping yaw
+23.75 and roll 0.
 */
 init_camera :: proc(ctx: ^app.Application) {
     app.camera_init(&state.camera)
-    state.camera.type = .Look_At
     state.aspect = f32(ctx.width) / f32(ctx.height)
 
-    app.camera_set_position(&state.camera, {0, 0, -3.5})
-    app.camera_set_rotation(&state.camera, {25, 23.75, 0})
+    app.camera_set_orbit(&state.camera, {0, 0, 0}, 3.5, {25, 23.75, 0})
     app.camera_set_perspective(&state.camera, 60, state.aspect, 0.1, 256)
     app.camera_set_rotation_speed(&state.camera, 0.75)
 }

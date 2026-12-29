@@ -1040,10 +1040,9 @@ Frames the Sponza corridor with the reference camera.
 The reference sets first-person, `flipY = true`, position (0, 1, 0), rotation
 (0, -90, 0), 60-degree vertical FOV, near 0.1 and far 256. In Vulkan `flipY`
 flips the projection's Y axis to compensate for Vulkan's Y-down clip space. On
-this WebGPU-style Y-up port the model and projection stay unflipped; the same
-world-space view is obtained by storing the camera's internal eye at
-`-position` (the framework's `camera_set_position` applies that Y negation) and
-leaving `flip_y` false. The initial view matches the reference screenshot.
+this WebGPU-style Y-up port the model and projection stay unflipped, so the
+standard camera uses the same world-space eye (0, 1, 0) and Y-up rotation
+(0, -90, 0). The initial view matches the reference screenshot.
 
 W/A/S/D movement speed is raised to `CAMERA_MOVEMENT_SPEED` because the Sponza
 node scales the model by 0.008 and the default 1.0 unit/s feels very slow.
@@ -1118,9 +1117,9 @@ perspective matrix uses OpenGL's [-1, 1] near-depth range; the shader and all
 render backends expect [0, 1] clip-space depth, so the projection is converted
 with `camera_projection_matrix_convert_clip_space_near_z`.
 
-With `flip_y` off, the framework stores the negated eye position in
-`camera.position` (see `init_camera`), so world-space eye = `-camera.position`.
-The light stays at the reference's world position (0, 2.5, 0).
+`camera.position` is the world-space eye position (see `init_camera`), so
+`camera.view_pos` is uploaded directly. The light stays at the reference's
+world position (0, 2.5, 0).
 */
 update_uniforms :: proc(ctx: ^app.Application, dt: f32) {
     app.camera_update(&state.camera, dt)
@@ -1134,14 +1133,11 @@ update_uniforms :: proc(ctx: ^app.Application, dt: f32) {
         .Negative_One,
     )
 
-    // With flip_y off the framework stores the negated eye position, so the
-    // world-space eye is -camera.position.
-    eye := -state.camera.position
     state.frame_uniforms = {
         projection = projection,
         view = state.camera.matrices.view,
         light_pos = LIGHT_POSITION,
-        view_pos = {eye.x, eye.y, eye.z, 1},
+        view_pos = state.camera.view_pos,
     }
     gpu.queue_write_buffer(
         queue = ctx.queue,

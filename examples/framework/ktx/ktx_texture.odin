@@ -29,6 +29,11 @@ with only its base level (the metalplate_nomips asset case): the GPU texture is
 allocated with `gpu.max_mip_levels(width, height)` levels, level 0 is uploaded,
 and the `framework/utils` mipmap generator builds the remaining levels with
 render passes.
+
+`view_dimension` overrides the view dimension derived from the KTX shape; the
+chosen dimension is also passed as the GPU descriptor's
+`texture_binding_view_dimension` so GL/WebGL2 storage targets match the view
+(e.g. `.D2_Array` for square six-layer arrays, `.Cube` for cube maps).
 */
 Ktx_Texture_Options :: struct {
     label:            string,
@@ -358,6 +363,10 @@ ktx_texture_init :: proc(
         mip_levels = gpu.max_mip_levels(source.base_width, source.base_height)
     }
 
+    if options.view_dimension != .Undefined {
+        view_dimension = options.view_dimension
+    }
+
     usage := options.usage
     if usage == {} {
         usage = {.Texture_Binding, .Copy_Dst}
@@ -378,6 +387,7 @@ ktx_texture_init :: proc(
             dimension = dimension,
             format = texture_format,
             usage = usage,
+            texture_binding_view_dimension = view_dimension,
         },
         loc,
     )
@@ -385,9 +395,6 @@ ktx_texture_init :: proc(
         return .Invalid_Value
     }
 
-    if options.view_dimension != .Undefined {
-        view_dimension = options.view_dimension
-    }
     view_layer_count := u32(1)
     if view_dimension == .D2_Array || view_dimension == .Cube || view_dimension == .Cube_Array {
         view_layer_count = layer_count

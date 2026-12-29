@@ -82,13 +82,14 @@ init_cubemap_texture :: proc(ctx: ^app.Application) {
 
         if face == 0 {
             state.cubemap.texture = gpu.device_create_texture(ctx.device, {
-                label           = TITLE + " - Cubemap texture",
-                size            = {u32(decoded.width), u32(decoded.height), FACE_COUNT},
-                mip_level_count = 1,
-                sample_count    = 1,
-                dimension       = .D2,
-                format          = .RGBA8_Unorm,
-                usage           = {.Texture_Binding, .Copy_Dst},
+                label                           = TITLE + " - Cubemap texture",
+                size                            = {u32(decoded.width), u32(decoded.height), FACE_COUNT},
+                mip_level_count                 = 1,
+                sample_count                    = 1,
+                dimension                       = .D2,
+                format                          = .RGBA8_Unorm,
+                usage                           = {.Texture_Binding, .Copy_Dst},
+                texture_binding_view_dimension = .Cube,
             })
 
             state.cubemap.view = gpu.texture_create_view(state.cubemap.texture, {

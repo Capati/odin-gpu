@@ -56,6 +56,24 @@ texture_init :: proc(texture: ^Texture, desc: Texture_Descriptor, loc := #caller
     // Store computed mip level count back
     texture.desc.mip_level_count = mip_level_count
 
+    // Resolve the default view dimension up front so the texture storage
+    // target matches the view on backends without texture views (GL/WebGL2).
+    view_dim := gpu.Texture_View_Dimension.D2
+    if desc.texture_binding_view_dimension != .Undefined {
+        view_dim = desc.texture_binding_view_dimension
+    } else if desc.dimension == .D3 {
+        view_dim = .D3
+    } else if desc.dimension == .D1 {
+        view_dim = .D1
+    } else if desc.mipmap_view_dimension != .Undefined {
+        view_dim = mipmap_view_to_gpu(desc.mipmap_view_dimension)
+    } else if depth_or_array_layers == 6 {
+        view_dim = .Cube
+    } else if depth_or_array_layers > 1 {
+        view_dim = .D2_Array
+    }
+    texture.desc.texture_binding_view_dimension = view_dim
+
     // Texture
     {
         usage := desc.usage != {} ? desc.usage : {.Texture_Binding, .Copy_Dst}
@@ -74,12 +92,13 @@ texture_init :: proc(texture: ^Texture, desc: Texture_Descriptor, loc := #caller
         }
 
         tdesc := gpu.Texture_Descriptor {
-            usage           = usage,
-            dimension       = tex_dim,
-            size            = {width, height, depth_or_array_layers},
-            format          = format,
-            mip_level_count = mip_level_count,
-            sample_count    = 1,
+            usage                           = usage,
+            dimension                       = tex_dim,
+            size                            = {width, height, depth_or_array_layers},
+            format                          = format,
+            mip_level_count                 = mip_level_count,
+            sample_count                    = 1,
+            texture_binding_view_dimension = view_dim,
         }
 
         texture.handle = gpu.device_create_texture(g_ctx.device, tdesc, loc)
@@ -118,21 +137,8 @@ texture_init :: proc(texture: ^Texture, desc: Texture_Descriptor, loc := #caller
     {
         usage := desc.usage != {} ? desc.usage : {.Texture_Binding, .Copy_Dst}
 
-        // Determine the view dimension for the final texture view
-        view_dim := gpu.Texture_View_Dimension.D2
-
-        if desc.dimension == .D3 {
-            view_dim = .D3
-        } else if desc.mipmap_view_dimension != .Undefined {
-              view_dim = mipmap_view_to_gpu(desc.mipmap_view_dimension)
-        } else if depth_or_array_layers == 6 {
-            view_dim = .Cube
-        } else if depth_or_array_layers > 1 {
-            view_dim = .D2_Array
-        }
-
         // For 3D textures, arrayLayerCount must be 1
-        array_layer_count := view_dim == .D3 ? 1 : depth_or_array_layers
+        array_layer_count := view_dim == .D3 || view_dim == .D1 ? 1 : depth_or_array_layers
 
         view_desc := gpu.Texture_View_Descriptor {
             format            = format,

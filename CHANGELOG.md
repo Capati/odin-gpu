@@ -4,6 +4,14 @@
 
 ### Added
 
+- `examples/offscreen/`: offscreen rendering mirror example (ported from
+  SaschaWillems/Vulkan's `offscreen`): renders `chinesedragon.gltf` into a
+  separate 512x512 `RGBA8_Unorm` color/depth target with a mirrored model
+  matrix, then samples that target in a second pass to draw a blurred 7x7
+  reflection on the `plane.gltf` ground plane. Also provides an ImGui **Display
+  render target** checkbox that shows the raw offscreen image with a fullscreen
+  triangle; uses separate shaded/textured bind group layouts and Y-up
+  camera/model adaptation.
 - `examples/text_overlay/`: text overlay example (ported from
   SaschaWillems/Vulkan's `textoverlay`): renders a lit `torusknot.gltf` scene
   and a self-contained bitmap-font overlay in the same render pass. Builds the

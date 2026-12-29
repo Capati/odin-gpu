@@ -536,6 +536,38 @@
                 },
 
                 {
+                    "name": "Build Offscreen Rendering",
+                    "cmd": ["python", "build.py", "offscreen"]
+                },
+                {
+                    "name": "Build Offscreen Rendering [release]",
+                    "cmd": ["python", "build.py", "offscreen", "release"]
+                },
+                {
+                    "name": "Build Offscreen Rendering (WebGPU)",
+                    "cmd": ["python", "build.py", "offscreen", "web"]
+                },
+                {
+                    "name": "Build Offscreen Rendering (WebGL)",
+                    "cmd": ["python", "build.py", "offscreen", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Offscreen Rendering",
+                    "cmd": ["python", "build.py", "offscreen", "run"]
+                },
+                {
+                    "name": "Run Offscreen Rendering (GL)",
+                    "cmd": ["python", "build.py", "offscreen", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Offscreen Rendering (D3D11)",
+                    "cmd": ["python", "build.py", "offscreen", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

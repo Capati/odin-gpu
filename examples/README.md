@@ -49,6 +49,7 @@ python build.py <name> run
 - [Physical Based Shading Basics](#physical-based-shading-basics)
 - [Gears](#gears)
 - [Text Overlay](#text-overlay)
+- [Offscreen Rendering](#offscreen-rendering)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -347,6 +348,14 @@ render pass. The overlay builds a 256x170 R8 font atlas from embedded stb
 Consolas glyph data, generates one textured quad per character, and draws the
 title, frame time/FPS, GPU name, view matrix and a projected world-space label
 with a second alpha-blended pipeline. Space toggles the overlay.
+
+### Offscreen Rendering
+
+Renders a Chinese dragon into a 512x512 `RGBA8_Unorm` color/depth target with a
+Y-mirrored model matrix, then samples that target in a second pass to show a
+blurred reflection on a ground plane. The ImGui checkbox **Display render
+target** switches the final pass to a fullscreen debug view of the offscreen
+image.
 
 ### Compute Shader
 

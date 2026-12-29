@@ -65,6 +65,10 @@
 
 ### Fixed
 
+- `utils/gltf`: ignore an optional leading UTF-8 BOM in `.gltf`/`.glb` JSON
+  payloads and keep `Document.json` as the BOM-free JSON text. Blender's glTF
+  exporter emits a BOM, which previously made the `animated_cube_cam.gltf`
+  framework load test fail with `Invalid_Json`.
 - The WebGPU shim now implements the `Immediates` feature (via the browser's
   WGSL `immediate_address_space` extension), pipeline-layout `immediateSize`,
   and `setImmediates` on render passes, compute passes and render bundles.

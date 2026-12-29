@@ -244,15 +244,26 @@ parse_json :: proc(
 
     p := Parser{doc, document_arena_allocator(&doc.arena)}
     doc.file_type = file_type
-    doc.json = transmute(string)json_chunk
+
+    // RFC 8259 forbids emitting a UTF-8 BOM but allows parsers to ignore one,
+    // and Blender's glTF exporter writes one. Strip it before tokenizing and
+    // keep `Document.json` as the JSON text without the BOM.
+    json_bytes := json_chunk
+    if len(json_bytes) >= 3 &&
+       json_bytes[0] == 0xEF &&
+       json_bytes[1] == 0xBB &&
+       json_bytes[2] == 0xBF {
+        json_bytes = json_bytes[3:]
+    }
+    doc.json = transmute(string)json_bytes
     doc.bin = bin
 
-    if len(json_chunk) == 0 {
+    if len(json_bytes) == 0 {
         destroy(doc)
         return nil, .Data_Too_Short
     }
 
-    r := reader_make(json_chunk, p.allocator)
+    r := reader_make(json_bytes, p.allocator)
     root := read_root(&r)
     if r.err == .None && rd_next(&r).kind != .EOF {
         rd_fail(&r, .Invalid_Json) // trailing content after the root object

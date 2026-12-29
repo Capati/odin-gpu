@@ -378,6 +378,19 @@ test_malformed_json_is_reported_as_json :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_utf8_bom_is_ignored :: proc(t: ^testing.T) {
+    bom :: "\xEF\xBB\xBF"
+    body :: `{"asset":{"version":"2.0"}}`
+    document := parse_ok(t, concat(bom, body))
+    defer destroy(document)
+    testing.expect_value(t, document.asset.version, "2.0")
+    testing.expect_value(t, document.json, body)
+
+    // A BOM alone still has no JSON text to parse.
+    parse_fails(t, bom, .Data_Too_Short)
+}
+
+@(test)
 test_wrong_member_type_is_reported_as_schema :: proc(t: ^testing.T) {
     // Well formed JSON that does not match the schema is a different failure
     // from JSON that does not parse.

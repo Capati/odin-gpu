@@ -734,7 +734,8 @@ Document :: struct {
     extras:              Extras,
 
     // The JSON text of the document: for a `.gltf` the whole input, for a
-    // `.glb` just the JSON chunk. It aliases the caller's bytes.
+    // `.glb` just the JSON chunk, minus a leading UTF-8 BOM if present. It
+    // aliases the caller's bytes.
     json:                string,
     // The GLB `BIN` chunk, if any. It aliases the caller's bytes.
     bin:                 []byte,

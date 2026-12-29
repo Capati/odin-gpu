@@ -107,6 +107,38 @@
                 },
 
                 {
+                    "name": "Build Multisampling Alpha to Coverage",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage"]
+                },
+                {
+                    "name": "Build Multisampling Alpha to Coverage [release]",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "release"]
+                },
+                {
+                    "name": "Build Multisampling Alpha to Coverage (WebGPU)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "web"]
+                },
+                {
+                    "name": "Build Multisampling Alpha to Coverage (WebGL)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Multisampling Alpha to Coverage",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run"]
+                },
+                {
+                    "name": "Run Multisampling Alpha to Coverage (GL)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Multisampling Alpha to Coverage (D3D11)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Shadow Mapping",
                     "cmd": ["python", "build.py", "shadow_mapping"]
                 },

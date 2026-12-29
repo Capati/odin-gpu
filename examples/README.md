@@ -35,6 +35,7 @@ python build.py <name> run
 - [Stencil Triangles](#stencil-triangles)
 - [Pristine Grid](#pristine-grid)
 - [Multisampling](#multisampling)
+- [Multisampling Alpha to Coverage](#multisampling-alpha-to-coverage)
 - [Shadow Mapping](#shadow-mapping)
 - [HDR Bloom](#hdr-bloom)
 - [Specialization Constants](#specialization-constants)
@@ -221,6 +222,16 @@ Renders the Voyager glTF model with hardware 4x multisampling, resolving a
 multisampled colour target into the swapchain through
 `Render_Pass_Color_Attachment.resolve_target`. The ImGui overlay toggles MSAA on
 and off to compare against single-sample rendering.
+
+### Multisampling Alpha to Coverage
+
+Renders 25 copies of the oaktree glTF model in a 5x5 grid with 4x MSAA and
+`Multisample_State.alpha_to_coverage_enabled = true`. The leaf material's
+semi-transparent texture alpha becomes per-sample coverage, so overlapping
+foliage resolves into the swapchain without a blend pass or draw sorting. The
+example owns its 4x colour/depth targets, resolves them through
+`Render_Pass_Color_Attachment.resolve_target`, and draws the ImGui status
+overlay in a second single-sampled pass.
 
 ### Shadow Mapping
 

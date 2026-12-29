@@ -34,6 +34,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   stencil_triangles: "Rendering",
   pristine_grid: "Rendering",
   msaa: "Rendering",
+  msaa_alpha_to_coverage: "Rendering",
   shadow_mapping: "Rendering",
   hdr_bloom: "Rendering",
   specialization_constants: "Rendering",

@@ -1,5 +1,16 @@
 # Changelog
 
+## [29/12/2026]
+
+### Added
+
+- `examples/msaa_alpha_to_coverage/`: multisampling alpha-to-coverage example
+  (ported from SaschaWillems/Vulkan's `multisamplingalphatocoverage`): renders a
+  5x5 grid of the `oaktree.gltf` model into example-owned 4x MSAA colour/depth
+  targets, resolves into the swapchain, and enables
+  `Multisample_State.alpha_to_coverage_enabled` so foliage texture alpha maps to
+  per-sample coverage without blending or draw-order sorting.
+
 ## [28/12/2026]
 
 ### Added

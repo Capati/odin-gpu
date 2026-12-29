@@ -8,6 +8,7 @@ by importing it directly:
 	import ktx_app "../framework/ktx"
 
 	ktx_app.ktx_texture_init_from_file(&texture, ctx.device, ctx.queue, path)
+	sampler := ktx_app.ktx_texture_create_sampler(ctx.device, texture, {label = "material"})
 	ktx_app.ktx_texture_uninit(&texture)
 */
 package ktx_app
@@ -60,6 +61,71 @@ Ktx_Texture :: struct {
     size:            gpu.Extent_3D,
     mip_level_count: u32,
     view_dimension:  gpu.Texture_View_Dimension,
+}
+
+/*
+Options for `ktx_texture_create_sampler`.
+
+Omitted/zero-value fields use the reference `vks::Texture2D::loadFromFile`
+sampler defaults: linear min/mag/mipmap filtering, repeat addressing on all
+axes, anisotropy 8 (the portable setting used by the framework examples) and
+LOD 0..texture mip count. Set `anisotropy_clamp = 1` to disable anisotropy,
+or set `lod_max_clamp` for a smaller maximum LOD. `compare` and `border_color`
+default to `.Undefined`. Use `gpu.device_create_sampler` directly when an axis
+needs a different address mode.
+*/
+Sampler_Options :: struct {
+    label:            string,
+    address_mode:     Maybe(gpu.Address_Mode),
+    mag_filter:       Maybe(gpu.Filter_Mode),
+    min_filter:       Maybe(gpu.Filter_Mode),
+    mipmap_filter:    Maybe(gpu.Mipmap_Filter_Mode),
+    anisotropy_clamp: Maybe(u16),
+    lod_min_clamp:    f32,
+    lod_max_clamp:    Maybe(f32),
+    compare:          gpu.Compare_Function,
+    border_color:     gpu.Sampler_Border_Color,
+}
+
+/*
+Creates a sampler for a loaded `Ktx_Texture` using `Sampler_Options`.
+
+The texture's `mip_level_count` is the default maximum LOD, matching the
+reference default sampler (`maxLod = mipLevels`). Release the returned sampler
+with `gpu.sampler_release()`.
+*/
+ktx_texture_create_sampler :: proc(
+    device: gpu.Device,
+    texture: Ktx_Texture,
+    options := Sampler_Options{},
+    loc := #caller_location,
+) -> gpu.Sampler {
+    address_mode := options.address_mode.? or_else .Repeat
+    mag_filter := options.mag_filter.? or_else .Linear
+    min_filter := options.min_filter.? or_else .Linear
+    mipmap_filter := options.mipmap_filter.? or_else .Linear
+    anisotropy := options.anisotropy_clamp.? or_else 8
+    lod_min := options.lod_min_clamp
+    lod_max := options.lod_max_clamp.? or_else f32(max(u32(1), texture.mip_level_count))
+
+    return gpu.device_create_sampler(
+        device,
+        gpu.Sampler_Descriptor {
+            label = options.label,
+            address_mode_u = address_mode,
+            address_mode_v = address_mode,
+            address_mode_w = address_mode,
+            mag_filter = mag_filter,
+            min_filter = min_filter,
+            mipmap_filter = mipmap_filter,
+            lod_min_clamp = lod_min,
+            lod_max_clamp = lod_max,
+            compare = options.compare,
+            anisotropy_clamp = anisotropy,
+            border_color = options.border_color,
+        },
+        loc,
+    )
 }
 
 @(private = "file")

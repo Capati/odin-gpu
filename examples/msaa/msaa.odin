@@ -799,7 +799,7 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
     #partial switch ev in event {
     case app.Resize_Event:
         resize(ctx, ev.width, ev.height)
-    case app.Key_Event, app.Mouse_Button_Event, app.Mouse_Motion_Event, app.Mouse_Wheel_Event:
+    case app.Key_Event, app.Mouse_Button_Event, app.Mouse_Motion_Event, app.Mouse_Wheel_Event, app.Touch_Event:
         im_app.input_queue_push(&state.input, event)
     }
 }

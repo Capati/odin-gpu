@@ -314,12 +314,87 @@ camera_reset_mouse_input_clears_pending_deltas :: proc(t: ^testing.T) {
         action = .Pressed,
     })
     camera_on_input_event(&camera, Mouse_Motion_Event{pos = {18, 24}})
+    camera_on_input_event(&camera, Touch_Event{
+        id    = 1,
+        phase = .Down,
+        pos   = {30, 40},
+    })
 
     camera_reset_mouse_input(&camera)
     testing.expect(t, camera.pending_rotate == la.Vector3f32{})
     testing.expect(t, camera.pending_translate == la.Vector3f32{})
     testing.expect(t, !camera.mouse_buttons.left)
     testing.expect(t, !camera.has_mouse_position)
+    testing.expect(t, !camera_touch_active(&camera))
+}
+
+@(test)
+camera_single_touch_drag_rotates_like_left_mouse :: proc(t: ^testing.T) {
+    camera: Camera
+    camera_init(&camera)
+    camera.smoothing_tau = 0
+    camera.rotation_speed = 1
+
+    camera_on_input_event(&camera, Touch_Event{
+        id    = 7,
+        phase = .Down,
+        pos   = {10, 20},
+    })
+    testing.expect(t, camera_touch_active(&camera))
+
+    camera_on_input_event(&camera, Touch_Event{
+        id    = 7,
+        phase = .Move,
+        pos   = {18, 24},
+    })
+    testing.expect_value(t, camera.rotation.x, 4.0)
+    testing.expect_value(t, camera.rotation.y, 8.0)
+    testing.expect(t, camera.updated)
+
+    camera_on_input_event(&camera, Touch_Event{
+        id    = 7,
+        phase = .Up,
+        pos   = {18, 24},
+    })
+    testing.expect(t, !camera_touch_active(&camera))
+}
+
+@(test)
+camera_two_finger_drag_pans_and_pinch_dollies :: proc(t: ^testing.T) {
+    camera: Camera
+    camera_init(&camera)
+    camera.smoothing_tau = 0
+    camera.pan_speed = 0.1
+    camera_set_orbit(&camera, {0, 0, 0}, 5, {0, 0, 0})
+
+    // Two fingers 100 px apart centered at x = 50. Moving both right by 10 px
+    // pans the orbit target left by 10 * pan_speed without changing distance.
+    camera_on_input_event(&camera, Touch_Event{id = 1, phase = .Down, pos = {0, 0}})
+    camera_on_input_event(&camera, Touch_Event{id = 2, phase = .Down, pos = {100, 0}})
+    camera_on_input_event(&camera, Touch_Event{id = 1, phase = .Move, pos = {10, 0}})
+    camera_on_input_event(&camera, Touch_Event{id = 2, phase = .Move, pos = {110, 0}})
+    testing.expect(t, camera_almost_eq_vec3(camera.position, {-1, 0, 5}))
+    testing.expect(t, camera_almost_eq_vec3(camera.target, {-1, 0, 0}))
+
+    // Spreading the fingers from 100 px to 150 px around the same midpoint
+    // keeps the target fixed and shrinks the orbit radius by 100 / 150.
+    camera_on_input_event(&camera, Touch_Event{id = 1, phase = .Move, pos = {-15, 0}})
+    camera_on_input_event(&camera, Touch_Event{id = 2, phase = .Move, pos = {135, 0}})
+    testing.expect(t, camera_almost_eq_vec3(camera.target, {-1, 0, 0}))
+    testing.expect(
+        t,
+        camera_almost_eq_vec3(camera.position, {-1, 0, 10.0 / 3.0}),
+    )
+
+    // Lifting one finger resumes single-finger orbit from the remaining finger
+    // without a jump; lifting the last finger clears the gesture state.
+    camera_on_input_event(&camera, Touch_Event{id = 1, phase = .Up, pos = {-15, 0}})
+    testing.expect(t, camera_touch_active(&camera))
+    previous_rotation := camera.rotation
+    camera_on_input_event(&camera, Touch_Event{id = 2, phase = .Move, pos = {135, 0}})
+    testing.expect(t, camera_almost_eq_vec3(camera.rotation, previous_rotation))
+    camera_on_input_event(&camera, Touch_Event{id = 2, phase = .Up, pos = {135, 0}})
+    testing.expect(t, !camera_touch_active(&camera))
 }
 
 @(test)

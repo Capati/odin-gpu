@@ -20,6 +20,23 @@ Camera_Mouse_Buttons :: struct {
     left, middle, right: bool,
 }
 
+CAMERA_MAX_TOUCH_POINTS :: 2
+
+Camera_Touch_Point :: struct {
+    id:     int,
+    pos:    [2]f32,
+    active: bool,
+}
+
+// Tracks up to two active fingers. One finger orbits like a left drag; two
+// fingers pan by their midpoint and dolly by their separation change.
+Camera_Touch_State :: struct {
+    points:        [CAMERA_MAX_TOUCH_POINTS]Camera_Touch_Point,
+    count:         int,
+    last_center:   [2]f32,
+    last_distance: f32,
+}
+
 /*
 A Y-up camera using standard world-space coordinates.
 
@@ -64,6 +81,7 @@ Camera :: struct {
     mouse_buttons:       Camera_Mouse_Buttons,
     last_mouse_position: [2]f32,
     has_mouse_position:  bool,
+    touch:               Camera_Touch_State,
     // Accumulated mouse deltas not yet applied by camera_update (see
     // smoothing_tau). Rotation is in degrees; translation is world-space.
     pending_rotate:      la.Vector3f32,
@@ -179,7 +197,6 @@ camera_on_input_event :: proc(camera: ^Camera, event: Event) {
             ev.pos[1] - camera.last_mouse_position[1],
         }
         camera.last_mouse_position = ev.pos
-        inv_dx: f32 = 1.0 if !camera.invert_dx else -1.0
         inv_dy: f32 = 1.0 if !camera.invert_dy else -1.0
 
         // Rotation deltas are in degrees around the Y-up camera axes. Keep the
@@ -188,19 +205,12 @@ camera_on_input_event :: proc(camera: ^Camera, event: Event) {
         rotate := la.Vector3f32{0, 0, 0}
         translate := la.Vector3f32{0, 0, 0}
         if camera.mouse_buttons.left {
-            rotate = {
-                delta.y * inv_dy * camera.rotation_speed,
-                delta.x * inv_dx * camera.rotation_speed,
-                0,
-            }
+            rotate = camera_orbit_delta(camera, delta)
         } else if camera.mouse_buttons.middle {
             // Pan in the camera's screen plane: dragging right moves the eye
             // left (the scene follows the cursor), dragging down moves the eye
             // up.
-            right := camera_right(camera)
-            up := camera_up(camera)
-            translate += right * (-delta.x * inv_dx * camera.pan_speed)
-            translate += up * (delta.y * inv_dy * camera.pan_speed)
+            translate += camera_pan_delta(camera, delta)
         }
         if camera.mouse_buttons.right {
             // Right-drag zooms along the view direction.
@@ -217,7 +227,172 @@ camera_on_input_event :: proc(camera: ^Camera, event: Event) {
             {},
             forward * (ev[1] * camera.wheel_speed),
         )
+
+    case Touch_Event:
+        camera_handle_touch(camera, ev)
     }
+}
+
+// Handles single-finger orbit and two-finger pan/pinch dollying.
+@(private = "file")
+camera_handle_touch :: proc(camera: ^Camera, event: Touch_Event) {
+    state := &camera.touch
+
+    switch event.phase {
+    case .Down:
+        if camera_touch_index(state, event.id) >= 0 {
+            return
+        }
+        if state.count >= len(state.points) {
+            return
+        }
+        state.points[state.count] = {
+            id     = event.id,
+            pos    = event.pos,
+            active = true,
+        }
+        state.count += 1
+        if state.count == 1 {
+            state.last_center = event.pos
+            state.last_distance = 0
+        } else {
+            state.last_center = camera_touch_center(state)
+            state.last_distance = camera_touch_distance(state)
+        }
+
+    case .Move:
+        index := camera_touch_index(state, event.id)
+        if index < 0 {
+            return
+        }
+        state.points[index].pos = event.pos
+        switch state.count {
+        case 1:
+            delta := [2]f32{
+                event.pos[0] - state.last_center[0],
+                event.pos[1] - state.last_center[1],
+            }
+            state.last_center = event.pos
+            camera_apply_mouse_delta(camera, camera_orbit_delta(camera, delta), {})
+
+        case 2:
+            center := camera_touch_center(state)
+            distance := camera_touch_distance(state)
+            delta_center := [2]f32{
+                center[0] - state.last_center[0],
+                center[1] - state.last_center[1],
+            }
+            previous_distance := state.last_distance
+            state.last_center = center
+            state.last_distance = distance
+            camera_apply_touch_pan_pinch(camera, delta_center, previous_distance, distance)
+        }
+
+    case .Up, .Cancel:
+        index := camera_touch_index(state, event.id)
+        if index < 0 {
+            return
+        }
+        if index == 0 && state.count == 2 {
+            state.points[0] = state.points[1]
+        }
+        state.count -= 1
+        if state.count == 1 {
+            // Resume orbiting from the remaining finger's current position
+            // without a jump from the old midpoint.
+            state.last_center = state.points[0].pos
+            state.last_distance = 0
+        } else {
+            state.last_distance = 0
+        }
+    }
+}
+
+@(private = "file")
+camera_touch_index :: proc(state: ^Camera_Touch_State, id: int) -> int {
+    for i in 0 ..< state.count {
+        if state.points[i].active && state.points[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+@(private = "file")
+camera_touch_center :: proc(state: ^Camera_Touch_State) -> [2]f32 {
+    assert(state.count >= 1)
+    if state.count == 1 {
+        return state.points[0].pos
+    }
+    return {
+        (state.points[0].pos[0] + state.points[1].pos[0]) * 0.5,
+        (state.points[0].pos[1] + state.points[1].pos[1]) * 0.5,
+    }
+}
+
+@(private = "file")
+camera_touch_distance :: proc(state: ^Camera_Touch_State) -> f32 {
+    if state.count < 2 {
+        return 0
+    }
+    dx := state.points[1].pos[0] - state.points[0].pos[0]
+    dy := state.points[1].pos[1] - state.points[0].pos[1]
+    return math.sqrt(dx * dx + dy * dy)
+}
+
+@(private = "file")
+camera_orbit_delta :: proc(camera: ^Camera, delta: [2]f32) -> la.Vector3f32 {
+    inv_dx: f32 = 1.0 if !camera.invert_dx else -1.0
+    inv_dy: f32 = 1.0 if !camera.invert_dy else -1.0
+    return {
+        delta[1] * inv_dy * camera.rotation_speed,
+        delta[0] * inv_dx * camera.rotation_speed,
+        0,
+    }
+}
+
+@(private = "file")
+camera_pan_delta :: proc(camera: ^Camera, delta: [2]f32) -> la.Vector3f32 {
+    inv_dx: f32 = 1.0 if !camera.invert_dx else -1.0
+    inv_dy: f32 = 1.0 if !camera.invert_dy else -1.0
+    right := camera_right(camera)
+    up := camera_up(camera)
+    translate := right * (-delta[0] * inv_dx * camera.pan_speed)
+    translate += up * (delta[1] * inv_dy * camera.pan_speed)
+    return translate
+}
+
+// Two-finger drags pan in the screen plane; spreading or pinching the fingers
+// dollies along the view direction. In orbit mode the dolly is proportional to
+// the current orbit radius so pinch zoom feels scale-independent.
+@(private = "file")
+camera_apply_touch_pan_pinch :: proc(
+    camera: ^Camera,
+    delta_center: [2]f32,
+    previous_distance, distance: f32,
+) {
+    translate := la.Vector3f32{0, 0, 0}
+    translate += camera_pan_delta(camera, delta_center)
+
+    if previous_distance > 0 && distance > 0 {
+        forward := camera_forward(camera)
+        zoom: f32
+        if camera.type == .Orbit {
+            radius := la.length(camera.position - camera.target)
+            zoom = radius * (1 - previous_distance / distance)
+        } else {
+            zoom = (distance - previous_distance) * camera.zoom_speed
+        }
+        translate += forward * zoom
+    }
+    camera_apply_mouse_delta(camera, {}, translate)
+}
+
+// Reports whether a touch gesture is currently in progress (one or two fingers
+// down). ImGui input gating uses this to keep delivering events until release.
+camera_touch_active :: proc(camera: ^Camera) -> bool {
+    assert(camera != nil)
+    return camera.touch.count > 0
 }
 
 // Applies mouse deltas immediately when smoothing is disabled, or accumulates
@@ -486,12 +661,13 @@ camera_set_movement_speed :: proc(camera: ^Camera, movement_speed: f32) {
     camera.movement_speed = movement_speed
 }
 
-// Drops any in-flight mouse drag state so a partially-eased gesture cannot
-// bleed into a newly framed model or camera view.
+// Drops any in-flight mouse or touch drag state so a partially-eased gesture
+// cannot bleed into a newly framed model or camera view.
 camera_reset_mouse_input :: proc(camera: ^Camera) {
     assert(camera != nil)
     camera.mouse_buttons = {}
     camera.has_mouse_position = false
+    camera.touch = {}
     camera.pending_rotate = {}
     camera.pending_translate = {}
 }

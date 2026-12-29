@@ -31,6 +31,14 @@ mu_key :: proc "contextless" (key: Key) -> (mu_key: mu.Key) {
     return
 }
 
+@(private = "file")
+mu_touch: struct {
+    active: bool,
+    id:     int,
+}
+
+// MicroUI has single-pointer input, so only the first active touch drives its
+// mouse state; extra fingers are left for the camera's multi-touch gestures.
 mu_handle_events :: proc(mu_ctx: ^mu.Context, event: Event) {
     #partial switch ev in event {
     // case Text_Input_Event:
@@ -48,6 +56,9 @@ mu_handle_events :: proc(mu_ctx: ^mu.Context, event: Event) {
         mu.input_text(mu_ctx, string(buf[:ev.size]))
 
     case Mouse_Button_Event:
+        if mu_touch.active {
+            return
+        }
         #partial switch ev.action {
         case .Pressed:
             mu.input_mouse_down(mu_ctx, i32(ev.pos.x), i32(ev.pos.y), mu_mouse_button(ev.button))
@@ -59,7 +70,35 @@ mu_handle_events :: proc(mu_ctx: ^mu.Context, event: Event) {
         mu.input_scroll(mu_ctx, i32(ev.x), i32(ev.y))
 
     case Mouse_Motion_Event:
+        if mu_touch.active {
+            return
+        }
         mu.input_mouse_move(mu_ctx, i32(ev.pos.x), i32(ev.pos.y))
+
+    case Touch_Event:
+        if ev.phase == .Down {
+            if mu_touch.active && mu_touch.id != ev.id {
+                return
+            }
+            mu_touch.active = true
+            mu_touch.id = ev.id
+            mu.input_mouse_down(mu_ctx, i32(ev.pos.x), i32(ev.pos.y), .LEFT)
+        } else if !mu_touch.active || mu_touch.id != ev.id {
+            return
+        } else {
+            switch ev.phase {
+            case .Move:
+                mu.input_mouse_move(mu_ctx, i32(ev.pos.x), i32(ev.pos.y))
+            case .Up, .Cancel:
+                mu.input_mouse_up(mu_ctx, i32(ev.pos.x), i32(ev.pos.y), .LEFT)
+                mu_touch.active = false
+            case .Down:
+                // Handled above.
+            }
+        }
+
+    case Restored_Event:
+        mu_touch = {}
     }
 }
 

@@ -88,13 +88,14 @@ input_queue_init :: proc(self: ^Input_Queue) {
 }
 
 // Queues `event` for later replay. Returns true when the event is scene input
-// (key, mouse button, mouse motion or wheel); other events are ignored.
+// (key, mouse button, mouse motion, wheel or touch); other events are ignored.
 input_queue_push :: proc(self: ^Input_Queue, event: app.Event) -> bool {
     #partial switch ev in event {
     case app.Key_Event,
          app.Mouse_Button_Event,
          app.Mouse_Motion_Event,
-         app.Mouse_Wheel_Event:
+         app.Mouse_Wheel_Event,
+         app.Touch_Event:
     case:
         return false
     }
@@ -102,7 +103,7 @@ input_queue_push :: proc(self: ^Input_Queue, event: app.Event) -> bool {
     if queue.len(self.events) >= INPUT_QUEUE_CAPACITY {
         // Motion deltas are additive, so replacing the newest motion event with
         // this one preserves the net camera rotation.
-        if _is_motion_event(queue.back(&self.events)) && _is_motion_event(event) {
+        if _can_coalesce_motion(queue.back(&self.events), event) {
             queue.set(&self.events, queue.len(self.events) - 1, event)
             return true
         }
@@ -115,9 +116,9 @@ input_queue_push :: proc(self: ^Input_Queue, event: app.Event) -> bool {
 // Replays the queued events to `camera` and drains the queue. Call after
 // `im.NewFrame()` so the capture flags are current.
 //
-// An in-progress camera drag keeps receiving mouse events (and held movement
-// keys keep receiving key events) even if ImGui captures input mid-gesture, so
-// releases are not lost.
+// An in-progress camera drag keeps receiving mouse/touch events (and held
+// movement keys keep receiving key events) even if ImGui captures input
+// mid-gesture, so releases are not lost.
 input_queue_apply_camera :: proc(self: ^Input_Queue, camera: ^app.Camera) {
     for {
         pending, ok := queue.pop_front_safe(&self.events)
@@ -131,7 +132,8 @@ input_queue_apply_camera :: proc(self: ^Input_Queue, camera: ^app.Camera) {
             }
         case app.Mouse_Button_Event,
              app.Mouse_Motion_Event,
-             app.Mouse_Wheel_Event:
+             app.Mouse_Wheel_Event,
+             app.Touch_Event:
             if !wants_mouse() || _camera_dragging(camera) {
                 app.camera_on_input_event(camera, pending)
             }
@@ -140,10 +142,18 @@ input_queue_apply_camera :: proc(self: ^Input_Queue, camera: ^app.Camera) {
 }
 
 @(private = "file")
-_is_motion_event :: proc(event: app.Event) -> bool {
-    #partial switch ev in event {
+_can_coalesce_motion :: proc(previous, next: app.Event) -> bool {
+    #partial switch prev in previous {
     case app.Mouse_Motion_Event:
-        return true
+        #partial switch n in next {
+        case app.Mouse_Motion_Event:
+            return true
+        }
+    case app.Touch_Event:
+        #partial switch n in next {
+        case app.Touch_Event:
+            return prev.phase == .Move && n.phase == .Move && prev.id == n.id
+        }
     }
     return false
 }
@@ -151,7 +161,12 @@ _is_motion_event :: proc(event: app.Event) -> bool {
 @(private = "file")
 _camera_dragging :: proc(camera: ^app.Camera) -> bool {
     buttons := camera.mouse_buttons
-    return buttons.left || buttons.middle || buttons.right
+    return (
+        buttons.left ||
+        buttons.middle ||
+        buttons.right ||
+        app.camera_touch_active(camera)
+    )
 }
 
 @(private = "file")

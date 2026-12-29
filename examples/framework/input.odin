@@ -31,6 +31,23 @@ Mouse_Motion_Event :: struct {
     pos: [2]f32,
 }
 
+Touch_Phase :: enum {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+// Raw touch pointer event. `id` identifies one finger for its lifetime, so
+// consumers can recognize single-finger drags and two-finger gestures. Positions
+// use the same framebuffer-pixel coordinates as mouse events. Native builds have
+// no touch producer yet; the web backend emits these from pointer events.
+Touch_Event :: struct {
+    id:    int,
+    phase: Touch_Phase,
+    pos:   [2]f32,
+}
+
 // Scroll delta in wheel notches: 1.0 is one wheel notch, fractional on
 // precision touchpads. Native GLFW reports notches directly; the web backend
 // normalizes DOM pixel/line/page deltas to the same unit.
@@ -57,6 +74,7 @@ Event :: union {
     Mouse_Button_Event,
     Mouse_Wheel_Event,
     Mouse_Motion_Event,
+    Touch_Event,
     Minimized_Event,
     Restored_Event,
 }

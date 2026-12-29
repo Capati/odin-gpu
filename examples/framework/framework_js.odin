@@ -17,11 +17,16 @@ os_init :: proc(title: string, width, height: u32) {
 	g_ctx.os.canvas_id = DEFAULT_CANVAS_ID
 	g_ctx.os.start_time = time.now()
 	id := string(g_ctx.os.canvas_id[1:]) // remove the #
+	// Keep browser touch gestures from scrolling/zooming the page or cancelling
+	// pointer streams while a finger drags on the canvas.
+	js.set_element_style(id, "touchAction", "none")
+	js.set_element_style(id, "userSelect", "none")
     ensure(js.add_window_event_listener(.Key_Down, nil, key_callback))
 	ensure(js.add_window_event_listener(.Key_Up, nil, key_callback))
-	ensure(js.add_window_event_listener(.Mouse_Down, nil, mouse_button_callback))
-	ensure(js.add_window_event_listener(.Mouse_Up, nil, mouse_button_callback))
-	ensure(js.add_event_listener(id, .Mouse_Move, nil, mouse_move_callback))
+	ensure(js.add_window_event_listener(.Pointer_Down, nil, pointer_callback))
+	ensure(js.add_window_event_listener(.Pointer_Up, nil, pointer_callback))
+	ensure(js.add_window_event_listener(.Pointer_Move, nil, pointer_callback))
+	ensure(js.add_window_event_listener(.Pointer_Cancel, nil, pointer_callback))
 	ensure(js.add_window_event_listener(.Wheel, nil, scroll_callback))
 	ensure(js.add_window_event_listener(.Resize, nil, size_callback))
 	ensure(js.add_window_event_listener(.Blur, nil, focus_callback))
@@ -30,12 +35,12 @@ os_init :: proc(title: string, width, height: u32) {
 }
 
 os_quit :: proc() {
-	id := string(g_ctx.os.canvas_id[1:]) // remove the #
 	js.remove_window_event_listener(.Key_Down, nil, key_callback)
 	js.remove_window_event_listener(.Key_Up, nil, key_callback)
-	js.remove_window_event_listener(.Mouse_Down, nil, mouse_button_callback)
-	js.remove_window_event_listener(.Mouse_Up, nil, mouse_button_callback)
-	js.remove_event_listener(id, .Mouse_Move, nil, mouse_move_callback)
+	js.remove_window_event_listener(.Pointer_Down, nil, pointer_callback)
+	js.remove_window_event_listener(.Pointer_Up, nil, pointer_callback)
+	js.remove_window_event_listener(.Pointer_Move, nil, pointer_callback)
+	js.remove_window_event_listener(.Pointer_Cancel, nil, pointer_callback)
 	js.remove_window_event_listener(.Wheel, nil, scroll_callback)
 	js.remove_window_event_listener(.Resize, nil, size_callback)
 	js.remove_window_event_listener(.Blur, nil, focus_callback)
@@ -118,47 +123,71 @@ key_callback :: proc(event: js.Event) {
     }
 }
 
+// Pointer events cover mouse, pen and touch in one stream. Touch pointers
+// become Touch_Event so the camera can distinguish one-finger orbit from
+// two-finger pan/pinch; mouse and pen keep the existing mouse events.
 @(private="file")
-mouse_button_callback :: proc(event: js.Event) {
-    dpi := js.device_pixel_ratio()
+pointer_callback :: proc(event: js.Event) {
+    is_touch := event.mouse.pointer.pointer_type == .Touch
+    if is_touch {
+        // Cancel browser scrolling/zooming and the synthetic compatibility
+        // mouse events that would otherwise duplicate touch input.
+        if event.kind == .Pointer_Down || event.kind == .Pointer_Move {
+            js.event_prevent_default()
+        }
 
-    pos := [2]f32{
-        cast(f32)(f64(event.mouse.offset.x) * dpi),
-        cast(f32)(f64(event.mouse.offset.y) * dpi),
+        phase: Touch_Phase
+        #partial switch event.kind {
+        case .Pointer_Down:   phase = .Down
+        case .Pointer_Move:   phase = .Move
+        case .Pointer_Up:     phase = .Up
+        case .Pointer_Cancel: phase = .Cancel
+        case:                 return
+        }
+        dispatch_event(Touch_Event{
+            id    = event.mouse.pointer.pointer_id,
+            phase = phase,
+            pos   = pointer_position(event),
+        })
+        return
     }
 
-    button: Mouse_Button
-    switch event.mouse.button {
-    case 0: button = .Left
-    case 1: button = .Middle
-    case 2: button = .Right
-    case:   button = .Unknown
-    }
-
-    action: Input_Action
     #partial switch event.kind {
-    case .Mouse_Down: action = .Pressed
-    case .Mouse_Up:   action = .Released
-    case:             action = .None
+    case .Pointer_Down, .Pointer_Up:
+        action: Input_Action = .None
+        #partial switch event.kind {
+        case .Pointer_Down: action = .Pressed
+        case .Pointer_Up:   action = .Released
+        }
+        dispatch_event(Mouse_Button_Event{
+            button = pointer_mouse_button(event.mouse.button),
+            pos    = pointer_position(event),
+            action = action,
+        })
+    case .Pointer_Move:
+        dispatch_event(Mouse_Motion_Event{pos = pointer_position(event)})
     }
-
-    dispatch_event(Mouse_Button_Event{
-        button = button,
-        pos    = pos,
-        action = action,
-    })
 }
 
 @(private="file")
-mouse_move_callback :: proc(event: js.Event) {
+pointer_position :: proc(event: js.Event) -> [2]f32 {
     dpi := js.device_pixel_ratio()
+    id := string(g_ctx.os.canvas_id[1:]) // remove the #
+    rect := js.get_bounding_client_rect(id)
+    return {
+        cast(f32)((f64(event.mouse.client.x) - rect.x) * dpi),
+        cast(f32)((f64(event.mouse.client.y) - rect.y) * dpi),
+    }
+}
 
-    dispatch_event(Mouse_Motion_Event{
-        pos = {
-            cast(f32)(f64(event.mouse.offset.x) * dpi),
-            cast(f32)(f64(event.mouse.offset.y) * dpi),
-        },
-    })
+@(private="file")
+pointer_mouse_button :: proc(button: i16) -> Mouse_Button {
+    switch button {
+    case 0: return .Left
+    case 1: return .Middle
+    case 2: return .Right
+    case:   return .Unknown
+    }
 }
 
 // DOM wheel deltas arrive in pixels, lines or pages depending on the browser

@@ -874,7 +874,8 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
     case app.Key_Event,
          app.Mouse_Button_Event,
          app.Mouse_Motion_Event,
-         app.Mouse_Wheel_Event:
+         app.Mouse_Wheel_Event,
+         app.Touch_Event:
         im_app.input_queue_push(&state.input, event)
     }
 }

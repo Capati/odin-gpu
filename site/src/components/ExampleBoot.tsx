@@ -300,7 +300,7 @@ export default function ExampleBoot({ name, webgl = false }: Props) {
         </div>
       )}
       <div id="wrap" className={noCanvas ? "nocanvas" : "h-full"}>
-        <canvas id="canvas" className="block h-full w-full" />
+        <canvas id="canvas" className="block h-full w-full touch-none select-none" />
       </div>
     </>
   );

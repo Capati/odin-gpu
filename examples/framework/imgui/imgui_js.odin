@@ -8,7 +8,33 @@ import "core:unicode/utf8"
 import app ".."
 import im "../../../utils/imgui"
 
+@(private="file")
+Imgui_Touch_Slot :: struct {
+    id:     int,
+    pos:    [2]f32,
+    active: bool,
+}
+
+// Browser touch -> ImGui bridge state. One finger drives the ImGui mouse
+// (including touch-screen source), two fingers release it and scroll with wheel
+// events so touch scrolling works without a physical wheel.
+@(private="file")
+Imgui_Touch_State :: struct {
+    slots:         [2]Imgui_Touch_Slot,
+    count:         int,
+    mouse_id:      int,
+    mouse_active:  bool,
+    mouse_down:    bool,
+    scroll_center: [2]f32,
+}
+
+@(private="file")
+imgui_touch: Imgui_Touch_State
+
+TOUCH_SCROLL_PIXELS_PER_NOTCH :: 80.0
+
 init :: proc(ctx: ^app.Application) {
+    imgui_touch = {}
     io := im.GetIO()
     io.BackendPlatformName = "imgui_impl_framework (Odin)"
     // No native platform windows in the browser.
@@ -30,6 +56,7 @@ new_frame :: proc(ctx: ^app.Application, dt: f32) {
 }
 
 shutdown :: proc() {
+    imgui_touch = {}
 }
 
 handle_events :: proc(event: app.Event) {
@@ -59,9 +86,11 @@ handle_events :: proc(event: app.Event) {
         im.IO_AddInputCharacter(io, u32(r))
 
     case app.Mouse_Motion_Event:
+        im.IO_AddMouseSourceEvent(io, .Mouse)
         im.IO_AddMousePosEvent(io, ev.pos.x, ev.pos.y)
 
     case app.Mouse_Button_Event:
+        im.IO_AddMouseSourceEvent(io, .Mouse)
         im.IO_AddMousePosEvent(io, ev.pos.x, ev.pos.y)
         #partial switch ev.action {
         case .Pressed:  im.IO_AddMouseButtonEvent(io, imgui_mouse_button(ev.button), true)
@@ -72,11 +101,131 @@ handle_events :: proc(event: app.Event) {
         // Framework wheel events are already normalized to GLFW's sign.
         im.IO_AddMouseWheelEvent(io, ev.x, ev.y)
 
+    case app.Touch_Event:
+        imgui_handle_touch(io, ev)
+
     case app.Restored_Event:
         // Focus loss clears latched modifiers/mouse buttons in ImGui; this is
         // essential after browser shortcuts move focus to DevTools before the
         // matching key-up event can reach the page.
+        if !ev.restored {
+            imgui_touch = {}
+        }
         im.IO_AddFocusEvent(io, ev.restored)
+    }
+}
+
+@(private="file")
+imgui_handle_touch :: proc(io: ^im.IO, event: app.Touch_Event) {
+    touch := &imgui_touch
+    switch event.phase {
+    case .Down:
+        if imgui_touch_slot_index(touch, event.id) >= 0 {
+            return
+        }
+        if touch.count >= len(touch.slots) {
+            return
+        }
+        touch.slots[touch.count] = {
+            id     = event.id,
+            pos    = event.pos,
+            active = true,
+        }
+        touch.count += 1
+        if touch.count == 1 {
+            touch.mouse_active = true
+            touch.mouse_id = event.id
+            touch.mouse_down = true
+            im.IO_AddMouseSourceEvent(io, .TouchScreen)
+            im.IO_AddMousePosEvent(io, event.pos.x, event.pos.y)
+            im.IO_AddMouseButtonEvent(io, 0, true)
+        } else {
+            // The second finger switches from mouse drag to two-finger scroll.
+            if touch.mouse_down {
+                im.IO_AddMouseButtonEvent(io, 0, false)
+            }
+            touch.mouse_active = false
+            touch.mouse_down = false
+            touch.scroll_center = imgui_touch_center(touch)
+            im.IO_AddMousePosEvent(
+                io,
+                touch.scroll_center.x,
+                touch.scroll_center.y,
+            )
+        }
+
+    case .Move:
+        index := imgui_touch_slot_index(touch, event.id)
+        if index < 0 {
+            return
+        }
+        touch.slots[index].pos = event.pos
+        if touch.count == 1 {
+            if touch.mouse_active && touch.mouse_id == event.id {
+                im.IO_AddMousePosEvent(io, event.pos.x, event.pos.y)
+            }
+        } else if touch.count == 2 {
+            center := imgui_touch_center(touch)
+            delta := [2]f32{
+                center.x - touch.scroll_center.x,
+                center.y - touch.scroll_center.y,
+            }
+            touch.scroll_center = center
+            im.IO_AddMousePosEvent(io, center.x, center.y)
+            if delta != {} {
+                // ImGui wheel_y > 0 scrolls up and wheel_x > 0 scrolls left,
+                // matching dragging the content with the two-finger midpoint.
+                im.IO_AddMouseWheelEvent(
+                    io,
+                    delta.x / TOUCH_SCROLL_PIXELS_PER_NOTCH,
+                    delta.y / TOUCH_SCROLL_PIXELS_PER_NOTCH,
+                )
+            }
+        }
+
+    case .Up, .Cancel:
+        index := imgui_touch_slot_index(touch, event.id)
+        if index < 0 {
+            return
+        }
+        touch.slots[index].pos = event.pos
+        if touch.mouse_active && touch.mouse_id == event.id {
+            im.IO_AddMousePosEvent(io, event.pos.x, event.pos.y)
+            im.IO_AddMouseButtonEvent(io, 0, false)
+            touch.mouse_active = false
+            touch.mouse_down = false
+        }
+        if index == 0 && touch.count == 2 {
+            touch.slots[0] = touch.slots[1]
+        }
+        touch.count -= 1
+        if touch.count == 0 {
+            touch.mouse_id = 0
+            touch.mouse_active = false
+            touch.mouse_down = false
+        }
+    }
+}
+
+@(private="file")
+imgui_touch_slot_index :: proc(state: ^Imgui_Touch_State, id: int) -> int {
+    for i in 0 ..< state.count {
+        if state.slots[i].active && state.slots[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+@(private="file")
+imgui_touch_center :: proc(state: ^Imgui_Touch_State) -> [2]f32 {
+    assert(state.count >= 1)
+    if state.count == 1 {
+        return state.slots[0].pos
+    }
+    return {
+        (state.slots[0].pos.x + state.slots[1].pos.x) * 0.5,
+        (state.slots[0].pos.y + state.slots[1].pos.y) * 0.5,
     }
 }
 

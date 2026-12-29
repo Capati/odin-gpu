@@ -27,6 +27,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   textured_cube: "Rendering",
   fractal_cube: "Rendering",
   cubemap: "Rendering",
+  cubemap_array: "Rendering",
   texture_3d: "Rendering",
   points: "Rendering",
   out_of_bounds_viewport: "Rendering",

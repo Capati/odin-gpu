@@ -34,6 +34,12 @@
   loader moved to `framework/utils` so `ktx_app` no longer imports the parent
   application package), and renders a lit tunnel with no-mipmap, bilinear and
   anisotropic sampler modes plus an ImGui LOD-bias slider.
+- `examples/cubemap_array/`: cube-map array example (ported from
+  SaschaWillems/Vulkan's `texturecubemaparray`): loads a 256x256 RGBA8 KTX cube
+  map array with three cubemaps and nine mip levels as a `.Cube_Array` view,
+  renders the selected cubemap as a skybox and shades a reflective glTF object
+  (sphere/teapot/torusknot/venus) with `texture_cube_array<f32>`, with ImGui
+  controls for cube-map index, LOD bias, object type and skybox visibility.
 
 ### Changed
 

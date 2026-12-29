@@ -48,7 +48,7 @@ const REPO_URL = "https://github.com/Capati/odin-gpu";
 const ORDER = [
   "minimal", "clear_screen", "triangle", "square", "blend",
   "vertex_buffer", "immediates", "coordinate_system", "cube", "rotating_cube", "two_cubes",
-  "instanced_cube", "textured_cube", "fractal_cube", "cubemap", "texture_3d",
+  "instanced_cube", "textured_cube", "fractal_cube", "cubemap", "cubemap_array", "texture_3d",
   "points", "prng", "out_of_bounds_viewport", "stencil_triangles",
   "pristine_grid", "msaa", "shadow_mapping", "hdr_bloom", "specialization_constants", "vertex_attributes", "texture_mapping", "texture_array", "texture_binding_arrays", "mipmap_generation", "compute_shader", "game_of_life", "timestamp_query",
   "occlusion_query", "render_bundles", "mesh_shader", "ray_traced_triangle",

@@ -820,6 +820,33 @@
                 },
 
                 {
+                    "name": "Build Cube Map Array",
+                    "cmd": ["python", "build.py", "cubemap_array"]
+                },
+                {
+                    "name": "Build Cube Map Array [release]",
+                    "cmd": ["python", "build.py", "cubemap_array", "release"]
+                },
+                {
+                    "name": "Build Cube Map Array (WebGPU)",
+                    "cmd": ["python", "build.py", "cubemap_array", "web"]
+                },
+                {
+                    "name": "Run Cube Map Array",
+                    "cmd": ["python", "build.py", "cubemap_array", "run"]
+                },
+                {
+                    "name": "Run Cube Map Array (GL)",
+                    "cmd": ["python", "build.py", "cubemap_array", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Cube Map Array (D3D11)",
+                    "cmd": ["python", "build.py", "cubemap_array", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build 3D Texture",
                     "cmd": ["python", "build.py", "texture_3d"]
                 },

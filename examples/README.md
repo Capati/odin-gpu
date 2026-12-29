@@ -27,6 +27,7 @@ python build.py <name> run
 - [Textured Cube](#textured-cube)
 - [Fractal Cube](#fractal-cube)
 - [Cubemap](#cubemap)
+- [Cube Map Array](#cube-map-array)
 - [3D Texture](#3d-texture)
 - [Points](#points)
 - [Pseudorandom Number Generation](#pseudorandom-number-generation)
@@ -147,6 +148,14 @@ This means:
 - No vertex buffers needed
 - No depth texture needed
 - Only 3 vertices drawn instead of 36
+
+### Cube Map Array
+
+Loads a 256×256 RGBA8 KTX cube-map array with three cubemaps (18 faces) and
+nine mip levels. Draws the selected cubemap as a front-culled skybox and shades
+a reflective glTF object (sphere, teapot, torusknot or venus) by sampling the
+same `texture_cube_array<f32>` view in a back-culled, depth-tested pipeline. The
+ImGui overlay selects the cube map, LOD bias, object type and skybox toggle.
 
 ### 3D Texture
 

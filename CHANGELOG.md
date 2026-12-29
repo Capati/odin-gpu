@@ -32,6 +32,12 @@
 - Moved the backend performance checklist from `tools/PERFORMANCE.md` to
   `docs/PERFORMANCE.md`, alongside the formatting guidelines.
 
+### Fixed
+
+- Windows WGL presentation now paces vsync with `DwmFlush` instead of
+  `SwapBuffers`/`wglMakeCurrent`, avoiding the NVIDIA driver's busy-spin wait
+  and stabilizing native GL frame pacing.
+
 ## [27/12/2026]
 
 Unified OpenGL/GLES/WebGL2 backend: the former WebGL2-only gpu/gles_*.odin

@@ -22,7 +22,7 @@ Implements the platform hooks used by the shared GL backend files: creating a
 hidden window and desktop OpenGL 3.3+ core context, loading GL entry points
 through `wglGetProcAddress` with an `opengl32.dll` fallback, locking and making
 the context current, setting up a surface pixel format and presenting through
-`SwapBuffers`.
+`SwapBuffers` paced by the desktop compositor when available.
 */
 
 foreign import gdi32 "system:Gdi32.lib"
@@ -70,9 +70,13 @@ Platform surface state for a WGL surface.
 */
 GL_Platform_Surface :: struct {
     // Window being presented to.
-    hwnd: win32.HWND,
+    hwnd:  win32.HWND,
     // Device context obtained from `hwnd`.
-    hdc:  win32.HDC,
+    hdc:   win32.HDC,
+    // Whether presentation is paced to the desktop compositor's refresh.
+    vsync: bool,
+    // Whether `vsync` is enforced with `DwmFlush` rather than the swap interval.
+    dwm_paced: bool,
 }
 
 /*
@@ -684,10 +688,18 @@ gl_platform_surface_configure :: proc(
     if !wgl_setup_pixel_format(surf_impl.platform.hdc, loc) {
         return false
     }
-    // Map the present mode onto WGL_EXT_swap_control when available.
+    vsync := config.present_mode != .Immediate
+    // Paced presentation waits in DwmFlush below so the wait blocks on every
+    // display driver instead of depending on the driver's SwapBuffers behavior.
+    // Without desktop composition, fall back to the driver's swap interval.
+    composition_enabled: win32.BOOL = win32.FALSE
+    dwm_paced := vsync &&
+        win32.SUCCEEDED(win32.DwmIsCompositionEnabled(&composition_enabled)) &&
+        bool(composition_enabled)
+    surf_impl.platform.vsync = vsync
+    surf_impl.platform.dwm_paced = dwm_paced
     if swap_interval := inst_impl.gl_context.ext.swap_interval; swap_interval != nil {
-        vsync := config.present_mode != .Immediate
-        swap_interval(1 if vsync else 0)
+        swap_interval(1 if vsync && !dwm_paced else 0)
     }
     return true
 }
@@ -732,6 +744,13 @@ gl_platform_surface_present :: proc(
             location = loc,
         )
         return .Error
+    }
+    // NVIDIA's WGL driver can return from SwapBuffers before the vertical
+    // blank and move the wait into wglMakeCurrent(nil, nil), where it spins
+    // instead of blocking. Flush with the desktop compositor here so the wait
+    // stays blocking and the context can still be released for other threads.
+    if surf_impl.platform.dwm_paced {
+        win32.DwmFlush()
     }
     return .Success
 }

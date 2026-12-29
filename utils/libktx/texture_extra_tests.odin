@@ -345,6 +345,55 @@ test_load_external_buffer_and_failure_cleanup :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_create_from_file :: proc(t: ^testing.T) {
+    track: mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track, context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+
+    {
+        context.allocator = mem.tracking_allocator(&track)
+        defer expect_no_leaks(t, &track)
+
+        ktx1_path := strings.concatenate(
+            {RESOURCE_DIR, "r8g8b8a8_srgb.ktx"},
+            context.temp_allocator,
+        )
+        ktx2_path := strings.concatenate(
+            {RESOURCE_DIR, "r8g8b8a8_srgb.ktx2"},
+            context.temp_allocator,
+        )
+
+        texture, err := create_from_file(ktx1_path)
+        testing.expect_value(t, err, Error.Success)
+        if texture != nil {
+            testing.expect(t, texture.class_id == .Texture1)
+            texture_destroy(texture)
+        }
+
+        texture1, err1 := texture1_create_from_file(ktx1_path)
+        testing.expect_value(t, err1, Error.Success)
+        if texture1 != nil {
+            texture_destroy(&texture1.texture)
+        }
+
+        texture2, err2 := texture2_create_from_file(ktx2_path, {.Load_Image_Data})
+        testing.expect_value(t, err2, Error.Success)
+        if texture2 != nil {
+            testing.expect_value(t, texture2.base_width, u32(128))
+            testing.expect_value(t, len(texture_get_data(&texture2.texture)), 65536)
+            texture_destroy(&texture2.texture)
+        }
+
+        missing_path := strings.concatenate(
+            {RESOURCE_DIR, "does_not_exist.ktx"},
+            context.temp_allocator,
+        )
+        _, missing_err := create_from_file(missing_path)
+        testing.expect_value(t, missing_err, Error.File_Open_Failed)
+    }
+}
+
+@(test)
 test_ktx2_mutated_header_errors :: proc(t: ^testing.T) {
     track: mem.Tracking_Allocator
     mem.tracking_allocator_init(&track, context.allocator)

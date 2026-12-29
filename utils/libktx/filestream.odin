@@ -156,6 +156,15 @@ create_from_named_file :: proc(
     return create_from_stream(&stream, flags, allocator)
 }
 
+/* Creates a KTX1 or KTX2 texture from a file path. Native builds only. */
+create_from_file :: proc(
+    path: string,
+    flags := Create_Flags{},
+    allocator := context.allocator,
+) -> (texture: ^Texture, err: Error) {
+    return create_from_named_file(path, flags, allocator)
+}
+
 /* Creates a KTX1 texture from a named file. */
 texture1_create_from_named_file :: proc(
     path: string,
@@ -170,6 +179,15 @@ texture1_create_from_named_file :: proc(
     return texture1_construct_from_stream(&stream, flags, allocator)
 }
 
+/* Creates a KTX1 texture from a file path. Native builds only. */
+texture1_create_from_file :: proc(
+    path: string,
+    flags := Create_Flags{},
+    allocator := context.allocator,
+) -> (texture: ^Texture1, err: Error) {
+    return texture1_create_from_named_file(path, flags, allocator)
+}
+
 /* Creates a KTX2 texture from a named file. */
 texture2_create_from_named_file :: proc(
     path: string,
@@ -182,4 +200,13 @@ texture2_create_from_named_file :: proc(
     }
     stream := stream_from_file(file, true)
     return texture2_construct_from_stream(&stream, flags, allocator)
+}
+
+/* Creates a KTX2 texture from a file path. Native builds only. */
+texture2_create_from_file :: proc(
+    path: string,
+    flags := Create_Flags{},
+    allocator := context.allocator,
+) -> (texture: ^Texture2, err: Error) {
+    return texture2_create_from_named_file(path, flags, allocator)
 }

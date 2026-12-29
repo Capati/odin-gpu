@@ -4,12 +4,13 @@ Pure-Odin, CPU-side reader for KTX1 and KTX2 texture containers. The package
 parses and validates headers, DFD and KVD metadata, exposes texture layout
 information and image data slices, inflates zlib/zstd supercompressed KTX2
 levels, and builds the `ktx info` text and JSON reports. It does not depend on
-`gpu/` or any graphics backend and builds for native and `js_wasm32` targets
-(file-backed helpers are compiled out of JS builds).
+`gpu/` or any graphics backend and builds for native and `js_wasm32` targets.
+File-backed streams are native-only; `create_from_file` and its typed variants
+have JS assert stubs.
 
 ## Scope
 
-- KTX1 and KTX2 creation from memory, stream, and named files.
+- KTX1 and KTX2 creation from memory, stream, named files, and file paths.
 - Level/image size and offset calculations, row pitch, element size, KVD
   metadata, orientation, DFD getters, and match checks.
 - Image data loading, external load buffers, deflated loading, and level/face

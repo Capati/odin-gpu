@@ -408,6 +408,38 @@
                 },
 
                 {
+                    "name": "Build Screenshot",
+                    "cmd": ["python", "build.py", "screenshot"]
+                },
+                {
+                    "name": "Build Screenshot [release]",
+                    "cmd": ["python", "build.py", "screenshot", "release"]
+                },
+                {
+                    "name": "Build Screenshot (WebGPU)",
+                    "cmd": ["python", "build.py", "screenshot", "web"]
+                },
+                {
+                    "name": "Build Screenshot (WebGL)",
+                    "cmd": ["python", "build.py", "screenshot", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Screenshot",
+                    "cmd": ["python", "build.py", "screenshot", "run"]
+                },
+                {
+                    "name": "Run Screenshot (GL)",
+                    "cmd": ["python", "build.py", "screenshot", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Screenshot (D3D11)",
+                    "cmd": ["python", "build.py", "screenshot", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

@@ -94,9 +94,36 @@ class UtilsInterface {
         }
     }
 
+    /**
+     * Triggers a browser download containing `dataLen` bytes from wasm memory at
+     * `dataPtr`, named by the string at `pathPtr`/`pathLen`.
+     *
+     * The bytes are copied into a Blob before the Odin side releases its buffer,
+     * so the download owns a stable snapshot of the screenshot.
+     */
+    saveFile(pathPtr, pathLen, dataPtr, dataLen) {
+        const filename = this.mem.loadString(pathPtr, pathLen);
+        try {
+            const bytes = this.mem.mem.buffer.slice(dataPtr, dataPtr + dataLen);
+            const blob = new Blob([bytes], { type: 'application/octet-stream' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return 0;
+        } catch (e) {
+            console.error(`Error saving ${filename}:`, e);
+            return -1;
+        }
+    }
+
     getInterface() {
-        const canSuspend = typeof WebAssembly.Suspending === "function" &&
-            typeof WebAssembly.promising === "function";
+        const canSuspend = typeof WebAssembly.Suspending === 'function' &&
+            typeof WebAssembly.promising === 'function';
         return {
             /**
              * Loads `path` over HTTP and hands the bytes to the wasm side.
@@ -112,6 +139,16 @@ class UtilsInterface {
             js_load_file: canSuspend
                 ? new WebAssembly.Suspending(this.loadFileAsync.bind(this))
                 : this.loadFileSync.bind(this),
+            /**
+             * Saves wasm memory bytes as a browser download.
+             *
+             * @param {number} pathPtr
+             * @param {number} pathLen
+             * @param {number} dataPtr
+             * @param {number} dataLen
+             * @return {number} 0 on success, -1 on failure
+             */
+            js_save_file: this.saveFile.bind(this),
         };
     } // getInterface
 }

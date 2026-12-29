@@ -4,6 +4,12 @@
 
 ### Added
 
+- `examples/screenshot/`: screenshot readback example (ported from
+  SaschaWillems/Vulkan's `screenshot`): bakes and renders `chinesedragon.gltf`,
+  copies the swapchain texture into a 256-byte-row-aligned `Map_Read` buffer
+  when the ImGui button is clicked, converts the readback pixels to binary PPM,
+  and saves `screenshot.ppm` natively or triggers a browser download through the
+  new framework `save_file` helper (`gpu/wasm/utils.js` `js_save_file`).
 - `examples/msaa_alpha_to_coverage/`: multisampling alpha-to-coverage example
   (ported from SaschaWillems/Vulkan's `multisamplingalphatocoverage`): renders a
   5x5 grid of the `oaktree.gltf` model into example-owned 4x MSAA colour/depth

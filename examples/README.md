@@ -45,6 +45,7 @@ python build.py <name> run
 - [Texture Binding Arrays](#texture-binding-arrays)
 - [Runtime Mip Map Generation](#runtime-mip-map-generation)
 - [Spherical Environment Mapping](#spherical-environment-mapping)
+- [Screenshot](#screenshot)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -311,6 +312,14 @@ the view-space eye vector around the view normal and samples the selected
 matcap layer, while material base colors baked into vertex color reproduce the
 reference's bright green body and dimmer secondary material. The ImGui overlay
 switches between the six material captures.
+
+### Screenshot
+
+Renders the Chinese dragon glTF model and saves the current framebuffer as a
+binary PPM image when the ImGui **Take screenshot** button is clicked. The
+example copies the swapchain texture into a 256-byte-row-aligned `Map_Read`
+buffer, maps it synchronously, converts BGRA/RGBA pixels to P6 PPM, and saves
+`screenshot.ppm` natively or triggers a browser download on the web.
 
 ### Compute Shader
 

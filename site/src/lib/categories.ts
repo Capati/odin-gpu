@@ -44,6 +44,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   texture_binding_arrays: "Rendering",
   mipmap_generation: "Rendering",
   spherical_env_mapping: "Rendering",
+  screenshot: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

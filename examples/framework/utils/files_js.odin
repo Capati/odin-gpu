@@ -1,11 +1,12 @@
 #+build js
 /*
-Platform file loading shared by the example framework and opt-in helper
-packages such as `ktx_app`.
+Platform file loading and saving shared by the example framework and opt-in
+helper packages such as `ktx_app`.
 
 On the web `js_utils.js_load_file` fetches the file (async JSPI or sync XHR
 fallback) and allocates the bytes inside wasm; this package copies them into
 the caller's allocator and returns the wasm allocation with `gpu.js_free`.
+`js_utils.js_save_file` triggers a browser download for a byte buffer.
 */
 package utils
 
@@ -33,6 +34,16 @@ foreign import "js_utils"
 @(default_calling_convention = "contextless")
 foreign js_utils {
     js_load_file :: proc(path: string, result: ^File_Load_Result) -> i32 ---
+    js_save_file :: proc(path: string, data: rawptr, length: uint) -> i32 ---
+}
+
+save_file :: proc(filename: string, data: []u8) -> bool {
+    status := js_save_file(filename, raw_data(data), uint(len(data)))
+    if status != 0 {
+        log.errorf("Failed to save file: %s", filename)
+        return false
+    }
+    return true
 }
 
 load_file :: proc(filename: string, allocator := context.allocator) -> (data: []u8, ok: bool) {

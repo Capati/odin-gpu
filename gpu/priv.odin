@@ -775,6 +775,11 @@ texture_descriptor_copy_extent :: proc(self: Texture_Descriptor) -> Copy_Extent 
 A D2 texture is cube-compatible if it has square faces and a layer count
 that is a multiple of 6.
 
+This is a storage-shape check for backends that can create cube views on a
+cube-compatible image or resource (Vulkan, D3D11). It is independent from the
+default binding view dimension, which `texture_binding_view_dimension` or
+`texture_descriptor_texture_binding_view_dimension` decide.
+
 Inputs:
 
 - `self`: Resolved texture descriptor to test.

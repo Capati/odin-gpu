@@ -831,6 +831,8 @@ d3d11_create_texture :: proc(
             bind_flags |= {.SHADER_RESOURCE}
         }
     }
+    // Cube-compatible shapes can back cube views regardless of the default
+    // binding view dimension.
     misc_flags: d3d11.RESOURCE_MISC_FLAGS
     if desc.dimension == .D2 && texture_descriptor_is_cube_compatible(desc) {
         misc_flags |= {.TEXTURECUBE}
@@ -1126,7 +1128,7 @@ d3d11_texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Ext
 }
 
 /*
-Selects the default texture-binding view dimension for a texture.
+Returns the resolved texture-binding view dimension for a D3D11 texture.
 
 Inputs:
 
@@ -1134,32 +1136,15 @@ Inputs:
 
 Returns:
 
-- `.D1`/`.D3` for 1D/3D textures; for 2D textures, `.D2` for one layer, and
-  `.Cube`/`.Cube_Array` or `.D2_Array` based on cube compatibility and layers.
+- The descriptor's `texture_binding_view_dimension`, or the inferred
+  dimension/layer default when it was left `.Undefined`.
 */
 d3d11_texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_View_Dimension {
-    // Choose the default binding view dimension from dimension/layers/cube.
     impl := d3d11_texture_get_impl(texture, loc)
-    desc := impl.desc
-    #partial switch desc.dimension {
-    case .D1:
-        return .D1
-    case .D3:
-        return .D3
-    case .D2:
-        layers := desc.size.depth_or_array_layers
-        if layers == 1 {
-            return .D2
-        }
-        if texture_descriptor_is_cube_compatible(impl.desc_impl) {
-            return layers == 6 ? .Cube : .Cube_Array
-        }
-        return .D2_Array
-    }
-    return .D2
+    return texture_descriptor_texture_binding_view_dimension(impl.desc_impl)
 }
 
 /*

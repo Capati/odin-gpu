@@ -1051,11 +1051,11 @@ Note:
 
 - Desktop GL maps 1D textures to `TEXTURE_1D`; WebGL2/GLES reject them earlier
   in `gl_texture_describe`.
-- WebGL2 has no texture views, so cube-ness is a storage property here: a
-  cube-compatible 2D texture with six layers becomes `TEXTURE_CUBE_MAP` and a
-  larger multiple of six becomes `TEXTURE_CUBE_MAP_ARRAY`. The
-  texture-binding view-dimension helper applies the same rule, so storage and
-  sampling agree.
+- GL has no texture views, so the storage target must match the resolved
+  binding view dimension. `.D2` maps to `TEXTURE_2D`, `.D2_Array` to
+  `TEXTURE_2D_ARRAY`, `.Cube` to `TEXTURE_CUBE_MAP` and `.Cube_Array` to
+  `TEXTURE_CUBE_MAP_ARRAY` (matching wgpu-hal and Dawn's compatibility-mode
+  OpenGL/GLES target selection).
 */
 gl_texture_target_from_desc :: proc(
     desc: _Texture_Descriptor_Impl,
@@ -1069,18 +1069,14 @@ gl_texture_target_from_desc :: proc(
     case .D1:
         return gl.TEXTURE_1D, true
     case .D2:
-        // Cube-compatible square 2D textures become cube maps: six layers map
-        // to `TEXTURE_CUBE_MAP`, larger multiples of six to
-        // `TEXTURE_CUBE_MAP_ARRAY`.
-        if texture_descriptor_is_cube_compatible(desc) {
-            if desc.size.depth_or_array_layers == 6 {
-                return gl.TEXTURE_CUBE_MAP, true
-            }
-            return gl.TEXTURE_CUBE_MAP_ARRAY, true
-        }
-        // Layered 2D textures become 2D array textures.
-        if desc.size.depth_or_array_layers > 1 {
+        #partial switch texture_descriptor_texture_binding_view_dimension(desc) {
+        case .D2_Array:
             return gl.TEXTURE_2D_ARRAY, true
+        case .Cube:
+            return gl.TEXTURE_CUBE_MAP, true
+        case .Cube_Array:
+            return gl.TEXTURE_CUBE_MAP_ARRAY, true
+        case .D2, .D1, .D3, .Undefined:
         }
         return gl.TEXTURE_2D, true
     case .D3:

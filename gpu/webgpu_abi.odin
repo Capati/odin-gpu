@@ -390,7 +390,8 @@ function that reads or writes it.
 #assert(offset_of(Texture_Descriptor, format) == 32)
 #assert(offset_of(Texture_Descriptor, usage) == 40)
 #assert(offset_of(Texture_Descriptor, view_formats) == 48)
-#assert(size_of(Texture_Descriptor) == 56)
+#assert(offset_of(Texture_Descriptor, texture_binding_view_dimension) == 56)
+#assert(size_of(Texture_Descriptor) == 64)
 
 // -----------------------------------------------------------------------------
 // Bind group layout / bind group

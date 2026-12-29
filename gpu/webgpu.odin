@@ -6737,15 +6737,20 @@ webgpu_texture_get_descriptor :: proc(
     // Rebuilt from the properties the browser does expose
     size: Extent_3D
     webgpuTextureGetSize(texture, &size)
+    dimension := webgpuTextureGetDimension(texture)
     return {
-        label           = "",
-        size            = size,
-        mip_level_count = webgpuTextureGetMipLevelCount(texture),
-        sample_count    = webgpuTextureGetSampleCount(texture),
-        dimension       = webgpuTextureGetDimension(texture),
-        format          = webgpuTextureGetFormat(texture),
-        usage           = webgpuTextureGetUsage(texture),
-        view_formats    = nil,
+        label                           = "",
+        size                            = size,
+        mip_level_count                 = webgpuTextureGetMipLevelCount(texture),
+        sample_count                    = webgpuTextureGetSampleCount(texture),
+        dimension                       = dimension,
+        format                          = webgpuTextureGetFormat(texture),
+        usage                           = webgpuTextureGetUsage(texture),
+        view_formats                    = nil,
+        texture_binding_view_dimension = texture_descriptor_infer_binding_view_dimension(
+            dimension,
+            size.depth_or_array_layers,
+        ),
     }
 }
 
@@ -6859,6 +6864,10 @@ webgpu_texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_View_Dimension {
+    device_impl := _webgpu_device_impl(texture.device, loc)
+    if meta, found := device_impl.textures[texture.handle]; found && meta != nil {
+        return texture_descriptor_texture_binding_view_dimension(meta.desc_impl)
+    }
     return webgpuTextureGetTextureBindingViewDimension(texture)
 }
 

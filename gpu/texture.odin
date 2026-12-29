@@ -35,23 +35,23 @@ https://gpuweb.github.io/gpuweb/#dictdef-gputexturedescriptor).
 */
 Texture_Descriptor :: struct {
     // Debug label of the texture.
-    label:           string,
+    label:                           string,
     // Size of the texture. All components must be greater than zero. For a
     // regular 1D/2D texture, the unused sizes will be 1. For 2DArray textures,
     // Z is the number of 2D textures in that array.
-    size:            Extent_3D,
+    size:                            Extent_3D,
     // Mip count of texture. For a texture with no extra mips, this must be 1.
     // `0` is treated as 1.
-    mip_level_count: u32,
+    mip_level_count:                 u32,
     // Sample count of texture. `0` and `1` both mean a single sample; the only
     // multisampled value supported is 4.
-    sample_count:    u32,
+    sample_count:                    u32,
     // Dimensions of the texture. `.Undefined` is treated as `.D2`.
-    dimension:       Texture_Dimension,
+    dimension:                       Texture_Dimension,
     // Format of the texture.
-    format:          Texture_Format,
+    format:                          Texture_Format,
     // Allowed usages of the texture. If used in other ways, the operation will panic.
-    usage:           Texture_Usages,
+    usage:                           Texture_Usages,
     // Specifies what view formats will be allowed when calling
     // `texture_create_view` on this texture.
     //
@@ -59,21 +59,29 @@ Texture_Descriptor :: struct {
     //
     // Note: currently, only the srgb-ness is allowed to change. (ex:
     // `RGBA8_Unorm` texture + `RGBA8_Unorm_Srgb` view)
-    view_formats:    []Texture_Format,
+    view_formats:                    []Texture_Format,
+    // Default view dimension used when binding this texture. `.Undefined`
+    // infers it from the texture dimension and array layer count: `.D1`/`.D3`
+    // for 1D/3D textures, `.D2` for a single-layer 2D texture and `.D2_Array`
+    // for a layered 2D texture. Set `.Cube` or `.Cube_Array` for cube storage
+    // on backends without arbitrary binding view dimensions (GL/WebGL2); the
+    // texture must be square with 6 or a multiple of 6 layers.
+    texture_binding_view_dimension:  Texture_View_Dimension,
 }
 
 /*
 Default texture descriptor: one mip level, one sample, no usage or formats.
 */
 DEFAULT_TEXTURE_DESCRIPTOR :: Texture_Descriptor {
-    label           = "",
-    size            = DEFAULT_EXTENT_3D,
-    mip_level_count = 1,
-    sample_count    = 1,
-    dimension       = .Undefined,
-    format          = .Undefined,
-    usage           = {},
-    view_formats    = {},
+    label                           = "",
+    size                            = DEFAULT_EXTENT_3D,
+    mip_level_count                 = 1,
+    sample_count                    = 1,
+    dimension                       = .Undefined,
+    format                          = .Undefined,
+    usage                           = {},
+    view_formats                    = {},
+    texture_binding_view_dimension  = .Undefined,
 }
 
 /*
@@ -106,6 +114,67 @@ texture_descriptor_array_layer_count :: #force_inline proc "contextless" (
 }
 
 /*
+Infers the default binding view dimension for a texture shape.
+
+Inputs:
+
+- `dimension`: Resolved texture dimension.
+- `depth_or_array_layers`: Depth for 3D textures or array-layer count for 2D
+  textures.
+
+Returns:
+
+- `.D1` for 1D textures, `.D3` for 3D textures, `.D2` for single-layer 2D
+  textures and `.D2_Array` for layered 2D textures.
+
+Note:
+
+- This matches WebGPU's default view dimension inference when the descriptor
+  does not specify `texture_binding_view_dimension`. Cube storage is opt-in via
+  an explicit `.Cube` or `.Cube_Array` value.
+*/
+@(private = "package")
+texture_descriptor_infer_binding_view_dimension :: #force_inline proc "contextless" (
+    dimension: Texture_Dimension,
+    depth_or_array_layers: u32,
+) -> Texture_View_Dimension {
+    #partial switch dimension {
+    case .D1:
+        return .D1
+    case .D2:
+        return .D2 if depth_or_array_layers == 1 else .D2_Array
+    case .D3:
+        return .D3
+    }
+    return .D2
+}
+
+/*
+Returns the resolved binding view dimension of a texture descriptor.
+
+Inputs:
+
+- `self`: Resolved texture descriptor.
+
+Returns:
+
+- `self.texture_binding_view_dimension` when set, otherwise the inferred
+  default for the texture dimension and layer count.
+*/
+@(private = "package")
+texture_descriptor_texture_binding_view_dimension :: #force_inline proc "contextless" (
+    self: _Texture_Descriptor_Impl,
+) -> Texture_View_Dimension {
+    if self.texture_binding_view_dimension != .Undefined {
+        return self.texture_binding_view_dimension
+    }
+    return texture_descriptor_infer_binding_view_dimension(
+        self.dimension,
+        self.size.depth_or_array_layers,
+    )
+}
+
+/*
 Creates a texture.
 
 The descriptor is validated against device limits, the format's allowed usages
@@ -127,6 +196,10 @@ Note:
 - Compressed textures must have block-aligned dimensions; 3D compressed
   textures also require the matching sliced-3D feature.
 - Every listed view format must be compatible with the base format and usage.
+- `texture_binding_view_dimension` defaults to the dimension/layer inference
+  (`.D2_Array` for layered 2D textures). Explicit `.Cube`/`.Cube_Array` values
+  require square textures with 6 or a multiple of 6 layers; cube arrays also
+  require the `.Cube_Array_Textures` downlevel feature.
 */
 device_create_texture :: proc(
     device: Device,
@@ -166,6 +239,77 @@ device_create_texture :: proc(
     mip_level_count := desc.mip_level_count
     if mip_level_count == 0 {
         mip_level_count = 1
+    }
+
+    // Resolve and validate the default binding view dimension. Backends without
+    // arbitrary texture views (GL/WebGL2) use it to pick the storage target, so
+    // cube storage must be requested explicitly rather than inferred from a
+    // square, six-layer shape.
+    if desc.texture_binding_view_dimension == .Undefined {
+        desc.texture_binding_view_dimension = texture_descriptor_infer_binding_view_dimension(
+            desc.dimension,
+            desc.size.depth_or_array_layers,
+        )
+    } else {
+        #partial switch desc.dimension {
+        case .D1:
+            valid &= gpu_validate(
+                device,
+                desc.texture_binding_view_dimension == .D1,
+                "1D textures only support the .D1 binding view dimension",
+                loc,
+            )
+        case .D2:
+            valid &= gpu_validate(
+                device,
+                desc.texture_binding_view_dimension == .D2 ||
+                desc.texture_binding_view_dimension == .D2_Array ||
+                desc.texture_binding_view_dimension == .Cube ||
+                desc.texture_binding_view_dimension == .Cube_Array,
+                "binding view dimension is not compatible with a 2D texture",
+                loc,
+            )
+        case .D3:
+            valid &= gpu_validate(
+                device,
+                desc.texture_binding_view_dimension == .D3,
+                "3D textures only support the .D3 binding view dimension",
+                loc,
+            )
+        }
+    }
+    #partial switch desc.texture_binding_view_dimension {
+    case .D2:
+        valid &= gpu_validate(
+            device,
+            desc.dimension == .D2 && desc.size.depth_or_array_layers == 1,
+            "a .D2 binding view dimension requires a single-layer 2D texture",
+            loc,
+        )
+    case .Cube:
+        valid &= gpu_validate(
+            device,
+            desc.dimension == .D2 &&
+            desc.size.width == desc.size.height &&
+            desc.size.depth_or_array_layers == 6,
+            "a .Cube binding view dimension requires a square 2D texture with 6 layers",
+            loc,
+        )
+    case .Cube_Array:
+        valid &= gpu_validate(
+            device,
+            desc.dimension == .D2 &&
+            desc.size.width == desc.size.height &&
+            is_multiple_of(desc.size.depth_or_array_layers, 6),
+            "a .Cube_Array binding view dimension requires a square 2D texture with a multiple of 6 layers",
+            loc,
+        )
+        valid &= gpu_validate(
+            device,
+            .Cube_Array_Textures in _device_get_internal_impl(device, loc).dl_features,
+            "cube array textures are not supported by this device",
+            loc,
+        )
     }
 
     // Per-dimension size/limit checks.
@@ -393,16 +537,17 @@ device_create_texture :: proc(
 
     // Hand the normalized descriptor and backend-internal usage to the HAL.
     resolved := _Texture_Descriptor_Impl {
-        label           = desc.label,
-        size            = desc.size,
-        mip_level_count = mip_level_count,
-        sample_count    = sample_count,
-        dimension       = desc.dimension,
-        format          = desc.format,
-        usage           = desc.usage,
-        internal_usage  = map_texture_usage_for_texture(desc, format_features),
-        memory_flags    = {},
-        view_formats    = desc.view_formats,
+        label                           = desc.label,
+        size                            = desc.size,
+        mip_level_count                 = mip_level_count,
+        sample_count                    = sample_count,
+        dimension                       = desc.dimension,
+        format                          = desc.format,
+        usage                           = desc.usage,
+        internal_usage                  = map_texture_usage_for_texture(desc, format_features),
+        memory_flags                    = {},
+        view_formats                    = desc.view_formats,
+        texture_binding_view_dimension = desc.texture_binding_view_dimension,
     }
     return api.create_texture(device, resolved, loc)
 }
@@ -877,18 +1022,18 @@ texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Extent_3D
 }
 
 /*
-Returns the default view dimension for binding this texture.
+Returns the resolved binding view dimension for this texture.
 
-This is derived from the texture dimension: `.D1`, `.D3`, `.D2`, `.D2_Array`,
-or (for square, layer-count-multiple-of-6 textures) `.Cube` / `.Cube_Array`.
+If the descriptor set `texture_binding_view_dimension`, that value is returned;
+otherwise it is inferred from the texture dimension and array layer count.
 
 Inputs:
 
-- `texture`: Texture whose default binding view dimension is queried.
+- `texture`: Texture whose binding view dimension is queried.
 
 Returns:
 
-- The default `Texture_View_Dimension`.
+- The resolved `Texture_View_Dimension`.
 */
 texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,

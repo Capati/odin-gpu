@@ -205,7 +205,8 @@ vk_create_texture :: proc(
     }
 
     // 3D color and depth targets need 2D-array compatibility for slice
-    // rendering, cube-compatible shapes mark the image as cube-capable, and
+    // rendering, cube-compatible shapes mark the image as cube-capable so cube
+    // views can be created regardless of the default binding dimension, and
     // view formats or multi-planar planes require mutable format (plus
     // extended usage for the planes).
     vk_create_flags: vk.ImageCreateFlags
@@ -640,37 +641,17 @@ vk_texture_get_size :: proc(texture: Texture, loc := #caller_location) -> Extent
 }
 
 /*
-Returns the default view dimension for binding `texture`.
+Returns the resolved binding view dimension for `texture`.
 
-1D and 3D textures map to themselves. Single-layer 2D textures bind as `.D2`;
-cube-compatible arrays (square, layer count divisible by six) map to `.Cube`
-for six layers or `.Cube_Array` otherwise, and other multi-layer 2D textures
-map to `.D2_Array`.
+Returns the descriptor's `texture_binding_view_dimension`, or the inferred
+dimension/layer default when it was left `.Undefined`.
 */
 vk_texture_get_texture_binding_view_dimension :: proc(
     texture: Texture,
     loc := #caller_location,
 ) -> Texture_View_Dimension {
     impl := vk_texture_get_impl(texture, loc)
-    desc := impl.desc
-    #partial switch desc.dimension {
-    case .D1:
-        return .D1
-    case .D3:
-        return .D3
-    case .D2:
-        layers := desc.size.depth_or_array_layers
-        if layers == 1 {
-            return .D2
-        }
-        // Cube-compatible arrays bind as cubes, with a single cube for six
-        // layers and an array of cubes for larger multiples of six.
-        if texture_descriptor_is_cube_compatible(impl.desc_impl) {
-            return layers == 6 ? .Cube : .Cube_Array
-        }
-        return .D2_Array
-    }
-    return .D2
+    return texture_descriptor_texture_binding_view_dimension(impl.desc_impl)
 }
 
 /*

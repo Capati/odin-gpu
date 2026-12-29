@@ -1583,9 +1583,10 @@
     }
 
     /**
-     * Reads a `gpu.Texture_Descriptor` (56 bytes, align 8). Measured by
+     * Reads a `gpu.Texture_Descriptor` (64 bytes, align 8). Measured by
      * `examples/layout`: `label` @0, `size` @8 (`Extent3D`), then a run of
-     * 4-byte fields, `usage` @40 (u64) and `view_formats` @48 (slice).
+     * 4-byte fields, `usage` @40 (u64), `view_formats` @48 (slice) and
+     * `texture_binding_view_dimension` @56.
      *
      * @param {number} descriptorPtr
      * @returns {GPUTextureDescriptor}
@@ -1613,8 +1614,17 @@
       const { ptr: vp, len: vl } = this.readSlice(off); // 48
       const viewFormats =
         vl > 0 ? this.array(vl, vp, (p) => this.odinEnum('TextureFormat', p), 4) : [];
+      const textureBindingViewDimension =
+        this.odinEnum('TextureViewDimension', off(4)); // 56
 
-      return { label, size, mipLevelCount, sampleCount, dimension, format, usage, viewFormats };
+      /** @type {GPUTextureDescriptor} */
+      const descriptor = { label, size, mipLevelCount, sampleCount, dimension, format, usage, viewFormats };
+      // Ordinal 0 is Odin's `.Undefined` and maps to `undefined`; omit the
+      // member so browsers infer the default view dimension themselves.
+      if (textureBindingViewDimension !== undefined) {
+        descriptor.textureBindingViewDimension = textureBindingViewDimension;
+      }
+      return descriptor;
     }
 
     /**
@@ -4691,7 +4701,17 @@
          */
         webgpuTextureGetTextureBindingViewDimension: (textureIdx) => {
           const texture = this.textures.getPacked(textureIdx);
-          return this.odinEnumValue('TextureViewDimension', texture.textureBindingViewDimension);
+          let dimension = texture.textureBindingViewDimension;
+          if (dimension === undefined) {
+            // Core browsers do not expose textureBindingViewDimension on
+            // GPUTexture; infer the default from its dimension and layers.
+            if (texture.dimension === '2d') {
+              dimension = texture.depthOrArrayLayers === 1 ? '2d' : '2d-array';
+            } else {
+              dimension = texture.dimension;
+            }
+          }
+          return this.odinEnumValue('TextureViewDimension', dimension);
         },
 
         /**

@@ -334,11 +334,9 @@ gl_texture_describe :: proc(
         )
         return {}, false
     }
-    // Cube-compatible textures with more than six layers need cube-array
-    // support; six layers fit `TEXTURE_CUBE_MAP`.
+    // Cube-array storage requires context cube-map-array support.
     if resolved.dimension == .D2 &&
-       texture_descriptor_is_cube_compatible(resolved) &&
-       resolved.size.depth_or_array_layers > 6 &&
+       texture_descriptor_texture_binding_view_dimension(resolved) == .Cube_Array &&
        !gl_cube_map_array_supported(&device_impl.caps) {
         gpu_report_validation_error(
             device,
@@ -913,7 +911,8 @@ gl_texture_get_width :: proc(texture: Texture, loc := #caller_location) -> u32 {
 }
 
 /*
-Returns the view dimension a default texture binding would use.
+Returns the resolved binding view dimension (and GL storage target class) of a
+GL texture.
 
 Inputs:
 
@@ -921,12 +920,12 @@ Inputs:
 
 Returns:
 
-- `.D2`, `.D2_Array`, `.D3` or `.D1`; cube-compatible 2D textures report
-  `.Cube` when they have exactly six layers and `.Cube_Array` otherwise.
+- The descriptor's `texture_binding_view_dimension`, or the dimension/layer
+  inferred default when it was left `.Undefined`.
 
 Note:
 
-- 1D dimensions are still reported even though the backend rejects creating
+- 1D dimensions are still reported even though WebGL2/GLES reject creating
   them, so the result matches the descriptor that would be validated.
 */
 gl_texture_get_texture_binding_view_dimension :: proc(
@@ -934,20 +933,7 @@ gl_texture_get_texture_binding_view_dimension :: proc(
     loc := #caller_location,
 ) -> Texture_View_Dimension {
     impl := gl_texture_get_impl(texture, loc)
-    #partial switch impl.dimension {
-    case .D1:
-        return .D1
-    case .D3:
-        return .D3
-    case .D2:
-        // Cube-compatible 2D textures bind as cubes, otherwise as arrays.
-        if texture_descriptor_is_cube_compatible(impl.desc_impl) {
-            return .Cube if impl.size.depth_or_array_layers == 6 else .Cube_Array
-        }
-        return .D2_Array if impl.size.depth_or_array_layers > 1 else .D2
-    case:
-        return .D2
-    }
+    return texture_descriptor_texture_binding_view_dimension(impl.desc_impl)
 }
 
 /*

@@ -472,6 +472,38 @@
                 },
 
                 {
+                    "name": "Build Gears",
+                    "cmd": ["python", "build.py", "gears"]
+                },
+                {
+                    "name": "Build Gears [release]",
+                    "cmd": ["python", "build.py", "gears", "release"]
+                },
+                {
+                    "name": "Build Gears (WebGPU)",
+                    "cmd": ["python", "build.py", "gears", "web"]
+                },
+                {
+                    "name": "Build Gears (WebGL)",
+                    "cmd": ["python", "build.py", "gears", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Gears",
+                    "cmd": ["python", "build.py", "gears", "run"]
+                },
+                {
+                    "name": "Run Gears (GL)",
+                    "cmd": ["python", "build.py", "gears", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Gears (D3D11)",
+                    "cmd": ["python", "build.py", "gears", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

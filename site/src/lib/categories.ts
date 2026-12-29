@@ -46,6 +46,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   spherical_env_mapping: "Rendering",
   screenshot: "Rendering",
   pbr_basic: "Rendering",
+  gears: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

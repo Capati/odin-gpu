@@ -4,6 +4,13 @@
 
 ### Added
 
+- `examples/gears/`: Vulkan gears example (ported from SaschaWillems/Vulkan's
+  `gears`): generates three procedural animated gears into one shared vertex
+  buffer and one shared index buffer, draws each gear with its own index range
+  and `first_instance` so `@builtin(instance_index)` selects the model matrix
+  from a uniform array, and shades per-vertex colors with ambient/diffuse/
+  specular lighting. Mirrors the reference Y-down geometry/camera to standard
+  Y-up coordinates while preserving the reference shader quirks.
 - `examples/pbr_basic/`: physical based shading basics example (ported from
   SaschaWillems/Vulkan's `pbrbasic`): renders a 7x7 grid of the selected
   `sphere`/`teapot`/`torusknot`/`venus` glTF model with a Cook-Torrance

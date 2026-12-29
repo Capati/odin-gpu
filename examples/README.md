@@ -47,6 +47,7 @@ python build.py <name> run
 - [Spherical Environment Mapping](#spherical-environment-mapping)
 - [Screenshot](#screenshot)
 - [Physical Based Shading Basics](#physical-based-shading-basics)
+- [Gears](#gears)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -329,6 +330,14 @@ driven by four point lights. The grid varies metallic left-to-right and
 roughness top-to-bottom, and the ImGui overlay selects the base material color
 and object type. Grid positions and PBR parameters are supplied through
 per-instance vertex attributes, so all 49 cells draw in one instanced call.
+
+### Gears
+
+Generates three procedural animated gears on the CPU into one shared vertex
+buffer and one shared index buffer. Each gear is drawn with its own index range
+and a non-zero `first_instance`; the vertex shader uses `@builtin(instance_index)`
+to select the gear's model matrix from a uniform array. The fragment stage adds
+ambient, diffuse and specular lighting to the per-vertex colors.
 
 ### Compute Shader
 

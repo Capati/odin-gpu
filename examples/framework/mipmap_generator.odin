@@ -1,8 +1,5 @@
 package application
 
-// Core
-import "base:runtime"
-
 // Local packages
 import "../../gpu"
 import fw_utils "./utils"

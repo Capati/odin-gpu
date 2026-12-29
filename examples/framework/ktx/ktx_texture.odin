@@ -34,12 +34,18 @@ render passes.
 chosen dimension is also passed as the GPU descriptor's
 `texture_binding_view_dimension` so GL/WebGL2 storage targets match the view
 (e.g. `.D2_Array` for square six-layer arrays, `.Cube` for cube maps).
+
+When `promote_1d_to_2d` is true, a KTX1 1D texture (`pixelHeight == 0`, e.g. a
+1xN gradient ramp) is uploaded as a `height = 1` D2 texture with a `.D2` view.
+This is needed for cross-backend portability because WebGL2/GLES have no 1D
+texture targets.
 */
 Ktx_Texture_Options :: struct {
     label:            string,
     usage:            gpu.Texture_Usages,
     view_dimension:   gpu.Texture_View_Dimension,
     generate_mipmaps: bool,
+    promote_1d_to_2d: bool,
 }
 
 /*
@@ -347,10 +353,15 @@ ktx_texture_init :: proc(
         if source.is_array || num_layers > 1 {
             return .Unsupported_Texture_Type
         }
-        dimension = .D1
         layer_count = 1
         size = {source.base_width, 1, 1}
-        view_dimension = .D1
+        if options.promote_1d_to_2d {
+            dimension = .D2
+            view_dimension = .D2
+        } else {
+            dimension = .D1
+            view_dimension = .D1
+        }
     }
 
     if options.generate_mipmaps {

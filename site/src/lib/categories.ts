@@ -49,6 +49,7 @@ const CATEGORY_BY_NAME: Record<string, ExampleCategory> = {
   gears: "Rendering",
   text_overlay: "Rendering",
   offscreen: "Rendering",
+  radial_blur: "Rendering",
 
   compute_shader: "Compute",
   game_of_life: "Compute",

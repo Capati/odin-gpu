@@ -50,6 +50,7 @@ python build.py <name> run
 - [Gears](#gears)
 - [Text Overlay](#text-overlay)
 - [Offscreen Rendering](#offscreen-rendering)
+- [Full Screen Radial Blur Effect](#full-screen-radial-blur-effect)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -356,6 +357,14 @@ Y-mirrored model matrix, then samples that target in a second pass to show a
 blurred reflection on a ground plane. The ImGui checkbox **Display render
 target** switches the final pass to a fullscreen debug view of the offscreen
 image.
+
+### Full Screen Radial Blur Effect
+
+Renders a glowing sphere scene into a 512x512 `RGBA8_Unorm` offscreen target,
+draws it again with Phong shading and additively blends a 32-tap radial blur of
+the offscreen image over the scene. A `256x1` KTX gradient ramp is loaded as a
+height-1 2D texture, and ImGui controls toggle the blur/display mode and edit
+the blur scale, strength and origin.
 
 ### Compute Shader
 

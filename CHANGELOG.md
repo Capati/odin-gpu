@@ -4,6 +4,14 @@
 
 ### Added
 
+- `examples/radial_blur/`: full screen radial blur effect example (ported from
+  SaschaWillems/Vulkan's `radialblur`): renders `glowsphere.gltf` into a 512x512
+  `RGBA8_Unorm` offscreen color/depth target using a glow-gradient color pass,
+  then draws a Phong scene plus an additively blended 32-tap radial blur of the
+  offscreen image (or a non-blended debug display). Loads the `256x1` KTX
+  `particle_gradient_rgba` gradient ramp as a height-1 2D texture via the new
+  `Ktx_Texture_Options.promote_1d_to_2d` option for WebGL2/GLES portability and
+  exposes ImGui blur/display toggles and scale/strength/origin sliders.
 - `examples/offscreen/`: offscreen rendering mirror example (ported from
   SaschaWillems/Vulkan's `offscreen`): renders `chinesedragon.gltf` into a
   separate 512x512 `RGBA8_Unorm` color/depth target with a mirrored model

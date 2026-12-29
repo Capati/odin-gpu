@@ -568,6 +568,38 @@
                 },
 
                 {
+                    "name": "Build Full Screen Radial Blur Effect",
+                    "cmd": ["python", "build.py", "radial_blur"]
+                },
+                {
+                    "name": "Build Full Screen Radial Blur Effect [release]",
+                    "cmd": ["python", "build.py", "radial_blur", "release"]
+                },
+                {
+                    "name": "Build Full Screen Radial Blur Effect (WebGPU)",
+                    "cmd": ["python", "build.py", "radial_blur", "web"]
+                },
+                {
+                    "name": "Build Full Screen Radial Blur Effect (WebGL)",
+                    "cmd": ["python", "build.py", "radial_blur", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Full Screen Radial Blur Effect",
+                    "cmd": ["python", "build.py", "radial_blur", "run"]
+                },
+                {
+                    "name": "Run Full Screen Radial Blur Effect (GL)",
+                    "cmd": ["python", "build.py", "radial_blur", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Full Screen Radial Blur Effect (D3D11)",
+                    "cmd": ["python", "build.py", "radial_blur", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

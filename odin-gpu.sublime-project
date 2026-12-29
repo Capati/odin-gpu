@@ -600,6 +600,38 @@
                 },
 
                 {
+                    "name": "Build CPU Based Particle System",
+                    "cmd": ["python", "build.py", "particle_system"]
+                },
+                {
+                    "name": "Build CPU Based Particle System [release]",
+                    "cmd": ["python", "build.py", "particle_system", "release"]
+                },
+                {
+                    "name": "Build CPU Based Particle System (WebGPU)",
+                    "cmd": ["python", "build.py", "particle_system", "web"]
+                },
+                {
+                    "name": "Build CPU Based Particle System (WebGL)",
+                    "cmd": ["python", "build.py", "particle_system", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run CPU Based Particle System",
+                    "cmd": ["python", "build.py", "particle_system", "run"]
+                },
+                {
+                    "name": "Run CPU Based Particle System (GL)",
+                    "cmd": ["python", "build.py", "particle_system", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run CPU Based Particle System (D3D11)",
+                    "cmd": ["python", "build.py", "particle_system", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

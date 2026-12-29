@@ -4,6 +4,15 @@
 
 ### Added
 
+- `examples/particle_system/`: CPU based particle system example (ported from
+  SaschaWillems/Vulkan's `particlesystem`): simulates 512 flame/smoke particles
+  on the host, uploads the `Particle` struct as a 68-byte per-instance vertex
+  buffer each frame, and draws billboard quads using the reference point-sprite
+  size formula (WebGPU has no `gl_PointSize`). Blends with premultiplied alpha
+  over a normal-mapped `fireplace.gltf` environment lit by an orbiting
+  view-space light, loaded with KTX particle/floor textures through `ktx_app`.
+  Adds a Pause (P) overlay toggle and a deterministic CPU PRNG seed; adapts the
+  reference's flipped-Y world and mirrored camera/particle motion to Y-up.
 - `examples/radial_blur/`: full screen radial blur effect example (ported from
   SaschaWillems/Vulkan's `radialblur`): renders `glowsphere.gltf` into a 512x512
   `RGBA8_Unorm` offscreen color/depth target using a glow-gradient color pass,

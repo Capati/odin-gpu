@@ -51,6 +51,7 @@ python build.py <name> run
 - [Text Overlay](#text-overlay)
 - [Offscreen Rendering](#offscreen-rendering)
 - [Full Screen Radial Blur Effect](#full-screen-radial-blur-effect)
+- [CPU Based Particle System](#cpu-based-particle-system)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -365,6 +366,15 @@ draws it again with Phong shading and additively blends a 32-tap radial blur of
 the offscreen image over the scene. A `256x1` KTX gradient ramp is loaded as a
 height-1 2D texture, and ImGui controls toggle the blur/display mode and edit
 the blur scale, strength and origin.
+
+### CPU Based Particle System
+
+Updates 512 CPU-simulated flame and smoke particles and uploads them as a
+per-instance vertex buffer each frame. A billboard quad shader reproduces the
+reference point-sprite size without `gl_PointSize`, blended with premultiplied
+alpha over a normal-mapped fireplace environment lit by an orbiting
+view-space light. The **Pause (P)** checkbox or `P` key freezes the simulation
+and light timer.
 
 ### Compute Shader
 

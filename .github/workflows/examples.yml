@@ -1,6 +1,10 @@
 # Builds every example for WebAssembly and uploads the wasm files as the
 # `examples-web` artifact for the "Examples site" workflow to consume.
 #
+# The per-example wasm builds are split across parallel matrix shards so the
+# full run stays well under the 30-minute job timeout. A final merge job
+# combines the shard artifacts into the single `examples-web` artifact.
+#
 # Manual only: run it from Actions -> Examples web -> Run workflow when
 # examples/, gpu/ or the web build tooling changed. Site-only changes do
 # not need this workflow; run only "Examples site".
@@ -37,6 +41,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - name: Checkout (with assets submodule)
         uses: actions/checkout@v7
@@ -56,10 +64,44 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Build all examples for web (WebGPU + WebGL2)
-        run: python3 site/tools/build_web_all.py release --out site
+      - name: Build shard (WebGPU + WebGL2)
+        shell: bash
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_COUNT: 4
+        run: |
+          mapfile -t all < <(node site/tools/prep_examples.mjs --list)
+          names=()
+          for ((i = SHARD_INDEX; i < ${#all[@]}; i += SHARD_COUNT)); do
+            names+=("${all[$i]}")
+          done
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "No examples assigned to shard $SHARD_INDEX" >&2
+            exit 1
+          fi
+          echo "Shard $SHARD_INDEX builds: ${names[*]}"
+          python3 site/tools/build_web_all.py release --out site only "${names[@]}"
 
-      - name: Upload example wasm
+      - name: Upload shard wasm
+        uses: actions/upload-artifact@v7
+        with:
+          name: examples-web-shard-${{ matrix.shard }}
+          path: site/public/examples
+          if-no-files-found: error
+          retention-days: 7
+
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: examples-web-shard-*
+          path: site/public/examples
+          merge-multiple: true
+
+      - name: Upload merged example wasm
         uses: actions/upload-artifact@v7
         with:
           name: examples-web

@@ -98,6 +98,8 @@ GL_Render_Pipeline_Impl :: struct {
     alpha_to_coverage_enabled: bool,
     // Sampler slot paired with each texture unit, `-1` when unpaired.
     sampler_map:               [GL_MAX_TEXTURE_SLOTS]i32,
+    // Texture binding feeding each texture unit.
+    texture_sources:           [GL_MAX_TEXTURE_SLOTS]GL_Texture_Unit_Source,
     // Resolved immediate-data uniform locations of the linked program.
     immediate_descs:           []GL_Immediate_Desc,
     // Location of the internal first-instance uniform, or -1 when unused.
@@ -187,6 +189,109 @@ gl_layout_find_entry :: proc(
         }
     }
     return {}, false
+}
+
+/*
+Texture-unit assignment state collected while linking one GL program.
+
+The layout gives every texture binding one base unit. When the same texture is
+sampled with several samplers, extra units are allocated past the layout's
+texture slots so each sampler pair gets its own sampler object binding.
+*/
+GL_Sampler_Link_State :: struct {
+    // Sampler slot bound to each texture unit, `-1` when unpaired.
+    sampler_map:     [GL_MAX_TEXTURE_SLOTS]i32,
+    // Texture binding feeding each texture unit.
+    texture_sources: [GL_MAX_TEXTURE_SLOTS]GL_Texture_Unit_Source,
+    // Next unused extra texture unit past the layout's texture slots.
+    next_extra_unit: u32,
+}
+
+/*
+Initializes a texture-unit assignment state for one pipeline layout.
+
+Inputs:
+
+- `state`: Link state to reset.
+- `layout_impl`: Resolved pipeline layout, or `nil` for the empty layout.
+*/
+gl_sampler_link_state_init :: proc(
+    state: ^GL_Sampler_Link_State,
+    layout_impl: ^GL_Pipeline_Layout_Impl,
+) {
+    for i in 0 ..< GL_MAX_TEXTURE_SLOTS {
+        state.sampler_map[i] = -1
+        state.texture_sources[i] = {}
+    }
+    state.next_extra_unit = layout_impl != nil ? layout_impl.texture_slots : 0
+}
+
+/*
+Assigns the texture unit for one combined sampler uniform.
+
+Inputs:
+
+- `state`: Link state being filled.
+- `texture_group`: Bind group of the sampled texture.
+- `texture_binding`: Binding of the sampled texture.
+- `base_unit`: Layout texture slot of that binding.
+- `sampler_slot`: Layout sampler slot, or `-1` for an unpaired texture.
+
+Returns:
+
+- The assigned unit and `true`, or `0` and `false` when no texture unit is
+  available.
+
+Note:
+
+- A unit already paired with the same texture binding and sampler slot is
+  reused across stages. Otherwise the layout's base unit is used when free, and
+  an extra unit is allocated for another sampler paired with the same texture.
+*/
+@(require_results)
+gl_sampler_link_assign_unit :: proc(
+    state: ^GL_Sampler_Link_State,
+    texture_group, texture_binding: u32,
+    base_unit: u32,
+    sampler_slot: i32,
+) -> (
+    unit: u32,
+    ok: bool,
+) {
+    // Reuse an existing unit for the same texture/sampler pair.
+    for i in 0 ..< GL_MAX_TEXTURE_SLOTS {
+        source := state.texture_sources[i]
+        if source.valid &&
+           source.group == texture_group &&
+           source.binding == texture_binding &&
+           state.sampler_map[i] == sampler_slot {
+            return u32(i), true
+        }
+    }
+    // Prefer the layout's own texture unit when it is still free.
+    if base_unit < GL_MAX_TEXTURE_SLOTS && !state.texture_sources[base_unit].valid {
+        state.texture_sources[base_unit] = GL_Texture_Unit_Source {
+            valid   = true,
+            group   = texture_group,
+            binding = texture_binding,
+        }
+        state.sampler_map[base_unit] = sampler_slot
+        return base_unit, true
+    }
+    // Allocate an extra unit for another sampler on the same texture binding.
+    for candidate in state.next_extra_unit ..< u32(GL_MAX_TEXTURE_SLOTS) {
+        if !state.texture_sources[candidate].valid {
+            state.next_extra_unit = candidate + 1
+            state.texture_sources[candidate] = GL_Texture_Unit_Source {
+                valid   = true,
+                group   = texture_group,
+                binding = texture_binding,
+            }
+            state.sampler_map[candidate] = sampler_slot
+            return candidate, true
+        }
+    }
+    return 0, false
 }
 
 /*
@@ -566,7 +671,7 @@ Inputs:
 Returns:
 
 - The linked GL program (`0` on failure), the texture-unit to sampler-slot
-  map, and whether linking succeeded.
+  map, the texture binding feeding each unit, and whether linking succeeded.
 
 Note:
 
@@ -586,13 +691,12 @@ gl_link_render_program :: proc(
 ) -> (
     program: gl.Program,
     sampler_map: [GL_MAX_TEXTURE_SLOTS]i32,
+    texture_sources: [GL_MAX_TEXTURE_SLOTS]GL_Texture_Unit_Source,
     immediate_descs: []GL_Immediate_Desc,
     ok: bool,
 ) {
-    // Start with every texture unit unpaired.
-    for i in 0 ..< len(sampler_map) {
-        sampler_map[i] = -1
-    }
+    link_state: GL_Sampler_Link_State
+    gl_sampler_link_state_init(&link_state, layout_impl)
 
     // Count the views so multiview pipelines can recompile the vertex stage.
     multiview_views := gl_popcount_u32(descriptor.multiview_mask)
@@ -804,7 +908,7 @@ gl_link_render_program :: proc(
         bindings: ^GL_Shader_Bindings,
         layout_impl: ^GL_Pipeline_Layout_Impl,
         program: gl.Program,
-        sampler_map: ^[GL_MAX_TEXTURE_SLOTS]i32,
+        link_state: ^GL_Sampler_Link_State,
         device: Device,
         loc := #caller_location,
     ) -> bool {
@@ -857,11 +961,6 @@ gl_link_render_program :: proc(
                 valid = false
                 continue
             }
-            unit := tex_entry.slot
-            if unit >= GL_MAX_TEXTURE_SLOTS {
-                valid = false
-                continue
-            }
             sampler_slot := i32(-1)
             if sampler.has_sampler {
                 sampler_entry, s_found := gl_layout_find_entry(
@@ -875,17 +974,22 @@ gl_link_render_program :: proc(
                 }
                 sampler_slot = i32(sampler_entry.slot)
             }
-            // A unit shared by two stages must agree on the sampler slot.
-            if sampler_map[unit] != -1 && sampler_map[unit] != sampler_slot {
+            unit, unit_ok := gl_sampler_link_assign_unit(
+                link_state,
+                sampler.texture_group,
+                sampler.texture_binding,
+                tex_entry.slot,
+                sampler_slot,
+            )
+            if !unit_ok {
                 gpu_report_validation_error(
                     device,
-                    "texture unit is paired with conflicting sampler bindings in the shaders",
+                    "shader samples a texture with too many distinct samplers",
                     loc,
                 )
                 valid = false
                 continue
             }
-            sampler_map[unit] = sampler_slot
             location := gl.get_uniform_location(program, sampler.glsl_name)
             if location >= 0 {
                 gl.program_uniform_1_i32(program, location, i32(unit))
@@ -899,7 +1003,7 @@ gl_link_render_program :: proc(
         &vertex_variant.bindings,
         layout_impl,
         program,
-        &sampler_map,
+        &link_state,
         device,
         loc,
     )
@@ -908,7 +1012,7 @@ gl_link_render_program :: proc(
             &fragment_variant.bindings,
             layout_impl,
             program,
-            &sampler_map,
+            &link_state,
             device,
             loc,
         )
@@ -922,6 +1026,8 @@ gl_link_render_program :: proc(
         gl_pipeline_collect_immediate_descs(program, &fragment_variant.bindings, &immediate_builder)
     }
     immediate_descs = immediate_builder[:]
+    sampler_map = link_state.sampler_map
+    texture_sources = link_state.texture_sources
     ok = true
     return
 }
@@ -1222,7 +1328,7 @@ gl_create_render_pipeline :: proc(
     }
 
     // Link the GL program and bake its binding map.
-    program, sampler_map, immediate_descs, link_ok := gl_link_render_program(
+    program, sampler_map, texture_sources, immediate_descs, link_ok := gl_link_render_program(
         device,
         device_impl,
         descriptor,
@@ -1325,6 +1431,7 @@ gl_create_render_pipeline :: proc(
         has_stencil = has_stencil,
         alpha_to_coverage_enabled = descriptor.multisample.alpha_to_coverage_enabled,
         sampler_map = sampler_map,
+        texture_sources = texture_sources,
         immediate_descs = immediate_descs,
         first_instance_location = first_instance_location,
     })

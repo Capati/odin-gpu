@@ -352,6 +352,16 @@ fn main() -> @location(0) vec4<f32> {
 `
     expect_valid(t, separate_stages, {})
 
+    separate_stages_different_types := `
+@group(0) @binding(0) var<uniform> a: vec4<f32>;
+@group(0) @binding(0) var t: texture_2d<f32>;
+@fragment fn fa() -> @location(0) vec4<f32> { return a; }
+@fragment fn fb() -> @location(0) vec4<f32> {
+    return textureLoad(t, vec2<i32>(0), 0);
+}
+`
+    expect_valid(t, separate_stages_different_types, {})
+
     bad_array := `
 @group(0) @binding(0) var<uniform> u: array<f32, 4>;
 `

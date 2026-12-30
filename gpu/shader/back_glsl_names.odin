@@ -147,27 +147,27 @@ glsl_ensure_global_name :: proc(e: ^Glsl_Emitter, gh: Ir_Global_Handle) -> strin
 }
 
 /*
-Returns (and on first use allocates) the GLSL name of a helper function.
+Returns (and on first use allocates) the GLSL name of a helper variant.
 
 Inputs:
 
 - `e`: emitter.
-- `fh`: function handle.
+- `variant`: index into `e.function_variants`.
 
 Returns:
 
 - Cached `u_fn_<name>` identifier. Entry points are not renamed this way; they
-  are emitted as `main`.
+  are emitted as `main`. Multiple specializations of one IR function receive
+  distinct suffixed names.
 */
-glsl_ensure_function_name :: proc(e: ^Glsl_Emitter, fh: Ir_Function_Handle) -> string {
-    if name, ok := e.function_names[fh]; ok {
-        return name
+glsl_ensure_variant_name :: proc(e: ^Glsl_Emitter, variant: int) -> string {
+    v := &e.function_variants[variant]
+    if len(v.name) > 0 {
+        return v.name
     }
-    // First request for this function decides its name.
-    fn := e.m.functions[int(fh)]
-    name := glsl_alloc_module_name(e, "u_fn_", len(fn.name) > 0 ? fn.name : "func")
-    e.function_names[fh] = name
-    return name
+    fn := e.m.functions[int(v.fn)]
+    v.name = glsl_alloc_module_name(e, "u_fn_", len(fn.name) > 0 ? fn.name : "func")
+    return v.name
 }
 
 /*
@@ -385,11 +385,11 @@ glsl_prepare_module_names :: proc(e: ^Glsl_Emitter) {
             glsl_ensure_global_name(e, gh)
         }
     }
-    // Helper function names (entry points are emitted as `main`).
-    for i in 0 ..< len(e.m.functions) {
-        fh := Ir_Function_Handle(i)
-        if e.reachable[i] && !e.is_entry_fn[fh] {
-            glsl_ensure_function_name(e, fh)
+    // Helper function variant names (entry points are emitted as `main`).
+    for vi in 0 ..< len(e.function_variants) {
+        variant := &e.function_variants[vi]
+        if !e.is_entry_fn[variant.fn] {
+            glsl_ensure_variant_name(e, vi)
         }
     }
     // Named constant names.

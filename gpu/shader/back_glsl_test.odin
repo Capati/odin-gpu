@@ -604,14 +604,119 @@ fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     defer glsl_result_destroy(&result)
     testing.expect_value(t, len(result.outputs), 1)
     if len(result.outputs) == 1 {
-        testing.expect(t, strings.contains(result.outputs[0].source, "uniform highp sampler2D"))
-        testing.expect(
-            t,
-            strings.contains(result.outputs[0].source, "sampler2D a_0_Passed_Texture"),
-        )
-        testing.expect(t, !strings.contains(result.outputs[0].source, "Passed_Sampler"))
+        source := result.outputs[0].source
+        testing.expect(t, strings.contains(source, "uniform highp sampler2D oda_tex_t0_0_s0_1;"))
+        testing.expect(t, strings.contains(source, "vec4 u_fn_test()"))
+        testing.expect(t, strings.contains(source, "texture(oda_tex_t0_0_s0_1,"))
+        testing.expect(t, !strings.contains(source, "Passed_Sampler"))
+        testing.expect(t, !strings.contains(source, "Passed_Texture"))
         testing.expect(t, validate_glsl(t, &vc, result.outputs[0], "texture_arg"))
     }
+}
+
+@(test)
+test_glsl_texture_multiple_samplers :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var linear_samp: sampler;
+@group(0) @binding(2) var nearest_samp: sampler;
+
+fn sample_with(t: texture_2d<f32>, s: sampler, uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(t, s, uv);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy * 0.001;
+    let a = sample_with(tex, linear_samp, uv);
+    let b = sample_with(tex, nearest_samp, uv);
+    return a + b;
+}
+`
+    result, ok := glsl_compile_source(t, src, "multiple samplers")
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) != 1 {
+        return
+    }
+    out := result.outputs[0]
+    testing.expect(
+        t,
+        strings.contains(out.source, "uniform highp sampler2D oda_tex_t0_0_s0_1;"),
+    )
+    testing.expect(
+        t,
+        strings.contains(out.source, "uniform highp sampler2D oda_tex_t0_0_s0_2;"),
+    )
+    testing.expect(t, strings.contains(out.source, "texture(oda_tex_t0_0_s0_1,"))
+    testing.expect(t, strings.contains(out.source, "texture(oda_tex_t0_0_s0_2,"))
+    testing.expect(t, strings.contains(out.source, "u_fn_sample_with("))
+    testing.expect(t, strings.contains(out.source, "u_fn_sample_with_1("))
+    testing.expect(
+        t,
+        strings.contains(out.bindings, "sampler 0 0 0 1 oda_tex_t0_0_s0_1 2d f32 -"),
+    )
+    testing.expect(
+        t,
+        strings.contains(out.bindings, "sampler 0 0 0 2 oda_tex_t0_0_s0_2 2d f32 -"),
+    )
+    testing.expect(t, validate_glsl(t, &vc, out, "multiple samplers"))
+}
+
+@(test)
+test_glsl_texture_helper_handle_specialization :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var linear_samp: sampler;
+@group(0) @binding(2) var nearest_samp: sampler;
+
+fn sample_both(t: texture_2d<f32>, a: sampler, b: sampler, uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(t, a, uv) + textureSample(t, b, uv);
+}
+
+fn sample_global_with_param(s: sampler, uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(tex, s, uv);
+}
+
+fn sample_forward(t: texture_2d<f32>, s: sampler, uv: vec2<f32>) -> vec4<f32> {
+    return sample_both(t, s, s, uv);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy * 0.001;
+    let a = sample_both(tex, linear_samp, nearest_samp, uv);
+    let b = sample_global_with_param(linear_samp, uv);
+    let c = sample_global_with_param(nearest_samp, uv);
+    let d = sample_forward(tex, nearest_samp, uv);
+    return a + b + c + d;
+}
+`
+    result, ok := glsl_compile_source(t, src, "helper specialization")
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) != 1 {
+        return
+    }
+    out := result.outputs[0]
+    testing.expect(t, strings.contains(out.source, "uniform highp sampler2D oda_tex_t0_0_s0_1;"))
+    testing.expect(t, strings.contains(out.source, "uniform highp sampler2D oda_tex_t0_0_s0_2;"))
+    testing.expect(t, strings.contains(out.source, "vec4 u_fn_sample_both(vec2"))
+    testing.expect(t, strings.contains(out.source, "vec4 u_fn_sample_both_1(vec2"))
+    testing.expect(t, strings.contains(out.source, "vec4 u_fn_sample_forward(vec2"))
+    testing.expect(t, !strings.contains(out.source, "a_0_t"))
+    testing.expect(t, !strings.contains(out.source, "a_1_s"))
+    testing.expect(t, validate_glsl(t, &vc, out, "helper specialization"))
 }
 
 @(test)

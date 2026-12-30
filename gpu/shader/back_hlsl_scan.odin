@@ -769,59 +769,40 @@ hlsl_resolve_handle_origin :: proc(
 }
 
 /*
-Records the sampler a texture function parameter is combined with.
+Records the sampler a texture function parameter is sampled with.
 
-A texture parameter is sampled with exactly one sampler, so the first source is
-recorded and any later, different one is rejected.
+HLSL keeps textures and samplers as separate objects, so one texture parameter
+may be sampled with several samplers. The first non-empty source is recorded for
+the texture helper argument path and later sources are accepted unchanged.
 
 Inputs:
 
 - `e`: emitter holding the per-parameter sampler sources.
 - `fh`: function that owns the texture parameter.
 - `arg`: parameter index inside that function.
-- `source`: sampler the parameter is combined with.
-- `span`: source span used for the diagnostic.
+- `source`: sampler the parameter is sampled with.
 
 Returns:
 
-- True when the source was recorded, false after a diagnostic.
+- True when the source was recorded.
 */
 hlsl_set_image_param_source :: proc(
     e: ^Hlsl_Emitter,
     fh: Ir_Function_Handle,
     arg: u32,
     source: Hlsl_Sampler_Source,
-    span: Diag_Span,
 ) -> bool {
     key := Hlsl_Param_Key {
         fn  = fh,
         arg = arg,
     }
-    // A second, different source for one parameter cannot be combined.
+    // Keep the first non-empty source; other samplers remain independent.
     if existing, has := e.image_param_source[key]; has {
-        if existing.kind == .None {
-            if source.kind != .None {
-                e.image_param_source[key] = source
-            }
-            return true
+        if existing.kind == .None && source.kind != .None {
+            e.image_param_source[key] = source
         }
-        if source.kind == .None {
-            return true
-        }
-        if existing.kind == source.kind &&
-           existing.global == source.global &&
-           existing.param == source.param {
-            return true
-        }
-        hlsl_emit_unsupported(
-            e,
-            span,
-            "texture parameter is sampled with multiple samplers; HLSL combined " +
-            "sampler parameters require one sampler per texture parameter",
-        )
-        return false
+        return true
     }
-    // First sampler recorded for this texture parameter.
     e.image_param_source[key] = source
     return true
 }
@@ -829,9 +810,9 @@ hlsl_set_image_param_source :: proc(
 /*
 Records that one texture is sampled with one specific sampler.
 
-HLSL needs one combined sampler per texture and sampler pair, and a texture may
-only ever be sampled with a single sampler, so a second sampler is rejected
-here.
+HLSL samples a texture with a separate sampler object, so one texture may be
+sampled with several samplers. Each distinct pair is recorded once for the
+resource-usage tables.
 
 Inputs:
 
@@ -875,19 +856,6 @@ hlsl_record_texture_sampler_pair :: proc(
         set = make(map[Ir_Global_Handle]bool, context.temp_allocator)
         e.texture_sampler[tex] = set
     }
-    // A texture may only ever be sampled with one sampler.
-    for existing, present in set {
-        if present && existing != sampler {
-            hlsl_emit_unsupported(
-                e,
-                span,
-                "texture '%s' is sampled with multiple samplers; HLSL requires " +
-                "one combined sampler uniform per texture",
-                tg.name,
-            )
-            return false
-        }
-    }
     set[sampler] = true
     e.texture_sampler[tex] = set
 
@@ -895,7 +863,7 @@ hlsl_record_texture_sampler_pair :: proc(
         texture = tex,
         sampler = sampler,
     }
-    // Each pair becomes one combined sampler uniform.
+    // Record each distinct texture/sampler pair once.
     if !e.sampler_pair_seen[key] {
         e.sampler_pair_seen[key] = true
         append(&e.sampler_pairs, Hlsl_Sampler_Pair{texture = tex, sampler = sampler})
@@ -906,9 +874,9 @@ hlsl_record_texture_sampler_pair :: proc(
 /*
 Records how one sampling call consumes its texture and sampler operands.
 
-A global texture with a global sampler becomes a combined sampler pair, and a
-texture parameter records the sampler it is combined with, so the call sites
-can be linked to the same sampler later.
+A global texture with a global sampler records a texture/sampler pair for the
+usage tables. HLSL samples textures and samplers as separate objects, so a
+texture parameter may be sampled with several samplers.
 
 Inputs:
 
@@ -934,16 +902,11 @@ hlsl_record_sample_usage :: proc(
     case .Global:
         switch samp.kind {
         case .Global:
-            // Two module-scope resources need one combined sampler uniform.
+            // Two module-scope resources form one recorded sampler pair.
             return hlsl_record_texture_sampler_pair(e, img.global, samp.global, span)
         case .Wgsl_Param:
-            hlsl_emit_unsupported(
-                e,
-                span,
-                "sampling a module-scope texture with a sampler function " +
-                "parameter is not supported by HLSL combined samplers",
-            )
-            return false
+            // HLSL samples the module-scope texture with the parameter directly.
+            return true
         case .None:
             hlsl_emit_error(e, span, "textureSample sampler operand is not a sampler handle")
             return false
@@ -970,7 +933,7 @@ hlsl_record_sample_usage :: proc(
             return false
         }
         // A texture parameter is combined with the sampler recorded for its function.
-        return hlsl_set_image_param_source(e, ctx.fn_id, img.param, source, span)
+        return hlsl_set_image_param_source(e, ctx.fn_id, img.param, source)
     case .None:
         hlsl_emit_error(e, span, "textureSample texture operand is not a texture handle")
         return false
@@ -1021,7 +984,7 @@ hlsl_record_standalone_usage :: proc(
             if is_load {
                 e.image_param_load[Hlsl_Param_Key{fn = ctx.fn_id, arg = img.param}] = true
             }
-            return hlsl_set_image_param_source(e, ctx.fn_id, img.param, Hlsl_Sampler_Source{}, span)
+            return hlsl_set_image_param_source(e, ctx.fn_id, img.param, Hlsl_Sampler_Source{})
         }
         hlsl_emit_error(e, span, "texture operand used outside a function")
         return false

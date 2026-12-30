@@ -5,12 +5,13 @@ import "core:strings"
 /*
 Whole-shader scan and validation for the GLSL ES 3.00 backend.
 
-Before anything is emitted, this pass walks the entry point and every function
-it reaches to learn what the variant actually needs: used globals, constants,
-overrides and types, helper demand, texture/sampler pairings, entry point IO
-and the WebGL2 extensions it implies. GLSL ES 3.00 has no explicit binding
-model, so sampler pairs and uniform blocks can only be named once every use is
-known.
+Before anything is emitted, this pass walks the entry point and every
+specialized helper variant it reaches to learn what the variant actually
+needs: used globals, constants, overrides and types, helper demand,
+texture/sampler pairings, entry point IO and the WebGL2 extensions it implies.
+Handle parameters are specialized per module-scope binding combination, like
+Tint's handle specialization. GLSL ES 3.00 has no explicit binding model, so
+sampler pairs and uniform blocks can only be named once every use is known.
 
 Anything the target cannot express is rejected here with a
 `glsl-unsupported` diagnostic, which keeps the emitters free of feature
@@ -21,18 +22,22 @@ checks. All scratch state lives in temp memory and dies with the variant.
 State carried through one pass over the body of an IR function.
 
 It pairs the emitter with the function being scanned, so expression helpers can
-resolve `Ir_Expr_Function_Argument` values back to the parameter they came from
+resolve `Ir_Expr_Function_Argument` values to their bound module-scope globals
 and key their results by the function handle.
 */
 Glsl_Scan_Ctx :: struct {
     // Emitter whose scan state is being filled.
-    e:       ^Glsl_Emitter,
+    e:        ^Glsl_Emitter,
     // Function whose body is being scanned; nil outside a function.
-    fn:      ^Ir_Function,
+    fn:       ^Ir_Function,
     // Handle of `fn`, used as the key of per-function maps.
-    fn_id:   Ir_Function_Handle,
+    fn_id:    Ir_Function_Handle,
+    // Index of the current helper variant, or -1 outside a function.
+    variant:  int,
+    // Module-scope globals bound to the current variant's handle parameters.
+    bindings: []Ir_Global_Handle,
     // Expression handles already scanned; nil disables the memo.
-    visited: map[Ir_Expr_Handle]bool,
+    visited:  map[Ir_Expr_Handle]bool,
 }
 
 /*
@@ -49,12 +54,12 @@ Returns:
 
 Note:
 
-- Passes run in dependency order: reachable functions, initializer
-  dependencies, call-site sampler pairs, used globals, required types, helper
-  signatures, entry point IO, sampler uniforms and texture-load conflicts.
-  Names and uniform blocks are prepared last, once every use is known.
-- `e.reachable_order` doubles as the worklist, so callees discovered while
-  scanning a body are themselves scanned before the loop ends.
+- Passes run in dependency order: specialized function variants, initializer
+  dependencies, used globals, required types, helper signatures, entry point
+  IO and sampler uniforms. Names and uniform blocks are prepared last, once
+  every use is known.
+- `e.function_variants` doubles as the worklist, so callee variants discovered
+  while scanning a body are themselves scanned before the loop ends.
 */
 glsl_scan_and_validate :: proc(e: ^Glsl_Emitter) -> bool {
     if e.entry_fn == nil || int(e.ep.function) >= len(e.m.functions) {
@@ -75,24 +80,25 @@ glsl_scan_and_validate :: proc(e: ^Glsl_Emitter) -> bool {
         return false
     }
 
-    e.reachable[e.entry_fn_id] = true
-    append(&e.reachable_order, e.entry_fn_id)
+    entry_bindings := make([]Ir_Global_Handle, len(e.entry_fn.arguments), context.temp_allocator)
+    for i in 0 ..< len(entry_bindings) {
+        entry_bindings[i] = GLSL_NO_BINDING
+    }
+    if _, ok := glsl_find_or_create_variant(e, e.entry_fn_id, entry_bindings); !ok {
+        return false
+    }
 
-    // `reachable_order` doubles as the BFS worklist: scanning a function's
-    // calls appends newly discovered callees to it.
+    // The variant list doubles as the BFS worklist: scanning a body appends
+    // callee variants discovered at its call sites.
     queue_index := 0
-    for queue_index < len(e.reachable_order) {
-        fh := e.reachable_order[queue_index]
-        queue_index += 1
-        if !glsl_scan_function(e, fh) {
+    for queue_index < len(e.function_variants) {
+        if !glsl_scan_function_variant(e, queue_index) {
             return false
         }
+        queue_index += 1
     }
 
     if !glsl_scan_initializer_dependencies(e) {
-        return false
-    }
-    if !glsl_collect_call_sampler_pairs(e) {
         return false
     }
     if !glsl_validate_used_globals(e) {
@@ -108,9 +114,6 @@ glsl_scan_and_validate :: proc(e: ^Glsl_Emitter) -> bool {
         return false
     }
     if !glsl_finalize_samplers(e) {
-        return false
-    }
-    if !glsl_validate_texture_loads(e) {
         return false
     }
 
@@ -131,12 +134,160 @@ glsl_scan_and_validate :: proc(e: ^Glsl_Emitter) -> bool {
 }
 
 /*
-Scans one function body, marking the types of its signature and locals.
+Reports whether a function parameter type is an image or sampler handle.
 
 Inputs:
 
 - `e`: emitter.
-- `fh`: handle of the reachable function to scan.
+- `ty`: parameter type.
+
+Returns:
+
+- True for handle parameter types specialized away by the GLSL backend.
+*/
+glsl_is_handle_param_type :: proc(e: ^Glsl_Emitter, ty: Ir_Type_Handle) -> bool {
+    if int(ty) >= len(e.m.types) {
+        return false
+    }
+    #partial switch _ in ir_type_get(e.m, ty).inner {
+    case Ir_Image_Type, Ir_Sampler_Type:
+        return true
+    }
+    return false
+}
+
+/*
+Finds or creates the helper variant for one function and binding list.
+
+Inputs:
+
+- `e`: emitter owning the variant list.
+- `fh`: IR function handle.
+- `bindings`: module-scope global bound to each handle parameter.
+
+Returns:
+
+- The variant index and true, or `0` and false for an out-of-range function.
+
+Note:
+
+- New variants are appended to `e.function_variants`, which the scan loop uses
+  as its worklist. `e.reachable_order` keeps each IR function once for the
+  later module-wide validations.
+*/
+@(require_results)
+glsl_find_or_create_variant :: proc(
+    e: ^Glsl_Emitter,
+    fh: Ir_Function_Handle,
+    bindings: []Ir_Global_Handle,
+) -> (
+    variant_index: int,
+    ok: bool,
+) {
+    if int(fh) >= len(e.m.functions) {
+        glsl_emit_error(e, {}, "call to out-of-range function")
+        return 0, false
+    }
+    for vi in 0 ..< len(e.function_variants) {
+        existing := &e.function_variants[vi]
+        if existing.fn != fh || len(existing.bindings) != len(bindings) {
+            continue
+        }
+        same := true
+        for i in 0 ..< len(bindings) {
+            if existing.bindings[i] != bindings[i] {
+                same = false
+                break
+            }
+        }
+        if same {
+            return vi, true
+        }
+    }
+    clone := make([]Ir_Global_Handle, len(bindings), context.temp_allocator)
+    copy(clone, bindings)
+    variant := Glsl_Function_Variant {
+        fn       = fh,
+        bindings = clone,
+    }
+    variant.callees.allocator = context.temp_allocator
+    append(&e.function_variants, variant)
+    if !e.reachable[fh] {
+        e.reachable[fh] = true
+        append(&e.reachable_order, fh)
+    }
+    return len(e.function_variants) - 1, true
+}
+
+/*
+Resolves the specialized variant a call targets.
+
+Inputs:
+
+- `e`: emitter.
+- `ctx`: scan context of the caller.
+- `call`: call statement being scanned.
+- `span`: source location for diagnostics.
+
+Returns:
+
+- The callee variant index and true, or `0` and false after a diagnostic.
+
+Note:
+
+- Handle arguments must resolve to module-scope globals. Handle parameters of
+  the caller resolve through `ctx.bindings`, so nested helpers forward the same
+  concrete globals without passing sampler values in GLSL.
+*/
+@(require_results)
+glsl_resolve_call_variant :: proc(
+    e: ^Glsl_Emitter,
+    ctx: ^Glsl_Scan_Ctx,
+    call: Ir_Stmt_Call,
+    span: Diag_Span,
+) -> (
+    variant_index: int,
+    ok: bool,
+) {
+    if int(call.function) >= len(e.m.functions) {
+        glsl_emit_error(e, span, "call to out-of-range function")
+        return 0, false
+    }
+    callee := &e.m.functions[int(call.function)]
+    bindings := make([]Ir_Global_Handle, len(callee.arguments), context.temp_allocator)
+    for i in 0 ..< len(bindings) {
+        bindings[i] = GLSL_NO_BINDING
+    }
+    for param, i in callee.arguments {
+        if i >= len(call.args) {
+            glsl_emit_error(e, span, "call argument count mismatch")
+            return 0, false
+        }
+        if !glsl_is_handle_param_type(e, param.ty) {
+            continue
+        }
+        origin := glsl_resolve_handle_origin(ctx, call.args[i])
+        if origin.kind != .Global {
+            glsl_emit_unsupported(
+                e,
+                span,
+                "texture or sampler argument must be a module-scope resource " +
+                "in GLSL ES 3.00",
+            )
+            return 0, false
+        }
+        bindings[i] = origin.global
+    }
+    return glsl_find_or_create_variant(e, call.function, bindings)
+}
+
+/*
+Scans one specialized function body, marking signature and local types.
+
+Inputs:
+
+- `e`: emitter.
+- `variant_index`: index into `e.function_variants`.
 
 Returns:
 
@@ -144,10 +295,17 @@ Returns:
 
 Note:
 
-- The `visited` set lives in the temp allocator and is per function, so a
-  shared expression handle is scanned once per body.
+- The `visited` set lives in the temp allocator and is per variant, so a
+  shared expression handle is scanned once per body. Handle parameters resolve
+  to the variant's bound module-scope globals during the scan.
 */
-glsl_scan_function :: proc(e: ^Glsl_Emitter, fh: Ir_Function_Handle) -> bool {
+glsl_scan_function_variant :: proc(e: ^Glsl_Emitter, variant_index: int) -> bool {
+    if variant_index < 0 || variant_index >= len(e.function_variants) {
+        glsl_emit_error(e, {}, "call to out-of-range function")
+        return false
+    }
+    fh := e.function_variants[variant_index].fn
+    bindings := e.function_variants[variant_index].bindings
     if int(fh) >= len(e.m.functions) {
         glsl_emit_error(e, {}, "call to out-of-range function")
         return false
@@ -166,12 +324,14 @@ glsl_scan_function :: proc(e: ^Glsl_Emitter, fh: Ir_Function_Handle) -> bool {
         }
     }
 
-    // The per-function memo starts empty; the temp allocator releases it.
+    // The per-variant memo starts empty; the temp allocator releases it.
     ctx := Glsl_Scan_Ctx {
-        e       = e,
-        fn      = fn,
-        fn_id   = fh,
-        visited = make(map[Ir_Expr_Handle]bool, context.temp_allocator),
+        e        = e,
+        fn       = fn,
+        fn_id    = fh,
+        variant  = variant_index,
+        bindings = bindings,
+        visited  = make(map[Ir_Expr_Handle]bool, context.temp_allocator),
     }
     return glsl_scan_stmt_list(&ctx, fn.body)
 }
@@ -273,8 +433,8 @@ Returns:
 
 Note:
 
-- Call statements record the callee in `e.callees` and mark it reachable,
-  which is what drives both the function scan and the emit order.
+- Call statements resolve the specialized callee variant and record it as an
+  edge, which drives both the variant scan and the emit order.
 - Statements GLSL ES 3.00 cannot express (atomics, barriers, storage texture
   writes, cooperative matrices, `debugPrintf`, ray queries and ray tracing
   statements) are rejected here so emission never sees them.
@@ -350,33 +510,24 @@ glsl_scan_stmt :: proc(ctx: ^Glsl_Scan_Ctx, sh: Ir_Stmt_Handle) -> bool {
                 return false
             }
         }
-        // Record the callee edge: it marks reachability and drives the emit order.
+        // Resolve and record the specialized callee variant edge.
         if ctx.fn != nil {
-            callee := kind.function
-            if e.callees == nil {
-                e.callees = make(
-                    map[Ir_Function_Handle][dynamic]Ir_Function_Handle,
-                    context.temp_allocator,
-                )
+            callee_variant, resolved := glsl_resolve_call_variant(e, ctx, kind, stmt.span)
+            if !resolved {
+                return false
             }
-            edges, exists := e.callees[ctx.fn_id]
-            if !exists {
-                edges.allocator = context.temp_allocator
-            }
-            seen := false
-            for existing in edges {
-                if existing == callee {
-                    seen = true
-                    break
+            if ctx.variant >= 0 && ctx.variant < len(e.function_variants) {
+                edges := &e.function_variants[ctx.variant].callees
+                seen := false
+                for existing in edges^ {
+                    if existing == callee_variant {
+                        seen = true
+                        break
+                    }
                 }
-            }
-            if !seen {
-                append(&edges, callee)
-                e.callees[ctx.fn_id] = edges
-            }
-            if !e.reachable[callee] {
-                e.reachable[callee] = true
-                append(&e.reachable_order, callee)
+                if !seen {
+                    append(edges, callee_variant)
+                }
             }
         }
         return true
@@ -821,8 +972,9 @@ Inputs:
 
 Returns:
 
-- A `.Global` source for a handle global, a `.Wgsl_Param` source for a
-  parameter of the current function, and the zero source otherwise.
+- A `.Global` source for a handle global or a handle parameter bound by the
+  current variant, a `.Wgsl_Param` source for an unbound parameter, and the
+  zero source otherwise.
 */
 glsl_resolve_handle_origin :: proc(
     ctx: ^Glsl_Scan_Ctx,
@@ -843,6 +995,12 @@ glsl_resolve_handle_origin :: proc(
         }
     case Ir_Expr_Function_Argument:
         if ctx.fn != nil {
+            if int(kind.index) < len(ctx.bindings) {
+                bound := ctx.bindings[int(kind.index)]
+                if bound != GLSL_NO_BINDING {
+                    return Glsl_Sampler_Source{kind = .Global, global = bound}
+                }
+            }
             return Glsl_Sampler_Source{kind = .Wgsl_Param, param = kind.index}
         }
     }
@@ -850,74 +1008,22 @@ glsl_resolve_handle_origin :: proc(
 }
 
 /*
-Records the sampler source a texture parameter is finally sampled with.
-
-Inputs:
-
-- `e`: emitter.
-- `fh`: handle of the function whose parameter is described.
-- `arg`: parameter index.
-- `source`: sampler origin resolved at the call site or at a sample.
-- `span`: source location reported on a conflict.
-
-Returns:
-
-- False when the parameter would have to switch to a different sampler.
-*/
-glsl_set_image_param_source :: proc(
-    e: ^Glsl_Emitter,
-    fh: Ir_Function_Handle,
-    arg: u32,
-    source: Glsl_Sampler_Source,
-    span: Diag_Span,
-) -> bool {
-    // One record per (function, parameter); later samples must agree with it.
-    key := Glsl_Param_Key {
-        fn  = fh,
-        arg = arg,
-    }
-    if existing, has := e.image_param_source[key]; has {
-        if existing.kind == .None {
-            if source.kind != .None {
-                e.image_param_source[key] = source
-            }
-            return true
-        }
-        if source.kind == .None {
-            return true
-        }
-        if existing.kind == source.kind &&
-           existing.global == source.global &&
-           existing.param == source.param {
-            return true
-        }
-        glsl_emit_unsupported(
-            e,
-            span,
-            "texture parameter is sampled with multiple samplers; GLSL ES combined " +
-            "sampler parameters require one sampler per texture parameter",
-        )
-        return false
-    }
-    e.image_param_source[key] = source
-    return true
-}
-
-/*
 Records that `sampler` is used to sample `tex`.
+
+GLSL ES has no separate sampler types, so each distinct texture/sampler pair
+becomes its own combined sampler uniform. One texture may therefore be sampled
+with several samplers.
 
 Inputs:
 
 - `e`: emitter.
 - `tex`: handle global of the texture.
 - `sampler`: handle global of the sampler.
-- `span`: source location reported on a conflict.
+- `span`: source location reported on an invalid operand.
 
 Returns:
 
-- False when either global is not the expected resource kind, or when the
-  texture was already recorded with a different sampler (GLSL ES needs one
-  combined uniform per texture).
+- False when either global is not the expected resource kind.
 */
 glsl_record_texture_sampler_pair :: proc(
     e: ^Glsl_Emitter,
@@ -945,23 +1051,11 @@ glsl_record_texture_sampler_pair :: proc(
         return false
     }
 
-    // A texture carries one combined sampler, so a second sampler is an error.
+    // Each distinct sampler creates its own combined sampler uniform.
     set, exists := e.texture_sampler[tex]
     if !exists {
         set = make(map[Ir_Global_Handle]bool, context.temp_allocator)
         e.texture_sampler[tex] = set
-    }
-    for existing, present in set {
-        if present && existing != sampler {
-            glsl_emit_unsupported(
-                e,
-                span,
-                "texture '%s' is sampled with multiple samplers; GLSL ES 3.00 " +
-                "requires one combined sampler uniform per texture",
-                tg.name,
-            )
-            return false
-        }
     }
     set[sampler] = true
     e.texture_sampler[tex] = set
@@ -990,13 +1084,12 @@ Inputs:
 
 Returns:
 
-- False when the operands cannot be turned into a combined sampler.
+- False when the operands cannot be resolved to module-scope handles.
 
 Note:
 
-- A module-scope texture sampled with a module-scope sampler records a pair; a
-  texture parameter records the sampler it is sampled with in
-  `e.image_param_source`, so call sites can complete the pairing.
+- Specialized variants resolve handle parameters to their bound module-scope
+  globals before this runs, so every sample records one concrete global pair.
 */
 glsl_record_sample_usage :: proc(
     ctx: ^Glsl_Scan_Ctx,
@@ -1005,55 +1098,17 @@ glsl_record_sample_usage :: proc(
     span: Diag_Span,
 ) -> bool {
     e := ctx.e
-    // Both operands resolve to the global or parameter they name.
     img := glsl_resolve_handle_origin(ctx, image_handle)
     samp := glsl_resolve_handle_origin(ctx, sampler_handle)
-    switch img.kind {
-    case .Global:
-        switch samp.kind {
-        case .Global:
-            return glsl_record_texture_sampler_pair(e, img.global, samp.global, span)
-        case .Wgsl_Param:
-            glsl_emit_unsupported(
-                e,
-                span,
-                "sampling a module-scope texture with a sampler function parameter is " +
-                "not supported by GLSL ES 3.00 combined samplers",
-            )
-            return false
-        case .None:
-            glsl_emit_error(e, span, "textureSample sampler operand is not a sampler handle")
-            return false
-        }
-    // A texture parameter records the sampler it is sampled with, so call
-    // sites can complete the pairing.
-    case .Wgsl_Param:
-        if ctx.fn == nil {
-            glsl_emit_error(e, span, "textureSample sampler operand is not a sampler handle")
-            return false
-        }
-        source: Glsl_Sampler_Source
-        switch samp.kind {
-        case .Global:
-            source = Glsl_Sampler_Source {
-                kind   = .Global,
-                global = samp.global,
-            }
-        case .Wgsl_Param:
-            source = Glsl_Sampler_Source {
-                kind  = .Wgsl_Param,
-                param = samp.param,
-            }
-        case .None:
-            glsl_emit_error(e, span, "textureSample sampler operand is not a sampler handle")
-            return false
-        }
-        return glsl_set_image_param_source(e, ctx.fn_id, img.param, source, span)
-    case .None:
+    if img.kind != .Global {
         glsl_emit_error(e, span, "textureSample texture operand is not a texture handle")
         return false
     }
-    return false
+    if samp.kind != .Global {
+        glsl_emit_error(e, span, "textureSample sampler operand is not a sampler handle")
+        return false
+    }
+    return glsl_record_texture_sampler_pair(e, img.global, samp.global, span)
 }
 
 /*
@@ -1068,7 +1123,7 @@ Inputs:
 
 Returns:
 
-- False when the operand is not a texture handle.
+- False when the operand is not a module-scope texture handle.
 */
 glsl_record_standalone_usage :: proc(
     ctx: ^Glsl_Scan_Ctx,
@@ -1077,32 +1132,16 @@ glsl_record_standalone_usage :: proc(
     is_load: bool,
 ) -> bool {
     e := ctx.e
-    // Standalone use means no sampler is involved: `textureLoad` or a query.
     img := glsl_resolve_handle_origin(ctx, image_handle)
-    switch img.kind {
-    case .Global:
-        e.texture_standalone[img.global] = true
-        if is_load {
-            e.texture_load_standalone[img.global] = true
-        }
-        return true
-    case .None:
+    if img.kind != .Global {
         glsl_emit_error(e, span, "texture operand is not a texture handle")
         return false
-        // An empty source marks the parameter as never sampled through a
-        // sampler, so the call site knows the texture stands alone.
-    case .Wgsl_Param:
-        if ctx.fn != nil {
-            if is_load {
-                e.image_param_load[Glsl_Param_Key{fn = ctx.fn_id, arg = img.param}] = true
-            }
-            return glsl_set_image_param_source(e, ctx.fn_id, img.param, Glsl_Sampler_Source{}, span)
-        }
-        glsl_emit_error(e, span, "texture operand used outside a function")
-        return false
     }
-    glsl_emit_error(e, span, "texture operand is not a texture handle")
-    return false
+    e.texture_standalone[img.global] = true
+    if is_load {
+        e.texture_load_standalone[img.global] = true
+    }
+    return true
 }
 
 /*
@@ -1122,191 +1161,6 @@ glsl_image_dimension_is_cube :: proc(e: ^Glsl_Emitter, image_handle: Ir_Expr_Han
         return image.dimension == .Cube || image.dimension == .Cube_Array
     }
     return false
-}
-
-/*
-Walks the reachable functions again to pair textures passed at call sites.
-
-Inputs:
-
-- `e`: emitter with `e.reachable_order` already built.
-
-Returns:
-
-- False on the first texture argument that cannot be paired.
-
-Note:
-
-- A texture that is only sampled through a helper parameter is not paired when
-  the helper body is scanned; the call site supplies the missing sampler, so
-  this second pass is what completes `e.texture_sampler`.
-*/
-glsl_collect_call_sampler_pairs :: proc(e: ^Glsl_Emitter) -> bool {
-    for fh in e.reachable_order {
-        if int(fh) >= len(e.m.functions) {
-            continue
-        }
-        // `visited` stays nil: this walk follows statements, so it cannot loop.
-        fn := &e.m.functions[int(fh)]
-        ctx := Glsl_Scan_Ctx {
-            e       = e,
-            fn      = fn,
-            fn_id   = fh,
-            visited = nil,
-        }
-        if !glsl_collect_calls_stmt_list(&ctx, fn.body) {
-            return false
-        }
-    }
-    return true
-}
-
-/*
-Walks a statement list looking for call statements to inspect.
-
-Note:
-
-- Only the nested statement lists are descended into; expressions are not
-  walked because call arguments live on the call statement itself.
-*/
-glsl_collect_calls_stmt_list :: proc(ctx: ^Glsl_Scan_Ctx, stmts: []Ir_Stmt_Handle) -> bool {
-    for sh in stmts {
-        if ctx.e.failed {
-            return false
-        }
-        if int(sh) >= len(ctx.e.m.statements) {
-            continue
-        }
-        // Only statement kinds that can nest a call are descended into.
-        stmt := ir_statement_get(ctx.e.m, sh)
-        #partial switch kind in stmt.kind {
-        case Ir_Stmt_Block:
-            if !glsl_collect_calls_stmt_list(ctx, kind.stmts) {
-                return false
-            }
-        case Ir_Stmt_If:
-            if !glsl_collect_calls_stmt_list(ctx, kind.accept) {
-                return false
-            }
-            if !glsl_collect_calls_stmt_list(ctx, kind.reject) {
-                return false
-            }
-        case Ir_Stmt_Switch:
-            for c in kind.cases {
-                if !glsl_collect_calls_stmt_list(ctx, c.body) {
-                    return false
-                }
-            }
-        case Ir_Stmt_Loop:
-            if !glsl_collect_calls_stmt_list(ctx, kind.body) {
-                return false
-            }
-            if !glsl_collect_calls_stmt_list(ctx, kind.continuing) {
-                return false
-            }
-        case Ir_Stmt_Call:
-            if !glsl_record_call_sampler_pairs(ctx, kind, stmt.span) {
-                return false
-            }
-        }
-    }
-    return true
-}
-
-/*
-Records the texture/sampler pairs implied by one call's image arguments.
-
-Inputs:
-
-- `ctx`: scan context of the caller.
-- `call`: call statement to inspect.
-- `span`: source location for diagnostics.
-
-Returns:
-
-- False when an image argument cannot be mapped to a texture or sampler.
-
-Note:
-
-- An argument that is itself a texture parameter is forwarded rather than
-  paired, because the caller's own caller decides the sampler. A module-scope
-  texture argument is paired with the sampler the callee samples it with, or
-  marked standalone when the callee never samples it.
-*/
-glsl_record_call_sampler_pairs :: proc(
-    ctx: ^Glsl_Scan_Ctx,
-    call: Ir_Stmt_Call,
-    span: Diag_Span,
-) -> bool {
-    e := ctx.e
-    if int(call.function) >= len(e.m.functions) {
-        return true
-    }
-    // Only the callee's image parameters are of interest here.
-    callee := &e.m.functions[int(call.function)]
-    for param, i in callee.arguments {
-        image, is_image := ir_type_get(e.m, param.ty).inner.(Ir_Image_Type)
-        if !is_image {
-            continue
-        }
-        _ = image
-        if i >= len(call.args) {
-            continue
-        }
-        arg_origin := glsl_resolve_handle_origin(ctx, call.args[i])
-        if arg_origin.kind == .Wgsl_Param {
-            // The combined sampler is forwarded from our own parameter.
-            continue
-        }
-        if arg_origin.kind != .Global {
-            glsl_emit_unsupported(
-                e,
-                span,
-                "texture argument must be a module-scope texture or texture " +
-                "parameter in GLSL ES 3.00",
-            )
-            return false
-        }
-        tex_global := arg_origin.global
-        // The callee's recorded source names the sampler it samples this
-        // texture with.
-        key := Glsl_Param_Key {
-            fn  = call.function,
-            arg = u32(i),
-        }
-        source, has_source := e.image_param_source[key]
-        if has_source && source.kind == .Wgsl_Param {
-            if int(source.param) >= len(call.args) {
-                glsl_emit_error(e, span, "invalid sampler argument index in texture helper call")
-                return false
-            }
-            samp_origin := glsl_resolve_handle_origin(ctx, call.args[int(source.param)])
-            if samp_origin.kind == .Global {
-                if !glsl_record_texture_sampler_pair(e, tex_global, samp_origin.global, span) {
-                    return false
-                }
-            } else if samp_origin.kind == .Wgsl_Param {
-                glsl_emit_unsupported(
-                    e,
-                    span,
-                    "passing a sampler function parameter alongside a module-scope " +
-                    "texture is not supported by GLSL ES 3.00 combined samplers",
-                )
-                return false
-            } else {
-                glsl_emit_error(e, span, "texture helper sampler argument is not a sampler handle")
-                return false
-            }
-        } else if has_source && source.kind == .Global {
-            if !glsl_record_texture_sampler_pair(e, tex_global, source.global, span) {
-                return false
-            }
-        } else {
-            // The callee never samples the parameter, so the texture stands alone.
-            e.texture_standalone[tex_global] = true
-        }
-    }
-    return true
 }
 
 /*
@@ -1764,8 +1618,9 @@ Note:
 
 - Entry points are skipped because their signature becomes `void main()` with
   the IO declared separately. Helpers may take value, private and uniform
-  pointer parameters, but storage and workgroup pointers, and pointer, image or
-  sampler results, are rejected.
+  pointer parameters, and image and sampler parameters are specialized away.
+  Storage and workgroup pointers, and pointer, image or sampler results, are
+  rejected.
 */
 glsl_validate_reachable_functions :: proc(e: ^Glsl_Emitter) -> bool {
     for fh in e.reachable_order {
@@ -2301,6 +2156,31 @@ glsl_unpaired_uniform_name :: proc(tg, tb: u32) -> string {
 }
 
 /*
+Reports whether one sampler uniform sorts before another in the sidecar.
+
+Inputs:
+
+- `a`: Left uniform.
+- `b`: Right uniform.
+
+Returns:
+
+- True when `a` sorts at or before `b` by texture and sampler binding.
+*/
+glsl_sampler_uniform_before :: proc(a, b: Glsl_Sampler_Uniform) -> bool {
+    if a.texture_group != b.texture_group {
+        return a.texture_group < b.texture_group
+    }
+    if a.texture_binding != b.texture_binding {
+        return a.texture_binding < b.texture_binding
+    }
+    if a.sampler_group != b.sampler_group {
+        return a.sampler_group < b.sampler_group
+    }
+    return a.sampler_binding <= b.sampler_binding
+}
+
+/*
 Turns the recorded texture/sampler usage into combined sampler uniforms.
 
 Inputs:
@@ -2343,11 +2223,36 @@ glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
         }
 
         sampler_set := e.texture_sampler[tex]
-        paired := false
+        sampler_handles := make(
+            [dynamic]Ir_Global_Handle,
+            0,
+            len(sampler_set),
+            context.temp_allocator,
+        )
         for sampler, present in sampler_set {
-            if !present {
-                continue
+            if present {
+                append(&sampler_handles, sampler)
             }
+        }
+        // Sort samplers by binding so multiple uniforms stay deterministic.
+        for si in 1 ..< len(sampler_handles) {
+            key := sampler_handles[si]
+            key_b, key_ok := glsl_binding_for_global(e.m.globals[int(key)])
+            j := si
+            for j > 0 {
+                prev := sampler_handles[j - 1]
+                prev_b, prev_ok := glsl_binding_for_global(e.m.globals[int(prev)])
+                if !key_ok || !prev_ok || prev_b.group < key_b.group ||
+                   (prev_b.group == key_b.group && prev_b.binding <= key_b.binding) {
+                    break
+                }
+                sampler_handles[j] = prev
+                j -= 1
+            }
+            sampler_handles[j] = key
+        }
+        paired := false
+        for sampler in sampler_handles {
             paired = true
             sg := &e.m.globals[int(sampler)]
             sb_binding, sb_ok := glsl_binding_for_global(sg^)
@@ -2424,15 +2329,13 @@ glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
         }
     }
 
-    // Sort sampler uniforms by texture binding for deterministic output.
+    // Sort sampler uniforms by texture and sampler binding for deterministic output.
     for i in 1 ..< len(e.sampler_uniforms) {
         key := e.sampler_uniforms[i]
         j := i
         for j > 0 {
             prev := e.sampler_uniforms[j - 1]
-            if prev.texture_group < key.texture_group ||
-               (prev.texture_group == key.texture_group &&
-                       prev.texture_binding <= key.texture_binding) {
+            if glsl_sampler_uniform_before(prev, key) {
                 break
             }
             e.sampler_uniforms[j] = prev
@@ -2441,95 +2344,4 @@ glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
         e.sampler_uniforms[j] = key
     }
     return true
-}
-
-/*
-Rejects texture parameters used with both a comparison sampler and `textureLoad`.
-
-Inputs:
-
-- `e`: emitter whose `image_param_load` map is complete.
-
-Returns:
-
-- False after the first conflicting parameter.
-
-Note:
-
-- Runs after sampler finalization so the comparison flag of forwarded sampler
-  parameters is already resolved.
-*/
-glsl_validate_texture_loads :: proc(e: ^Glsl_Emitter) -> bool {
-    // Only parameters that are actually loaded can conflict.
-    for key, needs_load in e.image_param_load {
-        if !needs_load {
-            continue
-        }
-        if glsl_image_param_is_comparison(e, key.fn, key.arg) {
-            span := Diag_Span{}
-            if int(key.fn) < len(e.m.functions) {
-                fn := &e.m.functions[int(key.fn)]
-                if int(key.arg) < len(fn.arguments) {
-                    span = fn.arguments[int(key.arg)].span
-                }
-            }
-            glsl_emit_unsupported(
-                e,
-                span,
-                "GLSL ES 3.00 cannot use a depth texture parameter with both a " +
-                "comparison sampler and textureLoad",
-            )
-            return false
-        }
-    }
-    return true
-}
-
-/*
-Reports whether a texture parameter is sampled with a comparison sampler.
-
-Inputs:
-
-- `e`: emitter.
-- `fh`: handle of the function owning the parameter.
-- `arg_index`: index of the texture parameter.
-*/
-glsl_image_param_is_comparison :: proc(
-    e: ^Glsl_Emitter,
-    fh: Ir_Function_Handle,
-    arg_index: u32,
-) -> bool {
-    if int(fh) >= len(e.m.functions) {
-        return false
-    }
-    // The recorded source decides whether the sampler is a shadow sampler.
-    key := Glsl_Param_Key {
-        fn  = fh,
-        arg = arg_index,
-    }
-    source, has := e.image_param_source[key]
-    if !has {
-        return false
-    }
-    #partial switch source.kind {
-    case .Wgsl_Param:
-        fn := &e.m.functions[int(fh)]
-        if int(source.param) < len(fn.arguments) {
-            arg_ty := fn.arguments[int(source.param)].ty
-            if s, is_sampler := ir_type_get(e.m, arg_ty).inner.(Ir_Sampler_Type);
-               is_sampler {
-                return s.comparison
-            }
-        }
-    case .Global:
-        if int(source.global) < len(e.m.globals) {
-            arg_ty := e.m.globals[int(source.global)].ty
-            if s, is_sampler := ir_type_get(e.m, arg_ty).inner.(Ir_Sampler_Type);
-               is_sampler {
-                return s.comparison
-            }
-        }
-    case .None:
-    }
-    return false
 }

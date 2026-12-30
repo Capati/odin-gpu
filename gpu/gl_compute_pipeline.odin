@@ -20,21 +20,23 @@ State for one GLES compute pipeline.
 */
 GL_Compute_Pipeline_Impl :: struct {
     // Shared pipeline fields: device, layout and empty-layout flag.
-    using base:   _Compute_Pipeline_Impl,
+    using base:       _Compute_Pipeline_Impl,
     // Key of this pipeline in the device compute-pipeline table.
-    handle:       GL_Compute_Pipeline_Handle,
+    handle:           GL_Compute_Pipeline_Handle,
     // Owned debug label text.
-    label:        string,
+    label:            string,
     // Linked GL program object, deleted when the pipeline is freed.
-    program:      gl.Program,
+    program:          gl.Program,
     // Retained shader module owning the compiled compute variant.
-    module:       Shader_Module,
+    module:           Shader_Module,
     // Resolved pipeline layout, or `nil` for the empty layout.
-    layout_impl:  ^GL_Pipeline_Layout_Impl,
+    layout_impl:      ^GL_Pipeline_Layout_Impl,
     // Sampler slot paired with each texture unit, `-1` when unpaired.
-    sampler_map:  [GL_MAX_TEXTURE_SLOTS]i32,
+    sampler_map:      [GL_MAX_TEXTURE_SLOTS]i32,
+    // Texture binding feeding each texture unit.
+    texture_sources:  [GL_MAX_TEXTURE_SLOTS]GL_Texture_Unit_Source,
     // Resolved immediate-data uniform locations of the linked program.
-    immediate_descs: []GL_Immediate_Desc,
+    immediate_descs:  []GL_Immediate_Desc,
 }
 
 /*
@@ -114,7 +116,7 @@ Inputs:
 - `bindings`: Parsed sidecar metadata of the compute variant.
 - `layout_impl`: Resolved pipeline layout, or `nil` for the empty layout.
 - `program`: Linked GL program whose bindings are patched.
-- `sampler_map`: Output texture-unit to sampler-slot map.
+- `link_state`: Output texture-unit, sampler and texture-source assignments.
 
 Returns:
 
@@ -126,7 +128,7 @@ gl_compute_apply_bindings :: proc(
     bindings: ^GL_Shader_Bindings,
     layout_impl: ^GL_Pipeline_Layout_Impl,
     program: gl.Program,
-    sampler_map: ^[GL_MAX_TEXTURE_SLOTS]i32,
+    link_state: ^GL_Sampler_Link_State,
     loc := #caller_location,
 ) -> bool {
     if !bindings.has_metadata {
@@ -173,11 +175,6 @@ gl_compute_apply_bindings :: proc(
             valid = false
             continue
         }
-        unit := tex_entry.slot
-        if unit >= GL_MAX_TEXTURE_SLOTS {
-            valid = false
-            continue
-        }
         sampler_slot := i32(-1)
         if sampler.has_sampler {
             sampler_entry, s_found := gl_layout_find_entry(
@@ -191,16 +188,22 @@ gl_compute_apply_bindings :: proc(
             }
             sampler_slot = i32(sampler_entry.slot)
         }
-        if sampler_map[unit] != -1 && sampler_map[unit] != sampler_slot {
+        unit, unit_ok := gl_sampler_link_assign_unit(
+            link_state,
+            sampler.texture_group,
+            sampler.texture_binding,
+            tex_entry.slot,
+            sampler_slot,
+        )
+        if !unit_ok {
             gpu_report_validation_error(
                 device,
-                "texture unit is paired with conflicting sampler bindings in the shader",
+                "shader samples a texture with too many distinct samplers",
                 loc,
             )
             valid = false
             continue
         }
-        sampler_map[unit] = sampler_slot
         location := gl.get_uniform_location(program, sampler.glsl_name)
         if location >= 0 {
             gl.uniform_1_i32(location, i32(unit))
@@ -328,16 +331,14 @@ gl_create_compute_pipeline :: proc(
     }
 
     gl.use_program(program)
-    sampler_map: [GL_MAX_TEXTURE_SLOTS]i32
-    for i in 0 ..< len(sampler_map) {
-        sampler_map[i] = -1
-    }
+    link_state: GL_Sampler_Link_State
+    gl_sampler_link_state_init(&link_state, layout_impl)
     bindings_ok := gl_compute_apply_bindings(
         device,
         &variant.bindings,
         layout_impl,
         program,
-        &sampler_map,
+        &link_state,
         loc,
     )
     gl.use_program(0)
@@ -358,7 +359,8 @@ gl_create_compute_pipeline :: proc(
         program = program,
         module = descriptor.module,
         layout_impl = layout_impl,
-        sampler_map = sampler_map,
+        sampler_map = link_state.sampler_map,
+        texture_sources = link_state.texture_sources,
         immediate_descs = immediate_descs,
     })
     if impl == nil {

@@ -316,6 +316,31 @@ Glsl_Temp_Output :: struct {
 }
 
 /*
+Sentinel stored in `Glsl_Function_Variant.bindings` for parameters that are not
+handle resources and therefore stay in the GLSL function signature.
+*/
+GLSL_NO_BINDING :: Ir_Global_Handle(0xFFFF_FFFF)
+
+/*
+One emitted helper function variant.
+
+GLSL ES 3.00 has no separate sampler values and cannot pass textures and
+samplers independently. Each helper is therefore specialized per combination
+of module-scope handle globals bound to its image and sampler parameters, like
+Tint's handle specialization. `bindings` is parallel to the IR parameters.
+*/
+Glsl_Function_Variant :: struct {
+    // IR function this variant specializes.
+    fn:       Ir_Function_Handle,
+    // Bound global for each handle parameter, or `GLSL_NO_BINDING`.
+    bindings: []Ir_Global_Handle,
+    // Variant indices of callees in first-seen order.
+    callees:  [dynamic]int,
+    // Emitted GLSL function name, empty until names are prepared.
+    name:     string,
+}
+
+/*
 `Glsl_Emitter` state for one shader variant. Most scratch memory is allocated
 with the temporary allocator by `glsl_compile`.
 */
@@ -331,11 +356,11 @@ Glsl_Emitter :: struct {
     target:      Glsl_Target,
 
     // Reachability and scan results.
-    reachable:       []bool,
-    is_entry_fn:     []bool,
-    reachable_order: [dynamic]Ir_Function_Handle,
-    callees:         map[Ir_Function_Handle][dynamic]Ir_Function_Handle,
-    used_globals:    map[Ir_Global_Handle]bool,
+    reachable:         []bool,
+    is_entry_fn:       []bool,
+    reachable_order:   [dynamic]Ir_Function_Handle,
+    function_variants: [dynamic]Glsl_Function_Variant,
+    used_globals:      map[Ir_Global_Handle]bool,
     used_constants:  map[Ir_Const_Handle]bool,
     used_overrides:  map[Ir_Override_Handle]bool,
     required_types:  [dynamic]Ir_Type_Handle,
@@ -344,7 +369,6 @@ Glsl_Emitter :: struct {
     // Names.
     module_names:   map[string]bool,
     global_names:   map[Ir_Global_Handle]string,
-    function_names: map[Ir_Function_Handle]string,
     constant_names: map[Ir_Const_Handle]string,
     override_names: map[Ir_Override_Handle]string,
     struct_names:   map[Ir_Type_Handle]string,
@@ -354,6 +378,8 @@ Glsl_Emitter :: struct {
     // Current function emission context.
     cur_fn:         ^Ir_Function,
     cur_fn_id:      Ir_Function_Handle,
+    cur_variant:    int,
+    cur_bindings:   []Ir_Global_Handle,
     cur_is_entry:   bool,
     cur_arg_names:  []string,
     cur_has_return: bool,
@@ -385,8 +411,6 @@ Glsl_Emitter :: struct {
     texture_load_standalone: map[Ir_Global_Handle]bool,
     texture_sampler:         map[Ir_Global_Handle]map[Ir_Global_Handle]bool,
     texture_sampler_name:    map[Ir_Global_Handle]string,
-    image_param_source:      map[Glsl_Param_Key]Glsl_Sampler_Source,
-    image_param_load:        map[Glsl_Param_Key]bool,
 
     // Uniform buffers.
     ubos:          [dynamic]Glsl_Ubo_Info,
@@ -471,14 +495,6 @@ Glsl_Sampler_Uniform :: struct {
     scalar:          Ir_Scalar_Kind,
     // True when the uniform uses the paired comparison sampler.
     comparison:      bool,
-}
-
-/*
-Key identifying a function parameter of the IR (`arg` is the parameter index).
-*/
-Glsl_Param_Key :: struct {
-    fn:  Ir_Function_Handle,
-    arg: u32,
 }
 
 /*
@@ -875,7 +891,7 @@ glsl_init_emitter :: proc(
 
     // Scan result containers.
     e.reachable_order.allocator = ta
-    e.callees = make(map[Ir_Function_Handle][dynamic]Ir_Function_Handle, ta)
+    e.function_variants.allocator = ta
     e.used_globals = make(map[Ir_Global_Handle]bool, ta)
     e.used_constants = make(map[Ir_Const_Handle]bool, ta)
     e.used_overrides = make(map[Ir_Override_Handle]bool, ta)
@@ -885,7 +901,6 @@ glsl_init_emitter :: proc(
     // Name lookup maps (see back_glsl_names.odin).
     e.module_names = make(map[string]bool, ta)
     e.global_names = make(map[Ir_Global_Handle]string, ta)
-    e.function_names = make(map[Ir_Function_Handle]string, ta)
     e.constant_names = make(map[Ir_Const_Handle]string, ta)
     e.override_names = make(map[Ir_Override_Handle]string, ta)
     e.struct_names = make(map[Ir_Type_Handle]string, ta)
@@ -908,8 +923,6 @@ glsl_init_emitter :: proc(
     e.texture_load_standalone = make(map[Ir_Global_Handle]bool, ta)
     e.texture_sampler = make(map[Ir_Global_Handle]map[Ir_Global_Handle]bool, ta)
     e.texture_sampler_name = make(map[Ir_Global_Handle]string, ta)
-    e.image_param_source = make(map[Glsl_Param_Key]Glsl_Sampler_Source, ta)
-    e.image_param_load = make(map[Glsl_Param_Key]bool, ta)
 
     // Uniform block state.
     e.ubos.allocator = ta

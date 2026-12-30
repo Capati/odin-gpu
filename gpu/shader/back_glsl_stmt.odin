@@ -59,19 +59,19 @@ glsl_emit_shader :: proc(e: ^Glsl_Emitter) {
         return
     }
 
-    // Collect helper functions in callee-first order.
-    order: [dynamic]Ir_Function_Handle
+    // Collect specialized helper variants in callee-first order.
+    order: [dynamic]int
     order.allocator = context.temp_allocator
-    state := make([]u8, len(e.m.functions), context.temp_allocator)
-    for fh in e.reachable_order {
-        glsl_function_emit_order_dfs(e, fh, state, &order)
+    state := make([]u8, len(e.function_variants), context.temp_allocator)
+    for vi in 0 ..< len(e.function_variants) {
+        glsl_function_emit_order_dfs(e, vi, state, &order)
         if e.failed {
             return
         }
     }
-    // Emit the helper bodies, then the entry point.
-    for fh in order {
-        glsl_emit_regular_function(e, fh)
+    // Emit the helper variant bodies, then the entry point.
+    for vi in order {
+        glsl_emit_regular_function(e, vi)
         if e.failed {
             return
         }
@@ -81,29 +81,33 @@ glsl_emit_shader :: proc(e: ^Glsl_Emitter) {
 }
 
 /*
-Appends a helper function to the emit order after its callees (post-order
+Appends one helper variant to the emit order after its callees (post-order
 DFS).
 
 Inputs:
 
 - `e`: emitter.
-- `fh`: function to schedule.
-- `state`: per-function visit state (0 = unseen, 1 = visiting, 2 = emitted)
-- `order`: emit order.
+- `vi`: variant index to schedule.
+- `state`: per-variant visit state (0 = unseen, 1 = visiting, 2 = emitted).
+- `order`: emit order of variant indices.
 
 Note:
 
 - GLSL requires a callee to be declared before its caller, so post-order is
-  the only valid order. Reaching the entry point is ignored (it is emitted
-  separately), reaching another entry point or a cycle is an error.
+  the only valid order. The entry point is emitted separately as `main`;
+  reaching another entry point or a recursive variant cycle is an error.
 */
 glsl_function_emit_order_dfs :: proc(
     e: ^Glsl_Emitter,
-    fh: Ir_Function_Handle,
+    vi: int,
     state: []u8,
-    order: ^[dynamic]Ir_Function_Handle,
+    order: ^[dynamic]int,
 ) {
-    if e.failed || int(fh) >= len(e.m.functions) {
+    if e.failed || vi < 0 || vi >= len(e.function_variants) {
+        return
+    }
+    fh := e.function_variants[vi].fn
+    if int(fh) >= len(e.m.functions) {
         return
     }
     // The entry point is emitted as `main`, never as a helper.
@@ -119,10 +123,10 @@ glsl_function_emit_order_dfs :: proc(
         )
         return
     }
-    if state[int(fh)] == 2 {
+    if state[vi] == 2 {
         return
     }
-    if state[int(fh)] == 1 {
+    if state[vi] == 1 {
         glsl_emit_error(
             e,
             e.m.functions[int(fh)].span,
@@ -131,19 +135,17 @@ glsl_function_emit_order_dfs :: proc(
         return
     }
     // Mark as visiting so a cycle is detected.
-    state[int(fh)] = 1
+    state[vi] = 1
     // Callees must be emitted before their caller.
-    if edges, has := e.callees[fh]; has {
-        for callee in edges {
-            glsl_function_emit_order_dfs(e, callee, state, order)
-            if e.failed {
-                return
-            }
+    for callee in e.function_variants[vi].callees {
+        glsl_function_emit_order_dfs(e, callee, state, order)
+        if e.failed {
+            return
         }
     }
-    state[int(fh)] = 2
-    // Post-order: the function itself comes last.
-    append(order, fh)
+    state[vi] = 2
+    // Post-order: the variant itself comes last.
+    append(order, vi)
 }
 
 /*
@@ -156,18 +158,16 @@ Inputs:
 
 Returns:
 
-- Temp-allocated slice parallel to `fn.arguments`; sampler parameters get an
-  empty name because they are not part of the GLSL signature.
+- Temp-allocated slice parallel to `fn.arguments`; image and sampler
+  parameters get an empty name because specialization removes them from the
+  GLSL signature.
 */
 glsl_build_arg_names :: proc(e: ^Glsl_Emitter, fn: ^Ir_Function) -> []string {
-    // Sampler parameters keep an empty name.
     names := make([]string, len(fn.arguments), context.temp_allocator)
     for arg, i in fn.arguments {
-        if int(arg.ty) < len(e.m.types) {
-            if _, is_sampler := ir_type_get(e.m, arg.ty).inner.(Ir_Sampler_Type); is_sampler {
-                names[i] = ""
-                continue
-            }
+        if glsl_is_handle_param_type(e, arg.ty) {
+            names[i] = ""
+            continue
         }
         names[i] = glsl_arg_name(i, arg.name)
     }
@@ -197,12 +197,11 @@ glsl_emit_function_return_type :: proc(e: ^Glsl_Emitter, fn: ^Ir_Function) -> bo
 }
 
 /*
-Writes the GLSL parameter list of a function.
+Writes the GLSL parameter list of a specialized function variant.
 
 Inputs:
 
 - `e`: emitter.
-- `fh`: function handle used for sampler lookup.
 - `fn`: function.
 - `arg_names`: names from `glsl_build_arg_names`.
 
@@ -212,22 +211,19 @@ Returns:
 
 Note:
 
-- Sampler parameters are dropped (their texture parameter becomes the combined
-  sampler), pointers become `in`/`inout` parameters and image parameters
-  become sampler types, shadow samplers when the IR body samples the parameter
-  with a comparison sampler.
+- Image and sampler parameters are specialized away and omitted from the GLSL
+  signature. Pointers become `in`/`inout` parameters and value parameters keep
+  their names.
 */
 glsl_emit_function_parameters :: proc(
     e: ^Glsl_Emitter,
-    fh: Ir_Function_Handle,
     fn: ^Ir_Function,
     arg_names: []string,
 ) -> bool {
     sb := e.sb
-    // Skip sampler parameters but keep the parameter indices.
     first := true
     for arg, i in fn.arguments {
-        if _, is_sampler := ir_type_get(e.m, arg.ty).inner.(Ir_Sampler_Type); is_sampler {
+        if glsl_is_handle_param_type(e, arg.ty) {
             continue
         }
         if !first {
@@ -246,16 +242,6 @@ glsl_emit_function_parameters :: proc(
             if !glsl_write_type_decl(e, sb, inner.base, arg_names[i]) {
                 return false
             }
-        // Image parameters become combined sampler parameters.
-        case Ir_Image_Type:
-            comparison := glsl_image_param_is_comparison(e, fh, u32(i))
-            if !glsl_write_sampler_type(e, sb, inner, comparison, arg.span) {
-                return false
-            }
-            strings.write_byte(sb, ' ')
-            strings.write_string(sb, arg_names[i])
-        case Ir_Sampler_Type:
-        // Omitted above.
         case:
             if !glsl_write_type_decl(e, sb, arg.ty, arg_names[i]) {
                 return false
@@ -266,12 +252,12 @@ glsl_emit_function_parameters :: proc(
 }
 
 /*
-Emits one helper function: signature, zero-initialised locals and body.
+Emits one specialized helper function: signature, locals and body.
 
 Inputs:
 
 - `e`: emitter.
-- `fh`: function handle of a reachable helper.
+- `vi`: variant index in `e.function_variants`.
 
 Note:
 
@@ -280,14 +266,21 @@ Note:
   body can fall off the end, a `return <zero>;` tail is added so GLSL (which
   requires every path to return) stays valid.
 */
-glsl_emit_regular_function :: proc(e: ^Glsl_Emitter, fh: Ir_Function_Handle) {
-    if e.failed || int(fh) >= len(e.m.functions) {
+glsl_emit_regular_function :: proc(e: ^Glsl_Emitter, vi: int) {
+    if e.failed || vi < 0 || vi >= len(e.function_variants) {
+        return
+    }
+    variant := &e.function_variants[vi]
+    fh := variant.fn
+    if int(fh) >= len(e.m.functions) {
         return
     }
     fn := &e.m.functions[int(fh)]
-    // Bind the per-function emission context.
+    // Bind the per-variant emission context.
     e.cur_fn = fn
     e.cur_fn_id = fh
+    e.cur_variant = vi
+    e.cur_bindings = variant.bindings
     e.cur_is_entry = false
     e.cur_has_return = fn.result != nil
     e.cur_ret_ty = Ir_Type_Handle(0xFFFF_FFFF)
@@ -302,9 +295,9 @@ glsl_emit_regular_function :: proc(e: ^Glsl_Emitter, fh: Ir_Function_Handle) {
         return
     }
     strings.write_byte(sb, ' ')
-    strings.write_string(sb, e.function_names[fh])
+    strings.write_string(sb, glsl_ensure_variant_name(e, vi))
     strings.write_byte(sb, '(')
-    if !glsl_emit_function_parameters(e, fh, fn, e.cur_arg_names) {
+    if !glsl_emit_function_parameters(e, fn, e.cur_arg_names) {
         return
     }
     strings.write_string(sb, ") {\n")
@@ -370,6 +363,10 @@ glsl_emit_entry_main :: proc(e: ^Glsl_Emitter) {
     fn := e.entry_fn
     e.cur_fn = fn
     e.cur_fn_id = e.entry_fn_id
+    e.cur_variant = 0
+    if len(e.function_variants) > 0 {
+        e.cur_bindings = e.function_variants[0].bindings
+    }
     e.cur_is_entry = true
     e.cur_has_return = fn.result != nil
     e.cur_ret_ty = Ir_Type_Handle(0xFFFF_FFFF)
@@ -1128,9 +1125,9 @@ Note:
 
 - Calls to entry points and to out-of-range functions are rejected. A call
   with a result becomes `T oda_call_N = fn(...);` and the temporary is
-  recorded so later reads of the result expression use it. Sampler arguments
-  are dropped, image arguments resolve to combined samplers and
-  uniform-pointer arguments are materialised as struct values.
+  recorded so later reads of the result expression use it. Image and sampler
+  arguments are specialized away and uniform-pointer arguments are
+  materialised as struct values.
 */
 glsl_emit_call_stmt :: proc(
     e: ^Glsl_Emitter,
@@ -1148,7 +1145,18 @@ glsl_emit_call_stmt :: proc(
         glsl_emit_error(e, span, "calling an entry point is not allowed")
         return false
     }
-    fn_name := glsl_ensure_function_name(e, call.function)
+    caller_ctx := Glsl_Scan_Ctx {
+        e        = e,
+        fn       = e.cur_fn,
+        fn_id    = e.cur_fn_id,
+        variant  = e.cur_variant,
+        bindings = e.cur_bindings,
+    }
+    callee_variant, resolved := glsl_resolve_call_variant(e, &caller_ctx, call, span)
+    if !resolved {
+        return false
+    }
+    fn_name := glsl_ensure_variant_name(e, callee_variant)
     sb := e.sb
     glsl_write_indent_n(sb, indent)
 
@@ -1166,12 +1174,11 @@ glsl_emit_call_stmt :: proc(
     strings.write_string(sb, fn_name)
     strings.write_byte(sb, '(')
     first := true
-    // Arguments are emitted in parameter order; samplers are skipped.
+    // Image and sampler arguments are specialized away; only value and
+    // pointer parameters are passed.
     for param, i in callee.arguments {
-        if int(param.ty) < len(e.m.types) {
-            if _, is_sampler := ir_type_get(e.m, param.ty).inner.(Ir_Sampler_Type); is_sampler {
-                continue
-            }
+        if glsl_is_handle_param_type(e, param.ty) {
+            continue
         }
         if i >= len(call.args) {
             glsl_emit_error(e, span, "call argument count mismatch")
@@ -1181,11 +1188,7 @@ glsl_emit_call_stmt :: proc(
             strings.write_string(sb, ", ")
         }
         first = false
-        if _, is_image := ir_type_get(e.m, param.ty).inner.(Ir_Image_Type); is_image {
-            if !glsl_write_call_image_argument(e, call.function, i, call.args, span) {
-                return false
-            }
-        } else if ptr, is_ptr := ir_type_get(e.m, param.ty).inner.(Ir_Pointer_Type);
+        if ptr, is_ptr := ir_type_get(e.m, param.ty).inner.(Ir_Pointer_Type);
            is_ptr && ptr.address_space == .Uniform {
             if !glsl_write_uniform_pointer_argument(e, call.args[i]) {
                 return false
@@ -1248,125 +1251,4 @@ glsl_write_uniform_pointer_argument :: proc(e: ^Glsl_Emitter, arg: Ir_Expr_Handl
     }
     glsl_write_expr(e, arg)
     return !e.failed
-}
-
-/*
-Writes the combined sampler argument for an image parameter of a helper call.
-
-Inputs:
-
-- `e`: emitter.
-- `callee_fh`: callee handle.
-- `param_index`: image parameter index.
-- `args`: caller arguments.
-- `span`: source location.
-
-Returns:
-
-- False when the argument cannot be mapped to a sampler uniform (a diagnostic
-  is recorded).
-
-Note:
-
-- A texture parameter forwarded from the caller reuses the caller parameter
-  name; a module-scope texture resolves to the combined sampler uniform
-  recorded for that (texture, sampler) pair, or to the standalone sampler when
-  the texture has no sampler state.
-*/
-glsl_write_call_image_argument :: proc(
-    e: ^Glsl_Emitter,
-    callee_fh: Ir_Function_Handle,
-    param_index: int,
-    args: []Ir_Expr_Handle,
-    span: Diag_Span,
-) -> bool {
-    sb := e.sb
-    // Resolve the argument in the caller's context.
-    caller_ctx := Glsl_Scan_Ctx {
-        e     = e,
-        fn    = e.cur_fn,
-        fn_id = e.cur_fn_id,
-    }
-    arg_origin := glsl_resolve_handle_origin(&caller_ctx, args[param_index])
-    key := Glsl_Param_Key {
-        fn  = callee_fh,
-        arg = u32(param_index),
-    }
-    source, has_source := e.image_param_source[key]
-
-    // Param -> forward the caller name, Global -> combined sampler.
-    switch arg_origin.kind {
-    case .Wgsl_Param:
-        if int(arg_origin.param) >= len(e.cur_arg_names) ||
-           len(e.cur_arg_names[int(arg_origin.param)]) == 0 {
-            glsl_emit_error(e, span, "invalid texture parameter forwarding")
-            return false
-        }
-        strings.write_string(sb, e.cur_arg_names[int(arg_origin.param)])
-        return true
-    case .Global:
-        tex := arg_origin.global
-        if has_source && source.kind == .Wgsl_Param {
-            if int(source.param) >= len(args) {
-                glsl_emit_error(e, span, "invalid sampler argument forwarding")
-                return false
-            }
-            samp_origin := glsl_resolve_handle_origin(&caller_ctx, args[int(source.param)])
-            if samp_origin.kind != .Global {
-                glsl_emit_unsupported(
-                    e,
-                    span,
-                    "cannot form a combined GLSL ES sampler from a non-global sampler argument",
-                )
-                return false
-            }
-            ir_pair_key := Glsl_Sampler_Pair_Key {
-                texture = tex,
-                sampler = samp_origin.global,
-            }
-            name, ok := e.sampler_pair_names[ir_pair_key]
-            if !ok {
-                glsl_emit_error(
-                    e,
-                    span,
-                    "internal error: missing combined sampler for texture helper call",
-                )
-                return false
-            }
-            strings.write_string(sb, name)
-            return true
-        }
-        if has_source && source.kind == .Global {
-            ir_pair_key := Glsl_Sampler_Pair_Key {
-                texture = tex,
-                sampler = source.global,
-            }
-            name, ok := e.sampler_pair_names[ir_pair_key]
-            if !ok {
-                glsl_emit_error(
-                    e,
-                    span,
-                    "internal error: missing combined sampler for texture helper call",
-                )
-                return false
-            }
-            strings.write_string(sb, name)
-            return true
-        }
-        name, ok := e.texture_sampler_name[tex]
-        if !ok {
-            glsl_emit_error(
-                e,
-                span,
-                "internal error: missing standalone sampler uniform for texture helper call",
-            )
-            return false
-        }
-        strings.write_string(sb, name)
-        return true
-    case .None:
-        glsl_emit_unsupported(e, span, "unsupported texture argument in GLSL ES helper call")
-        return false
-    }
-    return false
 }

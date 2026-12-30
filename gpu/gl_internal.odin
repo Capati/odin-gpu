@@ -504,6 +504,22 @@ GL_Shader_Binding_Sampler :: struct {
 }
 
 /*
+Layout source of one texture unit bound by a linked shader program.
+
+The unit is fed by the texture binding at `group`/`binding`. Multiple units can
+share one texture binding when the shader samples that texture with different
+samplers, because OpenGL pairs a sampler object with each texture unit.
+*/
+GL_Texture_Unit_Source :: struct {
+    // Whether this texture unit is used by the linked program.
+    valid:   bool,
+    // Bind group index of the texture binding feeding the unit.
+    group:   u32,
+    // Binding index of the texture binding inside its group.
+    binding: u32,
+}
+
+/*
 Shape and scalar type of one immediate-data uniform leaf.
 */
 GL_Immediate_Kind :: enum u8 {

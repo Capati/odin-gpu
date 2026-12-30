@@ -939,6 +939,103 @@ gl_replay_current_sampler_map :: proc(
 }
 
 /*
+Returns the texture-unit source table of the active render or compute pipeline.
+*/
+@(private = "file")
+gl_replay_current_texture_sources :: proc(
+    state: ^GL_Replay_State,
+) -> ^[GL_MAX_TEXTURE_SLOTS]GL_Texture_Unit_Source {
+    if state.compute_pipeline != nil {
+        return &state.compute_pipeline.texture_sources
+    }
+    if state.pipeline != nil {
+        return &state.pipeline.texture_sources
+    }
+    return nil
+}
+
+/*
+Binds one sampled texture view to one texture unit.
+
+Inputs:
+
+- `state`: Replay state owning the cached texture-unit state.
+- `unit`: Destination texture unit.
+- `raw`: Validated texture-view binding to apply.
+
+Note:
+
+- Restores a previously customised texture before replacing it and applies the
+  view selector's mip range to the texture object.
+*/
+@(private = "file")
+gl_replay_bind_texture_unit :: proc(
+    state: ^GL_Replay_State,
+    unit: u32,
+    raw: GL_Raw_Texture_Binding,
+) {
+    if unit >= GL_MAX_TEXTURE_SLOTS || raw.texture_impl == nil {
+        return
+    }
+    target := raw.texture_impl.target
+    gl.active_texture(gl.TEXTURE0 + unit)
+    // Restore a previously customised texture before replacing it.
+    previous := state.texture_units[unit]
+    previous_full_max := i32(max(previous.mip_count, 1)) - 1
+    if previous.texture != 0 &&
+       previous.texture != raw.texture_impl.gl_texture &&
+       previous.target != 0 &&
+       previous.target != gl.TEXTURE_2D_MULTISAMPLE &&
+       (previous.base_level != 0 || previous.max_level != previous_full_max) {
+        gl.bind_texture(previous.target, previous.texture)
+        gl.tex_parameter_i32(previous.target, gl.TEXTURE_BASE_LEVEL, 0)
+        gl.tex_parameter_i32(previous.target, gl.TEXTURE_MAX_LEVEL, previous_full_max)
+    }
+    gl.bind_texture(target, raw.texture_impl.gl_texture)
+    // Apply the view's mip range to the texture object.
+    base_level: i32 = 0
+    max_level: i32 = i32(max(raw.texture_impl.desc.mip_level_count, 1)) - 1
+    selector := Texture_Selector{}
+    if raw.view_impl != nil {
+        selector = raw.view_impl.selector
+        if selector.mip_count > 0 {
+            base_level = i32(selector.mip_start)
+            max_level = i32(selector.mip_start + selector.mip_count) - 1
+        }
+    }
+    if target == gl.TEXTURE_2D_MULTISAMPLE {
+        base_level = 0
+        max_level = 0
+    } else {
+        gl.tex_parameter_i32(target, gl.TEXTURE_BASE_LEVEL, base_level)
+        gl.tex_parameter_i32(target, gl.TEXTURE_MAX_LEVEL, max_level)
+    }
+    state.texture_units[unit] = GL_Replay_Texture_Unit {
+        texture    = raw.texture_impl.gl_texture,
+        target     = target,
+        mip_count  = raw.texture_impl.desc.mip_level_count,
+        base_level = base_level,
+        max_level  = max_level,
+    }
+    if state.device_impl.caps.has_stencil_texturing &&
+       raw.view_impl != nil &&
+       texture_format_is_depth_stencil_format(raw.texture_impl.desc.format) {
+        aspects := texture_format_aspects_from(raw.texture_impl.desc.format)
+        if .Depth in aspects && .Stencil in aspects {
+            mode: u32 = gl.DEPTH_COMPONENT
+            if raw.view_impl.aspect == .Stencil_Only {
+                mode = gl.STENCIL_INDEX
+            }
+            gl.tex_parameter_i32(
+                raw.texture_impl.target,
+                gl.DEPTH_STENCIL_TEXTURE_MODE,
+                i32(mode),
+            )
+        }
+    }
+}
+
+/*
 Binds one group slot's entries and collects its sampler bindings.
 
 Returns a bitmask of the sampler slots written into `samplers`, so callers can
@@ -1020,62 +1117,20 @@ gl_replay_bind_group_entries :: proc(
             }
         case .Texture:
             raw := entry.raw.(GL_Raw_Texture_Binding)
-            unit := layout_entry.slot
-            if unit < GL_MAX_TEXTURE_SLOTS && raw.texture_impl != nil {
-                target := raw.texture_impl.target
-                gl.active_texture(gl.TEXTURE0 + unit)
-                // Restore a previously customised texture before replacing it.
-                previous := state.texture_units[unit]
-                previous_full_max := i32(max(previous.mip_count, 1)) - 1
-                if previous.texture != 0 &&
-                   previous.texture != raw.texture_impl.gl_texture &&
-                   previous.target != 0 &&
-                   previous.target != gl.TEXTURE_2D_MULTISAMPLE &&
-                   (previous.base_level != 0 || previous.max_level != previous_full_max) {
-                    gl.bind_texture(previous.target, previous.texture)
-                    gl.tex_parameter_i32(previous.target, gl.TEXTURE_BASE_LEVEL, 0)
-                    gl.tex_parameter_i32(previous.target, gl.TEXTURE_MAX_LEVEL, previous_full_max)
-                }
-                gl.bind_texture(target, raw.texture_impl.gl_texture)
-                // Apply the view's mip range to the texture object.
-                base_level: i32 = 0
-                max_level: i32 = i32(max(raw.texture_impl.desc.mip_level_count, 1)) - 1
-                selector := Texture_Selector{}
-                if raw.view_impl != nil {
-                    selector = raw.view_impl.selector
-                    if selector.mip_count > 0 {
-                        base_level = i32(selector.mip_start)
-                        max_level = i32(selector.mip_start + selector.mip_count) - 1
+            gl_replay_bind_texture_unit(state, layout_entry.slot, raw)
+            // Bind the same view to every extra unit the program paired with
+            // another sampler on this texture binding.
+            sources := gl_replay_current_texture_sources(state)
+            if sources != nil {
+                for unit in 0 ..< GL_MAX_TEXTURE_SLOTS {
+                    if u32(unit) == layout_entry.slot {
+                        continue
                     }
-                }
-                if target == gl.TEXTURE_2D_MULTISAMPLE {
-                    base_level = 0
-                    max_level = 0
-                } else {
-                    gl.tex_parameter_i32(target, gl.TEXTURE_BASE_LEVEL, base_level)
-                    gl.tex_parameter_i32(target, gl.TEXTURE_MAX_LEVEL, max_level)
-                }
-                state.texture_units[unit] = GL_Replay_Texture_Unit {
-                    texture    = raw.texture_impl.gl_texture,
-                    target     = target,
-                    mip_count  = raw.texture_impl.desc.mip_level_count,
-                    base_level = base_level,
-                    max_level  = max_level,
-                }
-                if state.device_impl.caps.has_stencil_texturing &&
-                   raw.view_impl != nil &&
-                   texture_format_is_depth_stencil_format(raw.texture_impl.desc.format) {
-                    aspects := texture_format_aspects_from(raw.texture_impl.desc.format)
-                    if .Depth in aspects && .Stencil in aspects {
-                        mode: u32 = gl.DEPTH_COMPONENT
-                        if raw.view_impl.aspect == .Stencil_Only {
-                            mode = gl.STENCIL_INDEX
-                        }
-                        gl.tex_parameter_i32(
-                            raw.texture_impl.target,
-                            gl.DEPTH_STENCIL_TEXTURE_MODE,
-                            i32(mode),
-                        )
+                    source := sources[unit]
+                    if source.valid &&
+                       source.group == group_index &&
+                       source.binding == entry.binding {
+                        gl_replay_bind_texture_unit(state, u32(unit), raw)
                     }
                 }
             }

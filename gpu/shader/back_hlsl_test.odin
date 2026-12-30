@@ -388,6 +388,43 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @(test)
+test_hlsl_texture_multiple_samplers :: proc(t: ^testing.T) {
+    src := `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var linear_samp: sampler;
+@group(0) @binding(2) var nearest_samp: sampler;
+
+fn sample_with(t: texture_2d<f32>, s: sampler, uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(t, s, uv);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy * 0.001;
+    let direct = textureSample(tex, linear_samp, uv);
+    return direct + sample_with(tex, nearest_samp, uv);
+}
+`
+    options := Hlsl_Options{}
+    result, ok := hlsl_compile_source(t, src, "multiple samplers", options)
+    if !ok {
+        return
+    }
+    defer hlsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) != 1 {
+        return
+    }
+    out := result.outputs[0]
+    testing.expect(t, strings.contains(out.source, "Texture2D<float4> u_tex : register(t0)"))
+    testing.expect(t, strings.contains(out.source, "SamplerState u_linear_samp : register(s0)"))
+    testing.expect(t, strings.contains(out.source, "SamplerState u_nearest_samp : register(s1)"))
+    testing.expect(t, strings.contains(out.source, "u_tex.Sample(u_linear_samp,"))
+    testing.expect(t, strings.contains(out.source, "u_fn_sample_with(u_tex, u_nearest_samp,"))
+    testing.expect(t, validate_output(t, out, options, "multiple samplers"))
+}
+
+@(test)
 test_hlsl_binding_spaces_and_profiles :: proc(t: ^testing.T) {
     src := `
 enable immediates;

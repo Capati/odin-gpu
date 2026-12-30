@@ -462,7 +462,7 @@ Hlsl_Emitter :: struct {
     sampler_pairs:           [dynamic]Hlsl_Sampler_Pair,
     // Deduplication set for `sampler_pairs`.
     sampler_pair_seen:       map[Hlsl_Sampler_Pair_Key]bool,
-    // HLSL names assigned to each combined sampler pair.
+    // HLSL names assigned to each recorded texture/sampler pair.
     sampler_pair_names:      map[Hlsl_Sampler_Pair_Key]string,
     // Sampler metadata emitted into the binding sidecar.
     sampler_uniforms:        [dynamic]Hlsl_Sampler_Uniform,
@@ -472,7 +472,7 @@ Hlsl_Emitter :: struct {
     texture_load_standalone: map[Ir_Global_Handle]bool,
     // Samplers each texture is sampled with.
     texture_sampler:         map[Ir_Global_Handle]map[Ir_Global_Handle]bool,
-    // Name of the last combined sampler built for a texture.
+    // Name of the last recorded sampler pair for a texture.
     texture_sampler_name:    map[Ir_Global_Handle]string,
     // Resolved sampler origin of each texture parameter.
     image_param_source:      map[Hlsl_Param_Key]Hlsl_Sampler_Source,
@@ -558,12 +558,12 @@ Hlsl_Emitter :: struct {
 }
 
 /*
-One texture/sampler combination that has to be combined into an HLSL sampler.
+One texture/sampler combination recorded while scanning.
 
 Note:
 
-- WGSL samples with a texture and a sampler variable, HLSL with a single combined object, so
-  every combination used by the module is recorded while scanning.
+- HLSL samples textures and samplers as separate objects, so the pair list only
+  records which sampler globals were used with each texture global.
 */
 Hlsl_Sampler_Pair :: struct {
     // Global handle of the sampled texture.
@@ -573,7 +573,7 @@ Hlsl_Sampler_Pair :: struct {
 }
 
 /*
-Map key that deduplicates combined samplers by their texture and sampler pair.
+Map key that deduplicates recorded texture/sampler pairs.
 */
 Hlsl_Sampler_Pair_Key :: struct {
     // Global handle of the sampled texture.
@@ -583,12 +583,12 @@ Hlsl_Sampler_Pair_Key :: struct {
 }
 
 /*
-The binding placement and HLSL names of one combined texture/sampler pair.
+Binding placement and HLSL names of one texture/sampler pair.
 
 Note:
 
-- This is what the Direct3D backend needs to bind a pair: the WGSL group and binding of the
-  texture, the same for the sampler when it is a separate resource, and the generated names.
+- Carries the WGSL group and binding of the texture and, when present, the
+  sampler, together with the generated names.
 */
 Hlsl_Sampler_Uniform :: struct {
     // Bind group the texture was declared in.
@@ -674,12 +674,13 @@ Hlsl_Sampler_Source_Kind :: enum u8 {
 }
 
 /*
-Resolved origin of the sampler a texture parameter is sampled with.
+Resolved origin of the first sampler a texture parameter is sampled with.
 
 Note:
 
-- Only one sampler per texture parameter is supported, because an HLSL combined sampler
-  parameter cannot be sampled with two different samplers.
+- HLSL keeps texture and sampler parameters separate, so later samplers for
+  the same texture parameter remain valid; this records the first one only for
+  the helper argument path.
 */
 Hlsl_Sampler_Source :: struct {
     // Which of the two fields below is meaningful.

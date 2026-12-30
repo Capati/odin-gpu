@@ -1905,17 +1905,19 @@ Note:
   whether a parameter index resolves to a caller argument name.
 */
 glsl_resolve_image_origin :: proc(e: ^Glsl_Emitter, handle: Ir_Expr_Handle) -> Glsl_Sampler_Source {
-    // The emitter's current function is the context the origin lookup needs.
+    // The emitter's current variant binds handle parameters to globals.
     ctx := Glsl_Scan_Ctx {
-        e     = e,
-        fn    = e.cur_fn,
-        fn_id = e.cur_fn_id,
+        e        = e,
+        fn       = e.cur_fn,
+        fn_id    = e.cur_fn_id,
+        variant  = e.cur_variant,
+        bindings = e.cur_bindings,
     }
     return glsl_resolve_handle_origin(&ctx, handle)
 }
 
 /*
-Writes the combined sampler operand for an image expression.
+Writes the combined sampler operand for a load or query expression.
 
 Returns:
 
@@ -1923,21 +1925,18 @@ Returns:
 
 Note:
 
-- A module-scope texture maps to the uniform name recorded for it, a texture
-  parameter maps to the parameter name of the enclosing helper.
+- The image operand must resolve to a module-scope texture, either directly or
+  through the current helper variant's handle bindings. Loads and queries on a
+  texture with multiple samplers reuse the last recorded pair uniform.
 */
 glsl_write_image_sampler_operand :: proc(e: ^Glsl_Emitter, image_handle: Ir_Expr_Handle) -> bool {
     sb := e.sb
-    // The operand is a name, so its origin decides uniform vs. parameter.
     origin := glsl_resolve_image_origin(e, image_handle)
     if origin.kind == .Global {
         if img_index, is_storage := e.image_by_global[origin.global]; is_storage {
             strings.write_string(sb, e.images[img_index].name)
             return true
         }
-    }
-    switch origin.kind {
-    case .Global:
         name, ok := e.texture_sampler_name[origin.global]
         if !ok {
             glsl_emit_error(
@@ -1949,24 +1948,80 @@ glsl_write_image_sampler_operand :: proc(e: ^Glsl_Emitter, image_handle: Ir_Expr
         }
         strings.write_string(sb, name)
         return true
-    case .Wgsl_Param:
-        if int(origin.param) < len(e.cur_arg_names) &&
-           len(e.cur_arg_names[int(origin.param)]) > 0 {
-            strings.write_string(sb, e.cur_arg_names[int(origin.param)])
+    }
+    glsl_emit_error(
+        e,
+        e.m.expressions[int(image_handle)].span,
+        "texture operand is not a module-scope texture handle",
+    )
+    return false
+}
+
+/*
+Writes the combined sampler operand of a `textureSample` call.
+
+Inputs:
+
+- `e`: emitter.
+- `image_handle`: expression that produced the sampled texture.
+- `sampler_handle`: expression that produced the sampler.
+
+Returns:
+
+- True when a sampler uniform name was written; false after a diagnostic.
+
+Note:
+
+- Both operands must resolve to module-scope handles. Specialized helper
+  variants bind their texture and sampler parameters to globals, so the exact
+  `(texture, sampler)` pair is known at every sample expression.
+*/
+glsl_write_sample_sampler_operand :: proc(
+    e: ^Glsl_Emitter,
+    image_handle: Ir_Expr_Handle,
+    sampler_handle: Ir_Expr_Handle,
+) -> bool {
+    sb := e.sb
+    image_origin := glsl_resolve_image_origin(e, image_handle)
+    if image_origin.kind == .Global {
+        if img_index, is_storage := e.image_by_global[image_origin.global]; is_storage {
+            strings.write_string(sb, e.images[img_index].name)
             return true
         }
-        glsl_emit_error(e, e.m.expressions[int(image_handle)].span, "invalid texture parameter")
-        return false
-    // Anything else is an internal error: the scan already recorded usage.
-    case .None:
+    }
+    if image_origin.kind != .Global {
         glsl_emit_error(
             e,
             e.m.expressions[int(image_handle)].span,
-            "texture operand is not a texture handle",
+            "texture operand is not a module-scope texture handle",
         )
         return false
     }
-    return false
+    sampler_origin := glsl_resolve_image_origin(e, sampler_handle)
+    if sampler_origin.kind != .Global {
+        glsl_emit_error(
+            e,
+            e.m.expressions[int(image_handle)].span,
+            "sampler operand is not a module-scope sampler handle",
+        )
+        return false
+    }
+    key := Glsl_Sampler_Pair_Key {
+        texture = image_origin.global,
+        sampler = sampler_origin.global,
+    }
+    name, ok := e.sampler_pair_names[key]
+    if !ok {
+        glsl_emit_error(
+            e,
+            e.m.expressions[int(image_handle)].span,
+            "internal error: missing combined sampler uniform for texture '%s'",
+            e.m.globals[int(image_origin.global)].name,
+        )
+        return false
+    }
+    strings.write_string(sb, name)
+    return true
 }
 
 /*
@@ -2098,7 +2153,7 @@ glsl_emit_image_sample_expr :: proc(
     }
     strings.write_string(sb, base_name)
     strings.write_byte(sb, '(')
-    if !glsl_write_image_sampler_operand(e, kind.image) {
+    if !glsl_write_sample_sampler_operand(e, kind.image, kind.sampler) {
         return
     }
     strings.write_string(sb, ", ")

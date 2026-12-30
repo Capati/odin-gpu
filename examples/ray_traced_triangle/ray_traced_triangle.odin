@@ -291,7 +291,7 @@ create_blit_bind_group :: proc(ctx: ^app.Application) {
 }
 
 init_pipelines :: proc(ctx: ^app.Application) {
-    compute_module := app.load_shader(ctx.device, #directory, "ray_traced_triangle")
+    compute_module := app.load_shader(ctx.device, #directory, "shaders/ray_traced_triangle")
     defer gpu.shader_module_release(compute_module)
 
     state.compute_pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
@@ -305,7 +305,7 @@ init_pipelines :: proc(ctx: ^app.Application) {
         entry_point = "main",
     })
 
-    blit_module := app.load_shader(ctx.device, #directory, "blit")
+    blit_module := app.load_shader(ctx.device, #directory, "shaders/blit")
     defer gpu.shader_module_release(blit_module)
 
     state.blit_pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
@@ -446,7 +446,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

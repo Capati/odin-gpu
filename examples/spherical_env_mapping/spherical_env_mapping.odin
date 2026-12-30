@@ -422,7 +422,7 @@ init_pipeline :: proc(ctx: ^app.Application) {
     shader_module := app.load_shader(
         ctx.device,
         #directory,
-        "spherical_env_mapping",
+        "shaders/spherical_env_mapping",
     )
     defer gpu.shader_module_release(shader_module)
 
@@ -721,7 +721,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

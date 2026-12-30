@@ -433,7 +433,7 @@ vk_create_render_pipeline :: proc(
             }
             task_specialization, task_specialization_ok := vk_build_specialization_info(
                 device,
-                task_module_impl.compiled.reflection,
+                task_module_impl.reflection,
                 task_state.compilation_options,
             )
             if !task_specialization_ok {
@@ -498,7 +498,7 @@ vk_create_render_pipeline :: proc(
         }
         if !vk_render_pipeline_mesh_output_ok(
             device,
-            mesh_module_impl.compiled.reflection,
+            mesh_module_impl.reflection,
             mesh_reflected.entry,
             limits,
             loc,
@@ -507,7 +507,7 @@ vk_create_render_pipeline :: proc(
         }
         mesh_specialization, mesh_specialization_ok := vk_build_specialization_info(
             device,
-            mesh_module_impl.compiled.reflection,
+            mesh_module_impl.reflection,
             mesh_state.compilation_options,
         )
         if !mesh_specialization_ok {
@@ -560,7 +560,7 @@ vk_create_render_pipeline :: proc(
         }
         vertex_specialization, vertex_specialization_ok := vk_build_specialization_info(
             device,
-            vertex_module_impl.compiled.reflection,
+            vertex_module_impl.reflection,
             descriptor.vertex.compilation_options,
         )
         if !vertex_specialization_ok {
@@ -628,7 +628,7 @@ vk_create_render_pipeline :: proc(
 
         fragment_spec, fragment_spec_ok := vk_build_specialization_info(
             device,
-            fragment_module_impl.compiled.reflection,
+            fragment_module_impl.reflection,
             frag.compilation_options,
         )
         if !fragment_spec_ok {

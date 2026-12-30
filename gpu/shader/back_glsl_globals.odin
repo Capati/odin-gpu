@@ -873,6 +873,7 @@ glsl_prepare_storage_images :: proc(e: ^Glsl_Emitter) -> bool {
             glsl_format      = format_text,
             access_qualifier = access_qualifier,
             dimension        = image.dimension,
+            format           = image.format,
             access           = image.access,
         }
         e.image_by_global[gh] = len(e.images)

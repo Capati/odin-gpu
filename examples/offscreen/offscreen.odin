@@ -571,7 +571,7 @@ All pipelines use depth test/write (`Less_Equal`) and one sample; the mirror and
 debug pipelines disable culling to match the reference.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "offscreen")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/offscreen")
     defer gpu.shader_module_release(shader_module)
 
     state.has_clip_distances = gpu.device_has_feature(
@@ -584,7 +584,7 @@ init_pipelines :: proc(ctx: ^app.Application) {
         clip_module = app.load_shader(
             ctx.device,
             #directory,
-            "offscreen_clip",
+            "shaders/offscreen_clip",
         )
         mesh_shader_module = clip_module
     }
@@ -1107,7 +1107,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

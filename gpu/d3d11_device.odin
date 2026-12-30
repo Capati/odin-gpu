@@ -612,7 +612,7 @@ d3d11_create_device :: proc(
             backend                   = .D3D11,
             is_embedded               = false,
             tracks_resources          = true,
-            shader_sources            = {.WGSL, .DXBC},
+            shader_sources            = {.WGSL, .DXBC, .HLSL},
             d3d_device                = d3d_device,
             d3d_context               = d3d_context,
             lost_callback_info        = descriptor.lost_callback_info,

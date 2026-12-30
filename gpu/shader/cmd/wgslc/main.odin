@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import "core:flags"
 import "core:fmt"
@@ -12,7 +12,7 @@ import shader "../.."
 Command line front end of the WGSL toolchain.
 
 `wgslc` parses, lowers and validates WGSL sources and can also compile them to
-SPIR-V, GLSL ES 3.00 or HLSL. Checking is the default mode; `--spirv`, `--glsl`
+SPIR-V, GLSL or HLSL. Checking is the default mode; `--spirv`, `--glsl`
 and `--hlsl` select one of the output languages and `-o` names its output.
 Every input is processed on its own, so one broken file does not hide the
 diagnostics of the next, and the exit code is 0 when every input succeeded, 1
@@ -38,10 +38,18 @@ Options :: struct {
     c:              bool `args:"short=c,hidden" usage:"Alias for --check."`,
     // Compile to SPIR-V binaries; also implied by `-o` on its own.
     spirv:          bool `usage:"Compile shaders to SPIR-V binaries (.spv)."`,
-    // Compile to GLSL ES 3.00 sources with a `.bindings` sidecar each.
-    glsl:           bool `usage:"Compile shaders to GLSL ES 3.00 (.glsl and .glsl.bindings)."`,
+    // Compile to GLSL sources with a `.bindings` sidecar each.
+    glsl:           bool `usage:"Compile shaders to GLSL (.glsl and .glsl.bindings)."`,
+    // GLSL dialect and version, parsed by `parse_glsl_target`.
+    glsl_target:    string `args:"name=glsl-target" usage:"GLSL target: es_3_0 (default), es_3_1, es_3_2, gl_3_3, gl_4_0, gl_4_1, gl_4_2, gl_4_3, gl_4_4, gl_4_5."`,
     // Compile to HLSL sources with a `.bindings` sidecar each.
     hlsl:           bool `usage:"Compile shaders to HLSL (.hlsl and .bindings)."`,
+    // Build a single shader package (.odsp) with selected payloads.
+    pkg:            bool `args:"name=package" usage:"Write one shader package (.odsp); --spirv/--dxbc/--hlsl/--glsl select payloads."`,
+    // Compile HLSL payloads to DXBC with FXC inside --package mode.
+    dxbc:           bool `usage:"Include a DXBC payload compiled with FXC (requires --package)."`,
+    // Omit the default WGSL payload from a shader package.
+    no_wgsl:        bool `usage:"Omit the WGSL payload from a shader package (requires --package)."`,
     // HLSL shader model, parsed by `parse_shader_model`.
     shader_model:   string `args:"name=shader-model" usage:"HLSL shader model (default 5_0)."`,
     // HLSL compiler target, parsed by `parse_compiler`.
@@ -62,7 +70,6 @@ Prints the diagnostics of one file, each with the source excerpt of its span.
 The list is capped at the first 20 diagnostics plus a summary line, so a file
 with a broken region cannot bury the diagnostics of the rest of the run.
 */
-@(private = "file")
 print_diagnostics :: proc(src, path: string, diagnostics: []shader.Diag_Diagnostic) {
     // Format into one buffer so the diagnostics of a file are not interleaved
     // with anything else printed during the run.
@@ -86,7 +93,6 @@ Returns the language feature set that the directives of `unit` enable.
 This is the bridge between a parsed translation unit and the validator and
 compilers, which both take a feature set rather than the unit itself.
 */
-@(private = "file")
 features_from_unit :: proc(unit: ^shader.Wgsl_Translation_Unit) -> shader.valid_Features {
     // The validator and the back ends ask for a feature set, so the unit is
     // never passed any further than this call.
@@ -284,7 +290,6 @@ compile_file_spirv :: proc(path: string, explicit_out: string) -> bool {
 Returns the input path without its extension: the base name of the generated
 shader and sidecar files.
 */
-@(private = "file")
 default_output_base :: proc(path: string) -> string {
     // The result is a slice of `path`, so the caller must not free it.
     return path[:output_stem_end(path)]
@@ -337,20 +342,25 @@ write_glsl_outputs :: proc(
     // Count the outputs per stage: two shaders of one stage would collide, so
     // their names have to include the entry point.
     base := default_output_base(path)
-    vertex_outputs := 0
-    fragment_outputs := 0
+    stage_counts: [9]int
     for output in outputs {
-        if output.stage == .Vertex {
-            vertex_outputs += 1
-        } else {
-            fragment_outputs += 1
-        }
+        stage_counts[int(output.stage)] += 1
     }
-    // The GLSL back end only produces vertex and fragment variants, so those two
-    // counts cover every stage it can hand back.
+    // The GLSL back end emits vertex, fragment and compute variants; unknown
+    // stages are skipped instead of being misnamed.
     for output in outputs {
-        suffix := output.stage == .Vertex ? "vert" : "frag"
-        count_for_stage := output.stage == .Vertex ? vertex_outputs : fragment_outputs
+        suffix: string
+        #partial switch output.stage {
+        case .Vertex:
+            suffix = "vert"
+        case .Fragment:
+            suffix = "frag"
+        case .Compute:
+            suffix = "comp"
+        case:
+            continue
+        }
+        count_for_stage := stage_counts[int(output.stage)]
         out_path: string
         if count_for_stage > 1 {
             // The entry point name joins the stage suffix so the files of one
@@ -382,14 +392,20 @@ write_glsl_outputs :: proc(
 }
 
 /*
-Compiles one file to GLSL ES 3.00 and writes the sources and sidecars.
+Compiles one file to GLSL and writes the sources and sidecars.
 
-A non-empty `entry_point` selects a single entry point. The front end is the
-same as in `check_file`: parse, lower, validate, and only then compile, with the
-first failing stage ending the run.
+A non-empty `entry_point` selects a single entry point; `target` selects the
+GLSL dialect and version. The front end is the same as in `check_file`: parse,
+lower, validate, and only then compile, with the first failing stage ending the
+run.
 */
 @(private = "file")
-compile_file_glsl :: proc(path: string, entry_point: string, explicit_out: string) -> bool {
+compile_file_glsl :: proc(
+    path: string,
+    entry_point: string,
+    explicit_out: string,
+    target: shader.Glsl_Target,
+) -> bool {
     data, read_err := os.read_entire_file(path, context.allocator)
     if read_err != nil {
         fmt.eprintf("wgslc: failed to read '%s'\n", path)
@@ -430,7 +446,10 @@ compile_file_glsl :: proc(path: string, entry_point: string, explicit_out: strin
     }
 
     // The front end is the same as in `check_file`; only the back end differs.
-    compiled := shader.glsl_compile(lowered.module, shader.Glsl_Options{entry_point = entry_point})
+    compiled := shader.glsl_compile(
+        lowered.module,
+        shader.Glsl_Options{entry_point = entry_point, target = target},
+    )
     defer shader.glsl_result_destroy(&compiled)
     if len(compiled.diagnostics) > 0 {
         print_diagnostics(src, path, compiled.diagnostics[:])
@@ -440,6 +459,39 @@ compile_file_glsl :: proc(path: string, entry_point: string, explicit_out: strin
         return false
     }
     return write_glsl_outputs(path, compiled.outputs[:], explicit_out)
+}
+
+/*
+Maps a `--glsl-target` word to a GLSL dialect and version.
+
+An empty word and `es_3_0` select GLSL ES 3.00. `ok` is false for an unknown
+name, which the caller reports instead of compiling for the wrong dialect.
+*/
+@(private = "file")
+parse_glsl_target :: proc(text: string) -> (shader.Glsl_Target, bool) {
+    switch text {
+    case "", "es_3_0":
+        return .OpenGL_ES_3_0, true
+    case "es_3_1":
+        return .OpenGL_ES_3_1, true
+    case "es_3_2":
+        return .OpenGL_ES_3_2, true
+    case "gl_3_3":
+        return .OpenGL_3_3, true
+    case "gl_4_0":
+        return .OpenGL_4_0, true
+    case "gl_4_1":
+        return .OpenGL_4_1, true
+    case "gl_4_2":
+        return .OpenGL_4_2, true
+    case "gl_4_3":
+        return .OpenGL_4_3, true
+    case "gl_4_4":
+        return .OpenGL_4_4, true
+    case "gl_4_5":
+        return .OpenGL_4_5, true
+    }
+    return .OpenGL_ES_3_0, false
 }
 
 /*
@@ -713,31 +765,89 @@ main :: proc() {
 
     // `-o` on its own means SPIR-V, which is the only mode that takes a single
     // output file for the whole module.
+    package_mode := options.pkg
     glsl_mode := options.glsl
     hlsl_mode := options.hlsl
-    spirv_mode := options.spirv || (len(options.o) > 0 && !glsl_mode && !hlsl_mode)
+    spirv_mode := options.spirv ||
+        (!package_mode && len(options.o) > 0 && !glsl_mode && !hlsl_mode)
     // Checking is the default mode, so `-c` has to conflict with a compile mode
     // exactly like `--check` does.
     check_mode := options.check || options.c
-    mode_count := (spirv_mode ? 1 : 0) + (glsl_mode ? 1 : 0) + (hlsl_mode ? 1 : 0)
-    if mode_count > 1 {
-        fmt.eprintln("wgslc: --spirv, --glsl and --hlsl cannot be combined")
-        os.exit(2)
+
+    if package_mode {
+        if check_mode {
+            fmt.eprintln("wgslc: --package cannot be combined with --check")
+            os.exit(2)
+        }
+        if len(options.entry) > 0 {
+            fmt.eprintln("wgslc: --entry is not supported with --package")
+            os.exit(2)
+        }
+        if len(options.shader_model) > 0 || len(options.compiler) > 0 || options.binding_spaces {
+            fmt.eprintln(
+                "wgslc: --package uses fixed D3D11 HLSL settings (FXC, shader model 5_0, flat registers); " +
+                "remove --shader-model, --compiler or --binding-spaces",
+            )
+            os.exit(2)
+        }
+        if len(options.o) > 0 && len(options.overflow) > 1 {
+            fmt.eprintln("wgslc: -o requires a single input file")
+            os.exit(2)
+        }
+    } else {
+        if options.dxbc {
+            fmt.eprintln("wgslc: --dxbc requires --package")
+            os.exit(2)
+        }
+        if options.no_wgsl {
+            fmt.eprintln("wgslc: --no-wgsl requires --package")
+            os.exit(2)
+        }
+        mode_count := (spirv_mode ? 1 : 0) + (glsl_mode ? 1 : 0) + (hlsl_mode ? 1 : 0)
+        if mode_count > 1 {
+            fmt.eprintln("wgslc: --spirv, --glsl and --hlsl cannot be combined")
+            os.exit(2)
+        }
+        if check_mode && (spirv_mode || glsl_mode || hlsl_mode) {
+            fmt.eprintln("wgslc: --check cannot be combined with --spirv, --glsl, --hlsl or -o")
+            os.exit(2)
+        }
+        // A single `-o` file cannot hold the outputs of several inputs, and the
+        // entry point option only exists in the two back ends that emit one file
+        // per entry point.
+        if len(options.o) > 0 && len(options.overflow) > 1 {
+            fmt.eprintln("wgslc: -o requires a single input file")
+            os.exit(2)
+        }
+        if len(options.entry) > 0 && !glsl_mode && !hlsl_mode {
+            fmt.eprintln("wgslc: --entry requires --glsl or --hlsl")
+            os.exit(2)
+        }
     }
-    if check_mode && (spirv_mode || glsl_mode || hlsl_mode) {
-        fmt.eprintln("wgslc: --check cannot be combined with --spirv, --glsl, --hlsl or -o")
-        os.exit(2)
+    // Resolve the GLSL target once before touching any input file.
+    glsl_target := shader.Glsl_Target.OpenGL_ES_3_0
+    if glsl_mode && len(options.glsl_target) > 0 {
+        target_ok: bool
+        glsl_target, target_ok = parse_glsl_target(options.glsl_target)
+        if !target_ok {
+            fmt.eprintf("wgslc: unknown GLSL target '%s'\n", options.glsl_target)
+            os.exit(2)
+        }
     }
-    // A single `-o` file cannot hold the outputs of several inputs, and the
-    // entry point option only exists in the two back ends that emit one file
-    // per entry point.
-    if len(options.o) > 0 && len(options.overflow) > 1 {
-        fmt.eprintln("wgslc: -o requires a single input file")
-        os.exit(2)
-    }
-    if len(options.entry) > 0 && !glsl_mode && !hlsl_mode {
-        fmt.eprintln("wgslc: --entry requires --glsl or --hlsl")
-        os.exit(2)
+
+    package_options: Package_Options
+    if package_mode {
+        package_options = Package_Options {
+            spirv       = options.spirv,
+            dxbc        = options.dxbc,
+            hlsl        = options.hlsl,
+            glsl        = options.glsl,
+            no_wgsl     = options.no_wgsl,
+            glsl_target = glsl_target,
+        }
+        if !(package_options.spirv || package_options.dxbc || package_options.hlsl || package_options.glsl) {
+            package_options.spirv = true
+        }
     }
 
     // Every input is processed, so one broken file does not hide the errors of
@@ -747,8 +857,10 @@ main :: proc() {
         // Exactly one of the four modes runs for a file; the mode flags cannot
         // be combined, so the order of the branches only has to be exhaustive.
         ok := false
-        if glsl_mode {
-            ok = compile_file_glsl(path, options.entry, options.o)
+        if package_mode {
+            ok = build_package_file(path, package_options, options.o)
+        } else if glsl_mode {
+            ok = compile_file_glsl(path, options.entry, options.o, glsl_target)
         } else if hlsl_mode {
             ok = compile_file_hlsl(
                 path,
@@ -765,7 +877,7 @@ main :: proc() {
         }
         if !ok {
             had_errors = true
-        } else if !spirv_mode && !glsl_mode && !hlsl_mode && len(options.overflow) == 1 {
+        } else if !package_mode && !spirv_mode && !glsl_mode && !hlsl_mode && len(options.overflow) == 1 {
             // The single-input check is the only mode quiet enough to confirm
             // itself with a line; the compilers already print what they wrote.
             fmt.printf("%s: ok\n", path)
@@ -777,3 +889,4 @@ main :: proc() {
         os.exit(1)
     }
 }
+

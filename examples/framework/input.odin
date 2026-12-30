@@ -80,6 +80,11 @@ Event :: union {
 }
 
 dispatch_event :: #force_inline proc(event: Event) {
+    // Deterministic capture runs with a fixed input stream: no OS events reach
+    // the example (including cursor motion, keyboard, and resize).
+    if capture_ignore_input() {
+        return
+    }
     if g_ctx.desc.event_cb != nil {
         g_ctx.desc.event_cb(&g_ctx, event)
     }

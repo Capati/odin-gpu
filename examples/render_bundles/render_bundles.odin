@@ -145,7 +145,7 @@ State :: struct {
         asteroids:  int,
     },
 
-    start: time.Tick,
+    start: f32,
 
     // Last measured CPU time spent recording the scene, in microseconds. This is
     // the number a bundle is meant to move: same GPU work, less CPU to submit it.
@@ -534,7 +534,7 @@ init_objects :: proc(ctx: ^app.Application) {
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "render_bundles"
 
-    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/" + SHADER_NAME)
     defer gpu.shader_module_release(shader_module)
 
     depth_stencil_state := app.create_depth_stencil_state({
@@ -750,7 +750,7 @@ rebuild_bundle :: proc(ctx: ^app.Application) {
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.settings.use_bundle = true
     state.settings.asteroids = ASTEROID_DEFAULT
-    state.start = time.tick_now()
+    state.start = app.get_time()
 
     state.rpass.colors[0] = {
         view        = {}, // Assigned later
@@ -795,7 +795,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
 // The camera move matches the reference: translate back four units, tilt on Z and
 // X so the planet reads as off-axis, then spin slowly on Y.
 update_camera :: proc(ctx: ^app.Application) {
-    now := f32(time.duration_seconds(time.tick_since(state.start)))
+    now := app.get_time() - state.start
 
     aspect := f32(ctx.width) / f32(ctx.height)
     projection := linalg.matrix4_perspective_f32(2 * math.PI / 5, aspect, 0.1, 100.0)
@@ -880,7 +880,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     }
     state.record_samples += 1
 
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }
@@ -933,7 +933,10 @@ update_ui :: proc(ctx: ^app.Application) {
 
         mu.layout_row(&state.mu_ctx, {-1}, 0)
         mode := "bundle" if state.settings.use_bundle else "manual"
-        mu.label(&state.mu_ctx, fmt.tprintf("record avg (%s): %.1f us", mode, state.record_us))
+        // CPU recording time is intentionally not part of deterministic image
+        // capture comparisons.
+        record_us := f64(0) if app.capture_active() else state.record_us
+        mu.label(&state.mu_ctx, fmt.tprintf("record avg (%s): %.1f us", mode, record_us))
     }
     mu.end(&state.mu_ctx)
 }

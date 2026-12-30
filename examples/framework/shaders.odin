@@ -7,20 +7,66 @@ import "core:log"
 // Vendor
 import "../../gpu"
 
+// Load prebuilt `.odsp` shader packages on backends that support them.
+// Enable with `-define:ODIN_SHADER_PACKAGE=true`.
+ODIN_SHADER_PACKAGE :: #config(ODIN_SHADER_PACKAGE, false)
+
 @(private = "file")
 shader_errorf :: proc(format: string, args: ..any) {
     log.errorf(format, ..args)
 }
 
-// Loads an example shader module from a single WGSL file in the example
-// directory. Both the render stage entry points (`vs_main` / `fs_main`) and
-// any compute entry points live in the same module; pipelines select them by
-// name.
+@(private = "file")
+load_shader_wgsl_source :: proc(
+    device: gpu.Device,
+    label: string,
+    source: string,
+    loc := #caller_location,
+) -> gpu.Shader_Module {
+    ta := context.temp_allocator
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.allocator == ta)
+
+    descriptor := gpu.Shader_Module_Descriptor {
+        label = label,
+    }
+
+    backend := gpu.device_backend(device)
+
+    when ODIN_OS != .JS {
+        #partial switch backend {
+        case .Vulkan:
+            spirv_words, compile_error := gpu.compile_wgsl_to_spirv(source, ta)
+            if len(compile_error) > 0 {
+                shader_errorf("Shader %s failed to compile:\n%s", label, compile_error)
+                return {}
+            }
+            descriptor.source = gpu.Shader_Source_SPIRV {
+                code = spirv_words,
+            }
+            // Create here: the temp guard releases the words on return.
+            return gpu.device_create_shader_module(device, descriptor, loc)
+
+        case .D3D11, .OpenGL, .OpenGLES:
+        // These take the WGSL source below.
+
+        case:
+            shader_errorf("Shader %s is not supported by the %v backend", label, backend)
+            return {}
+        }
+    }
+
+    descriptor.source = gpu.Shader_Source_WGSL {
+        code = source,
+    }
+    return gpu.device_create_shader_module(device, descriptor, loc)
+}
+
+// Loads an example shader module from the example directory. Render and compute
+// entry points live in the same module; pipelines select them by name.
 //
-// Native builds compile the WGSL source to SPIR-V for Vulkan, hand it to the
-// D3D11 WGSL -> HLSL -> D3DCompile path, or to the GL backend's WGSL -> GLSL
-// translator. Browser builds hand the WGSL source to WebGPU, or to the WebGL2
-// backend's WGSL -> GLSL ES translator.
+// With ODIN_SHADER_PACKAGE, loads `<dir><name>.odsp` (built ahead of time by
+// `wgslc --package`). Otherwise `<dir><name>.wgsl` is used: native Vulkan
+// compiles it to SPIR-V here, and the other backends receive the WGSL source.
 @(require_results)
 load_shader :: proc(
     device: gpu.Device,
@@ -28,43 +74,16 @@ load_shader :: proc(
     $name: string,
     loc := #caller_location,
 ) -> gpu.Shader_Module {
-    ta := context.temp_allocator
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.allocator == ta)
-
-    source := #load(dir + name + ".wgsl", string)
-    descriptor := gpu.Shader_Module_Descriptor {
-        label = name,
-    }
-
-    when ODIN_OS == .JS {
-        descriptor.source = gpu.Shader_Source_WGSL {
-            code = source,
+    when ODIN_SHADER_PACKAGE {
+        descriptor := gpu.Shader_Module_Descriptor {
+            label = name,
+        }
+        descriptor.source = gpu.Shader_Source_Package {
+            data = #load(dir + name + ".odsp"),
         }
         return gpu.device_create_shader_module(device, descriptor, loc)
     } else {
-        backend := gpu.device_backend(device)
-        if backend == .Vulkan {
-            spirv_words, compile_error := gpu.compile_wgsl_to_spirv(source, ta)
-            if len(compile_error) > 0 {
-                shader_errorf("Shader %s failed to compile:\n%s", name, compile_error)
-                return {}
-            }
-
-            descriptor.source = gpu.Shader_Source_SPIRV {
-                code = spirv_words,
-            }
-            // Create the module before leaving this block: the temp allocator
-            // guard releases the words at procedure exit, and the descriptor
-            // must stay valid for the create call.
-            return gpu.device_create_shader_module(device, descriptor, loc)
-        } else if backend == .D3D11 || backend == .OpenGL || backend == .OpenGLES {
-            descriptor.source = gpu.Shader_Source_WGSL {
-                code = source,
-            }
-            return gpu.device_create_shader_module(device, descriptor, loc)
-        } else {
-            shader_errorf("Shader %s is not supported by the %v backend", name, backend)
-            return {}
-        }
+        source := #load(dir + name + ".wgsl", string)
+        return load_shader_wgsl_source(device, name, source, loc)
     }
 }

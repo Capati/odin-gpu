@@ -430,7 +430,7 @@ shader only reads xyz; the port stores and feeds three tangent floats, which
 produces identical shading.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "parallax_mapping")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/parallax_mapping")
     defer gpu.shader_module_release(shader_module)
 
     depth_state := app.create_depth_stencil_state(
@@ -755,7 +755,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

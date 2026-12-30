@@ -156,7 +156,7 @@ init_query_resources :: proc(ctx: ^app.Application) {
 init_pipeline :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "timestamp_query"
 
-    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/" + SHADER_NAME)
     defer gpu.shader_module_release(shader_module)
 
     state.params_buffer = gpu.device_create_buffer(ctx.device, {
@@ -338,9 +338,15 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
 
         if state.supported {
             buf: [64]u8
+            capture := app.capture_active()
+            smoothed_ms := f64(0) if capture else state.smoothed_gpu_ms
+            last_ms := f64(0) if capture else state.last_gpu_ms
+            begin_ticks := u64(0) if capture else state.last_begin_ticks
+            end_ticks := u64(0) if capture else state.last_end_ticks
+
             mu.layout_row(&state.mu_ctx, {LABEL_WIDTH, -1}, 0)
             if state.last_valid {
-                mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%.3f ms", state.smoothed_gpu_ms))
+                mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%.3f ms", smoothed_ms))
             } else {
                 mu.label(&state.mu_ctx, "no data")
             }
@@ -348,7 +354,7 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
 
             mu.layout_row(&state.mu_ctx, {LABEL_WIDTH, -1}, 0)
             if state.last_valid {
-                mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%.3f ms", state.last_gpu_ms))
+                mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%.3f ms", last_ms))
             } else {
                 mu.label(&state.mu_ctx, "no data")
             }
@@ -363,11 +369,11 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
             // different time base than the other. The origin is
             // implementation-defined, so absolute values are not durations.
             mu.layout_row(&state.mu_ctx, {LABEL_WIDTH, -1}, 0)
-            mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%x", state.last_begin_ticks))
+            mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%x", begin_ticks))
             mu.label(&state.mu_ctx, "Begin ticks")
 
             mu.layout_row(&state.mu_ctx, {LABEL_WIDTH, -1}, 0)
-            mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%x", state.last_end_ticks))
+            mu.label(&state.mu_ctx, fmt.bprintf(buf[:], "%x", end_ticks))
             mu.label(&state.mu_ctx, "End ticks")
         } else {
             mu.layout_row(&state.mu_ctx, {-1}, 0)
@@ -453,7 +459,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update_ui(ctx, dt)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

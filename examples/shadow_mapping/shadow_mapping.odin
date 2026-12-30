@@ -434,7 +434,7 @@ Creates the three pipelines from the shared shader module: the vertex-only
 depth-bias shadow pass, the shadowed scene pass and the full-screen debug quad.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "shadow_mapping")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/shadow_mapping")
     defer gpu.shader_module_release(shader_module)
 
     state.frame_pipeline_layout = gpu.device_create_pipeline_layout(
@@ -901,7 +901,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

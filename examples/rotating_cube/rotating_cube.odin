@@ -15,7 +15,6 @@ import "base:runtime"
 import "core:image"
 import "core:math"
 import la "core:math/linalg"
-import "core:time"
 
 import _ "core:image/png"
 
@@ -46,7 +45,7 @@ State :: struct {
     texture:           app.Texture,
     depth_texture:     app.Depth_Stencil_Texture,
     pipeline:          gpu.Render_Pipeline,
-    start:             time.Tick,
+    start:             f32,
 
     // Cache the render pass descriptor
     rpass: struct {
@@ -99,7 +98,7 @@ init_uniform_buffers :: proc(ctx: ^app.Application) {
 }
 
 update_transformation_matrix :: proc() {
-    now := f32(time.duration_seconds(time.tick_since(state.start)))
+    now := app.get_time() - state.start
 
     // View matrix
     view := la.MATRIX4F32_IDENTITY
@@ -228,7 +227,7 @@ init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "rotating_cube"
 
     // Load shaders
-    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/" + SHADER_NAME)
     defer gpu.shader_module_release(shader_module)
 
     // Color blend state
@@ -341,7 +340,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     init_bind_group(ctx)
     init_pipelines(ctx)
 
-    state.start = time.tick_now()
+    state.start = app.get_time()
 
     return true
 }
@@ -388,7 +387,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

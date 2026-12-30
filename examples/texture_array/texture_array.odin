@@ -377,7 +377,7 @@ Depth testing and writing use `.Less_Equal`; culling is disabled like the
 reference pipeline. One indexed instanced draw covers every layer.
 */
 init_pipeline :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "texture_array")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/texture_array")
     defer gpu.shader_module_release(shader_module)
 
     depth_state := app.create_depth_stencil_state(
@@ -602,7 +602,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

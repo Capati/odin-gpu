@@ -95,6 +95,13 @@ when MEASURE_FRAME_TIME {
 
 // Shared by both platform loops so there is exactly one measurement site.
 iterate_frame :: proc(delta: f32) -> bool {
-    frame_time_record(delta)
-    return g_ctx.desc.iterate_cb(&g_ctx, delta)
+    step := delta
+    if capture_active() {
+        step = capture_delta_time()
+    }
+    frame_time_record(step)
+    if !g_ctx.desc.iterate_cb(&g_ctx, step) {
+        return false
+    }
+    return !capture_should_stop()
 }

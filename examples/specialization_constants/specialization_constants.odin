@@ -343,19 +343,24 @@ init_frame_resources :: proc(ctx: ^app.Application) {
 }
 
 /*
-Creates the single WGSL module from source so the Vulkan backend keeps its
-reflection metadata for pipeline-overridable constants. (`app.load_shader`
-precompiles to raw SPIR-V on Vulkan, which has no override metadata.)
+Creates the single shader module with pipeline-overridable constant reflection.
+With ODIN_SHADER_PACKAGE the prebuilt package carries that reflection; without
+it the WGSL source is handed directly to the backend so the in-tree Vulkan
+compiler also keeps override metadata.
 */
 create_shader_module :: proc(ctx: ^app.Application) -> gpu.Shader_Module {
-    source := #load(#directory + "specialization_constants.wgsl", string)
-    return gpu.device_create_shader_module(
-        ctx.device,
-        {
-            label = TITLE + " - uber shader module",
-            source = gpu.Shader_Source_WGSL{code = source},
-        },
-    )
+    when app.ODIN_SHADER_PACKAGE {
+        return app.load_shader(ctx.device, #directory, "shaders/specialization_constants")
+    } else {
+        source := #load(#directory + "shaders/specialization_constants.wgsl", string)
+        return gpu.device_create_shader_module(
+            ctx.device,
+            {
+                label = TITLE + " - uber shader module",
+                source = gpu.Shader_Source_WGSL{code = source},
+            },
+        )
+    }
 }
 
 /*
@@ -735,7 +740,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

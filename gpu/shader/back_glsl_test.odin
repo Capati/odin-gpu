@@ -2812,3 +2812,28 @@ fn cs_main() {
     testing.expect(t, strings.contains(storage_out.bindings, "image 0 2 "))
     testing.expect(t, strings.contains(storage_out.bindings, " 2d rgba8 write"))
 }
+
+@(test)
+test_glsl_structured_metadata :: proc(t: ^testing.T) {
+    src := `
+struct U { c: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@fragment fn fs_main() -> @location(0) vec4<f32> {
+    return u.c;
+}
+`
+    result, ok := glsl_compile_source(t, src, "structured metadata", Glsl_Options{target = .OpenGL_4_5})
+    if !ok { return }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) != 1 { return }
+    meta := result.outputs[0].metadata
+    testing.expect_value(t, len(meta.blocks), 1)
+    if len(meta.blocks) == 1 {
+        testing.expect_value(t, meta.blocks[0].group, u32(0))
+        testing.expect_value(t, meta.blocks[0].binding, u32(0))
+        testing.expect_value(t, meta.blocks[0].glsl_name, "oda_ubo_0_0")
+        testing.expect_value(t, meta.blocks[0].storage_writable, false)
+    }
+    testing.expect_value(t, meta.immediate_size, u32(0))
+}

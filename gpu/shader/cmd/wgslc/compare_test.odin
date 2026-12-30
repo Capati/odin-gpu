@@ -1,0 +1,1382 @@
+﻿package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+
+import artifact "../../artifact"
+import gpu "../../.."
+import shader "../.."
+
+@(private = "file")
+Compare_Report :: struct {
+    files:       int,
+    packages_ok: int,
+    failed:      [dynamic]string,
+    diffs:       [dynamic]string,
+}
+
+@(private = "file")
+stage_token_hlsl :: proc(stage: artifact.Stage) -> string {
+    switch stage {
+    case .Vertex: return "vertex"
+    case .Fragment: return "fragment"
+    case .Compute: return "compute"
+    case .Task: return "task"
+    case .Mesh: return "mesh"
+    case .Ray_Generation: return "ray_generation"
+    case .Miss: return "miss"
+    case .Any_Hit: return "any_hit"
+    case .Closest_Hit: return "closest_hit"
+    case .None: return "unknown"
+    }
+    return "unknown"
+}
+
+@(private = "file")
+stage_token_glsl :: proc(stage: artifact.Stage) -> string {
+    switch stage {
+    case .Vertex: return "vertex"
+    case .Fragment: return "fragment"
+    case .Compute: return "compute"
+    case .Task: return "task"
+    case .Mesh: return "mesh"
+    case .Ray_Generation: return "ray_generation"
+    case .Miss: return "miss"
+    case .Any_Hit: return "any_hit"
+    case .Closest_Hit: return "closest_hit"
+    case .None: return "unknown"
+    }
+    return "unknown"
+}
+
+@(private = "file")
+d3d_class_char :: proc(class: artifact.D3D11_Register_Class) -> u8 {
+    switch class {
+    case .Cbv: return 'b'
+    case .Srv: return 't'
+    case .Sampler: return 's'
+    case .Uav: return 'u'
+    }
+    return '?'
+}
+
+@(private = "file")
+d3d_component_char :: proc(component: artifact.D3D11_Component_Type) -> string {
+    switch component {
+    case .Float32: return "f"
+    case .Uint32: return "u"
+    case .Sint32: return "s"
+    case .Unknown: return "x"
+    }
+    return "x"
+}
+
+@(private = "file")
+expected_hlsl_sidecar :: proc(entry: artifact.Entry_Metadata, cfg: artifact.D3D_Compiler_Config) -> string {
+    sb := strings.builder_make(context.temp_allocator)
+    strings.write_string(&sb, "# oda dxbc bindings v2\n")
+    fmt.sbprintf(&sb, "stage %s\n", stage_token_hlsl(entry.stage))
+    fmt.sbprintf(&sb, "entry %s\n", entry.name)
+    fmt.sbprintf(&sb, "hlsl_entry %s\n", cfg.hlsl_entry)
+    fmt.sbprintf(&sb, "profile %s\n", cfg.profile)
+    compiler := "fxc"
+    if cfg.compiler == .Dxc_2018 { compiler = "dxc_2018" }
+    if cfg.compiler == .Dxc_2021 { compiler = "dxc_2021" }
+    fmt.sbprintf(&sb, "compiler %s\n", compiler)
+    fmt.sbprintf(&sb, "special %d %d\n", entry.d3d11.internal_space, entry.d3d11.internal_register)
+    if entry.d3d11.has_immediate {
+        fmt.sbprintf(
+            &sb,
+            "immediate %d %d %d\n",
+            entry.d3d11.immediate_space,
+            entry.d3d11.immediate_register,
+            entry.d3d11.immediate_size,
+        )
+    }
+    if entry.stage == .Compute {
+        fmt.sbprintf(
+            &sb,
+            "workgroup %d %d %d\n",
+            entry.workgroup_size[0],
+            entry.workgroup_size[1],
+            entry.workgroup_size[2],
+        )
+    }
+    fmt.sbprintf(
+        &sb,
+        "builtins %d %d %d\n",
+        entry.d3d11.builtins.uses_vertex_id ? 1 : 0,
+        entry.d3d11.builtins.uses_instance_id ? 1 : 0,
+        entry.d3d11.builtins.has_offset_contract ? 1 : 0,
+    )
+    for ext in entry.d3d11.external_textures {
+        fmt.sbprintf(
+            &sb,
+            "# oda external %d %d %d %d %d %d %d %d %d %d\n",
+            ext.group,
+            ext.binding,
+            ext.planes[0].space,
+            ext.planes[0].register,
+            ext.planes[1].space,
+            ext.planes[1].register,
+            ext.planes[2].space,
+            ext.planes[2].register,
+            ext.params.space,
+            ext.params.register,
+        )
+    }
+    // Raw sidecar resource lines only contain the primary resource entries;
+    // external texture plane/params resources are expanded by the runtime.
+    for resource in entry.d3d11.resources {
+        skip := false
+        for ext in entry.d3d11.external_textures {
+            if (resource.class == .Srv &&
+                    ((resource.space == ext.planes[1].space && resource.register == ext.planes[1].register) ||
+                     (resource.space == ext.planes[2].space && resource.register == ext.planes[2].register))) ||
+               (resource.class == .Cbv && resource.space == ext.params.space &&
+                    resource.register == ext.params.register) {
+                skip = true
+            }
+        }
+        if skip { continue }
+        fmt.sbprintf(
+            &sb,
+            "resource %c %d\n",
+            d3d_class_char(resource.class),
+            resource.register,
+        )
+    }
+    if entry.stage == .Vertex {
+        for input in entry.d3d11.inputs {
+            fmt.sbprintf(
+                &sb,
+                "input %s %d %s %d %d\n",
+                input.semantic_name,
+                input.semantic_index,
+                d3d_component_char(input.component_type),
+                input.mask,
+                input.shader_location,
+            )
+        }
+    }
+    for binding in entry.d3d11.bindings {
+        if binding.role == .External_Plane1 || binding.role == .External_Plane2 ||
+           binding.role == .External_Params {
+            continue
+        }
+        fmt.sbprintf(
+            &sb,
+            "%d %d %c %d\n",
+            binding.group,
+            binding.binding,
+            d3d_class_char(binding.class),
+            binding.register,
+        )
+    }
+    return strings.to_string(sb)
+}
+
+@(private = "file")
+glsl_dimension_token :: proc(dim: artifact.Image_Dimension) -> string {
+    switch dim {
+    case .D1: return "1d"
+    case .D2: return "2d"
+    case .D2_Array: return "2d-array"
+    case .D3: return "3d"
+    case .Cube: return "cube"
+    case .Cube_Array: return "cube-array"
+    case .D2_Multisampled: return "2d-ms"
+    }
+    return "undefined"
+}
+
+@(private = "file")
+glsl_format_token :: proc(format: artifact.Texel_Format) -> string {
+    switch format {
+    case .None: return "none"
+    case .R32_Float: return "r32f"
+    case .R32_Sint: return "r32i"
+    case .R32_Uint: return "r32ui"
+    case .Rg32_Float: return "rg32f"
+    case .Rg32_Sint: return "rg32i"
+    case .Rg32_Uint: return "rg32ui"
+    case .Rgba8_Unorm: return "rgba8"
+    case .Rgba8_Snorm: return "rgba8_snorm"
+    case .Rgba8_Uint: return "rgba8ui"
+    case .Rgba8_Sint: return "rgba8i"
+    case .Rgba16_Float: return "rgba16f"
+    case .Rgba16_Unorm: return "rgba16"
+    case .Rgba16_Snorm: return "rgba16_snorm"
+    case .Rgba16_Uint: return "rgba16ui"
+    case .Rgba16_Sint: return "rgba16i"
+    case .Rgba32_Float: return "rgba32f"
+    case .Rgba32_Uint: return "rgba32ui"
+    case .Rgba32_Sint: return "rgba32i"
+    case .R8_Unorm: return "r8"
+    case .R8_Snorm: return "r8_snorm"
+    case .R8_Uint: return "r8ui"
+    case .R8_Sint: return "r8i"
+    case .R16_Float: return "r16f"
+    case .R16_Unorm: return "r16"
+    case .R16_Snorm: return "r16_snorm"
+    case .R16_Uint: return "r16ui"
+    case .R16_Sint: return "r16i"
+    case .Rg8_Unorm: return "rg8"
+    case .Rg8_Snorm: return "rg8_snorm"
+    case .Rg8_Uint: return "rg8ui"
+    case .Rg8_Sint: return "rg8i"
+    case .Rg16_Float: return "rg16f"
+    case .Rg16_Unorm: return "rg16"
+    case .Rg16_Snorm: return "rg16_snorm"
+    case .Rg16_Uint: return "rg16ui"
+    case .Rg16_Sint: return "rg16i"
+    case .Rgb10a2_Unorm: return "rgb10a2"
+    case .Rgb10a2_Uint: return "rgb10a2ui"
+    case .Rg11b10_Ufloat: return "r11f_g11f_b10f"
+    case .R64_Uint: return "r64ui"
+    case .Bgra8_Unorm: return "bgra8"
+    }
+    return "none"
+}
+
+@(private = "file")
+glsl_access_token :: proc(access: artifact.Access_Mode) -> string {
+    switch access {
+    case .Read: return "read"
+    case .Write: return "write"
+    case .Read_Write: return "read-write"
+    case .Atomic: return "atomic"
+    }
+    return "read-write"
+}
+
+@(private = "file")
+glsl_sample_token :: proc(sample: artifact.Texture_Sample_Type) -> string {
+    switch sample {
+    case .Depth: return "depth"
+    case .Sint: return "i32"
+    case .Uint: return "u32"
+    case .Float, .Unfilterable_Float, .Undefined: return "f32"
+    }
+    return "f32"
+}
+
+@(private = "file")
+glsl_immediate_kind_token :: proc(kind: artifact.Immediate_Kind) -> string {
+    switch kind {
+    case .F32: return "f32"
+    case .I32: return "i32"
+    case .U32: return "u32"
+    case .F32x2: return "f32x2"
+    case .F32x3: return "f32x3"
+    case .F32x4: return "f32x4"
+    case .I32x2: return "i32x2"
+    case .I32x3: return "i32x3"
+    case .I32x4: return "i32x4"
+    case .U32x2: return "u32x2"
+    case .U32x3: return "u32x3"
+    case .U32x4: return "u32x4"
+    case .Mat2x2: return "mat2x2"
+    case .Mat2x3: return "mat2x3"
+    case .Mat2x4: return "mat2x4"
+    case .Mat3x2: return "mat3x2"
+    case .Mat3x3: return "mat3x3"
+    case .Mat3x4: return "mat3x4"
+    case .Mat4x2: return "mat4x2"
+    case .Mat4x3: return "mat4x3"
+    case .Mat4x4: return "mat4x4"
+    }
+    return "f32"
+}
+
+@(private = "file")
+expected_glsl_sidecar :: proc(entry: artifact.Entry_Metadata) -> string {
+    sb := strings.builder_make(context.temp_allocator)
+    strings.write_string(&sb, "# oda glsl bindings v2\n")
+    fmt.sbprintf(&sb, "stage %s\n", stage_token_glsl(entry.stage))
+    fmt.sbprintf(&sb, "entry %s\n", entry.name)
+    if entry.gl.immediate_size > 0 {
+        fmt.sbprintf(&sb, "immediate_size %d\n", entry.gl.immediate_size)
+    }
+    for block in entry.gl.blocks {
+        fmt.sbprintf(&sb, "block %d %d %s\n", block.group, block.binding, block.glsl_name)
+    }
+    for item in entry.gl.immediates {
+        fmt.sbprintf(
+            &sb,
+            "immediate %d %d %s %s\n",
+            item.offset,
+            item.size_bytes,
+            glsl_immediate_kind_token(item.kind),
+            item.glsl_name,
+        )
+    }
+    for ssbo in entry.gl.ssbos {
+        writable := "read-write" if ssbo.storage_writable else "read"
+        fmt.sbprintf(
+            &sb,
+            "ssbo %d %d %s %s\n",
+            ssbo.group,
+            ssbo.binding,
+            ssbo.glsl_name,
+            writable,
+        )
+    }
+    for image in entry.gl.images {
+        fmt.sbprintf(
+            &sb,
+            "image %d %d %s %s %s %s\n",
+            image.group,
+            image.binding,
+            image.glsl_name,
+            glsl_dimension_token(image.dimension),
+            glsl_format_token(image.format),
+            glsl_access_token(image.access),
+        )
+    }
+    for sampler in entry.gl.samplers {
+        comparison := "comparison" if sampler.comparison else "-"
+        if sampler.has_sampler {
+            fmt.sbprintf(
+                &sb,
+                "sampler %d %d %d %d %s %s %s %s\n",
+                sampler.texture_group,
+                sampler.texture_binding,
+                sampler.sampler_group,
+                sampler.sampler_binding,
+                sampler.glsl_name,
+                glsl_dimension_token(sampler.dimension),
+                glsl_sample_token(sampler.sample_type),
+                comparison,
+            )
+        } else {
+            fmt.sbprintf(
+                &sb,
+                "sampler %d %d - - %s %s %s %s\n",
+                sampler.texture_group,
+                sampler.texture_binding,
+                sampler.glsl_name,
+                glsl_dimension_token(sampler.dimension),
+                glsl_sample_token(sampler.sample_type),
+                comparison,
+            )
+        }
+    }
+    return strings.to_string(sb)
+}
+
+@(private = "file")
+record_diff :: proc(report: ^Compare_Report, format: string, args: ..any) {
+    append(&report.diffs, fmt.aprintf(format, ..args, allocator = context.allocator))
+}
+
+@(private = "file")
+check_equal_str :: proc(report: ^Compare_Report, path: string, what: string, got, want: string) -> bool {
+    if got != want {
+        record_diff(report, "%s: %s: got %q want %q", path, what, got, want)
+        return false
+    }
+    return true
+}
+
+@(private = "file")
+check_equal_int :: proc(report: ^Compare_Report, path: string, what: string, got, want: int) -> bool {
+    if got != want {
+        record_diff(report, "%s: %s: got %d want %d", path, what, got, want)
+        return false
+    }
+    return true
+}
+
+@(private = "file")
+compare_reflection :: proc(
+    report: ^Compare_Report,
+    path: string,
+    m: ^shader.Ir_Module,
+    unit: ^shader.Wgsl_Translation_Unit,
+    reflection: ^shader.Reflect_Reflection,
+    meta: artifact.Metadata,
+) {
+    // Required language feature bits derived from the module's feature set and
+    // lowering-recorded extension requirements.
+    expected_features := artifact_language_features(shader.features_from_unit(unit, false))
+    for feature in reflection.required_features {
+        if mapped, ok := artifact_extension_feature(feature); ok {
+            expected_features += {mapped}
+        }
+    }
+    if meta.required_language_features != expected_features {
+        record_diff(report, "%s: required_language_features mismatch", path)
+    }
+    expected_limits := artifact.Validation_Limits {
+        max_compute_workgroup_size_x          = shader.DEFAULT_LIMITS.max_compute_workgroup_size_x,
+        max_compute_workgroup_size_y          = shader.DEFAULT_LIMITS.max_compute_workgroup_size_y,
+        max_compute_workgroup_size_z          = shader.DEFAULT_LIMITS.max_compute_workgroup_size_z,
+        max_compute_invocations_per_workgroup = shader.DEFAULT_LIMITS.max_compute_invocations_per_workgroup,
+        max_bind_groups                       = shader.DEFAULT_LIMITS.max_bind_groups,
+        max_bindings_per_bind_group           = shader.DEFAULT_LIMITS.max_bindings_per_bind_group,
+    }
+    if meta.validation_limits != expected_limits {
+        record_diff(report, "%s: validation_limits mismatch", path)
+    }
+    if !check_equal_int(report, path, "entry count", len(meta.entries), len(reflection.entry_points)) {
+        return
+    }
+    for entry, i in reflection.entry_points {
+        pe := meta.entries[i]
+        check_equal_str(report, path, "entry name", pe.name, entry.name)
+        stage_ok := false
+        #partial switch entry.stage {
+        case .Vertex: stage_ok = pe.stage == .Vertex
+        case .Fragment: stage_ok = pe.stage == .Fragment
+        case .Compute: stage_ok = pe.stage == .Compute
+        case .Task: stage_ok = pe.stage == .Task
+        case .Mesh: stage_ok = pe.stage == .Mesh
+        case .Ray_Generation: stage_ok = pe.stage == .Ray_Generation
+        case .Miss: stage_ok = pe.stage == .Miss
+        case .Any_Hit: stage_ok = pe.stage == .Any_Hit
+        case .Closest_Hit: stage_ok = pe.stage == .Closest_Hit
+        }
+        if !stage_ok {
+            record_diff(report, "%s: entry %s stage mismatch", path, entry.name)
+        }
+        orig_mesh := mesh_output_details(m, entry)
+        if pe.has_mesh_output != orig_mesh.present ||
+           (orig_mesh.present && (pe.mesh_output.name != orig_mesh.name ||
+            pe.mesh_output.max_vertices != orig_mesh.max_vertices ||
+            pe.mesh_output.max_primitives != orig_mesh.max_primitives ||
+            pe.mesh_output.has_point_index != orig_mesh.has_point_index)) {
+            record_diff(report, "%s: entry %s mesh output mismatch", path, entry.name)
+        }
+        orig_task := payload_global_details(m, entry.task_payload)
+        if pe.has_task_payload != orig_task.present ||
+           (orig_task.present && pe.task_payload_name != orig_task.name) {
+            record_diff(report, "%s: entry %s task payload mismatch", path, entry.name)
+        }
+        orig_incoming := payload_global_details(m, entry.incoming_payload)
+        if pe.has_incoming_payload != orig_incoming.present ||
+           (orig_incoming.present && pe.incoming_payload_name != orig_incoming.name) {
+            record_diff(report, "%s: entry %s incoming payload mismatch", path, entry.name)
+        }
+        if pe.workgroup_size != entry.workgroup_size {
+            record_diff(report, "%s: entry %s workgroup mismatch", path, entry.name)
+        }
+        sub_size, has_sub := entry.subgroup_size.?
+        if pe.has_subgroup_size != has_sub || (has_sub && pe.subgroup_size != sub_size) {
+            record_diff(report, "%s: entry %s subgroup mismatch", path, entry.name)
+        }
+        early, has_early := entry.early_depth_test.?
+        if pe.has_early_depth_test != has_early {
+            record_diff(report, "%s: entry %s early depth presence mismatch", path, entry.name)
+        } else if has_early {
+            if pe.early_depth_test.force != early.force {
+                record_diff(report, "%s: entry %s early depth force mismatch", path, entry.name)
+            }
+        }
+        if len(pe.used_bindings) != len(entry.used_bindings) ||
+           len(pe.used_immediates) != len(entry.used_immediates) {
+            record_diff(report, "%s: entry %s used index count mismatch", path, entry.name)
+        } else {
+            for idx, j in entry.used_bindings {
+                if pe.used_bindings[j] != idx { record_diff(report, "%s: entry %s used_bindings mismatch", path, entry.name) }
+            }
+            for idx, j in entry.used_immediates {
+                if pe.used_immediates[j] != idx { record_diff(report, "%s: entry %s used_immediates mismatch", path, entry.name) }
+            }
+        }
+        // IO names and resolved bindings.
+        for kind_input in 0 ..< 2 {
+            ref_vars := entry.inputs if kind_input == 0 else entry.outputs
+            pkg_vars := pe.inputs if kind_input == 0 else pe.outputs
+            if !check_equal_int(report, path, "io count", len(pkg_vars), len(ref_vars)) { continue }
+            for rv, j in ref_vars {
+                pv := pkg_vars[j]
+                check_equal_str(report, path, "io name", pv.name, rv.name)
+                #partial switch b in rv.binding {
+                case shader.Ir_Io_Location:
+                    if pv.is_builtin || pv.location != b.location || pv.invariant != b.invariant || pv.per_primitive != b.per_primitive {
+                        record_diff(report, "%s: io location fields mismatch for %s", path, rv.name)
+                    }
+                    bs, has_bs := b.blend_src.?
+                    if pv.has_blend_src != has_bs || (has_bs && pv.blend_src != bs) {
+                        record_diff(report, "%s: io blend_src mismatch for %s", path, rv.name)
+                    }
+                    interp, has_interp := b.interpolation.?
+                    if pv.has_interpolation != has_interp {
+                        record_diff(report, "%s: io interpolation presence mismatch for %s", path, rv.name)
+                    } else if has_interp {
+                        if pv.interpolation.type != artifact_interpolation_type(interp.type) ||
+                           pv.interpolation.sampling != artifact_interpolation_sampling(interp.sampling) {
+                            record_diff(report, "%s: io interpolation mismatch for %s", path, rv.name)
+                        }
+                    }
+                case shader.Ir_Io_Builtin:
+                    if !pv.is_builtin || pv.invariant != b.invariant {
+                        record_diff(report, "%s: io builtin flags mismatch for %s", path, rv.name)
+                    }
+                    mapped, ok := artifact_builtin(b.builtin)
+                    if !ok || pv.builtin != mapped {
+                        record_diff(report, "%s: io builtin identity mismatch for %s", path, rv.name)
+                    }
+                }
+            }
+        }
+    }
+    if !check_equal_int(report, path, "binding count", len(meta.bindings), len(reflection.bindings)) { return }
+    for rb, i in reflection.bindings {
+        pb := meta.bindings[i]
+        check_equal_str(report, path, "binding name", pb.name, rb.name)
+        if pb.group != rb.group || pb.binding != rb.binding {
+            record_diff(report, "%s: binding %s group/binding mismatch", path, rb.name)
+        }
+        want_kind, kind_ok := artifact_resource_kind(rb.kind)
+        want_space, space_ok := artifact_address_space(rb.address_space)
+        if !kind_ok || pb.kind != want_kind { record_diff(report, "%s: binding %s kind mismatch", path, rb.name) }
+        if !space_ok || pb.address_space != want_space { record_diff(report, "%s: binding %s address space mismatch", path, rb.name) }
+        if pb.access != artifact_access(rb.access) { record_diff(report, "%s: binding %s access mismatch", path, rb.name) }
+        if pb.layout.size != rb.layout.size || pb.layout.align != rb.layout.align {
+            record_diff(report, "%s: binding %s layout mismatch", path, rb.name)
+        }
+        ms, has_ms := rb.min_binding_size.?
+        if pb.has_min_binding_size != has_ms || (has_ms && pb.min_binding_size != ms) {
+            record_diff(report, "%s: binding %s min size mismatch", path, rb.name)
+        }
+        sorted, has_size := rb.binding_array_size.?
+        if pb.is_binding_array != rb.is_binding_array || pb.has_binding_array_size != has_size ||
+           (has_size && pb.binding_array_size != sorted) {
+            record_diff(report, "%s: binding %s array mismatch", path, rb.name)
+        }
+        if img, has := rb.image.?; has {
+            if !pb.has_image || pb.image.class != artifact_image_class(img.class) ||
+               pb.image.dimension != artifact_dimension(img.dimension) ||
+               pb.image.scalar != artifact_scalar_kind(img.scalar) ||
+               pb.image.format != artifact_format(img.format) ||
+               pb.image.access != artifact_access(img.access) {
+                record_diff(report, "%s: binding %s image mismatch", path, rb.name)
+            }
+        } else if pb.has_image {
+            record_diff(report, "%s: binding %s unexpected image", path, rb.name)
+        }
+        if st, has := rb.storage_texture.?; has {
+            if !pb.has_storage_texture ||
+               pb.storage_texture.access != artifact_access(st.access) ||
+               pb.storage_texture.format != artifact_format(st.format) ||
+               pb.storage_texture.dimension != artifact_dimension(st.dimension) {
+                record_diff(report, "%s: binding %s storage texture mismatch", path, rb.name)
+            }
+        } else if pb.has_storage_texture {
+            record_diff(report, "%s: binding %s unexpected storage texture", path, rb.name)
+        }
+        if sm, has := rb.sampler.?; has {
+            if !pb.has_sampler || pb.sampler_comparison != sm.comparison {
+                record_diff(report, "%s: binding %s sampler mismatch", path, rb.name)
+            }
+        } else if pb.has_sampler {
+            record_diff(report, "%s: binding %s unexpected sampler", path, rb.name)
+        }
+    }
+    if !check_equal_int(report, path, "immediate count", len(meta.immediates), len(reflection.immediates)) {
+        return
+    }
+    for ri, i in reflection.immediates {
+        pi := meta.immediates[i]
+        check_equal_str(report, path, "immediate name", pi.name, ri.name)
+        if pi.layout.size != ri.layout.size || pi.layout.align != ri.layout.align {
+            record_diff(report, "%s: immediate %s layout mismatch", path, ri.name)
+        }
+    }
+    if !check_equal_int(report, path, "override count", len(meta.overrides), len(reflection.overrides)) {
+        return
+    }
+    for ro, i in reflection.overrides {
+        po := meta.overrides[i]
+        check_equal_str(report, path, "override name", po.name, ro.name)
+        if po.layout.size != ro.layout.size || po.layout.align != ro.layout.align ||
+           po.vector_size != ro.vector_size {
+            record_diff(report, "%s: override %s shape mismatch", path, ro.name)
+        }
+        rid, has_id := ro.id.?
+        if po.has_id != has_id || (has_id && po.id != rid) {
+            record_diff(report, "%s: override %s id mismatch", path, ro.name)
+        }
+        if scalar, has_scalar := ro.scalar_kind.?; !has_scalar || po.scalar_kind != artifact_scalar_kind(scalar) {
+            record_diff(report, "%s: override %s scalar kind mismatch", path, ro.name)
+        }
+        if po.has_default != ro.has_default {
+            record_diff(report, "%s: override %s has_default mismatch", path, ro.name)
+        }
+        _, has_const_default := ro.default_const.?
+        if po.has_const_default != has_const_default {
+            record_diff(report, "%s: override %s constant default presence mismatch", path, ro.name)
+        }
+        if len(po.spec_ids) != len(ro.spec_ids) {
+            record_diff(report, "%s: override %s spec id count mismatch", path, ro.name)
+        } else {
+            for id, j in ro.spec_ids {
+                if po.spec_ids[j] != id {
+                    record_diff(report, "%s: override %s spec id mismatch", path, ro.name)
+                }
+            }
+        }
+    }
+}
+
+@(private = "file")
+maybe_u32_equal :: proc(a, b: Maybe(u32)) -> bool {
+    av, aok := a.?
+    bv, bok := b.?
+    return aok == bok && (!aok || av == bv)
+}
+
+@(private = "file")
+Mesh_Output_Details :: struct {
+    present:        bool,
+    name:           string,
+    max_vertices:   u32,
+    max_primitives: u32,
+    has_point_index: bool,
+}
+
+@(private = "file")
+mesh_output_details :: proc(
+    m: ^shader.Ir_Module,
+    entry: shader.Reflect_Entry_Point_Info,
+) -> Mesh_Output_Details {
+    handle, has := entry.mesh_output.?
+    if !has || m == nil || int(handle) >= len(m.globals) {
+        return {}
+    }
+    g := m.globals[int(handle)]
+    out := Mesh_Output_Details{present = true, name = g.name}
+    st, is_struct := shader.ir_type_get(m, g.ty).inner.(shader.Ir_Struct_Type)
+    if !is_struct {
+        return out
+    }
+    for member in st.members {
+        binding, has_binding := member.binding.?
+        if !has_binding {
+            continue
+        }
+        builtin, is_builtin := binding.(shader.Ir_Io_Builtin)
+        if !is_builtin {
+            continue
+        }
+        #partial switch builtin.builtin {
+        case .Vertices:
+            arr, is_arr := shader.ir_type_get(m, member.ty).inner.(shader.Ir_Array_Type)
+            if is_arr {
+                if count, is_const := arr.size.(shader.Ir_Array_Const); is_const {
+                    out.max_vertices = count.count
+                }
+            }
+        case .Primitives:
+            arr, is_arr := shader.ir_type_get(m, member.ty).inner.(shader.Ir_Array_Type)
+            if !is_arr {
+                continue
+            }
+            if count, is_const := arr.size.(shader.Ir_Array_Const); is_const {
+                out.max_primitives = count.count
+            }
+            if primitive_st, primitive_ok := shader.ir_type_get(m, arr.base).inner.(shader.Ir_Struct_Type);
+               primitive_ok {
+                for primitive_member in primitive_st.members {
+                    p_binding, p_has := primitive_member.binding.?
+                    if !p_has {
+                        continue
+                    }
+                    p_builtin, p_is := p_binding.(shader.Ir_Io_Builtin)
+                    if p_is && p_builtin.builtin == .Point_Index {
+                        out.has_point_index = true
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+@(private = "file")
+Payload_Global_Details :: struct {
+    present:       bool,
+    name:          string,
+    address_space: shader.Ir_Address_Space,
+}
+
+@(private = "file")
+payload_global_details :: proc(
+    m: ^shader.Ir_Module,
+    handle: Maybe(shader.Ir_Global_Handle),
+) -> Payload_Global_Details {
+    h, has := handle.?
+    if !has || m == nil || int(h) >= len(m.globals) {
+        return {}
+    }
+    g := m.globals[int(h)]
+    return Payload_Global_Details {
+        present       = true,
+        name          = g.name,
+        address_space = g.address_space,
+    }
+}
+
+@(private = "file")
+const_values_equal :: proc(a, b: shader.Ir_Const_Value) -> bool {
+    #partial switch av in a {
+    case shader.Ir_Const_Zero:
+        _, ok := b.(shader.Ir_Const_Zero)
+        return ok
+    case shader.Ir_Const_Scalar:
+        bv, ok := b.(shader.Ir_Const_Scalar)
+        if !ok {
+            return false
+        }
+        #partial switch as in av.value {
+        case bool:
+            bs, sok := bv.value.(bool)
+            return sok && as == bs
+        case i32:
+            bs, sok := bv.value.(i32)
+            return sok && as == bs
+        case u32:
+            bs, sok := bv.value.(u32)
+            return sok && as == bs
+        case f32:
+            bs, sok := bv.value.(f32)
+            return sok && as == bs
+        case f16:
+            bs, sok := bv.value.(f16)
+            return sok && as == bs
+        case i64:
+            bs, sok := bv.value.(i64)
+            return sok && as == bs
+        case u64:
+            bs, sok := bv.value.(u64)
+            return sok && as == bs
+        case f64:
+            bs, sok := bv.value.(f64)
+            return sok && as == bs
+        }
+        return false
+    case shader.Ir_Const_Composite:
+        bv, ok := b.(shader.Ir_Const_Composite)
+        if !ok || len(av.components) != len(bv.components) {
+            return false
+        }
+        for child, i in av.components {
+            if !const_values_equal(child, bv.components[i]) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}
+
+@(private = "file")
+compare_converted_io :: proc(
+    report: ^Compare_Report,
+    path, label: string,
+    orig_module: ^shader.Ir_Module,
+    orig: shader.Reflect_Io_Info,
+    conv_module: ^shader.Ir_Module,
+    conv: shader.Reflect_Io_Info,
+) {
+    check_equal_str(report, path, label, conv.name, orig.name)
+    per_vertex := false
+    if loc, ok := orig.binding.(shader.Ir_Io_Location); ok {
+        if interp, has := loc.interpolation.?; has {
+            per_vertex = interp.type == .Per_Vertex
+        }
+    }
+    orig_ty, orig_array, orig_ok := gpu.shader_io_type_from_ir(orig_module, orig.ty, per_vertex)
+    conv_ty, conv_array, conv_ok := gpu.shader_io_type_from_ir(conv_module, conv.ty, per_vertex)
+    if !orig_ok || !conv_ok || orig_ty != conv_ty || orig_array != conv_array {
+        record_diff(report, "%s: IO type mismatch for %s", path, orig.name)
+    }
+    #partial switch ob in orig.binding {
+    case shader.Ir_Io_Location:
+        cb, ok := conv.binding.(shader.Ir_Io_Location)
+        if !ok ||
+           cb.location != ob.location ||
+           cb.invariant != ob.invariant ||
+           cb.per_primitive != ob.per_primitive ||
+           !maybe_u32_equal(cb.blend_src, ob.blend_src) {
+            record_diff(report, "%s: IO location fields mismatch for %s", path, orig.name)
+        }
+        oi, oh := ob.interpolation.?
+        ci, ch := cb.interpolation.?
+        if oh != ch || (oh && oi != ci) {
+            record_diff(report, "%s: IO interpolation mismatch for %s", path, orig.name)
+        }
+    case shader.Ir_Io_Builtin:
+        cb, ok := conv.binding.(shader.Ir_Io_Builtin)
+        if !ok ||
+           cb.builtin != ob.builtin ||
+           cb.invariant != ob.invariant ||
+           cb.depth_mode != ob.depth_mode {
+            record_diff(report, "%s: IO builtin fields mismatch for %s", path, orig.name)
+        }
+    }
+}
+
+@(private = "file")
+compare_converted_reflection :: proc(
+    report: ^Compare_Report,
+    path: string,
+    orig_module: ^shader.Ir_Module,
+    orig: ^shader.Reflect_Reflection,
+    conv: ^shader.Reflect_Reflection,
+) {
+    if conv == nil || conv.module == nil {
+        record_diff(report, "%s: converted reflection has no module", path)
+        return
+    }
+    if conv.required_features != orig.required_features {
+        record_diff(
+            report,
+            "%s: required_features mismatch: got %v want %v",
+            path,
+            conv.required_features,
+            orig.required_features,
+        )
+    }
+
+    if !check_equal_int(report, path, "roundtrip entry count", len(conv.entry_points), len(orig.entry_points)) {
+        return
+    }
+    for orig_entry, i in orig.entry_points {
+        conv_entry := conv.entry_points[i]
+        check_equal_str(
+            report,
+            path,
+            fmt.tprintf("entry %s name", orig_entry.name),
+            conv_entry.name,
+            orig_entry.name,
+        )
+        if conv_entry.stage != orig_entry.stage {
+            record_diff(report, "%s: %s stage mismatch", path, orig_entry.name)
+        }
+        if conv_entry.workgroup_size != orig_entry.workgroup_size {
+            record_diff(report, "%s: %s workgroup mismatch", path, orig_entry.name)
+        }
+        if !maybe_u32_equal(conv_entry.subgroup_size, orig_entry.subgroup_size) {
+            record_diff(report, "%s: %s subgroup size mismatch", path, orig_entry.name)
+        }
+        _, orig_sub_expr := orig_entry.subgroup_size_expr.?
+        _, conv_sub_expr := conv_entry.subgroup_size_expr.?
+        if orig_sub_expr || conv_sub_expr {
+            record_diff(report, "%s: %s subgroup expression mismatch", path, orig_entry.name)
+        }
+        for dim in 0 ..< 3 {
+            _, orig_we := orig_entry.workgroup_size_exprs[dim].?
+            _, conv_we := conv_entry.workgroup_size_exprs[dim].?
+            if orig_we || conv_we {
+                record_diff(report, "%s: %s workgroup size expression mismatch", path, orig_entry.name)
+            }
+        }
+        orig_early, orig_has_early := orig_entry.early_depth_test.?
+        conv_early, conv_has_early := conv_entry.early_depth_test.?
+        if orig_has_early != conv_has_early ||
+           (orig_has_early && orig_early != conv_early) {
+            record_diff(report, "%s: %s early depth mismatch", path, orig_entry.name)
+        }
+        orig_mesh := mesh_output_details(orig_module, orig_entry)
+        conv_mesh := mesh_output_details(conv.module, conv_entry)
+        if orig_mesh != conv_mesh {
+            record_diff(report, "%s: %s mesh output mismatch", path, orig_entry.name)
+        }
+        orig_task := payload_global_details(orig_module, orig_entry.task_payload)
+        conv_task := payload_global_details(conv.module, conv_entry.task_payload)
+        if orig_task != conv_task {
+            record_diff(report, "%s: %s task payload mismatch", path, orig_entry.name)
+        }
+        orig_incoming := payload_global_details(orig_module, orig_entry.incoming_payload)
+        conv_incoming := payload_global_details(conv.module, conv_entry.incoming_payload)
+        if orig_incoming != conv_incoming {
+            record_diff(report, "%s: %s incoming payload mismatch", path, orig_entry.name)
+        }
+        if len(conv_entry.used_bindings) != len(orig_entry.used_bindings) ||
+           len(conv_entry.used_immediates) != len(orig_entry.used_immediates) {
+            record_diff(report, "%s: %s used index count mismatch", path, orig_entry.name)
+        } else {
+            for idx, j in orig_entry.used_bindings {
+                if conv_entry.used_bindings[j] != idx {
+                    record_diff(report, "%s: %s used_bindings mismatch", path, orig_entry.name)
+                }
+            }
+            for idx, j in orig_entry.used_immediates {
+                if conv_entry.used_immediates[j] != idx {
+                    record_diff(report, "%s: %s used_immediates mismatch", path, orig_entry.name)
+                }
+            }
+        }
+        for kind_input in 0 ..< 2 {
+            orig_vars := orig_entry.inputs if kind_input == 0 else orig_entry.outputs
+            conv_vars := conv_entry.inputs if kind_input == 0 else conv_entry.outputs
+            kind_label := "input" if kind_input == 0 else "output"
+            if !check_equal_int(report, path, fmt.tprintf("%s %s io count", orig_entry.name, kind_label), len(conv_vars), len(orig_vars)) {
+                continue
+            }
+            for orig_var, j in orig_vars {
+                compare_converted_io(
+                    report,
+                    path,
+                    fmt.tprintf("%s %s", orig_entry.name, kind_label),
+                    orig_module,
+                    orig_var,
+                    conv.module,
+                    conv_vars[j],
+                )
+            }
+        }
+    }
+
+    if !check_equal_int(report, path, "roundtrip binding count", len(conv.bindings), len(orig.bindings)) {
+        return
+    }
+    for orig_binding, i in orig.bindings {
+        conv_binding := conv.bindings[i]
+        name := orig_binding.name
+        check_equal_str(report, path, "roundtrip binding name", conv_binding.name, name)
+        if conv_binding.group != orig_binding.group ||
+           conv_binding.binding != orig_binding.binding ||
+           conv_binding.kind != orig_binding.kind ||
+           conv_binding.address_space != orig_binding.address_space ||
+           conv_binding.access != orig_binding.access ||
+           conv_binding.layout != orig_binding.layout ||
+           conv_binding.is_binding_array != orig_binding.is_binding_array {
+            record_diff(report, "%s: binding %s metadata mismatch", path, name)
+        }
+        if !maybe_u32_equal(conv_binding.min_binding_size, orig_binding.min_binding_size) ||
+           !maybe_u32_equal(conv_binding.binding_array_size, orig_binding.binding_array_size) {
+            record_diff(report, "%s: binding %s size metadata mismatch", path, name)
+        }
+        orig_override, orig_has_override := orig_binding.array_size_override.?
+        conv_override, conv_has_override := conv_binding.array_size_override.?
+        if orig_has_override != conv_has_override ||
+           (orig_has_override && u32(orig_override) != u32(conv_override)) {
+            record_diff(report, "%s: binding %s array override mismatch", path, name)
+        }
+        orig_image, orig_has_image := orig_binding.image.?
+        conv_image, conv_has_image := conv_binding.image.?
+        if orig_has_image != conv_has_image ||
+           (orig_has_image && orig_image != conv_image) {
+            record_diff(report, "%s: binding %s image mismatch", path, name)
+        }
+        orig_storage, orig_has_storage := orig_binding.storage_texture.?
+        conv_storage, conv_has_storage := conv_binding.storage_texture.?
+        if orig_has_storage != conv_has_storage ||
+           (orig_has_storage && orig_storage != conv_storage) {
+            record_diff(report, "%s: binding %s storage texture mismatch", path, name)
+        }
+        orig_sampler, orig_has_sampler := orig_binding.sampler.?
+        conv_sampler, conv_has_sampler := conv_binding.sampler.?
+        if orig_has_sampler != conv_has_sampler ||
+           (orig_has_sampler && orig_sampler != conv_sampler) {
+            record_diff(report, "%s: binding %s sampler mismatch", path, name)
+        }
+    }
+
+    if !check_equal_int(report, path, "roundtrip immediate count", len(conv.immediates), len(orig.immediates)) {
+        return
+    }
+    for orig_immediate, i in orig.immediates {
+        conv_immediate := conv.immediates[i]
+        check_equal_str(report, path, "roundtrip immediate name", conv_immediate.name, orig_immediate.name)
+        if conv_immediate.layout != orig_immediate.layout {
+            record_diff(report, "%s: immediate %s layout mismatch", path, orig_immediate.name)
+        }
+    }
+
+    if !check_equal_int(report, path, "roundtrip override count", len(conv.overrides), len(orig.overrides)) {
+        return
+    }
+    for orig_override, i in orig.overrides {
+        conv_override := conv.overrides[i]
+        name := orig_override.name
+        check_equal_str(report, path, "roundtrip override name", conv_override.name, name)
+        if !maybe_u32_equal(conv_override.id, orig_override.id) ||
+           conv_override.layout != orig_override.layout ||
+           !maybe_scalar_equal(conv_override.scalar_kind, orig_override.scalar_kind) ||
+           conv_override.vector_size != orig_override.vector_size ||
+           conv_override.has_default != orig_override.has_default {
+            record_diff(report, "%s: override %s metadata mismatch", path, name)
+        }
+        orig_default, orig_has_default := orig_override.default_const.?
+        conv_default, conv_has_default := conv_override.default_const.?
+        if orig_has_default != conv_has_default ||
+           (orig_has_default && !const_values_equal(orig_default, conv_default)) {
+            record_diff(report, "%s: override %s default value mismatch", path, name)
+        }
+        if len(conv_override.spec_ids) != len(orig_override.spec_ids) {
+            record_diff(report, "%s: override %s spec id count mismatch", path, name)
+        } else {
+            for id, j in orig_override.spec_ids {
+                if conv_override.spec_ids[j] != id {
+                    record_diff(report, "%s: override %s spec id mismatch", path, name)
+                }
+            }
+        }
+    }
+}
+
+@(private = "file")
+maybe_scalar_equal :: proc(a, b: Maybe(shader.Ir_Scalar_Kind)) -> bool {
+    av, aok := a.?
+    bv, bok := b.?
+    return aok == bok && (!aok || av == bv)
+}
+
+@(private = "file")
+compare_roundtrip_one :: proc(report: ^Compare_Report, path: string) {
+    data, read_err := os.read_entire_file(path, context.allocator)
+    if read_err != nil {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: read failed", path, allocator = context.allocator))
+        return
+    }
+    defer delete(data, context.allocator)
+    src := string(data)
+
+    parsed := shader.wgsl_parse(src)
+    defer shader.wgsl_parse_result_destroy(&parsed)
+    if !shader.wgsl_parse_ok(&parsed) {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: parse failed", path, allocator = context.allocator))
+        return
+    }
+    lowered := shader.lower_module(parsed.unit, src)
+    defer shader.lower_result_destroy(&lowered)
+    if len(lowered.diagnostics) > 0 {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: lower failed", path, allocator = context.allocator))
+        return
+    }
+    checked := shader.valid_module(lowered.module, shader.Valid_Options {
+        features = features_from_unit(parsed.unit),
+    })
+    defer shader.valid_result_destroy(&checked)
+    if !shader.valid_result_ok(&checked) {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: validation failed", path, allocator = context.allocator))
+        return
+    }
+    orig_reflection := shader.reflect_module(lowered.module, context.allocator)
+    defer shader.reflect_destroy(orig_reflection)
+
+    pkg, err := build_package_bytes(
+        path,
+        Package_Options{spirv = true, no_wgsl = true},
+        context.allocator,
+    )
+    if len(err) > 0 {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: %s", path, err, allocator = context.allocator))
+        delete(err, context.allocator)
+        return
+    }
+    defer delete(pkg, context.allocator)
+    decoded: artifact.Decoded_Package
+    derr := artifact.decode_package(pkg, context.allocator, &decoded)
+    if derr != "" {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: decode failed: %s", path, derr, allocator = context.allocator))
+        return
+    }
+    defer artifact.package_destroy(&decoded)
+    converted, conv_ok := gpu.shader_package_build_reflection(decoded.metadata, context.allocator)
+    if !conv_ok {
+        append(&report.failed, fmt.aprintf("%s [vulkan-package]: conversion failed", path, allocator = context.allocator))
+        return
+    }
+    defer gpu.shader_package_reflection_destroy(&converted)
+    compare_converted_reflection(
+        report,
+        path,
+        lowered.module,
+        orig_reflection,
+        converted.reflection,
+    )
+    report.packages_ok += 1
+}
+
+@(private = "file")
+collect_shader_paths :: proc() -> [dynamic]string {
+    paths := make([dynamic]string, context.allocator)
+    for root in ([]string{"examples", "tests"}) {
+        walker := os.walker_create(root)
+        for info in os.walker_walk(&walker) {
+            if _, werr := os.walker_error(&walker); werr != nil {
+                continue
+            }
+            full := info.fullpath
+            if strings.contains(full, "\\temp\\") || strings.contains(full, "/temp/") ||
+               strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
+               strings.contains(full, "testdata") {
+                continue
+            }
+            if info.type != .Regular || !strings.has_suffix(info.name, ".wgsl") {
+                continue
+            }
+            append(&paths, strings.clone(full, context.allocator))
+        }
+        os.walker_destroy(&walker)
+    }
+    return paths
+}
+
+@(test)
+test_package_reflection_roundtrip :: proc(t: ^testing.T) {
+    report: Compare_Report
+    report.failed.allocator = context.allocator
+    report.diffs.allocator = context.allocator
+    defer {
+        for line in report.failed {
+            delete(line, context.allocator)
+        }
+        delete(report.failed)
+        for line in report.diffs {
+            delete(line, context.allocator)
+        }
+        delete(report.diffs)
+    }
+
+    paths := collect_shader_paths()
+    defer {
+        for path in paths {
+            delete(path, context.allocator)
+        }
+        delete(paths)
+    }
+
+    for path in paths {
+        report.files += 1
+        compare_roundtrip_one(&report, path)
+    }
+
+    fmt.printfln(
+        "PACKAGE-ROUNDTRIP files=%d packages_ok=%d failed=%d mismatches=%d",
+        report.files,
+        report.packages_ok,
+        len(report.failed),
+        len(report.diffs),
+    )
+    for line in report.failed {
+        fmt.printfln("PACKAGE-ROUNDTRIP-FAIL %s", line)
+    }
+    for line in report.diffs {
+        fmt.printfln("PACKAGE-ROUNDTRIP-DIFF %s", line)
+    }
+    testing.expectf(t, len(report.diffs) == 0, "%d round-trip mismatches reported", len(report.diffs))
+}
+
+@(private = "file")
+compare_one_shader :: proc(report: ^Compare_Report, path: string) {
+    data, read_err := os.read_entire_file(path, context.allocator)
+    if read_err != nil {
+        append(&report.failed, fmt.aprintf("%s: read failed", path, allocator = context.allocator))
+        return
+    }
+    defer delete(data, context.allocator)
+    src := string(data)
+
+    parsed := shader.wgsl_parse(src)
+    defer shader.wgsl_parse_result_destroy(&parsed)
+    if !shader.wgsl_parse_ok(&parsed) {
+        append(&report.failed, fmt.aprintf("%s: parse failed", path, allocator = context.allocator))
+        return
+    }
+    lowered := shader.lower_module(parsed.unit, src)
+    defer shader.lower_result_destroy(&lowered)
+    if len(lowered.diagnostics) > 0 {
+        append(&report.failed, fmt.aprintf("%s: lower failed", path, allocator = context.allocator))
+        return
+    }
+    checked := shader.valid_module(lowered.module, shader.Valid_Options{features = features_from_unit(parsed.unit)})
+    defer shader.valid_result_destroy(&checked)
+    if !shader.valid_result_ok(&checked) {
+        append(&report.failed, fmt.aprintf("%s: validation failed", path, allocator = context.allocator))
+        return
+    }
+    reflection := shader.reflect_module(lowered.module, context.temp_allocator)
+    defer shader.reflect_destroy(reflection)
+
+    // --- Vulkan package ---
+    vulkan_pkg, err := build_package_bytes(
+        path,
+        Package_Options{spirv = true, no_wgsl = true},
+        context.allocator,
+    )
+    if len(err) > 0 {
+        append(&report.failed, fmt.aprintf("%s [vulkan]: %s", path, err, allocator = context.allocator))
+        delete(err, context.allocator)
+    } else {
+        defer delete(vulkan_pkg, context.allocator)
+        decoded: artifact.Decoded_Package
+        derr := artifact.decode_package(vulkan_pkg, context.allocator, &decoded)
+        if derr != "" {
+            append(&report.failed, fmt.aprintf("%s [vulkan]: decode failed: %s", path, derr, allocator = context.allocator))
+        } else {
+            defer artifact.package_destroy(&decoded)
+            compare_reflection(report, path, lowered.module, parsed.unit, reflection, decoded.metadata)
+            report.packages_ok += 1
+        }
+    }
+
+    // --- D3D11 sidecar comparison (no FXC; HLSL payload uses the same metadata) ---
+    hlsl_pkg, herr := build_package_bytes(
+        path,
+        Package_Options{hlsl = true, no_wgsl = true},
+        context.allocator,
+    )
+    if len(herr) > 0 {
+        append(&report.failed, fmt.aprintf("%s [d3d11]: %s", path, herr, allocator = context.allocator))
+        delete(herr, context.allocator)
+    } else {
+        defer delete(hlsl_pkg, context.allocator)
+        decoded: artifact.Decoded_Package
+        derr := artifact.decode_package(hlsl_pkg, context.allocator, &decoded)
+        if derr != "" {
+            append(&report.failed, fmt.aprintf("%s [d3d11]: decode failed: %s", path, derr, allocator = context.allocator))
+        } else {
+            defer artifact.package_destroy(&decoded)
+            actual := shader.hlsl_compile(lowered.module, shader.Hlsl_Options{})
+            defer shader.hlsl_result_destroy(&actual)
+            if shader.hlsl_result_ok(&actual) {
+                for output in actual.outputs {
+                    idx := -1
+                    for meta_entry, mi in decoded.metadata.entries {
+                        if meta_entry.name == output.entry_point {
+                            idx = mi
+                            break
+                        }
+                    }
+                    if idx < 0 {
+                        record_diff(report, "%s: HLSL sidecar entry %s missing from package", path, output.entry_point)
+                        continue
+                    }
+                    cfg_ok := false
+                    cfg: artifact.D3D_Compiler_Config
+                    for payload in decoded.metadata.payloads {
+                        if payload.section_index >= 1 &&
+                           payload.section_index <= u32(len(decoded.sections) - 1) &&
+                           decoded.sections[payload.section_index].kind == .Hlsl &&
+                           payload.entry_index == u32(idx) {
+                            if c, ok := payload.config.(artifact.D3D_Compiler_Config); ok {
+                                cfg = c
+                                cfg_ok = true
+                                break
+                            }
+                        }
+                    }
+                    if !cfg_ok {
+                        record_diff(report, "%s: package missing HLSL config for %s", path, output.entry_point)
+                        continue
+                    }
+                    expected := expected_hlsl_sidecar(decoded.metadata.entries[idx], cfg)
+                    check_equal_str(report, path, "D3D11 sidecar", expected, output.bindings)
+                }
+            } else {
+                append(&report.failed, fmt.aprintf("%s [d3d11]: HLSL compile failed", path, allocator = context.allocator))
+            }
+            report.packages_ok += 1
+        }
+    }
+
+    // --- GL sidecar comparison ---
+    gl_pkg, gerr := build_package_bytes(
+        path,
+        Package_Options{glsl = true, glsl_target = .OpenGL_4_5, no_wgsl = true},
+        context.allocator,
+    )
+    if len(gerr) > 0 {
+        append(&report.failed, fmt.aprintf("%s [gl]: %s", path, gerr, allocator = context.allocator))
+        delete(gerr, context.allocator)
+    } else {
+        defer delete(gl_pkg, context.allocator)
+        decoded: artifact.Decoded_Package
+        derr := artifact.decode_package(gl_pkg, context.allocator, &decoded)
+        if derr != "" {
+            append(&report.failed, fmt.aprintf("%s [gl]: decode failed: %s", path, derr, allocator = context.allocator))
+        } else {
+            defer artifact.package_destroy(&decoded)
+            actual := shader.glsl_compile(lowered.module, shader.Glsl_Options{target = .OpenGL_4_5})
+            defer shader.glsl_result_destroy(&actual)
+            if shader.glsl_result_ok(&actual) {
+                for output in actual.outputs {
+                    idx := -1
+                    for meta_entry, mi in decoded.metadata.entries {
+                        if meta_entry.name == output.entry_point {
+                            idx = mi
+                            break
+                        }
+                    }
+                    if idx < 0 {
+                        record_diff(report, "%s: GLSL sidecar entry %s missing from package", path, output.entry_point)
+                        continue
+                    }
+                    expected := expected_glsl_sidecar(decoded.metadata.entries[idx])
+                    check_equal_str(report, path, "GL sidecar", expected, output.bindings)
+                }
+            } else {
+                append(&report.failed, fmt.aprintf("%s [gl]: GLSL compile failed", path, allocator = context.allocator))
+            }
+            report.packages_ok += 1
+        }
+    }
+}
+
+@(test)
+test_package_metadata_matches_sidecars_and_reflection :: proc(t: ^testing.T) {
+    report: Compare_Report
+    report.failed.allocator = context.allocator
+    report.diffs.allocator = context.allocator
+    defer {
+        for line in report.failed { delete(line, context.allocator) }
+        delete(report.failed)
+        for line in report.diffs { delete(line, context.allocator) }
+        delete(report.diffs)
+    }
+
+    paths := make([dynamic]string, context.allocator)
+    defer {
+        for p in paths { delete(p, context.allocator) }
+        delete(paths)
+    }
+    for root in ([]string{"examples", "tests"}) {
+        walker := os.walker_create(root)
+        for info in os.walker_walk(&walker) {
+            if _, werr := os.walker_error(&walker); werr != nil {
+                continue
+            }
+            full := info.fullpath
+            if strings.contains(full, "\\temp\\") || strings.contains(full, "/temp/") ||
+               strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
+               strings.contains(full, "testdata") {
+                continue
+            }
+            if info.type != .Regular || !strings.has_suffix(info.name, ".wgsl") {
+                continue
+            }
+            append(&paths, strings.clone(full, context.allocator))
+        }
+        os.walker_destroy(&walker)
+    }
+
+    for path in paths {
+        report.files += 1
+        compare_one_shader(&report, path)
+    }
+
+    fmt.printfln(
+        "PACKAGE-COMPARE files=%d packages_ok=%d failed=%d metadata_diffs=%d",
+        report.files,
+        report.packages_ok,
+        len(report.failed),
+        len(report.diffs),
+    )
+    for line in report.failed {
+        fmt.printfln("PACKAGE-COMPARE-FAIL %s", line)
+    }
+    for line in report.diffs {
+        fmt.printfln("PACKAGE-COMPARE-DIFF %s", line)
+    }
+    testing.expectf(t, len(report.diffs) == 0, "%d metadata differences reported", len(report.diffs))
+}
+

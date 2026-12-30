@@ -9,6 +9,35 @@ Small examples ordered by complexity. Run any of them natively with:
 python build.py <name> run
 ```
 
+Every example keeps its WGSL shaders and prebuilt `.odsp` packages in its
+`shaders/` directory. Regenerate all packages with:
+
+```shell
+python examples/build_shaders.py
+```
+
+Pass a target name to rebuild one example, for example
+`python examples/build_shaders.py compute_nbody`. On Vulkan, build with
+`-define:ODIN_SHADER_PACKAGE=true` to load the prebuilt packages instead of
+compiling WGSL at module creation:
+
+```shell
+python build.py compute_nbody run -define:ODIN_SHADER_PACKAGE=true
+```
+
+To verify that the WGSL and shader-package paths agree, run the back-to-back
+readback comparison over every example:
+
+```shell
+python examples/capture_compare.py
+```
+
+It builds each example in debug mode (Vulkan validation layers enabled) with
+`ODIN_SHADER_PACKAGE` off and on, runs both with a fixed hidden 640x360 window,
+8 frames, a fixed 1/60s step, fixed seed and no input, and requires the final
+presented framebuffers to match byte-for-byte. `info` has no rendered frame and
+is reported as not run.
+
 ## Table of Contents
 
 - [Info](#info)

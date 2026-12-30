@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 
+import artifact "artifact"
+
 /*
 GLSL driver for the shader IR.
 
@@ -222,6 +224,8 @@ Glsl_Output :: struct {
     source:      string,
     // Binding sidecar text; starts with `GLSL_SIDECAR_HEADER`.
     bindings:    string,
+    // Structured binding metadata for package emission.
+    metadata:    artifact.GL_Entry_Metadata,
 }
 
 /*
@@ -254,6 +258,7 @@ glsl_result_destroy :: proc(result: ^Glsl_Result) {
         delete(output.entry_point, result.allocator)
         delete(output.source, result.allocator)
         delete(output.bindings, result.allocator)
+        glsl_metadata_destroy(output.metadata, result.allocator)
     }
     delete(result.outputs)
     // Release the diagnostic messages.
@@ -313,6 +318,7 @@ Glsl_Temp_Output :: struct {
     stage:       Ir_Shader_Stage,
     source:      string,
     bindings:    string,
+    metadata:    artifact.GL_Entry_Metadata,
 }
 
 /*
@@ -598,6 +604,8 @@ Glsl_Image_Info :: struct {
     access_qualifier: string,
     // Storage texture dimension.
     dimension:        Ir_Image_Dimension,
+    // Storage texture format.
+    format:           Ir_Texel_Format,
     // Storage texture access mode.
     access:           Ir_Access_Mode,
 }
@@ -792,6 +800,7 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
             stage       = output.stage,
             source      = strings.clone(output.source, result.allocator),
             bindings    = strings.clone(output.bindings, result.allocator),
+            metadata    = glsl_metadata_clone(output.metadata, result.allocator),
         })
     }
     return result
@@ -843,6 +852,7 @@ glsl_compile_entry_point :: proc(
         stage       = ep.stage,
         source      = strings.to_string(sb^),
         bindings    = glsl_build_binding_sidecar(&e),
+        metadata    = glsl_build_metadata(&e),
     }
     return output, true
 }

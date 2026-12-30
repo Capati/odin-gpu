@@ -20,7 +20,9 @@ import "core:log"
 // Local packages
 import "../../../gpu"
 
-MIPMAP_SHADER_SOURCE :: #load("mipmap.wgsl", string)
+ODIN_SHADER_PACKAGE :: #config(ODIN_SHADER_PACKAGE, false)
+
+MIPMAP_SHADER_SOURCE :: #load("shaders/mipmap.wgsl", string)
 
 /*
 Reusable mipmap generator resources for one device and queue.
@@ -46,6 +48,13 @@ Generator :: struct {
 load_shader :: proc(device: gpu.Device) -> gpu.Shader_Module {
     descriptor := gpu.Shader_Module_Descriptor {
         label = "Mipmap generator",
+    }
+
+    when ODIN_SHADER_PACKAGE {
+        descriptor.source = gpu.Shader_Source_Package {
+            data = #load("shaders/mipmap.odsp"),
+        }
+        return gpu.device_create_shader_module(device, descriptor)
     }
 
     when ODIN_OS == .JS {

@@ -45,16 +45,25 @@ while `entry_points` holds cloned passthrough metadata for raw SPIR-V.
 */
 VK_Shader_Module_Impl :: struct {
     // Shared device and reference count fields.
-    using base:       _Shader_Module_Impl,
+    using base:        _Shader_Module_Impl,
     // Native Vulkan module created from the SPIR-V words.
-    vk_shader_module: vk.ShaderModule,
-    // Populated for WGSL modules compiled in-process; zero for raw SPIR-V.
-    // Keeps the IR module alive because reflection strings reference it.
-    compiled:         Wgsl_Compile_Result,
+    vk_shader_module:  vk.ShaderModule,
+    // Populated for WGSL modules compiled in-process; zero for raw SPIR-V
+    // and package modules. Keeps the IR module alive because reflection
+    // strings reference it.
+    compiled:          Wgsl_Compile_Result,
+    // Reflection view used by pipeline helpers, from `compiled` or a package.
+    reflection:        ^shader.Reflect_Reflection,
+    // Owned decoded package for package modules, otherwise nil.
+    shader_package:    ^Shader_Package,
+    // Aligned SPIR-V words copied from a package payload.
+    package_words:     []u32,
+    // Synthetic module and reflection built from package metadata.
+    package_reflection: Shader_Package_Reflection,
     // Validated passthrough entry point metadata supplied with raw SPIR-V.
-    entry_points:     []Passthrough_Shader_Entry_Point,
+    entry_points:      []Passthrough_Shader_Entry_Point,
     // Handle assigned by the device's shader module table.
-    handle:           VK_Shader_Module_Handle,
+    handle:            VK_Shader_Module_Handle,
 }
 
 /*
@@ -209,8 +218,9 @@ vk_shader_module_get_reflection :: proc(
     loc := #caller_location,
 ) -> ^shader.Reflect_Reflection {
     impl := vk_shader_module_get_impl(shader_module, loc)
-    // `compiled` is zero for raw SPIR-V, so its `reflection` field is nil.
-    return impl.compiled.reflection
+    // Raw SPIR-V modules have no reflection; package modules use their
+    // synthetic reflection view.
+    return impl.reflection
 }
 
 /*
@@ -249,14 +259,19 @@ vk_shader_module_get_entry_point_io :: proc(
         &device_impl.shader_modules,
         unpack_handle(VK_Shader_Module_Handle, shader_module.handle),
     )
-    if impl == nil || impl.compiled.module == nil || impl.compiled.reflection == nil {
+    if impl == nil || impl.reflection == nil || impl.reflection.module == nil {
         return .Unavailable
     }
-    entry := shader_io_find_reflected_entry(impl.compiled.reflection, stage, entry_point)
+    entry := shader_io_find_reflected_entry(impl.reflection, stage, entry_point)
     if entry == nil {
         return .NotFound
     }
-    if !shader_io_append_entry_from_reflection(impl.compiled.module, entry^, inputs, outputs) {
+    if !shader_io_append_entry_from_reflection(
+        impl.reflection.module,
+        entry^,
+        inputs,
+        outputs,
+    ) {
         return .Unavailable
     }
     return .Found
@@ -295,10 +310,10 @@ vk_shader_module_get_bind_group_count :: proc(
         &device_impl.shader_modules,
         unpack_handle(VK_Shader_Module_Handle, shader_module.handle),
     )
-    if impl == nil || impl.compiled.module == nil || impl.compiled.reflection == nil {
+    if impl == nil || impl.reflection == nil {
         return 0, false
     }
-    reflection := impl.compiled.reflection
+    reflection := impl.reflection
     entry := shader_io_find_reflected_entry(reflection, stage, entry_point)
     if entry == nil {
         return 0, false
@@ -532,12 +547,27 @@ vk_create_shader_module_internal :: proc(
 
     code: []u32
     compiled: Wgsl_Compile_Result
+    pkg: ^Shader_Package
+    package_words: []u32
+    package_reflection: Shader_Package_Reflection
 
     // Pick the SPIR-V words to hand to Vulkan; WGSL is compiled in-process.
     #partial switch source in descriptor.source {
     case Shader_Source_SPIRV:
         // Raw words go straight to `vkCreateShaderModule`.
         code = source.code
+    case Shader_Source_Package:
+        package_ok: bool
+        pkg, package_words, package_reflection, package_ok = vk_shader_package_prepare(
+            device,
+            source.data,
+            impl.allocator,
+            loc,
+        )
+        if !package_ok {
+            return {}
+        }
+        code = package_words
     case Shader_Source_WGSL:
         // Compile WGSL to SPIR-V using the device's allowed generator options.
         compiled = compile_wgsl_module(
@@ -584,20 +614,37 @@ vk_create_shader_module_internal :: proc(
     vk_shader_module: vk.ShaderModule
     if res := impl.fp.CreateShaderModule(impl.vk_device, &create_info, nil, &vk_shader_module);
        res != .SUCCESS {
-        // Drop compiled WGSL data before reporting the failed Vulkan call.
+        // Drop compiled WGSL or package ownership before reporting failure.
         wgsl_compile_result_destroy(&compiled)
+        if pkg != nil {
+            shader_package_reflection_destroy(&package_reflection)
+            if package_words != nil {
+                delete(package_words, impl.allocator)
+            }
+            shader_package_destroy(pkg)
+            free(pkg, impl.allocator)
+        }
         vk_try(device, res, "vkCreateShaderModule", loc)
         return {}
     }
 
+    module_reflection := package_reflection.reflection
+    if pkg == nil {
+        module_reflection = compiled.reflection
+    }
+
     // Transfer the native module and metadata into the device's table.
     _, shader_module_handle := add_impl(&impl.shader_modules, VK_Shader_Module_Impl {
-        device           = device,
-        vk_shader_module = vk_shader_module,
+        device             = device,
+        vk_shader_module   = vk_shader_module,
         // Ownership of `compiled` (when present) moves into the entry.
-        compiled         = compiled,
+        compiled           = compiled,
+        reflection         = module_reflection,
+        shader_package     = pkg,
+        package_words      = package_words,
+        package_reflection = package_reflection,
         // Clone the metadata so callers can free their descriptor arrays.
-        entry_points     = vk_shader_module_entry_points_clone(entry_points, impl.allocator),
+        entry_points       = vk_shader_module_entry_points_clone(entry_points, impl.allocator),
     })
     // Labels are cloned into the device store, so `descriptor.label` is borrowed.
     vk_label_set(&impl.labels, .Shader_Module, pack_handle(shader_module_handle), descriptor.label)
@@ -758,6 +805,14 @@ vk_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_lo
         device_impl := vk_device_get_impl(impl.device, loc)
         // Free CPU-side ownership now; pipelines keep no reflection pointers.
         wgsl_compile_result_destroy(&impl.compiled)
+        if impl.shader_package != nil {
+            shader_package_reflection_destroy(&impl.package_reflection)
+            if impl.package_words != nil {
+                delete(impl.package_words, device_impl.allocator)
+            }
+            shader_package_destroy(impl.shader_package)
+            free(impl.shader_package, device_impl.allocator)
+        }
         vk_shader_module_entry_points_destroy(impl.entry_points, device_impl.allocator)
         // Defer the native object until earlier submissions have retired.
         resource: VK_Deferred_Resource = VK_Deferred_Shader_Module {

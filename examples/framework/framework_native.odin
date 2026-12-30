@@ -14,6 +14,11 @@ import "vendor:glfw"
 // Local packages
 import gpu "../../gpu"
 
+when !ODIN_DEBUG {
+    // `fmt` is only used by the debug window-title stats block.
+    _ :: fmt
+}
+
 OS :: struct {
     window: glfw.WindowHandle,
 }
@@ -29,6 +34,9 @@ os_init :: proc(title: string, width, height: u32) {
     c_title := strings.clone_to_cstring(title, ta)
 
     glfw.WindowHint(glfw.CLIENT_API, glfw.NO_API)
+    if capture_window_hidden() {
+        glfw.WindowHint(glfw.VISIBLE, 0)
+    }
     g_ctx.os.window = glfw.CreateWindow(i32(width), i32(height), c_title, nil, nil)
     assert(g_ctx.os.window != nil)
 
@@ -79,7 +87,9 @@ os_run :: proc() {
         last_tick = time.tick_now()
 
         when ODIN_DEBUG {
-            update_window_title(delta)
+            if !capture_active() {
+                update_window_title(delta)
+            }
         }
 
         if !iterate_frame(delta) {
@@ -151,11 +161,17 @@ when ODIN_DEBUG {
 }
 
 get_framebuffer_size :: proc() -> (width, height: u32) {
+    if capture_active() {
+        return g_ctx.width, g_ctx.height
+    }
     iw, ih := glfw.GetFramebufferSize(g_ctx.os.window)
     return u32(iw), u32(ih)
 }
 
 get_time :: proc() -> f32 {
+    if capture_active() {
+        return capture_get_time()
+    }
     return f32(glfw.GetTime())
 }
 

@@ -282,7 +282,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> bool {
     defer gpu.command_buffer_release(cmd)
 
     gpu.queue_submit(ctx.queue, {cmd})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
     return true
 }
 
@@ -436,7 +436,7 @@ create_pipeline :: proc(
 }
 
 create_pipelines :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "gltf_viewer")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/gltf_viewer")
     defer gpu.shader_module_release(shader_module)
 
     vertex_buffers := []gpu.Vertex_Buffer_Layout {

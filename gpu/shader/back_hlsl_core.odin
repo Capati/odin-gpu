@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 
+import artifact "artifact"
+
 /*
 Public entry points and shared state of the HLSL backend.
 
@@ -233,6 +235,8 @@ Hlsl_Output :: struct {
     source:      string,
     // Binding sidecar consumed by the Direct3D backend.
     bindings:    string,
+    // Structured binding metadata for package emission.
+    metadata:    artifact.D3D11_Entry_Metadata,
 }
 
 /*
@@ -265,6 +269,7 @@ hlsl_result_destroy :: proc(result: ^Hlsl_Result) {
         delete(output.entry_point, result.allocator)
         delete(output.source, result.allocator)
         delete(output.bindings, result.allocator)
+        hlsl_metadata_destroy(output.metadata, result.allocator)
     }
     delete(result.outputs)
     for dg in result.diagnostics {
@@ -318,6 +323,8 @@ Hlsl_Temp_Output :: struct {
     source:      string,
     // Binding sidecar for the Direct3D backend.
     bindings:    string,
+    // Structured binding metadata for package emission.
+    metadata:    artifact.D3D11_Entry_Metadata,
 }
 
 /*
@@ -885,6 +892,7 @@ hlsl_compile :: proc(m: ^Ir_Module, options := HLSL_OPTIONS_DEFAULT) -> Hlsl_Res
             stage       = output.stage,
             source      = strings.clone(output.source, result.allocator),
             bindings    = strings.clone(output.bindings, result.allocator),
+            metadata    = hlsl_metadata_clone(output.metadata, result.allocator),
         })
     }
     return result
@@ -936,6 +944,7 @@ hlsl_compile_entry_point :: proc(
         stage       = ep.stage,
         source      = strings.to_string(sb^),
         bindings    = hlsl_build_binding_sidecar(&e),
+        metadata    = hlsl_build_metadata(&e),
     }
     return output, true
 }

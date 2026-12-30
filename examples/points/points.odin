@@ -14,7 +14,6 @@ package points
 
 // Core
 import la "core:math/linalg"
-import "core:time"
 
 // Local packages
 import "../../gpu"
@@ -79,7 +78,7 @@ State :: struct {
         textured:   bool,
         size:       f32,
     },
-    start:              time.Tick,
+    start:              f32,
     mu_ctx:             mu.Context,
     mu_renderer:        mur.Renderer,
     rpass:              struct {
@@ -124,7 +123,7 @@ init_vertex_buffer :: proc(ctx: ^app.Application) {
 
 update_uniform_buffer_data :: proc(ctx: ^app.Application) {
     // Get current timestamp
-    now := f32(time.duration_seconds(time.tick_since(state.start)))
+    now := app.get_time() - state.start
 
     // Set the size in the uniform values
     state.ubo_vs.size = state.settings.size
@@ -381,7 +380,7 @@ init_bind_group :: proc(ctx: ^app.Application) {
 }
 
 init_pipelines :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "points")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/points")
     defer gpu.shader_module_release(shader_module)
 
     // Color blend state
@@ -519,7 +518,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     init_pipelines(ctx)
     init_microui(ctx)
 
-    state.start = time.tick_now()
+    state.start = app.get_time()
 
     return true
 }
@@ -601,7 +600,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

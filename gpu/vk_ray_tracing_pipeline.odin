@@ -223,7 +223,7 @@ vk_rt_stage_build :: proc(
     // Build override specialization from the module reflection and options.
     specialization_info, specialization_ok := vk_build_specialization_info(
         device,
-        module_impl.compiled.reflection,
+        module_impl.reflection,
         stage.compilation_options,
     )
     if !specialization_ok {

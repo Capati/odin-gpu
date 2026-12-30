@@ -82,7 +82,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         },
     }
 
-    shader_module := app.load_shader(ctx.device, #directory, "fractal_cube")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/fractal_cube")
     defer gpu.shader_module_release(shader_module)
 
     state.bind_group_layout = gpu.device_create_bind_group_layout(ctx.device, {
@@ -401,7 +401,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 
     gpu.queue_submit(ctx.queue, {cmd})
     activate_pending_feedback(ctx)
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

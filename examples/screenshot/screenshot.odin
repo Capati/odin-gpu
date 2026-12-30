@@ -310,7 +310,7 @@ vertices, triangle-list topology, CCW front face, `.Back` culling, depth
 test/write with `.Less_Equal`, and one swapchain-format color target.
 */
 init_pipeline :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "screenshot")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/screenshot")
     defer gpu.shader_module_release(shader_module)
 
     depth_state := app.create_depth_stencil_state(
@@ -741,7 +741,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
         save_screenshot()
     }
 
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

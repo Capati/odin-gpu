@@ -6,6 +6,8 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+import artifact "artifact"
+
 
 @(private = "file")
 hlsl_features_from_unit :: proc(unit: ^Wgsl_Translation_Unit) -> valid_Features {
@@ -1888,4 +1890,46 @@ fn fs() -> @location(0) vec4<f32> {
         "f8 uniform standard layout",
         "uniform layout mismatch",
     )
+}
+
+@(test)
+test_hlsl_structured_metadata :: proc(t: ^testing.T) {
+    src := `
+struct U { c: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+struct Out {
+    @builtin(position) p: vec4<f32>,
+    @location(0) c: vec4<f32>,
+};
+@vertex fn vs_main(@location(0) pos: vec4<f32>) -> Out {
+    var o: Out;
+    o.p = pos;
+    o.c = u.c;
+    return o;
+}
+`
+    result, ok := hlsl_compile_source(t, src, "structured metadata")
+    if !ok { return }
+    defer hlsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) != 1 { return }
+    meta := result.outputs[0].metadata
+    testing.expect_value(t, len(meta.bindings), 1)
+    if len(meta.bindings) == 1 {
+        b := meta.bindings[0]
+        testing.expect_value(t, b.group, u32(0))
+        testing.expect_value(t, b.binding, u32(0))
+        testing.expect_value(t, b.class, artifact.D3D11_Register_Class.Cbv)
+        testing.expect_value(t, b.register, u32(0))
+        testing.expect_value(t, b.role, artifact.D3D11_Binding_Role.Default)
+    }
+    testing.expect_value(t, len(meta.resources), 1)
+    testing.expect_value(t, len(meta.inputs), 1)
+    if len(meta.inputs) == 1 {
+        testing.expect_value(t, meta.inputs[0].semantic_name, "TEXCOORD")
+        testing.expect_value(t, meta.inputs[0].semantic_index, u32(0))
+        testing.expect_value(t, meta.inputs[0].component_type, artifact.D3D11_Component_Type.Float32)
+        testing.expect_value(t, meta.inputs[0].mask, u8(0xF))
+    }
+    testing.expect_value(t, meta.internal_register, u32(13))
 }

@@ -418,7 +418,7 @@ disabled (fields still match the pass depth format), reference alpha blending
 group sampled in the fragment stage.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "text_overlay")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/text_overlay")
     defer gpu.shader_module_release(shader_module)
 
     mesh_depth := app.create_depth_stencil_state(
@@ -908,7 +908,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

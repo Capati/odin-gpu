@@ -426,14 +426,14 @@ init_pipelines :: proc(ctx: ^app.Application) {
     display_module := app.load_shader(
         ctx.device,
         #directory,
-        "compute_image_processing",
+        "shaders/compute_image_processing",
     )
     defer gpu.shader_module_release(display_module)
 
     filters_module := app.load_shader(
         ctx.device,
         #directory,
-        "compute_image_processing_filters",
+        "shaders/compute_image_processing_filters",
     )
     defer gpu.shader_module_release(filters_module)
 
@@ -702,7 +702,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

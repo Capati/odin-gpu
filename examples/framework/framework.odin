@@ -182,6 +182,10 @@ run :: proc(
     g_ctx.height = desc.height if desc.height != 0 else DEFAULT_WINDOW_HEIGHT
     g_ctx.desc.sample_count = desc.sample_count if desc.sample_count != 0 else 1
 
+    // Optional deterministic capture overrides size and seeds randomness before
+    // the example's init callback runs.
+    capture_configure(&g_ctx.width, &g_ctx.height)
+
     // Create window
     os_init(desc.title, g_ctx.width, g_ctx.height)
     defer if !ok {os_quit()}
@@ -617,6 +621,19 @@ release_current_frame :: proc(self: ^Frame_Texture) {
     if self.texture != {} {
         gpu.texture_release(self.texture)
     }
+}
+
+// Presents the acquired frame and runs optional deterministic capture before
+// presentation. Examples should call this instead of `gpu.surface_texture_present`.
+present_frame :: proc(frame: Frame_Texture, loc := #caller_location) -> gpu.Status {
+    if capture_active() {
+        capture_present(frame)
+    }
+    status := gpu.surface_texture_present(frame, loc)
+    if capture_active() {
+        capture_after_present()
+    }
+    return status
 }
 
 resize_surface :: proc(width, height: u32) {

@@ -385,12 +385,12 @@ init_pipeline :: proc(ctx: ^app.Application) {
 
     shader_module: gpu.Shader_Module
     if state.has_immediates {
-        shader_module = app.load_shader(ctx.device, #directory, "immediates")
+        shader_module = app.load_shader(ctx.device, #directory, "shaders/immediates")
     } else {
         shader_module = app.load_shader(
             ctx.device,
             #directory,
-            "immediates_fallback",
+            "shaders/immediates_fallback",
         )
     }
     defer gpu.shader_module_release(shader_module)
@@ -742,7 +742,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

@@ -246,7 +246,7 @@ init_bind_group :: proc(ctx: ^app.Application) {
 init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "game_of_life"
 
-    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/" + SHADER_NAME)
     defer gpu.shader_module_release(shader_module)
 
     state.compute_pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
@@ -422,7 +422,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

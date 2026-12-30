@@ -537,7 +537,7 @@ vk_create_device :: proc(
     impl.backend = .Vulkan
     impl.is_embedded = false
     impl.tracks_resources = true
-    impl.shader_sources = {.SPIRV, .WGSL}
+    impl.shader_sources = {.SPIRV, .WGSL, .Package}
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, impl.allocator)
     }

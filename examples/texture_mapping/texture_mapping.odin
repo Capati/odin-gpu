@@ -311,7 +311,7 @@ reference pipeline; culling is disabled because the quad has no back-face
 requirement. The fragment stage writes to the swapchain color format.
 */
 init_pipeline :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "texture_mapping")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/texture_mapping")
     defer gpu.shader_module_release(shader_module)
 
     depth_state := app.create_depth_stencil_state(
@@ -633,7 +633,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

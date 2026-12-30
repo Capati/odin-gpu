@@ -16,7 +16,6 @@ package compute_shader
 
 // Core
 import "core:math"
-import "core:time"
 
 // Local packages
 import "../../gpu"
@@ -63,7 +62,7 @@ State :: struct {
     render_pipeline:         gpu.Render_Pipeline,
     particle_count:          u32,
     params:                  Sim_Params,
-    start:                   time.Tick,
+    start:                   f32,
 
     // Cache the render pass descriptor
     rpass: struct {
@@ -203,7 +202,7 @@ init_bind_group :: proc(ctx: ^app.Application) {
 init_pipelines :: proc(ctx: ^app.Application) {
     SHADER_NAME :: "compute_shader"
 
-    shader_module := app.load_shader(ctx.device, #directory, SHADER_NAME)
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/" + SHADER_NAME)
     defer gpu.shader_module_release(shader_module)
 
     state.compute_pipeline_layout = gpu.device_create_pipeline_layout(ctx.device, {
@@ -277,14 +276,14 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     init_bind_group(ctx)
     init_pipelines(ctx)
 
-    state.start = time.tick_now()
+    state.start = app.get_time()
 
     return true
 }
 
 update_params :: proc(ctx: ^app.Application, dt: f32) {
     state.params.resolution = {f32(ctx.width), f32(ctx.height)}
-    state.params.time = f32(time.duration_seconds(time.tick_since(state.start)))
+    state.params.time = app.get_time() - state.start
     // Clamp so a long stall does not launch every particle out of the field.
     state.params.delta = math.clamp(dt, 0.0, 1.0 / 15.0)
 
@@ -333,7 +332,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

@@ -54,10 +54,19 @@ wgslc --check shader.wgsl    # validate only (default)
 wgslc --spirv shader.wgsl    # SPIR-V (.spv)
 wgslc --glsl shader.wgsl     # GLSL ES + .glsl.bindings v2 sidecars
 wgslc --hlsl shader.wgsl     # HLSL + .bindings metadata
+wgslc --package --spirv shader.wgsl  # self-contained .odsp package
 ```
 
-`--check` parses, lowers to IR and validates. `-o` sets the output path for a
+`--package` writes one `.odsp` package per input; `--spirv`, `--dxbc`, `--hlsl`
+and `--glsl` select payloads (SPIR-V is the default), `--dxbc` runs FXC, and
+`--no-wgsl` omits the default WGSL payload. The examples keep their `.wgsl`
+sources and generated `.odsp` packages in `<example>/shaders/` and rebuild
+them with `python examples/build_shaders.py`.
+
+`--check` parses, lowers to IR and validates. `--o` sets the output path for a
 single input, and `--entry` selects one entry point for `--glsl` and `--hlsl`.
+`--glsl` also accepts `--glsl-target` (`es_3_0` default, `es_3_1`, `es_3_2`,
+`gl_3_3` through `gl_4_5`); targets that support compute emit compute shaders.
 `--hlsl` also accepts `--shader-model` (default `5_0`), `--compiler` (`fxc`,
 `dxc_2018`, `dxc_2021`) and `--binding-spaces` for D3D12-style register spaces
 per bind group.

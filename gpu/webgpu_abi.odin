@@ -121,9 +121,11 @@ function that reads or writes it.
 #assert(size_of(Shader_Source_GLSL) == 28)
 #assert(offset_of(Shader_Source_GLSL, bindings) == 20)
 #assert(size_of(Shader_Source_SLANG) == 20)
+#assert(size_of(Shader_Source_HLSL) == 20)
 #assert(size_of(Shader_Source_MSL) == 20)
 #assert(size_of(Shader_Source_Metallib) == 20)
 #assert(size_of(Shader_Source_WGSL) == 8)
+#assert(size_of(Shader_Source_Package) == 16)
 
 // -----------------------------------------------------------------------------
 // ComputePipelineDescriptor (`Compute_Pipeline_Descriptor`)

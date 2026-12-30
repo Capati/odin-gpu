@@ -184,7 +184,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_present(ctx.surface)
+    app.present_frame(frame)
 
     // Drain deferred deletions periodically. Polling every frame is not needed
     // (the submit above already flushes writes) and adds lock traffic.

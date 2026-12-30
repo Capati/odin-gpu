@@ -110,7 +110,7 @@ vk_create_compute_pipeline :: proc(
     // Encode pipeline overrides into Vulkan specialization constants.
     specialization_info, specialization_ok := vk_build_specialization_info(
         device,
-        module_impl.compiled.reflection,
+        module_impl.reflection,
         descriptor.compilation_options,
     )
     if !specialization_ok {

@@ -25,7 +25,6 @@ import "base:runtime"
 import "core:image"
 import "core:math"
 import la "core:math/linalg"
-import "core:time"
 
 import _ "core:image/jpeg"
 
@@ -59,7 +58,7 @@ State :: struct {
     projection:              la.Matrix4f32,
     model:                   la.Matrix4f32,
     inverse_view_projection: la.Matrix4f32,
-    start:                   time.Tick,
+    start:                   f32,
 
     rpass: struct {
         colors:     [1]gpu.Render_Pass_Color_Attachment,
@@ -157,7 +156,7 @@ init_uniform_buffer :: proc(ctx: ^app.Application) {
 }
 
 update_uniform_buffer :: proc(ctx: ^app.Application) {
-    elapsed := f32(time.duration_seconds(time.tick_since(state.start)))
+    elapsed := app.get_time() - state.start
     now := elapsed / 0.8
 
     // Slowly rotate the view, with a small pitch oscillation.
@@ -227,7 +226,7 @@ init_bind_group :: proc(ctx: ^app.Application) {
 }
 
 init_pipeline :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "cubemap")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/cubemap")
     defer gpu.shader_module_release(shader_module)
 
     layout := gpu.device_create_pipeline_layout(ctx.device, {
@@ -282,7 +281,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     init_bind_group_layout(ctx)
     init_bind_group(ctx)
     init_pipeline(ctx)
-    state.start = time.tick_now()
+    state.start = app.get_time()
     update_uniform_buffer(ctx)
     return true
 }
@@ -308,7 +307,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     cmd := gpu.command_encoder_finish(encoder)
     defer gpu.command_buffer_release(cmd)
     gpu.queue_submit(ctx.queue, {cmd})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
     return true
 }
 

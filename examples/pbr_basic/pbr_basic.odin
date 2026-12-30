@@ -489,7 +489,7 @@ stride, `.Instance` step mode). The pipeline uses CCW front faces with `.Back`
 culling, depth test/write with `.Less_Equal`, and one swapchain-format target.
 */
 init_pipeline :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "pbr_basic")
+    shader_module := app.load_shader(ctx.device, #directory, "shaders/pbr_basic")
     defer gpu.shader_module_release(shader_module)
 
     depth_state := app.create_depth_stencil_state(
@@ -849,7 +849,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

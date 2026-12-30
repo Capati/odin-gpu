@@ -16,10 +16,11 @@ import d3dcompiler "vendor:directx/d3d_compiler"
 D3D11 shader-module creation, reflection metadata and compiled-shader caching.
 
 Shader modules accept WGSL (compiled through the shared HLSL backend and parsed
-per-entry binding maps) or precompiled DXBC bytecode with its binding map. This
-file parses/validates binding metadata, creates and caches native shader objects
-per stage/variant, compiles HLSL to DXBC, reports compilation messages and owns
-module/variant/compiled-shader lifetimes.
+per-entry binding maps), HLSL source with its binding map, or precompiled DXBC
+bytecode with its binding map. This file parses/validates binding metadata,
+creates and caches native shader objects per stage/variant, compiles HLSL to
+DXBC, reports compilation messages and owns module/variant/compiled-shader
+lifetimes.
 */
 
 /*
@@ -2075,7 +2076,130 @@ d3d11_create_shader_module_wgsl :: proc(
 }
 
 /*
-Creates a D3D11 shader module from either WGSL or DXBC source.
+Publishes a single-stage D3D11 shader module from DXBC bytecode and metadata.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `device_impl`: D3D11 device owning the shader-module table.
+- `label`: Debug label, cloned into module storage.
+- `stage`: Shader stage of the single compiled entry point.
+- `dxbc`: DXBC bytecode, copied into module storage.
+- `metadata`: Parsed binding map; ownership of its slices transfers to the
+  module.
+
+Returns:
+
+- A new `Shader_Module` handle.
+*/
+@(private = "file")
+d3d11_publish_single_stage_module :: proc(
+    device: Device,
+    device_impl: ^D3D11_Device_Impl,
+    label: string,
+    stage: Shader_Stage,
+    dxbc: []u8,
+    metadata: D3D11_DXBC_Metadata,
+) -> Shader_Module {
+    impl_ptr, module_handle := add_impl(&device_impl.shader_modules, D3D11_Shader_Module_Impl {
+            base = _Shader_Module_Impl{device = device},
+            allocator = device_impl.allocator,
+        })
+    impl_ptr.label = strings.clone(label, device_impl.allocator)
+    impl_ptr.stage = stage
+    impl_ptr.dxbc = make([]u8, len(dxbc), device_impl.allocator)
+    copy(impl_ptr.dxbc, dxbc)
+    impl_ptr.bindings = metadata.bindings
+    impl_ptr.resources = metadata.resources
+    impl_ptr.inputs = metadata.inputs
+    impl_ptr.builtins = metadata.builtins
+    return new_handle(Shader_Module, device, module_handle)
+}
+
+/*
+Creates a D3D11 shader module from HLSL source and its binding sidecar.
+
+Inputs:
+
+- `device`: Device that will own the module.
+- `descriptor`: Shader-module descriptor carrying the debug label.
+- `src`: HLSL source using the `oda_main` entry point and its v2 flat-D3D11
+  binding sidecar.
+
+Returns:
+
+- A new `Shader_Module` handle, or `{}` when metadata parsing or HLSL
+  compilation fails.
+
+Note:
+
+- Parses the v2 sidecar, checks the D3D11 vertex builtin-offset contract, then
+  compiles the HLSL to DXBC at module creation with D3DCompile. The resulting
+  single-stage module shares the DXBC module path for caching and validation.
+*/
+@(private = "file")
+d3d11_create_shader_module_hlsl :: proc(
+    device: Device,
+    descriptor: Shader_Module_Descriptor,
+    src: Shader_Source_HLSL,
+    loc := #caller_location,
+) -> Shader_Module {
+    device_impl := d3d11_device_get_impl(device, loc)
+
+    // HLSL sources carry the same v2 binding map as precompiled DXBC.
+    metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
+        src.bindings,
+        device_impl.allocator,
+    )
+    if !bindings_ok {
+        gpu_report_validation_error(device, bindings_err, loc)
+        return {}
+    }
+    if src.stage == .Vertex {
+        builtins := metadata.builtins
+        if (builtins.uses_vertex_id || builtins.uses_instance_id) &&
+           !builtins.has_offset_contract {
+            d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
+            gpu_report_validation_error(
+                device,
+                "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
+                "D3D11 builtin-offset contract",
+                loc,
+            )
+            return {}
+        }
+    }
+
+    // Compile HLSL to DXBC; the sidecar's entry point is always `oda_main`.
+    dxbc, compile_err, compile_ok := d3d11_compile_hlsl_to_dxbc(
+        device_impl,
+        src.shader,
+        src.stage,
+        "oda_main",
+        loc,
+    )
+    if !compile_ok {
+        if len(compile_err) > 0 {
+            gpu_report_validation_error(device, compile_err, loc)
+            delete(compile_err, device_impl.allocator)
+        }
+        d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
+        return {}
+    }
+    module := d3d11_publish_single_stage_module(
+        device,
+        device_impl,
+        descriptor.label,
+        src.stage,
+        dxbc,
+        metadata,
+    )
+    delete(dxbc, device_impl.allocator)
+    return module
+}
+
+/*
+Creates a D3D11 shader module from WGSL, HLSL or DXBC source.
 
 Inputs:
 
@@ -2089,8 +2213,9 @@ Returns:
 
 Note:
 
-- WGSL dispatches to the WGSL compilation path; DXBC parses its binding map,
-  validates vertex builtin metadata and copies bytecode/reflection metadata.
+- WGSL dispatches to the WGSL compilation path; HLSL parses its binding map and
+  compiles to DXBC at creation; DXBC parses its binding map, validates vertex
+  builtin metadata and copies bytecode/reflection metadata.
 */
 d3d11_create_shader_module_impl :: proc(
     device: Device,
@@ -2101,6 +2226,9 @@ d3d11_create_shader_module_impl :: proc(
     device_impl := d3d11_device_get_impl(device, loc)
     if wgsl_src, is_wgsl := descriptor.source.(Shader_Source_WGSL); is_wgsl {
         return d3d11_create_shader_module_wgsl(device, descriptor, wgsl_src, loc)
+    }
+    if hlsl_src, is_hlsl := descriptor.source.(Shader_Source_HLSL); is_hlsl {
+        return d3d11_create_shader_module_hlsl(device, descriptor, hlsl_src, loc)
     }
     src, is_dxbc := descriptor.source.(Shader_Source_DXBC)
     if !is_dxbc {
@@ -2137,20 +2265,14 @@ d3d11_create_shader_module_impl :: proc(
     }
 
     // Publish the single-stage DXBC module and copy its bytecode/metadata.
-    impl_ptr, module_handle := add_impl(&device_impl.shader_modules, D3D11_Shader_Module_Impl {
-            base = _Shader_Module_Impl{device = device},
-            allocator = device_impl.allocator,
-        })
-    impl_ptr.label = strings.clone(descriptor.label, device_impl.allocator)
-    impl_ptr.stage = src.stage
-    impl_ptr.dxbc = make([]u8, len(src.bytecode), device_impl.allocator)
-    copy(impl_ptr.dxbc, src.bytecode)
-    impl_ptr.bindings = metadata.bindings
-    impl_ptr.resources = metadata.resources
-    impl_ptr.inputs = metadata.inputs
-    impl_ptr.builtins = metadata.builtins
-
-    return new_handle(Shader_Module, device, module_handle)
+    return d3d11_publish_single_stage_module(
+        device,
+        device_impl,
+        descriptor.label,
+        src.stage,
+        src.bytecode,
+        metadata,
+    )
 }
 
 /*

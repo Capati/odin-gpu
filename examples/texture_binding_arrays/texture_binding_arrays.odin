@@ -556,7 +556,7 @@ The default mode matches wgpu's example: non-uniform indexing when available,
 uniform indexing otherwise.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
-    base_module := app.load_shader(ctx.device, #directory, "texture_binding_arrays")
+    base_module := app.load_shader(ctx.device, #directory, "shaders/texture_binding_arrays")
     defer gpu.shader_module_release(base_module)
 
     state.pipeline_uniform = create_pipeline(
@@ -576,7 +576,7 @@ init_pipelines :: proc(ctx: ^app.Application) {
         non_uniform_module := app.load_shader(
             ctx.device,
             #directory,
-            "texture_binding_arrays_non_uniform",
+            "shaders/texture_binding_arrays_non_uniform",
         )
         defer gpu.shader_module_release(non_uniform_module)
 
@@ -822,7 +822,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     defer gpu.command_buffer_release(cmdbuf)
 
     gpu.queue_submit(ctx.queue, {cmdbuf})
-    gpu.surface_texture_present(frame)
+    app.present_frame(frame)
 
     return true
 }

@@ -1570,6 +1570,33 @@
                 },
 
                 {
+                    "name": "Build Compute Image Processing",
+                    "cmd": ["python", "build.py", "compute_image_processing"]
+                },
+                {
+                    "name": "Build Compute Image Processing [release]",
+                    "cmd": ["python", "build.py", "compute_image_processing", "release"]
+                },
+                {
+                    "name": "Build Compute Image Processing (WebGPU)",
+                    "cmd": ["python", "build.py", "compute_image_processing", "web"]
+                },
+                {
+                    "name": "Run Compute Image Processing",
+                    "cmd": ["python", "build.py", "compute_image_processing", "run"]
+                },
+                {
+                    "name": "Run Compute Image Processing (GL)",
+                    "cmd": ["python", "build.py", "compute_image_processing", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute Image Processing (D3D11)",
+                    "cmd": ["python", "build.py", "compute_image_processing", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Compute Shader",
                     "cmd": ["python", "build.py", "compute_shader"]
                 },

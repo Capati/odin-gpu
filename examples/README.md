@@ -54,6 +54,7 @@ python build.py <name> run
 - [CPU Based Particle System](#cpu-based-particle-system)
 - [Deferred Shading](#deferred-shading)
 - [Parallax Mapping](#parallax-mapping)
+- [Compute Image Processing](#compute-image-processing)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -401,6 +402,14 @@ is sampled at explicit LOD 0, and an orbiting light casts moving highlights over
 the surface while an orbit camera lets you inspect the displacement from every
 side.
 
+### Compute Image Processing
+
+Applies Emboss, Edge detect and Sharpen 3x3 convolution filters to a 1024x1024
+image with a compute shader writing into a storage texture, then displays the
+original on the left and the filtered result on the right. Exercises compute
+pipelines, `textureLoad`/`textureStore`, a compute-written storage texture
+sampled by a later render pass, and two viewports sharing one pipeline.
+
 ### Compute Shader
 
 A compute pass integrates a particle field in an in-place read/write storage
@@ -408,12 +417,14 @@ buffer, then a render pass draws that buffer as instanced quads in the same
 frame. Exercises compute pipeline creation, `compute_pass_dispatch_workgroups`,
 and the compute-to-vertex barrier between the two passes.
 
-Each example keeps its shaders in a single readable `.wgsl` file at the
-example's root, with the vertex, fragment and (where needed) compute entry
-points together. Vulkan builds compile that WGSL to SPIR-V with the in-tree
-compiler; the web build hands the same source to WebGPU or, on the WebGL2
-fallback, to the in-tree WGSL to GLSL ES translator. There are no per-backend
-shader artifacts to rebuild.
+Examples keep their shaders in readable `.wgsl` files at the example root,
+usually one module with the vertex, fragment and (where needed) compute entry
+points together; some examples (for example `compute_image_processing` or
+`ray_traced_triangle`) keep compute and display bindings in a second module for
+clarity. Vulkan builds compile that WGSL to SPIR-V with the in-tree compiler;
+the web build hands the same source to WebGPU or, on the WebGL2 fallback, to
+the in-tree WGSL to GLSL ES translator. There are no per-backend shader
+artifacts to rebuild.
 
 ### Game of Life
 

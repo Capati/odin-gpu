@@ -1,5 +1,23 @@
 # Changelog
 
+## [30/12/2026]
+
+### Added
+
+- `examples/compute_image_processing/`: compute shader image processing example
+  (ported from SaschaWillems/Vulkan's `computeshader`): applies Emboss, Edge
+  detect and Sharpen 3x3 convolution filters to a 1024x1024 RGBA8 WebGPU logo
+  KTX image with
+  three compute pipelines (16x16 workgroups), writes the result to a write-only
+  `RGBA8_Unorm` storage texture with `textureStore`, and samples that texture
+  after the compute pass in the same command encoder. The render pass displays
+  the original image on the left and the filtered result on the right using two
+  viewports that share one quad pipeline, uniform buffer, and vertex/index
+  buffers while switching between input and result bind groups. Includes the
+  ImGui Shader combo and the full 11-level source mip chain; runs on Vulkan,
+  D3D11, desktop OpenGL 4.3+ and browser WebGPU (WebGL2 lacks compute and
+  storage resources).
+
 ## [29/12/2026]
 
 ### Added

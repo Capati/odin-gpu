@@ -722,6 +722,134 @@ hlsl_write_io_qualifiers :: proc(
 }
 
 /*
+Returns the element count of a WGSL clip-distance array type.
+
+Inputs:
+
+- `m`: module owning the type table.
+- `ty`: type handle to inspect.
+
+Returns:
+
+- The element count (1..8) and true for `array<f32, N>`, or (0, false)
+  otherwise.
+*/
+hlsl_clip_distance_count :: proc(m: ^Ir_Module, ty: Ir_Type_Handle) -> (u32, bool) {
+    if int(ty) >= len(m.types) {
+        return 0, false
+    }
+    arr, is_arr := ir_type_get(m, ty).inner.(Ir_Array_Type)
+    if !is_arr {
+        return 0, false
+    }
+    base, is_scalar := ir_type_get(m, arr.base).inner.(Ir_Scalar_Type)
+    if !is_scalar || base.kind != .F32 {
+        return 0, false
+    }
+    size, is_const := arr.size.(Ir_Array_Const)
+    if !is_const || size.count < 1 || size.count > 8 {
+        return 0, false
+    }
+    return size.count, true
+}
+
+/*
+Returns the HLSL field name of one split clip-distance output chunk.
+
+Inputs:
+
+- `is_output`: direction of the IO field (clip distances are output-only).
+- `path`: entry point IO path of the clip-distance array.
+- `chunk`: chunk index (0 for distances 0..3, 1 for distances 4..7).
+
+Returns:
+
+- The generated field name allocated with the temporary allocator.
+*/
+hlsl_clip_distance_field_name :: proc(
+    is_output: bool,
+    path: string,
+    chunk: int,
+) -> string {
+    prefix := is_output ? "oda_out" : "oda_in"
+    base := hlsl_io_field_name(prefix, path)
+    return fmt.aprintf("%s_clip%d", base, chunk, allocator = context.temp_allocator)
+}
+
+/*
+Writes the HLSL type of one clip-distance chunk.
+
+Inputs:
+
+- `sb`: builder receiving the type name.
+- `count`: chunk component count (1..4).
+
+Returns:
+
+- False when the vector type name cannot be spelled.
+*/
+hlsl_write_clip_distance_chunk_type :: proc(sb: ^strings.Builder, count: u32) -> bool {
+    if count == 1 {
+        strings.write_string(sb, "float")
+        return true
+    }
+    return hlsl_write_vector_type_name(sb, .F32, u8(count))
+}
+
+/*
+Emits the HLSL output fields for a WGSL `clip_distances` builtin.
+
+Like Tint's HLSL shader-IO pass, the WGSL `array<f32, N>` is split into one or
+two fields: `SV_ClipDistance0` carries elements 0..3 (as `float`..`float4`) and
+`SV_ClipDistance1` carries elements 4..7 when present.
+
+Inputs:
+
+- `e`: emitter holding the module.
+- `sb`: builder receiving the field declarations.
+- `ty`: WGSL array type of the clip distances.
+- `path`: entry point IO path used to name the fields.
+
+Returns:
+
+- True when the fields were written, false after a diagnostic.
+*/
+hlsl_emit_clip_distance_fields :: proc(
+    e: ^Hlsl_Emitter,
+    sb: ^strings.Builder,
+    ty: Ir_Type_Handle,
+    path: string,
+) -> bool {
+    count, ok := hlsl_clip_distance_count(e.m, ty)
+    if !ok {
+        hlsl_emit_unsupported(
+            e,
+            ir_type_get(e.m, ty).span,
+            "HLSL clip_distances must be a fixed array<f32, 1..8>",
+        )
+        return false
+    }
+    chunks := 1 if count <= 4 else 2
+    for chunk in 0 ..< chunks {
+        size: u32
+        if chunk == 0 {
+            size = min(count, 4)
+        } else {
+            size = count - 4
+        }
+        field := hlsl_clip_distance_field_name(true, path, chunk)
+        strings.write_string(sb, "    ")
+        if !hlsl_write_clip_distance_chunk_type(sb, size) {
+            return false
+        }
+        strings.write_byte(sb, ' ')
+        strings.write_string(sb, field)
+        fmt.sbprintf(sb, " : SV_ClipDistance%d;\n", chunk)
+    }
+    return true
+}
+
+/*
 Writes one field of an entry point IO struct.
 
 A builtin uses the fixed HLSL type of its system value, a location uses the
@@ -751,6 +879,19 @@ hlsl_emit_io_struct_field :: proc(
 ) -> bool {
     if !hlsl_entry_io_needs_field(e, binding) {
         return false
+    }
+    // Clip distances expand into one or two output fields with SV_ClipDistance.
+    if bi, is_builtin := binding.(Ir_Io_Builtin);
+       is_builtin && bi.builtin == .Clip_Distances {
+        if !is_output {
+            hlsl_emit_unsupported(
+                e,
+                e.ep.span,
+                "HLSL supports clip distances only as a vertex shader output",
+            )
+            return false
+        }
+        return hlsl_emit_clip_distance_fields(e, sb, ty, path)
     }
     // A binding without a semantic has no place in the struct.
     semantic, sem_ok := hlsl_write_io_semantic(e, ty, binding, is_output)
@@ -1262,6 +1403,84 @@ hlsl_emit_entry_inputs :: proc(e: ^Hlsl_Emitter, fn: ^Ir_Function, indent: int) 
 }
 
 /*
+Writes the assignments that fill one result struct's clip-distance fields.
+
+The WGSL result holds one `array<f32, N>`, while the HLSL output struct holds
+one or two `SV_ClipDistanceN` vector fields. Each chunk is constructed from the
+array elements (or zeroed when the wrapper falls off the end).
+
+Inputs:
+
+- `e`: emitter holding the module.
+- `ty`: WGSL array type of the clip distances.
+- `path`: IO path of the clip-distance value inside the result.
+- `value_expr`: HLSL expression of the array value; ignored when `zero` is true.
+- `zero`: true to zero-initialize the fields instead of reading `value_expr`.
+- `indent`: indentation level of the emitted assignments.
+
+Returns:
+
+- True when the assignments were written, false after a diagnostic.
+*/
+hlsl_emit_entry_clip_distance_output :: proc(
+    e: ^Hlsl_Emitter,
+    ty: Ir_Type_Handle,
+    path: string,
+    value_expr: string,
+    zero: bool,
+    indent: int,
+) -> bool {
+    count, ok := hlsl_clip_distance_count(e.m, ty)
+    if !ok {
+        hlsl_emit_unsupported(
+            e,
+            ir_type_get(e.m, ty).span,
+            "HLSL clip_distances must be a fixed array<f32, 1..8>",
+        )
+        return false
+    }
+    chunks := 1 if count <= 4 else 2
+    for chunk in 0 ..< chunks {
+        size: u32
+        offset: u32
+        if chunk == 0 {
+            size = min(count, 4)
+            offset = 0
+        } else {
+            size = count - 4
+            offset = 4
+        }
+        hlsl_write_indent_n(e.sb, indent)
+        strings.write_string(e.sb, "oda_ret.")
+        strings.write_string(e.sb, hlsl_clip_distance_field_name(true, path, chunk))
+        strings.write_string(e.sb, " = ")
+        if zero {
+            if size == 1 {
+                strings.write_string(e.sb, "0.0")
+            } else {
+                hlsl_write_zero_vector(e.sb, .F32, u8(size))
+            }
+        } else if size == 1 {
+            fmt.sbprintf(e.sb, "%s[%d]", value_expr, offset)
+        } else {
+            if !hlsl_write_vector_type_name(e.sb, .F32, u8(size)) {
+                return false
+            }
+            strings.write_byte(e.sb, '(')
+            for i in 0 ..< size {
+                if i > 0 {
+                    strings.write_string(e.sb, ", ")
+                }
+                fmt.sbprintf(e.sb, "%s[%d]", value_expr, offset + i)
+            }
+            strings.write_byte(e.sb, ')')
+        }
+        strings.write_string(e.sb, ";\n")
+    }
+    return true
+}
+
+/*
 Writes the assignments that fill the result struct from one value.
 
 Inputs:
@@ -1287,8 +1506,20 @@ hlsl_emit_entry_output_assign_rec :: proc(
 ) -> bool {
     sb := e.sb
     if b, has := binding.?; has {
-        if bi, ok := b.(Ir_Io_Builtin); ok && bi.builtin == .Num_Workgroups {
-            return true
+        if bi, ok := b.(Ir_Io_Builtin); ok {
+            if bi.builtin == .Num_Workgroups {
+                return true
+            }
+            if bi.builtin == .Clip_Distances {
+                return hlsl_emit_entry_clip_distance_output(
+                    e,
+                    ty,
+                    path,
+                    value_expr,
+                    false,
+                    indent,
+                )
+            }
         }
         hlsl_write_indent_n(sb, indent)
         strings.write_string(sb, "oda_ret.")
@@ -1358,8 +1589,20 @@ hlsl_emit_entry_output_zero_rec :: proc(
 ) -> bool {
     sb := e.sb
     if b, has := binding.?; has {
-        if bi, ok := b.(Ir_Io_Builtin); ok && bi.builtin == .Num_Workgroups {
-            return true
+        if bi, ok := b.(Ir_Io_Builtin); ok {
+            if bi.builtin == .Num_Workgroups {
+                return true
+            }
+            if bi.builtin == .Clip_Distances {
+                return hlsl_emit_entry_clip_distance_output(
+                    e,
+                    ty,
+                    path,
+                    "",
+                    true,
+                    indent,
+                )
+            }
         }
         hlsl_write_indent_n(sb, indent)
         strings.write_string(sb, "oda_ret.")

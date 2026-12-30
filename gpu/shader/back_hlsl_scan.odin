@@ -2070,7 +2070,8 @@ hlsl_validate_builtin_binding :: proc(
         if !is_output {
             supported = b == .Vertex_Index || b == .Instance_Index
         } else {
-            supported = b == .Position
+            // Vertex outputs can carry position and clip distances.
+            supported = b == .Position || b == .Clip_Distances
         }
     case .Fragment:
         if !is_output {
@@ -2117,7 +2118,11 @@ hlsl_validate_builtin_binding :: proc(
         return true
     }
     if b == .Clip_Distances {
-        hlsl_emit_unsupported(e, span, "HLSL does not support clip distances")
+        hlsl_emit_unsupported(
+            e,
+            span,
+            "HLSL supports clip distances only as a vertex shader output",
+        )
         return false
     }
     if b == .View_Index {

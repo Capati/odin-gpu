@@ -79,6 +79,66 @@ test_d3d11_item4_capability_probes :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_d3d11_device_format_support_query :: proc(t: ^testing.T) {
+    fixture, ok := d3d11_test_fixture()
+    if !ok {
+        return
+    }
+    defer d3d11_test_fixture_destroy(fixture)
+
+    features, format_ok := gpu.device_get_texture_format_features(
+        fixture.device,
+        .RGBA8_Unorm,
+    )
+    testing.expect(t, format_ok, "RGBA8_Unorm should require no optional feature")
+    testing.expect(t, .Render_Attachment in features.allowed_usages)
+    testing.expect(t, .Texture_Binding in features.allowed_usages)
+    testing.expect(
+        t,
+        gpu.device_format_supports(
+            fixture.device,
+            .RGBA8_Unorm,
+            {.Render_Attachment, .Texture_Binding},
+        ),
+    )
+    testing.expect(
+        t,
+        !gpu.device_format_supports(
+            fixture.device,
+            .RGBA8_Unorm,
+            {.Storage_Atomic},
+        ),
+    )
+    // A format whose required device feature is disabled must report false.
+    testing.expect(
+        t,
+        !gpu.device_format_supports(
+            fixture.device,
+            .R16_Unorm,
+            {.Texture_Binding},
+        ),
+    )
+
+    // HDR bloom picks its float targets through this query; D3D11 supports
+    // RGBA16_Float render targets natively.
+    float_features, float_ok := gpu.device_get_texture_format_features(
+        fixture.device,
+        .RGBA16_Float,
+    )
+    testing.expect(t, float_ok)
+    testing.expect(t, .Render_Attachment in float_features.allowed_usages)
+    testing.expect(
+        t,
+        gpu.device_format_supports(
+            fixture.device,
+            .RGBA16_Float,
+            {.Render_Attachment, .Texture_Binding},
+        ),
+    )
+    testing.expect_value(t, g_d3d11_test_errors, 0)
+}
+
+@(test)
 test_d3d11_conservative_rasterization_pipeline :: proc(t: ^testing.T) {
     fixture, ok := d3d11_test_fixture()
     if !ok {

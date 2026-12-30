@@ -406,6 +406,70 @@ device_has_features :: proc(
 }
 
 /*
+Returns the texture-format features available for `format` on `device`.
+
+Inputs:
+
+- `device`: Device whose format capabilities are queried.
+- `format`: Texture format to inspect.
+
+Returns:
+
+- Features and allowed usages for the format, plus `ok` when any device
+  feature required by the format is enabled.
+
+Note:
+
+- OpenGL/GLES/WebGL2 devices always report the adapter's real format
+  capabilities, such as whether WebGL2 exposes a renderable float format
+  through an extension. On other backends the adapter-specific capabilities
+  are used when `Feature_Name.Texture_Adapter_Specific_Format_Features` is
+  enabled; otherwise the query reports WebGPU's guaranteed format features.
+*/
+device_get_texture_format_features :: proc(
+    device: Device,
+    format: Texture_Format,
+    loc := #caller_location,
+) -> (
+    features: Texture_Format_Features,
+    ok: bool,
+) {
+    return device_describe_format_features(device, format, loc)
+}
+
+/*
+Reports whether `device` supports `format` with every usage in `usages`.
+
+Inputs:
+
+- `device`: Device whose format capabilities are queried.
+- `format`: Texture format to inspect.
+- `usages`: Texture usages the format must support together.
+
+Returns:
+
+- `true` when the format requires no disabled feature and allows all `usages`.
+
+Note:
+
+- Wraps `device_get_texture_format_features()`; examples use this before
+  creating render targets when a format is optional on a backend, such as
+  `RGBA16_Float` render targets on WebGL2 without `EXT_color_buffer_float`.
+- OpenGL/GLES/WebGL2 always use adapter capabilities. On other backends,
+  adapter-specific results require `Texture_Adapter_Specific_Format_Features`
+  to be enabled; enable it through `optional_features`.
+*/
+device_format_supports :: proc(
+    device: Device,
+    format: Texture_Format,
+    usages: Texture_Usages,
+    loc := #caller_location,
+) -> bool {
+    features, ok := device_get_texture_format_features(device, format, loc)
+    return ok && (features.allowed_usages & usages) == usages
+}
+
+/*
 Pops the innermost error scope and returns a future for its result.
 
 The callback receives `.Error` when the scope stack is empty. On native backends

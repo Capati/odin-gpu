@@ -42,6 +42,37 @@ test_gl_backend_type_follows_context_kind :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_gl_float_render_targets_require_extensions :: proc(t: ^testing.T) {
+    // Without color-buffer float extensions, half-float textures stay
+    // sampleable but are not render attachments; the backend does not emulate
+    // float render targets.
+    caps := gpu.GL_Capabilities {
+        version = gl.Version{major = 3, minor = 0, is_embedded = true},
+    }
+    half := gpu.gl_texture_format_capabilities(&caps, {}, .RGBA16_Float)
+    testing.expect(t, .Sampled in half)
+    testing.expect(t, .Color_Attachment not_in half)
+    testing.expect(t, .Color_Attachment_Blend not_in half)
+    full := gpu.gl_texture_format_capabilities(&caps, {}, .RGBA32_Float)
+    testing.expect(t, .Color_Attachment not_in full)
+
+    // A half-float color buffer extension enables RGBA16F attachments only.
+    caps.has_half_float_color = true
+    half = gpu.gl_texture_format_capabilities(&caps, {}, .RGBA16_Float)
+    testing.expect(t, .Color_Attachment in half)
+    testing.expect(t, .Color_Attachment_Blend in half)
+    full = gpu.gl_texture_format_capabilities(&caps, {}, .RGBA32_Float)
+    testing.expect(t, .Color_Attachment not_in full)
+
+    // Full float render-target support enables RGBA32F attachments/blending.
+    caps.has_float_color = true
+    caps.has_float_blend = true
+    full = gpu.gl_texture_format_capabilities(&caps, {}, .RGBA32_Float)
+    testing.expect(t, .Color_Attachment in full)
+    testing.expect(t, .Color_Attachment_Blend in full)
+}
+
+@(test)
 test_gl_multi_draw_capability_gates :: proc(t: ^testing.T) {
     desktop_40 := gpu.GL_Capabilities{version = gl.Version{major = 4, minor = 0}}
     desktop_43 := gpu.GL_Capabilities{version = gl.Version{major = 4, minor = 3}}

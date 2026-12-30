@@ -274,6 +274,7 @@ Feature_Name :: enum i32 {
     // Supported platforms:
     //
     // - Vulkan (mainly on Desktop GPUs)
+    // - Direct3D 11 (SV_ClipDistance0/1)
     // - Metal
     // - GL (Desktop or `GL_EXT_clip_cull_distance`)
     // - WebGPU
@@ -369,9 +370,12 @@ Feature_Name :: enum i32 {
     //
     // - Vulkan
     // - DX12
+    // - Direct3D 11
     // - Metal
+    // - OpenGL/OpenGL ES/WebGL2 (adapter format capabilities)
     //
-    // This is a native only feature.
+    // WebGPU browsers do not expose this feature; their guaranteed format
+    // table is used instead. This is a native and WebGL2 feature.
     Texture_Adapter_Specific_Format_Features,
     // Allows `multi_draw_indirect_count` and
     // `multi_draw_indexed_indirect_count`, which read the actual number of draw

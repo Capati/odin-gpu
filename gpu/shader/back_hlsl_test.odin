@@ -1559,6 +1559,135 @@ fn cs_main() {
 
 
 @(test)
+test_hlsl_clip_distances_vertex_output :: proc(t: ^testing.T) {
+    if !hlsl_validate_hlsl_available() {
+        return
+    }
+    for count in 1 ..= 8 {
+        count_text := fmt.aprintf("%d", count, allocator = context.temp_allocator)
+        src := strings.concatenate(
+            {
+                "enable clip_distances;\n",
+                "struct VSOut {\n",
+                "    @builtin(position) pos: vec4<f32>,\n",
+                "    @builtin(clip_distances) clip: array<f32, ",
+                count_text,
+                ">,\n",
+                "};\n",
+                "@vertex\n",
+                "fn vs_main() -> VSOut {\n",
+                "    var out: VSOut;\n",
+                "    out.pos = vec4<f32>(0.0, 1.0, 0.0, 1.0);\n",
+                "    out.clip[0] = 0.5;\n",
+                "    return out;\n",
+                "}\n",
+            },
+            context.temp_allocator,
+        )
+        label := fmt.aprintf(
+            "hlsl clip distances %d",
+            count,
+            allocator = context.temp_allocator,
+        )
+        result, ok := hlsl_compile_source(t, src, label, Hlsl_Options{})
+        if !ok {
+            continue
+        }
+        defer hlsl_result_destroy(&result)
+        testing.expect_value(t, len(result.outputs), 1)
+        if len(result.outputs) != 1 {
+            continue
+        }
+        out := result.outputs[0]
+        testing.expectf(
+            t,
+            strings.contains(out.source, "SV_ClipDistance0"),
+            "%s: missing SV_ClipDistance0\n%s",
+            label,
+            out.source,
+        )
+        testing.expectf(
+            t,
+            strings.contains(out.source, "oda_out_r_1_clip0 = "),
+            "%s: missing clip0 assignment\n%s",
+            label,
+            out.source,
+        )
+        chunk0_size := min(count, 4)
+        chunk1_size := max(count - 4, 0)
+        if chunk0_size == 1 {
+            testing.expect(
+                t,
+                strings.contains(
+                    out.source,
+                    "float oda_out_r_1_clip0 : SV_ClipDistance0;",
+                ),
+            )
+        } else {
+            field := fmt.aprintf(
+                "float%d oda_out_r_1_clip0 : SV_ClipDistance0;",
+                chunk0_size,
+                allocator = context.temp_allocator,
+            )
+            testing.expectf(
+                t,
+                strings.contains(out.source, field),
+                "%s: missing field '%s'\n%s",
+                label,
+                field,
+                out.source,
+            )
+        }
+        if chunk1_size > 0 {
+            testing.expectf(
+                t,
+                strings.contains(out.source, "SV_ClipDistance1"),
+                "%s: missing SV_ClipDistance1\n%s",
+                label,
+                out.source,
+            )
+            testing.expectf(
+                t,
+                strings.contains(out.source, "oda_out_r_1_clip1 = "),
+                "%s: missing clip1 assignment\n%s",
+                label,
+                out.source,
+            )
+        } else {
+            testing.expect(
+                t,
+                !strings.contains(out.source, "SV_ClipDistance1"),
+                "counts <= 4 must not declare SV_ClipDistance1",
+            )
+        }
+        if chunk1_size == 1 {
+            testing.expect(
+                t,
+                strings.contains(
+                    out.source,
+                    "float oda_out_r_1_clip1 : SV_ClipDistance1;",
+                ),
+            )
+        } else if chunk1_size > 1 {
+            field := fmt.aprintf(
+                "float%d oda_out_r_1_clip1 : SV_ClipDistance1;",
+                chunk1_size,
+                allocator = context.temp_allocator,
+            )
+            testing.expectf(
+                t,
+                strings.contains(out.source, field),
+                "%s: missing field '%s'\n%s",
+                label,
+                field,
+                out.source,
+            )
+        }
+        testing.expect(t, validate_output(t, out, Hlsl_Options{}, label))
+    }
+}
+
+@(test)
 test_hlsl_f8_extensions :: proc(t: ^testing.T) {
     depth_src := `
 @fragment

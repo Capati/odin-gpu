@@ -552,7 +552,14 @@ device_describe_format_features :: proc(
     // formats never require the zero-valued feature.
     ok = required_features == {} || device_has_feature(device, required_features)
 
-    if device_has_feature(device, .Texture_Adapter_Specific_Format_Features) {
+    // OpenGL/GLES/WebGL2 are downlevel backends for WebGPU format guarantees,
+    // so always consult the adapter's probed capabilities there instead of
+    // assuming the guaranteed table. Other backends use adapter-specific
+    // capabilities only when the device opts into
+    // Texture_Adapter_Specific_Format_Features.
+    backend := device_backend(device, loc)
+    downlevel := backend == .OpenGL || backend == .OpenGLES
+    if device_has_feature(device, .Texture_Adapter_Specific_Format_Features) || downlevel {
         features = device_texture_format_features(device, format, loc)
     } else {
         features = texture_format_guaranteed_format_features(format, device_features[:], loc)

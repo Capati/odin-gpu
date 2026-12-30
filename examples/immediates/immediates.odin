@@ -15,9 +15,11 @@ variables.
 
 Immediate data is capped at `gpu.MAX_IMMEDIATE_DATA_BYTES` (64 bytes) per
 pipeline layout, so `Immediates` has to stay small; it is 32 bytes here. The
-`Immediates` feature is available on native Vulkan, Direct3D 11 and OpenGL, and
-on the web through WebGPU (browsers exposing the `immediate_address_space` WGSL
-extension) and WebGL2.
+`Immediates` feature is optional: Vulkan, Direct3D 11, OpenGL and WebGL2 grant
+it, and WebGPU grants it when the browser exposes `immediate_address_space` and
+`setImmediates`. On WebGPU browsers without that extension, the example switches
+to a portable fallback using a dynamic-offset uniform buffer at group 1 and the
+`immediates_fallback.wgsl` shader, so it still runs there.
 
 The sphere mesh is generated procedurally (a UV sphere) so the example does not
 depend on the asset submodule. An ImGui overlay toggles ring rotation and
@@ -56,6 +58,12 @@ SPHERE_MODEL_SCALE :: 0.5
 // UV sphere tessellation: longitude segments around, latitude rings pole to pole.
 SPHERE_SEGMENTS :: 32
 SPHERE_RINGS    :: 16
+
+// WebGPU fallback layout: dynamic uniform offsets must be aligned to the
+// device's minimum alignment (at most 256 bytes in WebGPU), so each sphere's
+// 32-byte Immediates block gets its own 256-byte slot.
+IMMEDIATE_FALLBACK_STRIDE :: 256
+IMMEDIATE_FALLBACK_SIZE   :: SPHERE_COUNT * IMMEDIATE_FALLBACK_STRIDE
 
 /*
 Vertex layout for the generated sphere mesh. Attributes are 3-float vectors at
@@ -125,6 +133,13 @@ State :: struct {
 
     // Render pipeline whose layout carries the `Immediates` block.
     pipeline:          gpu.Render_Pipeline,
+
+    // Whether the device granted `Feature_Name.Immediates`. When false (some
+    // WebGPU browsers), the fallback uniform-buffer path is used instead.
+    has_immediates:        bool,
+    immediate_group_layout: gpu.Bind_Group_Layout,
+    immediate_group:        gpu.Bind_Group,
+    immediate_buffer:       gpu.Buffer,
 
     camera:            app.Camera,
     depth_texture:     app.Depth_Stencil_Texture,
@@ -301,22 +316,88 @@ init_bind_group :: proc(ctx: ^app.Application) {
 }
 
 /*
-Creates the render pipeline. The pipeline layout declares the immediate block
-size, which must cover the shader's `var<immediate>`; depth testing is enabled
-and blending is off.
+Creates the render pipeline and selects the native or fallback data path.
+
+Native path: when the device granted `Feature_Name.Immediates`, the pipeline
+layout declares `immediate_size = size_of(Immediates)` and the shader uses
+`var<immediate>`.
+
+Fallback path: on WebGPU browsers without the immediate extension, group 1
+binds a dynamic-offset uniform buffer storing one 256-byte-aligned `Immediates`
+slot per sphere, and `immediates_fallback.wgsl` declares the block as
+`@group(1) @binding(0) var<uniform>`. Depth testing is enabled and blending is
+off in both paths.
 */
 init_pipeline :: proc(ctx: ^app.Application) {
-    shader_module := app.load_shader(ctx.device, #directory, "immediates")
+    state.has_immediates = gpu.device_has_feature(ctx.device, .Immediates)
+
+    pipeline_layout_descriptor := gpu.Pipeline_Layout_Descriptor {
+        label = TITLE + " - Pipeline layout",
+    }
+    if state.has_immediates {
+        pipeline_layout_descriptor.bind_group_layouts =
+            []gpu.Bind_Group_Layout{state.bind_group_layout}
+        // Must be at least the size of the shader's `var<immediate>`.
+        pipeline_layout_descriptor.immediate_size = size_of(Immediates)
+    } else {
+        state.immediate_group_layout = gpu.device_create_bind_group_layout(
+            ctx.device,
+            {
+                label = TITLE + " - Immediate fallback layout",
+                entries = {
+                    {
+                        binding = 0,
+                        visibility = {.Vertex},
+                        type = gpu.Buffer_Binding_Layout {
+                            type               = .Uniform,
+                            has_dynamic_offset = true,
+                            min_binding_size   = size_of(Immediates),
+                        },
+                    },
+                },
+            },
+        )
+        state.immediate_buffer = gpu.device_create_buffer(ctx.device, {
+            label = TITLE + " - Immediate fallback buffer",
+            usage = {.Uniform, .Copy_Dst},
+            size  = IMMEDIATE_FALLBACK_SIZE,
+        })
+        state.immediate_group = gpu.device_create_bind_group(
+            ctx.device,
+            {
+                label = TITLE + " - Immediate fallback bind group",
+                layout = state.immediate_group_layout,
+                entries = {
+                    {
+                        binding = 0,
+                        resource = gpu.Buffer_Binding {
+                            buffer = state.immediate_buffer,
+                            offset = 0,
+                            size   = size_of(Immediates),
+                        },
+                    },
+                },
+            },
+        )
+        pipeline_layout_descriptor.bind_group_layouts =
+            []gpu.Bind_Group_Layout{state.bind_group_layout, state.immediate_group_layout}
+    }
+
+    shader_module: gpu.Shader_Module
+    if state.has_immediates {
+        shader_module = app.load_shader(ctx.device, #directory, "immediates")
+    } else {
+        shader_module = app.load_shader(
+            ctx.device,
+            #directory,
+            "immediates_fallback",
+        )
+    }
     defer gpu.shader_module_release(shader_module)
 
     pipeline_layout := gpu.device_create_pipeline_layout(
         ctx.device,
-        {
-            label              = TITLE + " - Pipeline layout",
-            bind_group_layouts = {state.bind_group_layout},
-            // Must be at least the size of the shader's `var<immediate>`.
-            immediate_size     = size_of(Immediates),
-        },
+        pipeline_layout_descriptor,
     )
     defer gpu.pipeline_layout_release(pipeline_layout)
 
@@ -474,7 +555,22 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
     im.SetNextWindowPos({16, 16}, .FirstUseEver)
     im.Begin("Immediates")
     im.Text("Each sphere's color and position is sent per draw")
-    im.Text("as immediate data, without a uniform buffer or bind group.")
+    if state.has_immediates {
+        switch gpu.device_backend(ctx.device) {
+        case .Vulkan:
+            im.Text("as native push constants (no uniform buffer or bind group).")
+        case .D3D11:
+            im.Text("as immediates emulated with an internal constant buffer.")
+        case .OpenGL, .OpenGLES:
+            im.Text("as immediates emulated with shader uniform variables.")
+        case .WebGPU:
+            im.Text("as native immediate data (no uniform buffer or bind group).")
+        case .Undefined, .Null, .D3D12, .Metal:
+            im.Text("as immediate data via render_pass_set_immediates.")
+        }
+    } else {
+        im.Text("through the uniform-buffer fallback (no immediate data).")
+    }
     im.Separator()
     im.Checkbox("Rotate ring", &state.settings.rotate)
     im.SliderFloat("Rotation speed", &state.settings.rotate_speed, -2.0, 2.0)
@@ -556,6 +652,15 @@ quit :: proc(ctx: ^app.Application) {
     im.DestroyContext()
 
     gpu.render_pipeline_release(state.pipeline)
+    if state.immediate_group != {} {
+        gpu.bind_group_release(state.immediate_group)
+    }
+    if state.immediate_buffer != {} {
+        gpu.buffer_release(state.immediate_buffer)
+    }
+    if state.immediate_group_layout != {} {
+        gpu.bind_group_layout_release(state.immediate_group_layout)
+    }
     gpu.bind_group_release(state.bind_group)
     gpu.bind_group_layout_release(state.bind_group_layout)
     app.depth_stencil_texture_uninit(&state.depth_texture)
@@ -576,6 +681,23 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     if frame.skip {return true}
     defer app.release_current_frame(&frame)
 
+    immediates: [SPHERE_COUNT]Immediates
+    for sphere, i in state.spheres {
+        immediates[i] = immediates_for(sphere)
+    }
+    if !state.has_immediates {
+        // Dynamic-offset uniform buffer path: fill every sphere's 256-byte
+        // slot before recording the pass.
+        for immed, i in immediates {
+            gpu.queue_write_buffer(
+                queue = ctx.queue,
+                buffer = state.immediate_buffer,
+                offset = u64(i * IMMEDIATE_FALLBACK_STRIDE),
+                data = gpu.to_bytes(immed),
+            )
+        }
+    }
+
     state.rpass.colors[0].view = frame.view
 
     encoder := gpu.device_create_command_encoder(ctx.device)
@@ -589,16 +711,25 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     gpu.render_pass_set_index_buffer(rpass, state.indices, .Uint16, 0, gpu.WHOLE_SIZE)
     gpu.render_pass_set_bind_group(rpass, 0, state.bind_group)
 
-    for sphere in state.spheres {
-        immediates := immediates_for(sphere)
-        // The API copies the bytes into the command stream, so the stack-local
-        // payload only has to live for this call.
-        gpu.render_pass_set_immediates(
-            rpass,
-            0,
-            rawptr(&immediates),
-            uint(size_of(immediates)),
-        )
+    for immed, i in immediates {
+        if state.has_immediates {
+            // The API copies the bytes into the command stream, so the
+            // stack-local payload only has to live for this call.
+            gpu.render_pass_set_immediates(
+                rpass,
+                0,
+                rawptr(&immediates[i]),
+                uint(size_of(Immediates)),
+            )
+        } else {
+            offsets := [1]u32{u32(i * IMMEDIATE_FALLBACK_STRIDE)}
+            gpu.render_pass_set_bind_group(
+                rpass,
+                1,
+                state.immediate_group,
+                offsets[:],
+            )
+        }
         gpu.render_pass_draw_indexed(rpass, state.index_count, 1, 0, 0, 0)
     }
 
@@ -634,14 +765,16 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
 }
 
 /*
-Requests the `Immediates` feature and the adapter's limits (the default downlevel
-limits have `max_immediate_size = 0`).
+Requests `Immediates` optionally and the adapter's limits (the default downlevel
+limits have `max_immediate_size = 0`). When the adapter does not advertise
+immediates (for example some WebGPU browsers), the example falls back to its
+dynamic-offset uniform-buffer path instead of failing device creation.
 */
 main :: proc() {
     app.run(
         app.Application_Descriptor {
             title              = TITLE,
-            required_features  = []gpu.Feature_Name{.Immediates},
+            optional_features  = []gpu.Feature_Name{.Immediates},
             use_adapter_limits = true,
             init_cb            = init,
             iterate_cb         = iterate,

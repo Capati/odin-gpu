@@ -1,10 +1,12 @@
 /*
 HDR bloom shader module. The scene pass renders the skybox (`vs_skybox` /
 `fs_skybox`) and the selected object (`vs_object` / `fs_object`) into two
-RGBA16F targets: the exposed HDR colour and the bright parts used for bloom.
-`fs_blur_horizontal` and `fs_blur_vertical` run the separable Gaussian bloom
-filter, and `fs_composition` copies the scene target to the swapchain before
-the vertical bloom pass is blended additively over it.
+offscreen targets (RGBA16F when available, RGBA8 LDR fallback otherwise): the
+exposed HDR colour and the bright parts used for bloom. The shader applies
+exposure and outputs `[0, 1]` colours, so the same code works for both target
+formats. `fs_blur_horizontal` and `fs_blur_vertical` run the separable Gaussian
+bloom filter, and `fs_composition` copies the scene target to the swapchain
+before the vertical bloom pass is blended additively over it.
 */
 
 /*

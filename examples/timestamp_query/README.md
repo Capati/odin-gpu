@@ -44,9 +44,10 @@ epoch (~1.8e18), so:
 - `Begin ticks` / `End ticks` are shown in hex: a 20-digit decimal does not fit
   the label buffer, and hex makes a zero or truncated slot obvious.
 
-Nothing is measured when the device lacks `Timestamp_Query`: the example requests
-it via `main`, but if the adapter does not advertise it the UI says so and no
-query resources are created.
+Nothing is measured when the device lacks `Timestamp_Query`: the example lists
+it in `optional_features` in `main`, so the framework enables it only when the
+adapter advertises it. If it is not granted, the device still starts, the UI
+says it is unsupported and no query resources are created.
 
 ## Backend bugs this example found
 

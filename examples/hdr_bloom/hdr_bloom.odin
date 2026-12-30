@@ -11,12 +11,14 @@ fragment shader, matching the reference sample's SDR output.
 Four glTF objects (`sphere`, `teapot`, `torusknot`, `venus`) reflect an HDR
 environment cube map (`uffizi_cube.ktx`) which is also drawn as the skybox.
 The reference uses `R32G32B32A32_SFLOAT` offscreen targets; this port uses the
-web-portable `RGBA16_Float` format.
+web-portable `RGBA16_Float` format when the device can render to it and falls
+back to `RGBA8_Unorm` on WebGL2 contexts without `EXT_color_buffer_float` or
+`EXT_color_buffer_half_float`.
 
 The scene pass uses two color attachments (MRT), a fullscreen triangle for the
 post passes, and an indirect-free additive blend pipeline for the bloom. Runs
-natively (Vulkan, Direct3D 11, OpenGL) and on the web (WebGPU and WebGL2, where
-the backend exposes float render targets).
+natively (Vulkan, Direct3D 11, OpenGL) and on the web (WebGPU and WebGL2, using
+float targets when available and the RGBA8 LDR fallback otherwise).
 
 Ref:
 
@@ -40,8 +42,12 @@ import ktx_app "../framework/ktx"
 
 TITLE :: "HDR Bloom"
 
-// Float offscreen target format shared by the scene, bright and filter passes.
-OFFSCREEN_FORMAT :: gpu.Texture_Format.RGBA16_Float
+// Preferred offscreen target format shared by the scene, bright and filter
+// passes. When the device cannot render to RGBA16_Float (WebGL2 without
+// EXT_color_buffer_float or EXT_color_buffer_half_float), the example selects
+// `LDR_FALLBACK_FORMAT`.
+HDR_FORMAT :: gpu.Texture_Format.RGBA16_Float
+LDR_FALLBACK_FORMAT :: gpu.Texture_Format.RGBA8_Unorm
 
 // Self-contained glTF models from `odin-gpu-assets`; the skybox cube is shared
 // with the `cubemap` example.
@@ -132,6 +138,10 @@ State :: struct {
     // group, so the scene pass never samples its own render attachments.
     dummy_color:        Color_Target,
     depth:              app.Depth_Stencil_Texture,
+
+    // Format of the scene, bright and filter targets. `HDR_FORMAT` when the
+    // device can render to RGBA16_Float, otherwise `LDR_FALLBACK_FORMAT`.
+    offscreen_format:   gpu.Texture_Format,
 
     camera:             app.Camera,
     aspect:             f32,
@@ -258,7 +268,7 @@ init_environment :: proc(ctx: ^app.Application) -> bool {
     )
     assert(load_err == .Success, "Failed to load HDR environment cubemap KTX")
 
-    assert(state.environment.format == OFFSCREEN_FORMAT, "Expected RGBA16_Float KTX source")
+    assert(state.environment.format == HDR_FORMAT, "Expected RGBA16_Float KTX source")
     assert(state.environment.size.width == state.environment.size.height)
     assert(state.environment.size.depth_or_array_layers == 6)
     assert(state.environment.view_dimension == .Cube)
@@ -463,9 +473,10 @@ create_post_pipeline :: proc(
 
 /*
 Creates every pipeline from the shared shader module: the front-culled skybox
-and back-culled reflecting object pipelines (two RGBA16F MRT targets), the
+and back-culled reflecting object pipelines (two offscreen MRT targets), the
 horizontal filter pass, the composition copy and the additive vertical bloom
-pass.
+pass. Offscreen pipeline target formats use `state.offscreen_format`, while the
+composition and additive bloom passes write the swapchain format.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
     shader_module := app.load_shader(ctx.device, #directory, "hdr_bloom")
@@ -504,8 +515,8 @@ init_pipelines :: proc(ctx: ^app.Application) {
                 module      = shader_module,
                 entry_point = "fs_skybox",
                 targets     = {
-                    {format = OFFSCREEN_FORMAT, write_mask = gpu.COLOR_WRITES_ALL},
-                    {format = OFFSCREEN_FORMAT, write_mask = gpu.COLOR_WRITES_ALL},
+                    {format = state.offscreen_format, write_mask = gpu.COLOR_WRITES_ALL},
+                    {format = state.offscreen_format, write_mask = gpu.COLOR_WRITES_ALL},
                 },
             },
             primitive = {
@@ -556,8 +567,8 @@ init_pipelines :: proc(ctx: ^app.Application) {
                 module      = shader_module,
                 entry_point = "fs_object",
                 targets     = {
-                    {format = OFFSCREEN_FORMAT, write_mask = gpu.COLOR_WRITES_ALL},
-                    {format = OFFSCREEN_FORMAT, write_mask = gpu.COLOR_WRITES_ALL},
+                    {format = state.offscreen_format, write_mask = gpu.COLOR_WRITES_ALL},
+                    {format = state.offscreen_format, write_mask = gpu.COLOR_WRITES_ALL},
                 },
             },
             primitive = {
@@ -574,7 +585,7 @@ init_pipelines :: proc(ctx: ^app.Application) {
         ctx,
         shader_module,
         "fs_blur_horizontal",
-        OFFSCREEN_FORMAT,
+        state.offscreen_format,
         nil,
         TITLE + " - bloom horizontal filter pipeline",
     )
@@ -632,7 +643,8 @@ release_color_target :: proc(target: ^Color_Target) {
     }
 }
 
-// Creates one window-sized `RGBA16_Float` render target and its 2D view.
+// Creates one window-sized offscreen render target in `state.offscreen_format`
+// and its 2D view.
 create_color_target :: proc(
     ctx: ^app.Application,
     target: ^Color_Target,
@@ -644,11 +656,33 @@ create_color_target :: proc(
         {
             label = label,
             size = {width, height, 1},
-            format = OFFSCREEN_FORMAT,
+            format = state.offscreen_format,
             usage = {.Render_Attachment, .Texture_Binding},
         },
     )
     target.view = gpu.texture_create_view(target.texture)
+}
+
+/*
+Selects the offscreen target format. Uses `HDR_FORMAT` when the device supports
+rendering to `RGBA16_Float`; otherwise (WebGL2 without a float color-buffer
+extension) selects `LDR_FALLBACK_FORMAT`. The shader already applies exposure
+and writes `[0, 1]` colours, so the same shader and pipeline state work with
+both formats; the fallback only loses 16-bit colour precision. OpenGL/GLES/
+WebGL2 query the adapter's actual capabilities automatically; on other native
+backends the example enables `Texture_Adapter_Specific_Format_Features`
+optionally so this query reflects adapter format support rather than only
+WebGPU's guaranteed feature table.
+*/
+select_offscreen_format :: proc(ctx: ^app.Application) {
+    state.offscreen_format = HDR_FORMAT
+    if !gpu.device_format_supports(
+        ctx.device,
+        HDR_FORMAT,
+        {.Render_Attachment, .Texture_Binding},
+    ) {
+        state.offscreen_format = LDR_FALLBACK_FORMAT
+    }
 }
 
 // Points the cached render pass descriptors at the current target views.
@@ -753,10 +787,17 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
     // imgui.ini remembers a smaller size.
     im.SetNextWindowSizeConstraints({260, 0}, {1000, 1000})
     im.Begin(TITLE)
-    im.Combo("Object type", &state.settings.object_index, "Sphere\x00Teapot\x00Torusknot\x00Venus\x00")
+    im.Combo(
+        "Object type",
+        &state.settings.object_index,
+        "Sphere\x00Teapot\x00Torusknot\x00Venus\x00",
+    )
     im.InputFloat("Exposure", &state.settings.exposure, 0.025, 0.5, "%.3f")
     im.Checkbox("Bloom", &state.settings.bloom)
     im.Checkbox("Skybox", &state.settings.skybox)
+    if state.offscreen_format == LDR_FALLBACK_FORMAT {
+        im.Text("RGBA16F targets unavailable; using RGBA8 fallback.")
+    }
     im.End()
 
     im.Render()
@@ -792,6 +833,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     if !init_environment(ctx) {
         return false
     }
+    select_offscreen_format(ctx)
     init_layouts(ctx)
     init_frame_uniforms(ctx)
     init_pipelines(ctx)
@@ -799,7 +841,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     init_targets(ctx)
     init_imgui(ctx) or_return
 
-    // Offscreen scene pass: clear both HDR targets and the depth attachment.
+    // Offscreen scene pass: clear both scene targets and the depth attachment.
     state.offscreen_pass.colors[0] = gpu.DEFAULT_RENDER_PASS_COLOR_ATTACHMENT
     state.offscreen_pass.colors[0].ops = {
         load        = .Clear,
@@ -818,7 +860,7 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         depth_stencil_attachment = &state.depth.descriptor,
     }
 
-    // Bloom filter pass: single RGBA16F target, cleared before the blur.
+    // Bloom filter pass: single offscreen target, cleared before the blur.
     state.filter_pass.colors[0] = gpu.DEFAULT_RENDER_PASS_COLOR_ATTACHMENT
     state.filter_pass.colors[0].ops = {
         load        = .Clear,
@@ -903,8 +945,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     encoder := gpu.device_create_command_encoder(ctx.device)
     defer gpu.command_encoder_release(encoder)
 
-    // First pass: skybox and selected object into the HDR scene + bright
-    // targets.
+    // First pass: skybox and selected object into the scene + bright targets.
     scene_pass := gpu.command_encoder_begin_render_pass(encoder, state.offscreen_pass.descriptor)
     gpu.render_pass_set_viewport(
         scene_pass,
@@ -1008,13 +1049,21 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
 }
 
 main :: proc() {
+    // Enable adapter-specific format queries where available so
+    // `select_offscreen_format` sees whether RGBA16_Float render targets are
+    // actually supported on backends that require the opt-in (Vulkan/D3D11).
+    // OpenGL/GLES/WebGL2 always consult their probed capabilities, and WebGPU
+    // browsers already guarantee RGBA16_Float renderability.
     app.run(
         app.Application_Descriptor {
-            title      = TITLE,
-            init_cb    = init,
-            iterate_cb = iterate,
-            quit_cb    = quit,
-            event_cb   = event,
+            title             = TITLE,
+            optional_features = []gpu.Feature_Name{
+                .Texture_Adapter_Specific_Format_Features,
+            },
+            init_cb           = init,
+            iterate_cb        = iterate,
+            quit_cb           = quit,
+            event_cb          = event,
         },
     )
 }

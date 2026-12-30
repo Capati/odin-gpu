@@ -664,6 +664,38 @@
                 },
 
                 {
+                    "name": "Build Parallax Mapping",
+                    "cmd": ["python", "build.py", "parallax_mapping"]
+                },
+                {
+                    "name": "Build Parallax Mapping [release]",
+                    "cmd": ["python", "build.py", "parallax_mapping", "release"]
+                },
+                {
+                    "name": "Build Parallax Mapping (WebGPU)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "web"]
+                },
+                {
+                    "name": "Build Parallax Mapping (WebGL)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "web",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Parallax Mapping",
+                    "cmd": ["python", "build.py", "parallax_mapping", "run"]
+                },
+                {
+                    "name": "Run Parallax Mapping (GL)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Parallax Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Minimal",
                     "cmd": ["python", "build.py", "minimal"]
                 },

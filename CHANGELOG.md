@@ -4,6 +4,56 @@
 
 ### Added
 
+- Framework `Application_Descriptor.optional_features`: enables optional device
+  features only when the selected adapter advertises them, letting examples
+  choose native shader paths or portable fallbacks via `gpu.device_has_feature`.
+  `examples/offscreen/` now uses optional `Clip_Distances` to load the native
+  `offscreen_clip.wgsl` (`enable clip_distances;`,
+  `@builtin(clip_distances)`) when granted and `offscreen.wgsl` otherwise;
+  `examples/timestamp_query/` and `examples/texture_binding_arrays/` use the
+  same optional-feature mechanism.
+- `examples/immediates/`: `Immediates` is now requested through
+  `optional_features`; when a WebGPU browser lacks `immediate_address_space` /
+  `setImmediates`, the example uses `immediates_fallback.wgsl` with a 16-slot,
+  256-byte-stride dynamic-offset uniform buffer at group 1 instead of failing
+  device creation. Vulkan, D3D11, OpenGL, WebGL2 and Chrome's WebGPU keep using
+  `var<immediate>`.
+- Added `gpu.device_get_texture_format_features` and
+  `gpu.device_format_supports` public helpers wrapping the format query used by
+  texture/render-pass validation, so examples can check adapter-specific format
+  capabilities such as WebGL2 renderable float formats. OpenGL/GLES/WebGL2
+  devices always report real adapter capabilities as downlevel backends; other
+  backends opt in via `Texture_Adapter_Specific_Format_Features`. Covered by a
+  new D3D11 capability test and GL format capability unit test.
+  `examples/hdr_bloom/` requests `Texture_Adapter_Specific_Format_Features`
+  optionally and selects `RGBA8_Unorm` for its scene, bright and filter targets
+  (and matching pipeline targets) when `RGBA16_Float` render targets are
+  unavailable, keeping the same shader (which already outputs exposed LDR
+  colour) and showing a note in the ImGui overlay.
+  `examples/deferred/` now checks its `RGBA16_Float` G-buffer formats through
+  the same helper and, when unavailable on WebGL2, skips G-buffer/model
+  allocation and displays an unsupported notice instead of failing validation.
+  Float render targets are not emulated in the backend.
+- HLSL backend: added `@builtin(clip_distances)` vertex output support, split
+  into `SV_ClipDistance0`/`SV_ClipDistance1` fields like Tint; D3D11 advertises
+  `Feature_Name.Clip_Distances` again and offscreen takes the native clip path
+  on D3D11. Added HLSL FXC tests for array sizes 1..8 and a D3D11 runtime test
+  verifying actual clipping with five clip distances.
+- `examples/parallax_mapping/`: parallax mapping example (ported from
+  SaschaWillems/Vulkan's `parallaxmapping`): renders one `plane.gltf` scaled
+  0.2 with a `1024x1024` rock color map and a combined normal + height map
+  (height in alpha, single mip), switches between Color only, Normal mapping,
+  Parallax mapping, Steep parallax mapping and Parallax occlusion mapping from
+  the ImGui Mode combo, and lights the surface in tangent space with an
+  orbiting light driven by the wrapped 0.125/s timer. Uses one bind group layout
+  with vertex/fragment uniform buffers and two textures, explicit LOD 0 sampling
+  before the UV border discard, a Pause (P) overlay toggle, and an orbit camera
+  around the plane center with Y-up adaptation of the reference flipped-Y
+  tangent basis. Improves on the reference's fixed 48-layer march with
+  grazing-angle adaptive layer scaling (capped at 128 layers), early exit when
+  the UV leaves the texture, and 4-step binary-search parallax occlusion
+  refinement to remove close-up/grazing terracing while keeping low-end GPU
+  cost bounded.
 - `examples/deferred/`: deferred shading example (ported from
   SaschaWillems/Vulkan's `deferred`): renders armor (three instances) and a
   stone floor into a fixed 2048x2048 three-attachment G-buffer (`RGBA16_Float`

@@ -23,6 +23,11 @@ render target.
   7x7 neighborhood of the offscreen image on the front-facing side of the plane.
 - ImGui overlay checkbox **Display render target** to inspect the raw offscreen
   color image with a fullscreen triangle.
+- Optional native feature selection: the example lists `Clip_Distances` in
+  `Application_Descriptor.optional_features`; when the device grants it, the
+  shaded pipelines use `offscreen_clip.wgsl` with `enable clip_distances;` and
+  `@builtin(clip_distances)`. Otherwise they fall back to the portable
+  `offscreen.wgsl` mesh shaders.
 
 Ref:
 
@@ -119,9 +124,49 @@ position/color/normal attributes. The offscreen pipeline uses front-face
 culling because the Y-mirrored model matrix flips triangle winding. The
 mirror/debug pipelines match the reference's disabled culling.
 
+## Native feature and fallback shaders
+
+`main` requests the reference's clip-distance capability as an optional device
+feature:
+
+```odin
+optional_features = []gpu.Feature_Name{.Clip_Distances}
+```
+
+The framework enables optional features only when the selected adapter
+advertises them. After startup, `init_pipelines` checks
+`gpu.device_has_feature(ctx.device, .Clip_Distances)` and selects the shaded
+mesh shader module:
+
+- **Native path (`offscreen_clip.wgsl`):** when the device grants
+  `Clip_Distances` (Vulkan, D3D11 and WebGPU when available). It starts with
+  `enable clip_distances;`, declares
+  `@builtin(clip_distances) clip_distances: array<f32, 1>` in the vertex
+  output and writes the reference's all-zero clip plane:
+  `dot(vec4(input.position, 1.0), vec4(0.0))`. On D3D11 the HLSL backend emits
+  `SV_ClipDistance0` / `SV_ClipDistance1` output fields (splitting arrays over
+  four elements into two chunks, matching Tint).
+- **Fallback path (`offscreen.wgsl`):** when the feature is not granted
+  (GL/WebGL2 and adapters without clip-distance support). The mesh shaders are
+  identical except for omitting the clip-distance output.
+
+Because the reference clip plane is all zeros, the clip-distance write is a
+no-op for rasterization, so both paths produce the same image. The
+debug/mirror pipelines always use `offscreen.wgsl`.
+
 ## Shaders
 
-`offscreen.wgsl` contains all four entry-point pairs:
+`offscreen.wgsl` holds the portable mesh entry points plus the mirror and
+debug entry points; `offscreen_clip.wgsl` holds the mesh entry points with the
+native clip-distance output:
+
+- **Mesh vertex (`mesh_vs_main`):** computes view-space position
+  `view * model * pos`, passes through the input normal and color, and computes
+  the light vector from `light_pos`. The reference leaves the normal
+  untransformed (no model/view rotation) and uses a world-origin light; the
+  port preserves that quirk so the dragon shading matches upstream. The clip
+  variant additionally writes the zero clip distance from the reference
+  `phong.vert`.
 
 - **Mesh vertex (`mesh_vs_main`):** computes view-space position
   `view * model * pos`, passes through the input normal and color, and computes
@@ -141,10 +186,6 @@ mirror/debug pipelines match the reference's disabled culling.
 - **Debug (`quad_vs_main` / `quad_fs_main`):** emits one fullscreen triangle
   from `@builtin(vertex_index)` and samples the offscreen image at its
   top-left UVs.
-
-The reference `phong.vert` also writes a zero `gl_ClipDistance[0]` from an
-all-zero clip plane (a no-op) and requests `shaderClipDistance`. The port omits
-that no-op so the shader remains portable to WebGPU/WebGL2.
 
 ## Y-up adaptation
 

@@ -53,6 +53,7 @@ python build.py <name> run
 - [Full Screen Radial Blur Effect](#full-screen-radial-blur-effect)
 - [CPU Based Particle System](#cpu-based-particle-system)
 - [Deferred Shading](#deferred-shading)
+- [Parallax Mapping](#parallax-mapping)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -105,8 +106,9 @@ Renders a ring of spheres, passing each sphere's color and position to the
 vertex shader as immediate data (`var<immediate>`) instead of a per-object
 uniform buffer or bind group. Vulkan implements immediates with push constants
 and Direct3D 12 with root constants; Direct3D 11 and OpenGL emulate them.
-Requires the `Immediates` feature; runs natively and on WebGPU/WebGL2 (WebGPU
-needs browser support for the WGSL `immediate_address_space` extension).
+Requests the `Immediates` feature optionally; runs on all backends (WebGPU
+browsers without the WGSL `immediate_address_space` extension use a
+dynamic-offset uniform-buffer fallback).
 
 ### Coordinate System
 
@@ -257,7 +259,8 @@ bright parts), blurs the bright target with a separable 25-tap Gaussian filter
 in a single `RGBA16_Float` target, then composites the scene and blends the
 blurred bloom additively over it. Four glTF objects reflect an HDR environment
 cube map (`uffizi_cube.ktx`), which is also drawn as the skybox. The ImGui
-overlay selects the object, exposure, bloom and skybox toggles.
+overlay selects the object, exposure, bloom and skybox toggles. WebGL2 contexts
+without float render targets fall back to `RGBA8_Unorm` offscreen targets.
 
 ### Specialization Constants
 
@@ -384,7 +387,19 @@ Renders armor and a stone floor into a fixed 2048x2048 three-attachment G-buffer
 then lights the scene from those textures in a fullscreen composition pass with
 six animated point lights. The ImGui **Display** combo switches between the
 final composition and the Position, Normals, Albedo and Specular G-buffer
-channels; `P` or the **Pause (P)** checkbox freezes the light timer.
+channels; `P` or the **Pause (P)** checkbox freezes the light timer. WebGL2
+contexts without float render targets show an unsupported notice instead of
+creating invalid `RGBA16_Float` G-buffer attachments.
+
+### Parallax Mapping
+
+Renders a scaled rock plane with a color map and a combined normal + height map
+(height in alpha) and switches between color-only, normal mapping, parallax
+mapping, steep parallax mapping and parallax occlusion mapping from the ImGui
+**Mode** combo. Lighting is evaluated in tangent space, the normal + height map
+is sampled at explicit LOD 0, and an orbiting light casts moving highlights over
+the surface while an orbit camera lets you inspect the displacement from every
+side.
 
 ### Compute Shader
 

@@ -25,6 +25,12 @@ What this example teaches:
     offscreen render target only on the front-facing side of the plane.
   - ImGui overlay toggle (`Display render target`) to inspect the raw offscreen
     color attachment.
+  - Optional native feature selection: `Application_Descriptor.optional_features`
+    requests `Feature_Name.Clip_Distances`; when the device grants it, the
+    shaded mesh pipelines use `offscreen_clip.wgsl` (WGSL `enable
+    clip_distances;` and `@builtin(clip_distances)`, matching the reference's
+    zero clip-plane write). Otherwise the portable `offscreen.wgsl` fallback is
+    used, so GL/WebGL2 and adapters without the feature still run.
 
 Y-up adaptation: the reference loads `plane.gltf` and `chinesedragon.gltf` with
 `PreTransformVertices | PreMultiplyVertexColors | FlipY`, uses a look-at camera
@@ -33,8 +39,14 @@ and lights from `(0, 0, 0)`. This port keeps glTF geometry Y-up, bakes node
 transforms and material base colors into the vertex colors, places the dragon
 at `(0, +1, 0)`, mirrors the reflection matrix across the ground plane, and uses
 the equivalent standard orbit camera around the scene with pitch `(2.5, 0, 0)`.
-The reference's `gl_ClipDistance[0]` plane is the zero vector (a no-op), so
-the WebGPU-portable shader omits it.
+The reference's `gl_ClipDistance[0]` plane is the zero vector (a no-op). The
+port requests `Feature_Name.Clip_Distances` as an optional feature and selects
+`offscreen_clip.wgsl` (WGSL `enable clip_distances;` and
+`@builtin(clip_distances)`) when the device grants it; otherwise it uses the
+`offscreen.wgsl` fallback that omits the no-op. Vulkan, D3D11 (HLSL emits
+`SV_ClipDistance0`/`SV_ClipDistance1`) and WebGPU use the native path when
+available; GL/GLES and WebGL2 use the fallback because GLSL ES 3.00 has no
+clip-distance builtin.
 
 Ref:
 
@@ -180,6 +192,10 @@ State :: struct {
     camera:        app.Camera,
     aspect:        f32,
     rotation_y:    f32,
+
+    // Optional native feature granted by the device; selects the mesh shader
+    // module with @builtin(clip_distances) instead of the portable fallback.
+    has_clip_distances: bool,
 
     // Queued scene input replayed after ImGui's `NewFrame`.
     input: im_app.Input_Queue,
@@ -535,7 +551,7 @@ init_uniforms :: proc(ctx: ^app.Application) {
 }
 
 /*
-Creates all four render pipelines from offscreen.wgsl:
+Creates all four render pipelines:
 
   debug             fullscreen triangle, textured layout, swapchain target
   mirror            plane geometry (position only), textured layout, no culling
@@ -543,12 +559,36 @@ Creates all four render pipelines from offscreen.wgsl:
   shaded_offscreen  dragon geometry, shaded layout, RGBA8 offscreen target,
                     front-face culling (the Y-mirrored model flips winding)
 
+The debug/mirror pipelines and the portable fallback mesh shaders come from
+`offscreen.wgsl`. When `Feature_Name.Clip_Distances` was granted as an optional
+device feature, the two shaded mesh pipelines instead load
+`offscreen_clip.wgsl`, which reproduces the reference's zero clip-distance
+write with WGSL `enable clip_distances;` / `@builtin(clip_distances)`. Both
+modules expose the same `mesh_vs_main` / `mesh_fs_main` entry points and bind
+group layout, so the rest of the example is unchanged.
+
 All pipelines use depth test/write (`Less_Equal`) and one sample; the mirror and
 debug pipelines disable culling to match the reference.
 */
 init_pipelines :: proc(ctx: ^app.Application) {
     shader_module := app.load_shader(ctx.device, #directory, "offscreen")
     defer gpu.shader_module_release(shader_module)
+
+    state.has_clip_distances = gpu.device_has_feature(
+        ctx.device,
+        .Clip_Distances,
+    )
+    mesh_shader_module := shader_module
+    clip_module: gpu.Shader_Module
+    if state.has_clip_distances {
+        clip_module = app.load_shader(
+            ctx.device,
+            #directory,
+            "offscreen_clip",
+        )
+        mesh_shader_module = clip_module
+    }
+    defer if clip_module != {} {gpu.shader_module_release(clip_module)}
 
     depth_state := app.create_depth_stencil_state(
         {
@@ -657,12 +697,12 @@ init_pipelines :: proc(ctx: ^app.Application) {
             label = TITLE + " - main model pipeline",
             layout = state.shaded_pipeline_layout,
             vertex = {
-                module = shader_module,
+                module = mesh_shader_module,
                 entry_point = "mesh_vs_main",
                 buffers = {mesh_vertex_layout},
             },
             fragment = &gpu.Fragment_State{
-                module = shader_module,
+                module = mesh_shader_module,
                 entry_point = "mesh_fs_main",
                 targets = {
                     {
@@ -687,12 +727,12 @@ init_pipelines :: proc(ctx: ^app.Application) {
             label = TITLE + " - offscreen mirrored model pipeline",
             layout = state.shaded_pipeline_layout,
             vertex = {
-                module = shader_module,
+                module = mesh_shader_module,
                 entry_point = "mesh_vs_main",
                 buffers = {mesh_vertex_layout},
             },
             fragment = &gpu.Fragment_State{
-                module = shader_module,
+                module = mesh_shader_module,
                 entry_point = "mesh_fs_main",
                 targets = {
                     {
@@ -1101,6 +1141,7 @@ main :: proc() {
     app.run(
         app.Application_Descriptor{
             title = TITLE,
+            optional_features = []gpu.Feature_Name{.Clip_Distances},
             init_cb = init,
             iterate_cb = iterate,
             quit_cb = quit,

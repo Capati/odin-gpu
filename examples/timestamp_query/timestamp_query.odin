@@ -115,7 +115,7 @@ State :: struct {
 state: State
 
 init_query_resources :: proc(ctx: ^app.Application) {
-    state.supported = gpu.adapter_has_feature(ctx.adapter, .Timestamp_Query)
+    state.supported = gpu.device_has_feature(ctx.device, .Timestamp_Query)
     if !state.supported {
         return
     }
@@ -488,7 +488,7 @@ main :: proc() {
     // Initialize framework and run application
     app.run(app.Application_Descriptor {
         title             = TITLE,
-        required_features = []gpu.Feature_Name{.Timestamp_Query},
+        optional_features = []gpu.Feature_Name{.Timestamp_Query},
         init_cb           = init,
         iterate_cb        = iterate,
         quit_cb           = quit,

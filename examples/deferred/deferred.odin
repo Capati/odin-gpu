@@ -35,6 +35,10 @@ What this example teaches:
   - An orbit camera around the scene center (starting at the reference eye) and
     Y-up world adaptation (the reference loads its glTF models with `FlipY`),
     with a pause toggle (`P`) for the light timer.
+  - WebGL2 contexts without renderable `RGBA16_Float` targets (neither
+    `EXT_color_buffer_float` nor `EXT_color_buffer_half_float`) skip G-buffer
+    allocation and show an unsupported notice; float render targets are not
+    emulated.
 
 Ref:
 
@@ -211,6 +215,11 @@ State :: struct {
     },
     material_sampler: gpu.Sampler,
     gbuffer_sampler: gpu.Sampler,
+
+    // Whether the device can render the two RGBA16_Float G-buffer targets.
+    // False on WebGL2 contexts without float color-buffer extensions; the
+    // example then shows a capability notice instead of creating bad targets.
+    supported: bool,
 
     gbuffer: app.Render_Target,
 
@@ -842,7 +851,11 @@ update_ui :: proc(ctx: ^app.Application, dt: f32) {
     im.SetNextWindowPos({16, 16}, .FirstUseEver)
     im.SetNextWindowSizeConstraints({280, 0}, {1000, 1000})
     im.Begin(TITLE)
-    if im.CollapsingHeader("Settings", {.DefaultOpen}) {
+    if !state.supported {
+        im.Text("Deferred shading requires RGBA16F render targets.")
+        im.Text("WebGL2 needs EXT_color_buffer_float or")
+        im.Text("EXT_color_buffer_half_float; this context lacks them.")
+    } else if im.CollapsingHeader("Settings", {.DefaultOpen}) {
         im.Combo(
             "Display",
             &state.settings.debug_display_target,
@@ -875,39 +888,53 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
     state.timer = 0.0
     state.paused = false
     state.settings.debug_display_target = 0
+    state.supported =
+        gpu.device_format_supports(
+            ctx.device,
+            G_BUFFER_POSITION_FORMAT,
+            {.Render_Attachment, .Texture_Binding},
+        ) &&
+        gpu.device_format_supports(
+            ctx.device,
+            G_BUFFER_NORMAL_FORMAT,
+            {.Render_Attachment, .Texture_Binding},
+        )
 
-    armor, armor_loaded := gltf_gpu.load_model(
-        Scene_Vertex,
-        ctx.device,
-        ARMOR_PATH,
-        TITLE + " - armor",
-        bake_scene_vertex,
-        context.temp_allocator,
-    )
-    if !armor_loaded {
-        return false
+    if state.supported {
+        armor, armor_loaded := gltf_gpu.load_model(
+            Scene_Vertex,
+            ctx.device,
+            ARMOR_PATH,
+            TITLE + " - armor",
+            bake_scene_vertex,
+            context.temp_allocator,
+        )
+        if !armor_loaded {
+            return false
+        }
+        state.armor = armor
+
+        floor, floor_loaded := gltf_gpu.load_model(
+            Scene_Vertex,
+            ctx.device,
+            FLOOR_PATH,
+            TITLE + " - floor",
+            bake_scene_vertex,
+            context.temp_allocator,
+        )
+        if !floor_loaded {
+            return false
+        }
+        state.floor = floor
+
+        init_textures(ctx)
+        init_gbuffer(ctx)
+        init_layouts(ctx)
+        init_uniforms(ctx)
+        init_pipelines(ctx)
+        init_camera(ctx)
     }
-    state.armor = armor
 
-    floor, floor_loaded := gltf_gpu.load_model(
-        Scene_Vertex,
-        ctx.device,
-        FLOOR_PATH,
-        TITLE + " - floor",
-        bake_scene_vertex,
-        context.temp_allocator,
-    )
-    if !floor_loaded {
-        return false
-    }
-    state.floor = floor
-
-    init_textures(ctx)
-    init_gbuffer(ctx)
-    init_layouts(ctx)
-    init_uniforms(ctx)
-    init_pipelines(ctx)
-    init_camera(ctx)
     if !im_app.overlay_init(
         &state.overlay,
         ctx,
@@ -932,13 +959,18 @@ init :: proc(ctx: ^app.Application) -> (ok: bool) {
         color_attachments = state.composition_pass.colors[:],
     }
 
-    update_uniforms(ctx)
+    if state.supported {
+        update_uniforms(ctx)
+    }
     return true
 }
 
 // Releases every GPU resource owned by the example and shuts down ImGui.
 quit :: proc(ctx: ^app.Application) {
     im_app.overlay_shutdown(&state.overlay)
+    if !state.supported {
+        return
+    }
 
     gpu.render_pipeline_release(state.pipelines.composition)
     gpu.render_pipeline_release(state.pipelines.offscreen)
@@ -977,16 +1009,18 @@ Per-frame loop:
 */
 iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     update_ui(ctx, dt)
-    im_app.overlay_apply_camera_input(&state.overlay, &state.camera)
+    if state.supported {
+        im_app.overlay_apply_camera_input(&state.overlay, &state.camera)
 
-    app.camera_update(&state.camera, dt)
-    if !state.paused {
-        state.timer += dt * TIMER_SPEED
-        for state.timer > 1.0 {
-            state.timer -= 1.0
+        app.camera_update(&state.camera, dt)
+        if !state.paused {
+            state.timer += dt * TIMER_SPEED
+            for state.timer > 1.0 {
+                state.timer -= 1.0
+            }
         }
+        update_uniforms(ctx)
     }
-    update_uniforms(ctx)
 
     frame := app.get_current_frame()
     if frame.skip {
@@ -997,32 +1031,34 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
     encoder := gpu.device_create_command_encoder(ctx.device)
     defer gpu.command_encoder_release(encoder)
 
-    // --- Pass 1: deferred G-buffer at fixed 2048x2048 ------------------------
-    gbuffer_pass := gpu.command_encoder_begin_render_pass(
-        encoder,
-        app.render_target_descriptor(&state.gbuffer, TITLE + " - G-buffer render pass"),
-    )
-    gpu.render_pass_set_viewport(
-        gbuffer_pass,
-        0,
-        0,
-        G_BUFFER_SIZE_F,
-        G_BUFFER_SIZE_F,
-        0,
-        1,
-    )
-    gpu.render_pass_set_pipeline(gbuffer_pass, state.pipelines.offscreen)
+    if state.supported {
+        // --- Pass 1: deferred G-buffer at fixed 2048x2048 --------------------
+        gbuffer_pass := gpu.command_encoder_begin_render_pass(
+            encoder,
+            app.render_target_descriptor(&state.gbuffer, TITLE + " - G-buffer render pass"),
+        )
+        gpu.render_pass_set_viewport(
+            gbuffer_pass,
+            0,
+            0,
+            G_BUFFER_SIZE_F,
+            G_BUFFER_SIZE_F,
+            0,
+            1,
+        )
+        gpu.render_pass_set_pipeline(gbuffer_pass, state.pipelines.offscreen)
 
-    // Floor first (instance_count = 1, offset from instance_pos[0] = zero).
-    gpu.render_pass_set_bind_group(gbuffer_pass, 0, state.floor_group)
-    gltf_gpu.draw_indexed(gbuffer_pass, state.floor)
+        // Floor first (instance_count = 1, offset from instance_pos[0] = zero).
+        gpu.render_pass_set_bind_group(gbuffer_pass, 0, state.floor_group)
+        gltf_gpu.draw_indexed(gbuffer_pass, state.floor)
 
-    // Armor: three instances in one indexed draw.
-    gpu.render_pass_set_bind_group(gbuffer_pass, 0, state.model_group)
-    gltf_gpu.draw_indexed(gbuffer_pass, state.armor, 3)
+        // Armor: three instances in one indexed draw.
+        gpu.render_pass_set_bind_group(gbuffer_pass, 0, state.model_group)
+        gltf_gpu.draw_indexed(gbuffer_pass, state.armor, 3)
 
-    gpu.render_pass_end(gbuffer_pass)
-    gpu.render_pass_release(gbuffer_pass)
+        gpu.render_pass_end(gbuffer_pass)
+        gpu.render_pass_release(gbuffer_pass)
+    }
 
     // --- Pass 2: composition into the swapchain -----------------------------
     state.composition_pass.colors[0].view = frame.view
@@ -1031,9 +1067,11 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
         state.composition_pass.descriptor,
     )
 
-    gpu.render_pass_set_pipeline(rpass, state.pipelines.composition)
-    gpu.render_pass_set_bind_group(rpass, 0, state.composition_group)
-    gpu.render_pass_draw(rpass, 3, 1, 0, 0)
+    if state.supported {
+        gpu.render_pass_set_pipeline(rpass, state.pipelines.composition)
+        gpu.render_pass_set_bind_group(rpass, 0, state.composition_group)
+        gpu.render_pass_draw(rpass, 3, 1, 0, 0)
+    }
 
     im_app.overlay_draw(&state.overlay, rpass)
 
@@ -1052,7 +1090,7 @@ iterate :: proc(ctx: ^app.Application, dt: f32) -> (ok: bool) {
 // Keeps the camera projection in sync with the window; G-buffer targets are
 // fixed at 2048x2048 like the reference.
 resize :: proc(ctx: ^app.Application, width, height: u32) {
-    if height == 0 {
+    if height == 0 || !state.supported {
         return
     }
     state.aspect = f32(width) / f32(height)
@@ -1070,7 +1108,7 @@ event :: proc(ctx: ^app.Application, event: app.Event) {
     case app.Resize_Event:
         resize(ctx, ev.width, ev.height)
     case app.Key_Event:
-        if ev.key == .P && ev.action == .Pressed {
+        if state.supported && ev.key == .P && ev.action == .Pressed {
             state.paused = !state.paused
         }
     }

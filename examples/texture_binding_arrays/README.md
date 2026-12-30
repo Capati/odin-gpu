@@ -35,12 +35,16 @@ expose binding arrays.
 
 ## Device setup
 
-`Application_Descriptor` requests the binding-array feature and Vulkan backend:
+`Application_Descriptor` requests the binding-array feature, lists non-uniform
+indexing as optional and selects the Vulkan backend:
 
 ```odin
 app.run(app.Application_Descriptor {
     title = TITLE,
     required_features = []gpu.Feature_Name{.Texture_Binding_Array},
+    optional_features = []gpu.Feature_Name{
+        .Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing,
+    },
     backends = {.Vulkan},
     use_adapter_limits = true,
     ...
@@ -49,9 +53,10 @@ app.run(app.Application_Descriptor {
 
 `use_adapter_limits = true` is required because the portable downlevel limits
 set `max_binding_array_elements_per_shader_stage` and
-`max_binding_array_sampler_elements_per_shader_stage` to zero. The non-uniform
-pipeline is created only when `gpu.adapter_has_feature` reports
-`.Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing`; otherwise the
+`max_binding_array_sampler_elements_per_shader_stage` to zero. The framework
+enables each optional feature only when the adapter advertises it; the
+non-uniform pipeline is created only when `gpu.device_has_feature` reports
+`.Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing`. Otherwise the
 example falls back to the uniform-indexing path.
 
 ## Resources

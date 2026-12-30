@@ -16,8 +16,8 @@ What this example teaches:
   - The required device feature. Binding arrays need `.Texture_Binding_Array`
     (and both binding-array limits from the adapter). Non-uniform indexing needs
     `.Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing`; the
-    example checks for it and falls back to the uniform-indexing path when the
-    adapter lacks it.
+    example requests it in `optional_features`, checks the granted device
+    feature and falls back to the uniform-indexing path when unavailable.
   - Two ways to select a binding-array element:
       1. Non-uniform indexing (one indexed draw): the vertex shader forwards a
          flat per-quad `i32` index (`0` left, `1` right) and the fragment
@@ -548,9 +548,9 @@ The base module (`texture_binding_arrays.wgsl`) holds `vert_main` and
 `uniform_main`; the uniform pipeline uses it for both stages. The non-uniform
 pipeline uses the base module for the vertex stage and
 `texture_binding_arrays_non_uniform.wgsl` for the fragment stage, but only when
-the adapter supports
-`.Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing`. Otherwise
-only the uniform pipeline exists and the example falls back to it.
+the device grants the optional
+`.Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing` feature.
+Otherwise only the uniform pipeline exists and the example falls back to it.
 
 The default mode matches wgpu's example: non-uniform indexing when available,
 uniform indexing otherwise.
@@ -568,8 +568,8 @@ init_pipelines :: proc(ctx: ^app.Application) {
         "uniform_main",
     )
 
-    state.has_non_uniform = gpu.adapter_has_feature(
-        ctx.adapter,
+    state.has_non_uniform = gpu.device_has_feature(
+        ctx.device,
         .Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing,
     )
     if state.has_non_uniform {
@@ -669,8 +669,9 @@ Startup sequence:
 
 `use_adapter_limits = true` is required because the portable downlevel limits
 set the binding-array counts to 0; `required_features` asks for
-`.Texture_Binding_Array` and `backends = {.Vulkan}` because only the Vulkan
-backend implements binding arrays.
+`.Texture_Binding_Array`, `optional_features` asks for non-uniform indexing
+when available, and `backends = {.Vulkan}` because only the Vulkan backend
+implements binding arrays.
 */
 init :: proc(ctx: ^app.Application) -> (ok: bool) {
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -836,6 +837,9 @@ main :: proc() {
         app.Application_Descriptor {
             title = TITLE,
             required_features = []gpu.Feature_Name{.Texture_Binding_Array},
+            optional_features = []gpu.Feature_Name{
+                .Sampled_Texture_And_Storage_Buffer_Array_Non_Uniform_Indexing,
+            },
             backends = {.Vulkan},
             use_adapter_limits = true,
             init_cb = init,

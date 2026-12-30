@@ -5,6 +5,13 @@ color attachments and then lights the scene from that G-buffer in a fullscreen
 composition pass. A Display combo shows either the final composition or one
 G-buffer channel; six point lights animate around the scene.
 
+The two `RGBA16_Float` G-buffer targets require float color buffers. WebGL2
+contexts must expose `EXT_color_buffer_float` or `EXT_color_buffer_half_float`;
+when neither is available the example detects this through
+`gpu.device_format_supports`, skips loading/creating the G-buffer and shows an
+unsupported notice in the ImGui window instead of creating invalid targets.
+Float render targets are not emulated in the backend.
+
 ## What this example teaches
 
 - Three-attachment MRT rendering into two `RGBA16_Float` targets and one

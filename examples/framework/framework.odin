@@ -29,12 +29,14 @@ App_Quit_Proc    :: #type proc(ctx: ^Application)
 Application_Settings :: struct {
     power_preference:  gpu.Power_Preference,
     required_features: []gpu.Feature_Name,
+    optional_features: []gpu.Feature_Name,
     requried_limits:   gpu.Limits,
 }
 
 DEFAULT_CONTEXT_SETTINGS :: Application_Settings {
     power_preference  = .High_Performance,
     required_features = {},
+    optional_features = {},
     requried_limits   = gpu.DEFAULT_LIMITS,
 }
 
@@ -49,6 +51,10 @@ Application_Descriptor :: struct {
     quit_cb:            App_Quit_Proc,
     event_cb:           App_Event_Proc,
     required_features:  []gpu.Feature_Name,
+    // Features enabled only when the selected adapter advertises them.
+    // Examples check `gpu.device_has_feature(ctx.device, feature)` after
+    // startup and choose a native path or a portable fallback accordingly.
+    optional_features:  []gpu.Feature_Name,
     required_limits:    gpu.Limits,
     // Explicit backends for the instance. Empty leaves backend selection to
     // the library (`GPU_DEFAULT_BACKEND` config or all supported backends).
@@ -97,6 +103,34 @@ Application :: struct {
     quit_done:           bool,
     // Uncaptured GPU errors reported by the device.
     uncaptured_errors:   int,
+}
+
+/*
+Builds the device feature request list from required and optional features.
+
+Required features are always copied. Optional features are appended only when
+the adapter advertises them, skipping duplicates and keeping the caller's
+order. The result backing `dst` is owned by the caller.
+
+Inputs:
+
+- `dst`: Dynamic list that receives the merged feature list.
+- `required`: Features the device must support.
+- `optional`: Features to enable only when `adapter_features` contains them.
+- `adapter_features`: Features advertised by the selected adapter.
+*/
+resolve_device_features :: proc(
+    dst: ^[dynamic]gpu.Feature_Name,
+    required, optional, adapter_features: []gpu.Feature_Name,
+) {
+    assert(dst != nil)
+    append(dst, ..required)
+    for feature in optional {
+        if slice.contains(adapter_features, feature) &&
+           !slice.contains(dst[:], feature) {
+            append(dst, feature)
+        }
+    }
 }
 
 @(private)
@@ -244,14 +278,30 @@ run :: proc(
         }
     }
 
-    // Create the logical device
+    // Create the logical device. Optional features are enabled only when the
+    // adapter advertises them, so the example can pick a fallback shader path
+    // after startup on backends or adapters that lack a capability.
+    adapter_features := gpu.adapter_get_features(g_ctx.adapter)
+    device_features := make(
+        [dynamic]gpu.Feature_Name,
+        0,
+        len(g_ctx.desc.required_features) + len(g_ctx.desc.optional_features),
+        allocator,
+    )
+    resolve_device_features(
+        &device_features,
+        g_ctx.desc.required_features,
+        g_ctx.desc.optional_features,
+        adapter_features[:],
+    )
     g_ctx.device = gpu.adapter_create_device(g_ctx.adapter, {
-        required_features              = g_ctx.desc.required_features,
+        required_features              = device_features[:],
         required_limits                = required_limits,
         default_queue                  = {},
         lost_callback_info             = lost_callback_info,
         uncaptured_error_callback_info = uncaptured_error_callback_info,
     })
+    delete(device_features)
     if g_ctx.device == nil {
         log.error("Failed to create the GPU device")
         return

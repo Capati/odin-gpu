@@ -12,12 +12,14 @@ import "vendor:glfw"
 import gpu "../../gpu"
 
 /*
-Regression test for copying a swapchain image to a buffer.
+Regression tests for copying swapchain images to buffers.
 
-A swapchain image is owned by the presentation engine and is not tracked as
-zero-initialized by the memory-init system. Reading one must not inject a
-pre-copy clear: host-written contents before any render, and rendered contents
-from a separate command encoder, must both reach the readback buffer unchanged.
+Swapchain images reset their initialization state on every fresh acquire. A copy
+before any write/clear must therefore read zeros, including when a previously
+used swapchain image is acquired again. Host writes and stored render passes mark
+the image initialized and preserve their contents; partial writes zero-fill the
+rest, and discarded attachments become undefined again (so a later copy reads
+zeros).
 */
 
 @(thread_local)
@@ -54,7 +56,12 @@ VK_Swapchain_Copy_Fixture :: struct {
     surface:  gpu.Surface,
     adapter:  gpu.Adapter,
     device:   gpu.Device,
-    queue:    gpu.Queue,
+    queue:      gpu.Queue,
+    format:     gpu.Texture_Format,
+    width:      u32,
+    height:     u32,
+    row_pitch:  u32,
+    image_bytes: int,
 }
 
 @(private = "file")
@@ -147,6 +154,86 @@ vk_swapchain_copy_fixture_destroy :: proc(fixture: ^VK_Swapchain_Copy_Fixture) {
 }
 
 @(private = "file")
+vk_swapchain_copy_configure :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+) -> bool {
+    caps := gpu.surface_get_capabilities(fixture.surface, fixture.adapter, context.allocator)
+    defer gpu.surface_capabilities_free_members(caps, context.allocator)
+    if len(caps.formats) == 0 {
+        return false
+    }
+    if .Copy_Src not_in caps.usages || .Copy_Dst not_in caps.usages {
+        return false
+    }
+
+    // Pick an 8-bit color format so raw copy bytes can be compared directly.
+    candidates := [4]gpu.Texture_Format {
+        .BGRA8_Unorm,
+        .RGBA8_Unorm,
+        .BGRA8_Unorm_Srgb,
+        .RGBA8_Unorm_Srgb,
+    }
+    for candidate in candidates {
+        for supported in caps.formats {
+            if supported == candidate {
+                fixture.format = candidate
+                break
+            }
+        }
+        if fixture.format != .Undefined {
+            break
+        }
+    }
+    if fixture.format == .Undefined {
+        return false
+    }
+
+    config := gpu.surface_get_default_config(
+        fixture.surface,
+        fixture.adapter,
+        64,
+        64,
+        context.allocator,
+    )
+    config.device = fixture.device
+    config.format = fixture.format
+    config.usage = {.Render_Attachment, .Copy_Src, .Copy_Dst}
+    gpu.surface_configure(fixture.surface, config)
+    resolved, configured := gpu.surface_get_configuration(fixture.surface)
+    testing.expectf(
+        t,
+        configured,
+        "surface configuration failed: %s",
+        vk_swapchain_copy_error_text(),
+    )
+    if !configured {
+        return false
+    }
+    fixture.width = resolved.width
+    fixture.height = resolved.height
+    row_bytes := fixture.width * 4
+    fixture.row_pitch = (row_bytes + gpu.COPY_BYTES_PER_ROW_ALIGNMENT - 1) &
+        ~u32(gpu.COPY_BYTES_PER_ROW_ALIGNMENT - 1)
+    fixture.image_bytes = int(fixture.row_pitch) * int(fixture.height)
+    return fixture.width >= 4 && fixture.height >= 4
+}
+
+@(private = "file")
+vk_swapchain_copy_acquire :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+    label: string,
+) -> (frame: gpu.Surface_Texture, ok: bool) {
+    frame = gpu.surface_get_current_texture(fixture.surface)
+    testing.expectf(t, frame.status == .Success, "%s swapchain acquire failed: %v", label, frame.status)
+    if frame.status != .Success {
+        return frame, false
+    }
+    return frame, true
+}
+
+@(private = "file")
 vk_swapchain_copy_readback :: proc(
     t: ^testing.T,
     fixture: ^VK_Swapchain_Copy_Fixture,
@@ -165,9 +252,13 @@ vk_swapchain_copy_readback :: proc(
         {texture = texture, aspect = .All},
         {
             buffer = readback,
-            layout = {offset = 0, bytes_per_row = 256, rows_per_image = 4},
+            layout = {
+                offset         = 0,
+                bytes_per_row  = fixture.row_pitch,
+                rows_per_image = fixture.height,
+            },
         },
-        {width = 4, height = 4, depth_or_array_layers = 1},
+        {width = fixture.width, height = fixture.height, depth_or_array_layers = 1},
     )
     cmdbuf := gpu.command_encoder_finish(encoder)
     gpu.command_encoder_release(encoder)
@@ -176,7 +267,7 @@ vk_swapchain_copy_readback :: proc(
         gpu.command_buffer_release(cmdbuf)
     }
 
-    mapped := gpu.buffer_map_sync(readback, .Read, 0, 256 * 4)
+    mapped := gpu.buffer_map_sync(readback, .Read, 0, uint(fixture.image_bytes))
     testing.expect(t, mapped != nil, "swapchain copy readback mapping failed")
     popped := vk_test_pop_error_scope(fixture.device)
     testing.expectf(
@@ -188,68 +279,194 @@ vk_swapchain_copy_readback :: proc(
     return mapped
 }
 
+@(private = "file")
+vk_swapchain_expect_zero :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+    bytes: [^]u8,
+    label: string,
+) {
+    mismatches := 0
+    for y in 0 ..< int(fixture.height) {
+        for x in 0 ..< int(fixture.width) {
+            base := y * int(fixture.row_pitch) + x * 4
+            for channel in 0 ..< 4 {
+                if bytes[base + channel] != 0 {
+                    mismatches += 1
+                }
+            }
+        }
+    }
+    testing.expectf(t, mismatches == 0, "%s: %d non-zero bytes", label, mismatches)
+}
+
+@(private = "file")
+vk_swapchain_expect_solid :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+    bytes: [^]u8,
+    color: [4]u8,
+    label: string,
+) {
+    mismatches := 0
+    for y in 0 ..< int(fixture.height) {
+        for x in 0 ..< int(fixture.width) {
+            base := y * int(fixture.row_pitch) + x * 4
+            for channel in 0 ..< 4 {
+                if bytes[base + channel] != color[channel] {
+                    mismatches += 1
+                }
+            }
+        }
+    }
+    testing.expectf(
+        t,
+        mismatches == 0,
+        "%s: %d bytes differ from (%d,%d,%d,%d)",
+        label,
+        mismatches,
+        color[0],
+        color[1],
+        color[2],
+        color[3],
+    )
+}
+
+@(private = "file")
+vk_swapchain_expect_partial_pattern :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+    bytes: [^]u8,
+    pattern: [4 * 4 * 4]u8,
+    label: string,
+) {
+    mismatches := 0
+    for y in 0 ..< int(fixture.height) {
+        for x in 0 ..< int(fixture.width) {
+            base := y * int(fixture.row_pitch) + x * 4
+            for channel in 0 ..< 4 {
+                expected := u8(0)
+                if x < 4 && y < 4 {
+                    expected = pattern[(y * 4 + x) * 4 + channel]
+                }
+                if bytes[base + channel] != expected {
+                    mismatches += 1
+                }
+            }
+        }
+    }
+    testing.expectf(t, mismatches == 0, "%s: %d bytes differ from partial write pattern", label, mismatches)
+}
+
+@(private = "file")
+vk_swapchain_clear_and_copy :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+    texture: gpu.Texture,
+    readback: gpu.Buffer,
+    color: gpu.Color,
+    store: gpu.Store_Op,
+) -> rawptr {
+    view := gpu.texture_create_view(texture, gpu.DEFAULT_TEXTURE_VIEW_DESCRIPTOR)
+    testing.expect(t, view != {}, "swapchain view creation failed")
+    if view == {} {
+        return nil
+    }
+    defer gpu.texture_view_release(view)
+
+    encoder := gpu.device_create_command_encoder(fixture.device)
+    if encoder == {} {
+        return nil
+    }
+    pass := gpu.command_encoder_begin_render_pass(
+        encoder,
+        {
+            color_attachments = []gpu.Render_Pass_Color_Attachment {
+                {
+                    view = view,
+                    ops = {
+                        load        = .Clear,
+                        store       = store,
+                        clear_value = color,
+                    },
+                },
+            },
+        },
+    )
+    gpu.render_pass_end(pass)
+    gpu.render_pass_release(pass)
+    render_cmdbuf := gpu.command_encoder_finish(encoder)
+    gpu.command_encoder_release(encoder)
+    if render_cmdbuf == {} {
+        return nil
+    }
+    gpu.queue_submit(fixture.queue, {render_cmdbuf})
+    gpu.command_buffer_release(render_cmdbuf)
+
+    return vk_swapchain_copy_readback(t, fixture, texture, readback)
+}
+
+@(private = "file")
+vk_swapchain_store_then_discard_and_copy :: proc(
+    t: ^testing.T,
+    fixture: ^VK_Swapchain_Copy_Fixture,
+    texture: gpu.Texture,
+    readback: gpu.Buffer,
+) -> rawptr {
+    view := gpu.texture_create_view(texture, gpu.DEFAULT_TEXTURE_VIEW_DESCRIPTOR)
+    testing.expect(t, view != {}, "swapchain view creation failed")
+    if view == {} {
+        return nil
+    }
+    defer gpu.texture_view_release(view)
+
+    encoder := gpu.device_create_command_encoder(fixture.device)
+    if encoder == {} {
+        return nil
+    }
+    // First pass defines the image (red, stored), second pass discards it again
+    // (blue clear with Store_Discard). The copy must see undefined contents and
+    // therefore zero, not the red or blue clear color.
+    for color in ([2]gpu.Color{gpu.COLOR_RED, gpu.COLOR_BLUE}) {
+        store: gpu.Store_Op = .Store if color == gpu.COLOR_RED else .Discard
+        pass := gpu.command_encoder_begin_render_pass(
+            encoder,
+            {
+                color_attachments = []gpu.Render_Pass_Color_Attachment {
+                    {
+                        view = view,
+                        ops = {
+                            load        = .Clear,
+                            store       = store,
+                            clear_value = color,
+                        },
+                    },
+                },
+            },
+        )
+        gpu.render_pass_end(pass)
+        gpu.render_pass_release(pass)
+    }
+    render_cmdbuf := gpu.command_encoder_finish(encoder)
+    gpu.command_encoder_release(encoder)
+    if render_cmdbuf == {} {
+        return nil
+    }
+    gpu.queue_submit(fixture.queue, {render_cmdbuf})
+    gpu.command_buffer_release(render_cmdbuf)
+
+    return vk_swapchain_copy_readback(t, fixture, texture, readback)
+}
+
 @(test)
-test_vk_swapchain_copy_before_render_preserves_contents :: proc(t: ^testing.T) {
+test_vk_swapchain_copy_initialization_and_contents :: proc(t: ^testing.T) {
     fixture, ok := vk_swapchain_copy_fixture_create()
     testing.expect(t, ok, "failed to create swapchain copy fixture")
     if !ok {
         return
     }
     defer vk_swapchain_copy_fixture_destroy(&fixture)
-
-    caps := gpu.surface_get_capabilities(fixture.surface, fixture.adapter, context.allocator)
-    defer gpu.surface_capabilities_free_members(caps, context.allocator)
-    if len(caps.formats) == 0 {
-        return
-    }
-    if .Copy_Src not_in caps.usages || .Copy_Dst not_in caps.usages {
-        // This test exercises readback of the swapchain image; surfaces that
-        // cannot use it as a transfer source/destination have nothing to check.
-        return
-    }
-
-    // Pick an 8-bit color format so raw copy bytes can be compared directly.
-    format: gpu.Texture_Format
-    candidates := [4]gpu.Texture_Format {
-        .BGRA8_Unorm,
-        .RGBA8_Unorm,
-        .BGRA8_Unorm_Srgb,
-        .RGBA8_Unorm_Srgb,
-    }
-    for candidate in candidates {
-        for supported in caps.formats {
-            if supported == candidate {
-                format = candidate
-                break
-            }
-        }
-        if format != .Undefined {
-            break
-        }
-    }
-    if format == .Undefined {
-        return
-    }
-
-    config := gpu.surface_get_default_config(
-        fixture.surface,
-        fixture.adapter,
-        64,
-        64,
-        context.allocator,
-    )
-    config.device = fixture.device
-    config.format = format
-    config.usage = {.Render_Attachment, .Copy_Src, .Copy_Dst}
-    gpu.surface_configure(fixture.surface, config)
-    _, configured := gpu.surface_get_configuration(fixture.surface)
-    testing.expectf(
-        t,
-        configured,
-        "surface configuration failed: %s",
-        vk_swapchain_copy_error_text(),
-    )
-    if !configured {
+    if !vk_swapchain_copy_configure(t, &fixture) {
         return
     }
 
@@ -257,7 +474,7 @@ test_vk_swapchain_copy_before_render_preserves_contents :: proc(t: ^testing.T) {
         fixture.device,
         {
             label = "swapchain copy readback",
-            size = 256 * 4,
+            size  = u64(fixture.image_bytes),
             usage = {.Map_Read, .Copy_Dst},
         },
     )
@@ -267,123 +484,109 @@ test_vk_swapchain_copy_before_render_preserves_contents :: proc(t: ^testing.T) {
     }
     defer gpu.buffer_release(readback)
 
-    // Frame 1: prepare known 4x4 pixel contents without rendering, then copy
-    // the swapchain image before any render pass touches it.
-    first := gpu.surface_get_current_texture(fixture.surface)
-    testing.expectf(t, first.status == .Success, "first swapchain acquire failed: %v", first.status)
-    if first.status != .Success {
+    // Fresh acquire, no write: copy reads zeros.
+    fresh, fresh_ok := vk_swapchain_copy_acquire(t, &fixture, "fresh")
+    if !fresh_ok {
         return
     }
-    first_texture := first.texture
+    mapped := vk_swapchain_copy_readback(t, &fixture, fresh.texture, readback)
+    if mapped != nil {
+        vk_swapchain_expect_zero(t, &fixture, ([^]u8)(mapped), "fresh pre-write copy")
+        gpu.buffer_unmap(readback)
+    }
+    _ = gpu.surface_texture_present(fresh)
+    gpu.texture_release(fresh.texture)
 
+    // Partial host write: written pixels keep their bytes, untouched pixels are
+    // zero, and copy-into-image writes mark the image initialized.
+    partial, partial_ok := vk_swapchain_copy_acquire(t, &fixture, "partial write")
+    if !partial_ok {
+        return
+    }
     pattern: [4 * 4 * 4]u8
     for i in 0 ..< len(pattern) {
         pattern[i] = u8(10 + i % 4 * 10)
     }
     gpu.queue_write_texture(
         fixture.queue,
-        {texture = first.texture, aspect = .All},
+        {texture = partial.texture, aspect = .All},
         pattern[:],
         {bytes_per_row = 4 * 4, rows_per_image = 4},
         {width = 4, height = 4, depth_or_array_layers = 1},
     )
-
-    mapped := vk_swapchain_copy_readback(t, &fixture, first.texture, readback)
+    mapped = vk_swapchain_copy_readback(t, &fixture, partial.texture, readback)
     if mapped != nil {
-        bytes := ([^]u8)(mapped)
-        for y in 0 ..< 4 {
-            for x in 0 ..< 4 {
-                base := y * 256 + x * 4
-                for channel in 0 ..< 4 {
-                    expected := pattern[(y * 4 + x) * 4 + channel]
-                    testing.expectf(
-                        t,
-                        bytes[base + channel] == expected,
-                        "pre-render swapchain pixel (%d,%d) channel %d is %d, want %d",
-                        x,
-                        y,
-                        channel,
-                        bytes[base + channel],
-                        expected,
-                    )
-                }
-            }
-        }
+        vk_swapchain_expect_partial_pattern(t, &fixture, ([^]u8)(mapped), pattern, "partial write copy")
         gpu.buffer_unmap(readback)
     }
+    _ = gpu.surface_texture_present(partial)
+    gpu.texture_release(partial.texture)
 
-    _ = gpu.surface_texture_present(first)
-    gpu.texture_release(first.texture)
-
-    // Frame 2: the next acquired image has never been written. Render red into
-    // it, then copy it from a separate command encoder. Before the fix the copy
-    // submitted an init clear for the swapchain image and read back zeros.
-    second := gpu.surface_get_current_texture(fixture.surface)
-    testing.expectf(t, second.status == .Success, "second swapchain acquire failed: %v", second.status)
-    if second.status != .Success {
+    // Render store: contents are preserved through a separate copy encoder.
+    rendered, rendered_ok := vk_swapchain_copy_acquire(t, &fixture, "render")
+    if !rendered_ok {
         return
     }
-    defer gpu.texture_release(second.texture)
-    testing.expectf(
+    rendered_texture := rendered.texture
+    mapped = vk_swapchain_clear_and_copy(
         t,
-        second.texture != first_texture,
-        "second acquire reused the host-written swapchain image",
+        &fixture,
+        rendered.texture,
+        readback,
+        gpu.COLOR_RED,
+        .Store,
     )
+    if mapped != nil {
+        is_bgra := fixture.format == .BGRA8_Unorm || fixture.format == .BGRA8_Unorm_Srgb
+        red := [4]u8{0, 0, 255, 255} if is_bgra else [4]u8{255, 0, 0, 255}
+        vk_swapchain_expect_solid(t, &fixture, ([^]u8)(mapped), red, "render-then-copy")
+        gpu.buffer_unmap(readback)
+    }
+    _ = gpu.surface_texture_present(rendered)
+    gpu.texture_release(rendered.texture)
 
-    view := gpu.texture_create_view(second.texture, gpu.DEFAULT_TEXTURE_VIEW_DESCRIPTOR)
-    testing.expect(t, view != {}, "swapchain view creation failed")
-    if view != {} {
-        defer gpu.texture_view_release(view)
+    // Render discard: discarded contents become undefined and a later copy sees
+    // zeros, not the discarded clear color.
+    discarded, discarded_ok := vk_swapchain_copy_acquire(t, &fixture, "discard")
+    if !discarded_ok {
+        return
+    }
+    mapped = vk_swapchain_store_then_discard_and_copy(
+        t,
+        &fixture,
+        discarded.texture,
+        readback,
+    )
+    if mapped != nil {
+        vk_swapchain_expect_zero(t, &fixture, ([^]u8)(mapped), "discarded-attachment copy")
+        gpu.buffer_unmap(readback)
+    }
+    _ = gpu.surface_texture_present(discarded)
+    gpu.texture_release(discarded.texture)
 
-        encoder := gpu.device_create_command_encoder(fixture.device)
-        if encoder != {} {
-            pass := gpu.command_encoder_begin_render_pass(
-                encoder,
-                {
-                    color_attachments = []gpu.Render_Pass_Color_Attachment {
-                        {
-                            view = view,
-                            ops = {
-                                load = .Clear,
-                                store = .Store,
-                                clear_value = gpu.COLOR_RED,
-                            },
-                        },
-                    },
-                },
-            )
-            gpu.render_pass_end(pass)
-            gpu.render_pass_release(pass)
-            render_cmdbuf := gpu.command_encoder_finish(encoder)
-            gpu.command_encoder_release(encoder)
-            if render_cmdbuf != {} {
-                gpu.queue_submit(fixture.queue, {render_cmdbuf})
-                gpu.command_buffer_release(render_cmdbuf)
-            }
-
-            mapped = vk_swapchain_copy_readback(t, &fixture, second.texture, readback)
+    // Reacquire a previously rendered image with no writes in between: the
+    // per-acquire reset makes a pre-write copy read zeros again.
+    reused := false
+    for _ in 0 ..< 16 {
+        probe, probe_ok := vk_swapchain_copy_acquire(t, &fixture, "reuse probe")
+        if !probe_ok {
+            return
+        }
+        if probe.texture == rendered_texture {
+            mapped = vk_swapchain_copy_readback(t, &fixture, probe.texture, readback)
             if mapped != nil {
-                bytes := ([^]u8)(mapped)
-                is_bgra := format == .BGRA8_Unorm || format == .BGRA8_Unorm_Srgb
-                expected_0 := u8(0) if is_bgra else u8(255)
-                expected_2 := u8(255) if is_bgra else u8(0)
-                testing.expectf(
-                    t,
-                    bytes[0] == expected_0 &&
-                    bytes[1] == 0 &&
-                    bytes[2] == expected_2 &&
-                    bytes[3] == 255,
-                    "rendered swapchain pixel is (%d,%d,%d,%d), want red",
-                    bytes[0],
-                    bytes[1],
-                    bytes[2],
-                    bytes[3],
-                )
+                vk_swapchain_expect_zero(t, &fixture, ([^]u8)(mapped), "reused pre-write copy")
                 gpu.buffer_unmap(readback)
             }
+            reused = true
+            _ = gpu.surface_texture_present(probe)
+            gpu.texture_release(probe.texture)
+            break
         }
+        _ = gpu.surface_texture_present(probe)
+        gpu.texture_release(probe.texture)
     }
+    testing.expect(t, reused, "did not reacquire a previously rendered swapchain image")
 
-    _ = gpu.surface_texture_present(second)
     testing.expect_value(t, vk_swapchain_copy_errors, 0)
 }

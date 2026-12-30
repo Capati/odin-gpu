@@ -3177,10 +3177,10 @@ vk_attachment_init_ranges :: proc(
 Records the memory-initialisation actions the pass implies for its color,
 resolve, and depth/stencil attachments. Depth/stencil attachments are walked per
 selected aspect, so a combined format view that only selects depth or stencil
-records just that aspect. Swapchain images are skipped because the presentation
-engine owns their contents, matching every other init path. The actions live on
-the command-buffer tracker and are applied at submit, so a discarded encoder
-leaves no mark.
+records just that aspect. Swapchain images are included: each acquire resets
+them to uninitialized, and a store/clear marks them initialized while a discard
+leaves them undefined again. The actions live on the command-buffer tracker and
+are applied at submit, so a discarded encoder leaves no mark.
 */
 @(private)
 vk_render_pass_record_init_actions :: proc(
@@ -3196,10 +3196,6 @@ vk_render_pass_record_init_actions :: proc(
             continue
         }
         color_view_impl := vk_texture_view_get_impl(color.view, loc)
-        color_texture_impl := vk_texture_get_impl(color_view_impl.texture, loc)
-        if color_texture_impl.is_swapchain {
-            continue
-        }
 
         color_ranges, color_range_count := vk_attachment_init_ranges(
             color_view_impl.selector,
@@ -3222,31 +3218,24 @@ vk_render_pass_record_init_actions :: proc(
         // A resolve target is always written, whatever the attachment's ops say.
         if color.resolve_target != {} {
             resolve_view_impl := vk_texture_view_get_impl(color.resolve_target, loc)
-            resolve_texture_impl := vk_texture_get_impl(resolve_view_impl.texture, loc)
-            if !resolve_texture_impl.is_swapchain {
-                resolve_ranges, resolve_range_count := vk_attachment_init_ranges(
-                    resolve_view_impl.selector,
-                    impl.multiview_mask,
+            resolve_ranges, resolve_range_count := vk_attachment_init_ranges(
+                resolve_view_impl.selector,
+                impl.multiview_mask,
+            )
+            for range in resolve_ranges[:resolve_range_count] {
+                vk_render_pass_record_texture_init(
+                    impl    = impl,
+                    cmdbuf  = cmdbuf,
+                    texture = resolve_view_impl.texture,
+                    range   = range,
+                    kind    = .Implicitly_Initialized,
+                    aspect  = resolve_view_impl.aspect,
                 )
-                for range in resolve_ranges[:resolve_range_count] {
-                    vk_render_pass_record_texture_init(
-                        impl    = impl,
-                        cmdbuf  = cmdbuf,
-                        texture = resolve_view_impl.texture,
-                        range   = range,
-                        kind    = .Implicitly_Initialized,
-                        aspect  = resolve_view_impl.aspect,
-                    )
-                }
             }
         }
     }
 
     if impl.depth_texture == {} {
-        return
-    }
-    depth_texture_impl := vk_texture_get_impl(impl.depth_texture, loc)
-    if depth_texture_impl.is_swapchain {
         return
     }
     depth_ranges, depth_range_count := vk_attachment_init_ranges(

@@ -1488,9 +1488,25 @@ vk_surface_get_current_texture :: proc(
         ensure(image_index < impl.num_swapchain_images, loc = loc)
         surface_texture.texture = impl.swapchain_textures[image_index]
 
-        // Acquired images arrive in present layout. Seed new images here;
-        // repeats mid-frame must not clobber app state. Surface lock serializes this.
+        // Acquired images arrive in present layout. Their previous contents are
+        // no longer defined: reset init tracking on every fresh acquire so a
+        // copy/read before any write zero-initializes the image, while render
+        // stores and writes/copies can mark it initialized again. Repeat
+        // mid-frame acquires skip this branch and preserve that state.
         texture_impl := vk_texture_get_impl(surface_texture.texture, loc)
+        {
+            sync.guard(&device_impl.submitter.mtx)
+            init_range := texture_init_range_from_selector(texture_impl.full_range)
+            for aspect in 0 ..< texture_impl.init.aspect_count {
+                texture_init_tracker_mark_uninitialized(
+                    &texture_impl.init,
+                    init_range,
+                    aspect,
+                )
+            }
+        }
+        // Seed new images here; repeats mid-frame must not clobber app state.
+        // Surface lock serializes this.
         tracked := vk_tracked_texture(surface_texture.texture, texture_impl)
         {
             // Keep the read and the re-seed in one critical section so another

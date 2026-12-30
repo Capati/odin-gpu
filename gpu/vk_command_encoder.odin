@@ -2181,19 +2181,18 @@ vk_command_encoder_copy_texture_to_buffer :: proc(
         layer_start = src_base_layer,
         layer_end   = src_base_layer + src_layers,
     }
-    // Swapchain images are owned by the presentation engine; their contents
-    // are defined by the render pass that wrote them and must never be cleared
-    // before a readback copy.
-    if !src_impl.is_swapchain {
-        vk_command_buffer_record_texture_init(
-            impl.cmdbuf,
-            src.texture,
-            src_init_range,
-            .Needs_Initialized_Memory,
-            src.aspect,
-            loc,
-        )
-    }
+    // A read requires defined source contents. Swapchain images are reset to
+    // uninitialized on every acquire, and writes/renders mark them initialized,
+    // so an untouched acquired image is zero-filled before the copy while
+    // rendered or written contents are preserved.
+    vk_command_buffer_record_texture_init(
+        impl.cmdbuf,
+        src.texture,
+        src_init_range,
+        .Needs_Initialized_Memory,
+        src.aspect,
+        loc,
+    )
     required := vk_copy_required_buffer_bytes(src_impl.format, src.aspect, dst.layout, size)
     vk_tracker_record_buffer_needs(
         &impl.cmdbuf.tracker,
@@ -2352,18 +2351,17 @@ vk_command_encoder_copy_texture_to_texture :: proc(
         layer_start = src_base_layer,
         layer_end   = src_base_layer + src_layers,
     }
-    // A swapchain source is written by the presentation engine/render pass;
-    // never inject a pre-copy init clear for it.
-    if !src_impl.is_swapchain {
-        vk_command_buffer_record_texture_init(
-            impl.cmdbuf,
-            source.texture,
-            src_init_range,
-            .Needs_Initialized_Memory,
-            source.aspect,
-            loc,
-        )
-    }
+    // Swapchain images carry their per-acquire init state like any other
+    // texture: untouched images are zero-filled before the read, while writes
+    // and render stores mark them initialized.
+    vk_command_buffer_record_texture_init(
+        impl.cmdbuf,
+        source.texture,
+        src_init_range,
+        .Needs_Initialized_Memory,
+        source.aspect,
+        loc,
+    )
 
     dst_init_range := Texture_Init_Range {
         mip_start   = destination.mip_level,

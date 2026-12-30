@@ -56,7 +56,7 @@ const ORDER = [
   "mipmap_generation", "spherical_env_mapping", "screenshot", "pbr_basic",
   "gears", "text_overlay", "offscreen", "radial_blur", "particle_system",
   "deferred", "parallax_mapping", "compute_image_processing",
-  "compute_shader", "game_of_life",
+  "compute_nbody", "compute_shader", "game_of_life",
   "timestamp_query", "occlusion_query", "render_bundles", "mesh_shader",
   "ray_traced_triangle", "microui", "imgui", "gltf_cube", "obj_model",
   "gltf_viewer",
@@ -107,6 +107,7 @@ const CATEGORY_BY_NAME = {
   parallax_mapping: "Rendering",
 
   compute_image_processing: "Compute",
+  compute_nbody: "Compute",
   compute_shader: "Compute",
   game_of_life: "Compute",
   prng: "Compute",

@@ -55,6 +55,7 @@ python build.py <name> run
 - [Deferred Shading](#deferred-shading)
 - [Parallax Mapping](#parallax-mapping)
 - [Compute Image Processing](#compute-image-processing)
+- [Compute N-Body System](#compute-n-body-system)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -409,6 +410,14 @@ image with a compute shader writing into a storage texture, then displays the
 original on the left and the filtered result on the right. Exercises compute
 pipelines, `textureLoad`/`textureStore`, a compute-written storage texture
 sampled by a later render pass, and two viewports sharing one pipeline.
+
+### Compute N-Body System
+
+Simulates 24576 particles around six attractors with two compute passes: one
+accumulates gravitational acceleration using a 1024-entry workgroup shared
+position cache, and one integrates positions. The same storage buffer is drawn
+directly as per-instance billboard quads with additive blending and a gradient
+ramp texture.
 
 ### Compute Shader
 

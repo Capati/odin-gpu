@@ -4,6 +4,19 @@
 
 ### Added
 
+- `examples/compute_nbody/`: compute shader N-body system example (ported from
+  SaschaWillems/Vulkan's `computenbody`): simulates 6 attractors of 4096
+  particles each with two compute passes sharing one read/write storage buffer
+  and compute uniform block. `cs_calculate` caches particle positions in a
+  1024-entry `vec4<f32>` workgroup array (16 KiB) with `workgroupBarrier()`,
+  accumulates gravitational acceleration and updates velocities and gradient
+  coordinates; `cs_integrate` advances positions. The same storage buffer is
+  bound directly as a per-instance vertex buffer (no copy) and drawn as six
+  vertex billboards with additive blending, a particle sprite KTX, a promoted
+  256x1 gradient ramp KTX and the reference point-size projection formula.
+  Uses deterministic xorshift/Box-Muller particle initialization and an ImGui
+  Pause (P) toggle; runs on Vulkan, D3D11, desktop OpenGL 4.3+ and browser
+  WebGPU (WebGL2 lacks compute and storage resources).
 - GLSL backend: desktop compute shaders now support `var<workgroup>` shared
   memory, emitted as GLSL `shared` variables, with `workgroupBarrier()`
   emitting `memoryBarrierShared(); barrier();` (matching Naga's GLSL backend).

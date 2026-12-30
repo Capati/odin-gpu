@@ -1597,6 +1597,34 @@
                 },
 
                 {
+                    "name": "Build Compute N-Body System",
+                    "cmd": ["python", "build.py", "compute_nbody"]
+                },
+                {
+                    "name": "Build Compute N-Body System [release]",
+                    "cmd": ["python", "build.py", "compute_nbody", "release"]
+                },
+                {
+                    "name": "Build Compute N-Body System (WebGPU)",
+                    "cmd": ["python", "build.py", "compute_nbody", "web"]
+                },
+                {
+                    "name": "Run Compute N-Body System",
+                    "cmd": ["python", "build.py", "compute_nbody", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Compute N-Body System (GL)",
+                    "cmd": ["python", "build.py", "compute_nbody", "run",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute N-Body System (D3D11)",
+                    "cmd": ["python", "build.py", "compute_nbody", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+
+                {
                     "name": "Build Compute Shader",
                     "cmd": ["python", "build.py", "compute_shader"]
                 },

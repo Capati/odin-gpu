@@ -1486,8 +1486,9 @@ Returns:
 Note:
 
 - Uniform buffers need a binding, resource globals need a binding and a
-  supported resource type, and storage buffers, immediates, workgroup memory,
-  payloads and function-address globals are rejected outright.
+  supported resource type, and payloads and function-address globals are
+  rejected outright. Workgroup memory is accepted on targets with compute
+  shaders and emitted as GLSL `shared` storage.
 - Private globals are allowed only for value types: images, samplers, pointers
   and unresolved arrays are reported.
 */
@@ -1523,14 +1524,16 @@ glsl_validate_used_globals :: proc(e: ^Glsl_Emitter) -> bool {
             // Validated and emitted as uniform variables by
             // `glsl_prepare_immediates` and `glsl_emit_immediate_uniforms`.
         case .Work_Group:
-            glsl_emit_unsupported(
-                e,
-                g.span,
-                "GLSL ES 3.00 (WebGL2) does not support compute shaders or " +
-                "workgroup memory (global '%s')",
-                g.name,
-            )
-            return false
+            if !glsl_target_supports_compute(e.target) {
+                glsl_emit_unsupported(
+                    e,
+                    g.span,
+                    "GLSL ES 3.00 (WebGL2) does not support compute shaders or " +
+                    "workgroup memory (global '%s')",
+                    g.name,
+                )
+                return false
+            }
         case .Handle:
             // Resource globals need a binding and a representable type.
             if g.binding == nil {

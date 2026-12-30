@@ -346,6 +346,211 @@ glsl_emit_regular_function :: proc(e: ^Glsl_Emitter, vi: int) {
 }
 
 /*
+One array dimension of a workgroup variable being zero-initialized.
+
+The index name is allocated while walking the type and reused when the leaf
+loop reconstructs the dimension index from the flattened element index.
+*/
+Glsl_Workgroup_Zero_Dim :: struct {
+    index: string,
+    count: u32,
+}
+
+/*
+Writes in-place zero assignments for one workgroup variable.
+
+This mirrors Tint's `ZeroInitWorkgroupMemory` transform and Naga's workgroup
+initialization: all array dimensions are flattened into one leaf-element
+count distributed across the workgroup by linear local invocation index, and
+nested indices are rebuilt from that flat index. Non-array leaves are written
+by invocation 0. Distributing the loop avoids one invocation serializing a
+large workgroup array and keeps each invocation's stores contiguous.
+
+Inputs:
+
+- `e`: emitter holding the module types and global names.
+- `sb`: builder receiving the generated statements.
+- `lvalue`: GLSL lvalue naming the workgroup variable or element to clear.
+- `ty`: WGSL type of the lvalue.
+- `indent`: indentation level for emitted statements.
+- `threads`: linear workgroup thread count.
+- `dimensions`: active array dimensions from the enclosing lvalue chain.
+
+Returns:
+
+- True when the statements were written, false on an unsupported type.
+*/
+glsl_write_workgroup_zero_lvalue :: proc(
+    e: ^Glsl_Emitter,
+    sb: ^strings.Builder,
+    lvalue: string,
+    ty: Ir_Type_Handle,
+    indent: int,
+    threads: u32,
+    dimensions: ^[dynamic]Glsl_Workgroup_Zero_Dim,
+) -> bool {
+    if int(ty) >= len(e.m.types) {
+        return false
+    }
+    t := ir_type_get(e.m, ty)
+    #partial switch inner in t.inner {
+    case Ir_Array_Type:
+        count, ok := glsl_array_count(e.m, ty)
+        if !ok || count == 0 {
+            glsl_emit_unsupported(
+                e,
+                t.span,
+                "GLSL cannot zero-initialize this workgroup array",
+            )
+            return false
+        }
+        zero_index := glsl_fresh_temp(e, "oda_zero_i_")
+        append(dimensions, Glsl_Workgroup_Zero_Dim{index = zero_index, count = count})
+        element_lvalue := fmt.tprintf("%s[%s]", lvalue, zero_index)
+        ok = glsl_write_workgroup_zero_lvalue(
+            e,
+            sb,
+            element_lvalue,
+            inner.base,
+            indent,
+            threads,
+            dimensions,
+        )
+        pop(dimensions)
+        return ok
+    case Ir_Struct_Type:
+        for member, i in inner.members {
+            member_lvalue := fmt.tprintf(
+                "%s.%s",
+                lvalue,
+                glsl_struct_field_name(e, ty, i),
+            )
+            if !glsl_write_workgroup_zero_lvalue(
+                e,
+                sb,
+                member_lvalue,
+                member.ty,
+                indent,
+                threads,
+                dimensions,
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+    if len(dimensions) > 0 {
+        total: u32 = 1
+        for dim in dimensions^ {
+            total *= dim.count
+        }
+        flat_index := glsl_fresh_temp(e, "oda_zero_flat_")
+        glsl_write_indent_n(sb, indent)
+        fmt.sbprintf(sb, "for (uint %s = gl_LocalInvocationIndex; ", flat_index)
+        fmt.sbprintf(sb, "%s < %du; %s += %du", flat_index, total, flat_index, threads)
+        strings.write_string(sb, ") {\n")
+        stride := total
+        for dim, i in dimensions^ {
+            stride /= dim.count
+            value := flat_index
+            if stride != 1 {
+                value = fmt.tprintf("%s / %du", flat_index, stride)
+            }
+            if i != 0 {
+                if stride != 1 {
+                    value = fmt.tprintf("(%s)", value)
+                }
+                value = fmt.tprintf("%s %% %du", value, dim.count)
+            }
+            glsl_write_indent_n(sb, indent + 1)
+            fmt.sbprintf(sb, "uint %s = %s;\n", dim.index, value)
+        }
+        glsl_write_indent_n(sb, indent + 1)
+        strings.write_string(sb, lvalue)
+        strings.write_string(sb, " = ")
+        if !glsl_write_zero_value(e, sb, ty) {
+            return false
+        }
+        strings.write_string(sb, ";\n")
+        glsl_write_indent_n(sb, indent)
+        strings.write_string(sb, "}\n")
+        return true
+    }
+    // A non-array top-level value is written by invocation 0 only, so no two
+    // invocations race on the same shared slot.
+    glsl_write_indent_n(sb, indent)
+    strings.write_string(sb, "if (gl_LocalInvocationIndex == 0u) {\n")
+    glsl_write_indent_n(sb, indent + 1)
+    strings.write_string(sb, lvalue)
+    strings.write_string(sb, " = ")
+    if !glsl_write_zero_value(e, sb, ty) {
+        return false
+    }
+    strings.write_string(sb, ";\n")
+    glsl_write_indent_n(sb, indent)
+    strings.write_string(sb, "}\n")
+    return true
+}
+
+/*
+Zero-initializes the workgroup variables used by a compute entry point.
+
+Inputs:
+
+- `e`: emitter whose preamble has declared the `shared` globals.
+
+Returns:
+
+- True on success or for non-compute stages, false after a diagnostic.
+
+Note:
+
+- Mirrors Naga's GLSL `write_workgroup_variables_initialization` and Tint's
+  `ZeroInitWorkgroupMemory` transform, followed by `memoryBarrierShared()`
+  and `barrier()` so every invocation observes the cleared shared memory.
+*/
+glsl_emit_workgroup_init :: proc(e: ^Glsl_Emitter) -> bool {
+    if e.ep.stage != .Compute {
+        return true
+    }
+    sb := e.sb
+    threads :=
+        u32(e.ep.workgroup_size[0]) *
+        u32(e.ep.workgroup_size[1]) *
+        u32(e.ep.workgroup_size[2])
+    if threads == 0 {
+        threads = 1
+    }
+    wrote := false
+    dimensions := make([dynamic]Glsl_Workgroup_Zero_Dim, 0, 4, context.temp_allocator)
+    for i in 0 ..< len(e.m.globals) {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] || e.m.globals[i].address_space != .Work_Group {
+            continue
+        }
+        if !glsl_write_workgroup_zero_lvalue(
+            e,
+            sb,
+            e.global_names[gh],
+            e.m.globals[i].ty,
+            1,
+            threads,
+            &dimensions,
+        ) {
+            return false
+        }
+        wrote = true
+    }
+    if wrote {
+        glsl_write_indent_n(sb, 1)
+        strings.write_string(sb, "memoryBarrierShared();\n")
+        glsl_write_indent_n(sb, 1)
+        strings.write_string(sb, "barrier();\n")
+    }
+    return true
+}
+
+/*
 Emits `void main()` for the entry point.
 
 Inputs:
@@ -354,10 +559,11 @@ Inputs:
 
 Note:
 
-- Entry parameters become locals initialised from the IO variables or
-  builtins, locals are zero-initialised, private globals with non-constant
-  initializers are initialised first, then the body runs and the epilogue
-  writes `gl_Position`/`gl_PointSize` if the body did not return.
+- Compute entry points zero-initialize used workgroup globals first. Entry
+  parameters become locals initialised from the IO variables or builtins,
+  locals are zero-initialised, private globals with non-constant initializers
+  are initialised first, then the body runs and the epilogue writes
+  `gl_Position`/`gl_PointSize` if the body did not return.
 */
 glsl_emit_entry_main :: proc(e: ^Glsl_Emitter) {
     fn := e.entry_fn
@@ -379,6 +585,9 @@ glsl_emit_entry_main :: proc(e: ^Glsl_Emitter) {
     sb := e.sb
     // Entry points have no parameters and no return value.
     strings.write_string(sb, "void main() {\n")
+    if !glsl_emit_workgroup_init(e) {
+        return
+    }
 
     // Entry parameters become locals initialised from the IO declarations.
     for arg, i in fn.arguments {
@@ -931,13 +1140,19 @@ glsl_emit_stmt :: proc(e: ^Glsl_Emitter, sh: Ir_Stmt_Handle, indent: int) -> boo
             )
             return false
         }
-        glsl_write_indent_n(sb, indent)
         switch kind.kind {
         case .Workgroup:
+            // Naga's GLSL backend emits both the shared-memory barrier and
+            // the control barrier for a WGSL workgroupBarrier.
+            glsl_write_indent_n(sb, indent)
+            strings.write_string(sb, "memoryBarrierShared();\n")
+            glsl_write_indent_n(sb, indent)
             strings.write_string(sb, "barrier();\n")
         case .Storage:
+            glsl_write_indent_n(sb, indent)
             strings.write_string(sb, "memoryBarrierBuffer();\n")
         case .Texture:
+            glsl_write_indent_n(sb, indent)
             strings.write_string(sb, "memoryBarrierImage();\n")
         case .Subgroup:
         }

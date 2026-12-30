@@ -472,7 +472,7 @@ glsl_write_lvalue :: proc(e: ^Glsl_Emitter, handle: Ir_Expr_Handle) -> bool {
         // Only private globals and uniform blocks name a storage location.
         g := &e.m.globals[int(kind.global)]
         #partial switch g.address_space {
-        case .Private, .Immediate:
+        case .Private, .Immediate, .Work_Group:
             strings.write_string(sb, e.global_names[kind.global])
             return true
         case .Uniform:

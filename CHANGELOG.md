@@ -4,6 +4,13 @@
 
 ### Added
 
+- GLSL backend: desktop compute shaders now support `var<workgroup>` shared
+  memory, emitted as GLSL `shared` variables, with `workgroupBarrier()`
+  emitting `memoryBarrierShared(); barrier();` (matching Naga's GLSL backend).
+  Compute entry points zero-initialize used workgroup variables through
+  flattened, workgroup-distributed loops followed by a barrier, mirroring
+  Tint's `ZeroInitWorkgroupMemory` transform. WebGL2 / GLSL ES 3.00 still rejects
+  compute shaders and workgroup memory. Covered by a GLSL backend test.
 - `examples/compute_image_processing/`: compute shader image processing example
   (ported from SaschaWillems/Vulkan's `computeshader`): applies Emboss, Edge
   detect and Sharpen 3x3 convolution filters to a 1024x1024 RGBA8 WebGPU logo
@@ -17,6 +24,17 @@
   ImGui Shader combo and the full 11-level source mip chain; runs on Vulkan,
   D3D11, desktop OpenGL 4.3+ and browser WebGPU (WebGL2 lacks compute and
   storage resources).
+
+### Fixed
+
+- HLSL backend: workgroup array zero-initialization now emits typed lvalue
+  loops (flattened across nested dimensions, thread-distributed across the
+  workgroup, with `[loop]` attributes) matching Naga's HLSL
+  `write_compute_workgroup_init` / Tint's `ZeroInitWorkgroupMemory` strategy,
+  instead of assigning an aggregate zero-constructor temporary. This prevents
+  FXC from allocating an array-sized temp/indexable register per thread on
+  large workgroup arrays, fixing large workgroup dispatches stalling on D3D11
+  and reducing shader compile time and register pressure.
 
 ## [29/12/2026]
 

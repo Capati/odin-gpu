@@ -2367,6 +2367,51 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @(test)
+test_glsl_desktop_compute_workgroup_memory :: proc(t: ^testing.T) {
+    vc := glsl_val_context_init()
+    defer glsl_val_context_destroy(&vc)
+    src := `
+@group(0) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
+
+var<workgroup> shared_data: array<vec4<f32>, 4>;
+
+@compute @workgroup_size(4)
+fn cs_main(
+    @builtin(global_invocation_id) global_id: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+    shared_data[local_id.x] = vec4<f32>(f32(global_id.x));
+    workgroupBarrier();
+    let other = shared_data[(local_id.x + 1u) % 4u];
+    data[global_id.x] = other;
+}
+`
+    result, ok := glsl_compile_source(
+        t,
+        src,
+        "desktop_compute_workgroup",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !ok {
+        return
+    }
+    defer glsl_result_destroy(&result)
+    testing.expect_value(t, len(result.outputs), 1)
+    if len(result.outputs) == 0 {
+        return
+    }
+    output := result.outputs[0]
+    testing.expect_value(t, output.stage, .Compute)
+    testing.expect(t, strings.contains(output.source, "shared vec4 u_shared_data[4];"))
+    testing.expect(t, strings.contains(output.source, "gl_LocalInvocationIndex"))
+    testing.expect(t, strings.contains(output.source, "for (uint oda_zero_flat_"))
+    testing.expect(t, strings.contains(output.source, "u_shared_data[oda_zero_i_"))
+    testing.expect(t, strings.contains(output.source, "memoryBarrierShared();"))
+    testing.expect(t, strings.contains(output.source, "barrier();"))
+    testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
+}
+
+@(test)
 test_glsl_desktop_compute_storage_texture :: proc(t: ^testing.T) {
     vc := glsl_val_context_init()
     defer glsl_val_context_destroy(&vc)

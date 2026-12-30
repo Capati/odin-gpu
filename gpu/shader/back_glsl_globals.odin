@@ -1741,6 +1741,41 @@ glsl_emit_override_constants :: proc(e: ^Glsl_Emitter) {
 }
 
 /*
+Emits used workgroup-memory globals as GLSL `shared` variables.
+
+Inputs:
+
+- `e`: emitter; only globals in the `.Work_Group` address space are emitted.
+
+Note:
+
+- Shared variables have no binding and no initializer in GLSL; they live for
+  the duration of one compute workgroup and are synchronized with
+  `memoryBarrierShared()` plus `barrier()`, matching Naga's GLSL backend.
+- Entry points zero-initialize them through `glsl_emit_workgroup_init`,
+  mirroring Tint's `ZeroInitWorkgroupMemory` transform.
+*/
+glsl_emit_workgroup_globals :: proc(e: ^Glsl_Emitter) {
+    sb := e.sb
+    wrote := false
+    for g, i in e.m.globals {
+        gh := Ir_Global_Handle(i)
+        if !e.used_globals[gh] || g.address_space != .Work_Group {
+            continue
+        }
+        strings.write_string(sb, "shared ")
+        if !glsl_write_type_decl(e, sb, g.ty, e.global_names[gh]) {
+            return
+        }
+        strings.write_string(sb, ";\n")
+        wrote = true
+    }
+    if wrote {
+        strings.write_byte(sb, '\n')
+    }
+}
+
+/*
 Emits private (function-local in WGSL) globals as GLSL globals.
 
 Inputs:
@@ -2265,6 +2300,10 @@ glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
         return
     }
     glsl_emit_storage_blocks(e)
+    if e.failed {
+        return
+    }
+    glsl_emit_workgroup_globals(e)
     if e.failed {
         return
     }

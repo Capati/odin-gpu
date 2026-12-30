@@ -522,6 +522,161 @@ hlsl_entry_io_needs_field :: proc(e: ^Hlsl_Emitter, binding: Maybe(Ir_Io_Binding
 }
 
 /*
+One array dimension of a workgroup variable being zero-initialized.
+
+The index name is allocated while walking the type and reused when the leaf
+loop reconstructs the dimension index from the flattened element index.
+*/
+Hlsl_Workgroup_Zero_Dim :: struct {
+    index: string,
+    count: u32,
+}
+
+/*
+Writes assignments that zero one workgroup memory lvalue in place.
+
+Aggregate zero constructors return whole arrays and structs by value, which
+makes FXC allocate a temp array sized like the workgroup array per thread.
+Zeroing through typed lvalue assignments instead keeps the generated shader
+within normal register limits. The strategy mirrors Naga's HLSL
+`write_compute_workgroup_init` and Tint's `ZeroInitWorkgroupMemory` transform:
+all array dimensions are flattened into one leaf-element count distributed
+across the workgroup by linear local index, and nested indices are rebuilt
+from that flat index. Non-array leaves are written by thread 0 so no two
+invocations race on the same groupshared slot. The `[loop]` attribute keeps
+DXC from expanding a large initialization loop during optimization.
+
+Inputs:
+
+- `e`: emitter holding the module types and global names.
+- `sb`: builder receiving the generated statements.
+- `lvalue`: HLSL lvalue naming the workgroup variable or element to clear.
+- `ty`: WGSL type of the lvalue.
+- `indent`: indentation level for emitted statements.
+- `threads`: linear workgroup thread count.
+- `dimensions`: active array dimensions from the enclosing lvalue chain.
+
+Returns:
+
+- True when the statements were written, false on an unsupported type.
+*/
+hlsl_write_workgroup_zero_lvalue :: proc(
+    e: ^Hlsl_Emitter,
+    sb: ^strings.Builder,
+    lvalue: string,
+    ty: Ir_Type_Handle,
+    indent: int,
+    threads: u32,
+    dimensions: ^[dynamic]Hlsl_Workgroup_Zero_Dim,
+) -> bool {
+    if int(ty) >= len(e.m.types) {
+        return false
+    }
+    t := ir_type_get(e.m, ty)
+    #partial switch inner in t.inner {
+    case Ir_Array_Type:
+        count, ok := hlsl_array_count(e.m, ty)
+        if !ok || count == 0 {
+            hlsl_emit_unsupported(
+                e,
+                t.span,
+                "HLSL cannot zero-initialize this workgroup array",
+            )
+            return false
+        }
+        zero_index := hlsl_fresh_temp(e, "oda_zero_i_")
+        append(dimensions, Hlsl_Workgroup_Zero_Dim{index = zero_index, count = count})
+        element_lvalue := fmt.tprintf("%s[%s]", lvalue, zero_index)
+        ok = hlsl_write_workgroup_zero_lvalue(
+            e,
+            sb,
+            element_lvalue,
+            inner.base,
+            indent,
+            threads,
+            dimensions,
+        )
+        pop(dimensions)
+        return ok
+    case Ir_Struct_Type:
+        hlsl_ensure_struct_names(e, ty)
+        for member, i in inner.members {
+            member_lvalue := fmt.tprintf(
+                "%s.%s",
+                lvalue,
+                hlsl_struct_field_name(e, ty, i),
+            )
+            if !hlsl_write_workgroup_zero_lvalue(
+                e,
+                sb,
+                member_lvalue,
+                member.ty,
+                indent,
+                threads,
+                dimensions,
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+    if len(dimensions) > 0 {
+        total: u32 = 1
+        for dim in dimensions^ {
+            total *= dim.count
+        }
+        flat_index := hlsl_fresh_temp(e, "oda_zero_flat_")
+        hlsl_write_indent_n(sb, indent)
+        strings.write_string(sb, "[loop]\n")
+        hlsl_write_indent_n(sb, indent)
+        fmt.sbprintf(sb, "for (uint %s = ", flat_index)
+        strings.write_string(sb, e.workgroup_index_field)
+        fmt.sbprintf(sb, "; %s < %du; %s += %du", flat_index, total, flat_index, threads)
+        strings.write_string(sb, ") {\n")
+        stride := total
+        for dim, i in dimensions^ {
+            stride /= dim.count
+            value := flat_index
+            if stride != 1 {
+                value = fmt.tprintf("%s / %du", flat_index, stride)
+            }
+            if i != 0 {
+                if stride != 1 {
+                    value = fmt.tprintf("(%s)", value)
+                }
+                value = fmt.tprintf("%s %% %du", value, dim.count)
+            }
+            hlsl_write_indent_n(sb, indent + 1)
+            fmt.sbprintf(sb, "uint %s = %s;\n", dim.index, value)
+        }
+        hlsl_write_indent_n(sb, indent + 1)
+        strings.write_string(sb, lvalue)
+        strings.write_string(sb, " = ")
+        if !hlsl_write_zero_value(e, sb, ty) {
+            return false
+        }
+        strings.write_string(sb, ";\n")
+        hlsl_write_indent_n(sb, indent)
+        strings.write_string(sb, "}\n")
+        return true
+    }
+    // A non-array top-level value is written by thread 0 only, so no two
+    // invocations race on the same groupshared slot.
+    hlsl_write_indent_n(sb, indent)
+    fmt.sbprintf(sb, "if (%s == 0u) {{\n", e.workgroup_index_field)
+    hlsl_write_indent_n(sb, indent + 1)
+    strings.write_string(sb, lvalue)
+    strings.write_string(sb, " = ")
+    if !hlsl_write_zero_value(e, sb, ty) {
+        return false
+    }
+    strings.write_string(sb, ";\n")
+    hlsl_write_indent_n(sb, indent)
+    strings.write_string(sb, "}\n")
+    return true
+}
+
+/*
 Reports whether the entry point has to zero its workgroup memory.
 
 Inputs:
@@ -1711,40 +1866,56 @@ hlsl_emit_entry_main :: proc(e: ^Hlsl_Emitter) {
         return
     }
     if hlsl_entry_needs_workgroup_init(e) {
-        hlsl_write_indent_n(sb, 1)
-        strings.write_string(sb, "if (")
-        strings.write_string(sb, e.workgroup_index_field)
-        strings.write_string(sb, " == 0u) {\n")
+        threads :=
+            u32(e.ep.workgroup_size[0]) *
+            u32(e.ep.workgroup_size[1]) *
+            u32(e.ep.workgroup_size[2])
+        if threads == 0 {
+            threads = 1
+        }
         // The flat word array is zeroed as a whole instead of per global.
         if e.workgroup_flat {
             zero_index := hlsl_fresh_temp(e, "oda_wg_zero_")
-            hlsl_write_indent_n(sb, 2)
+            hlsl_write_indent_n(sb, 1)
             fmt.sbprintf(
                 sb,
-                "for (uint %s = 0u; %s < %du; ++%s) {{ oda_wg_mem[%s] = 0u; }}\n",
+                "for (uint %s = %s; %s < %du; %s += %du) {{\n",
                 zero_index,
+                e.workgroup_index_field,
                 zero_index,
                 e.workgroup_total_size / 4,
                 zero_index,
-                zero_index,
+                threads,
             )
+            hlsl_write_indent_n(sb, 2)
+            fmt.sbprintf(sb, "oda_wg_mem[%s] = 0u;\n", zero_index)
+            hlsl_write_indent_n(sb, 1)
+            strings.write_string(sb, "}\n")
         } else {
+            dimensions := make(
+                [dynamic]Hlsl_Workgroup_Zero_Dim,
+                0,
+                4,
+                context.temp_allocator,
+            )
             for i in 0 ..< len(e.m.globals) {
                 gh := Ir_Global_Handle(i)
                 if !e.used_globals[gh] || e.m.globals[i].address_space != .Work_Group {
                     continue
                 }
-                hlsl_write_indent_n(sb, 2)
-                strings.write_string(sb, e.global_names[gh])
-                strings.write_string(sb, " = ")
-                if !hlsl_write_zero_value(e, sb, e.m.globals[i].ty) {
+                if !hlsl_write_workgroup_zero_lvalue(
+                    e,
+                    sb,
+                    e.global_names[gh],
+                    e.m.globals[i].ty,
+                    1,
+                    threads,
+                    &dimensions,
+                ) {
                     return
                 }
-                strings.write_string(sb, ";\n")
             }
         }
-        hlsl_write_indent_n(sb, 1)
-        strings.write_string(sb, "}\n")
         hlsl_write_indent_n(sb, 1)
         strings.write_string(sb, "GroupMemoryBarrierWithGroupSync();\n")
         if e.failed {

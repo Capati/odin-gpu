@@ -1,0 +1,107 @@
+---
+title: Get started
+description: Add odin-gpu to an Odin project, write WGSL shaders and run your first graphics or compute program.
+---
+
+import Link from '@docusaurus/Link';
+import TutorialNextStep from '@site/src/components/TutorialNextStep';
+
+# Get started
+
+Add odin-gpu to an Odin project, write WGSL and encode a frame with the same explicit handles as WebGPU. No external SDKs or build systems are required.
+
+## Requirements
+
+**odin-gpu** is tested with Odin `dev-2026-12`. Install a recent Odin compiler from [odin-lang.org](https://odin-lang.org/) and make sure `odin` is on your `PATH`.
+
+No external SDKs or build systems are required to use the package. Native backends use the vendored bindings under `gpu/lib`; the browser backends use the WebGPU and WebGL2 JavaScript runtimes in `gpu/wasm/`.
+
+## Add the library to your project
+
+Only the `gpu/` folder is required. Copy it next to your project and import it:
+
+```odin
+import "path/to/gpu"
+```
+
+Alternatively, register the repository root as an Odin collection so every project can use the same stable import path:
+
+```shell
+odin build . -collection:libs=<path-to-this-repo>
+```
+
+```odin
+import "libs:gpu"
+```
+
+:::note
+The `examples/`, `utils/`, `tests/` and `site/` folders are not needed by consuming projects. They are reference material and tooling for this repository.
+:::
+
+## Your first program
+
+Shaders are written in **WGSL** and compiled by the library for each backend. Start with a small fragment shader file next to your Odin source:
+
+```wgsl
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.2, 0.6, 1.0, 1.0);
+}
+```
+
+On the Odin side, the library follows the WebGPU object model: create an instance, request an adapter, create a device, build shader modules and pipelines, then encode and submit commands every frame.
+
+The smallest complete program in this repository is [`examples/minimal/minimal.odin`](https://github.com/Capati/odin-gpu/blob/main/examples/minimal/minimal.odin), with its companion [`minimal.wgsl`](https://github.com/Capati/odin-gpu/blob/main/examples/minimal/minimal.wgsl). It shows the full lifecycle: shader loading, render pipeline creation, per-frame command encoding, queue submission and present.
+
+A single frame is encoded with the same explicit handle style as WebGPU:
+
+```odin
+encoder := gpu.device_create_command_encoder(device)
+defer gpu.command_encoder_release(encoder)
+
+render_pass := gpu.command_encoder_begin_render_pass(encoder, render_pass_descriptor)
+defer gpu.render_pass_release(render_pass)
+
+gpu.render_pass_set_pipeline(render_pass, render_pipeline)
+gpu.render_pass_draw(render_pass, 6, 1, 0, 0)
+gpu.render_pass_end(render_pass)
+
+command_buffer := gpu.command_encoder_finish(encoder)
+defer gpu.command_buffer_release(command_buffer)
+
+gpu.queue_submit(queue, {command_buffer})
+gpu.surface_texture_present(frame)
+```
+
+## Run the examples
+
+The examples build with the Python helper in `examples/build.py`. From the repository root, build and run a native example with:
+
+```shell
+python examples/build.py minimal run
+```
+
+To run the browser demos locally, stage the site manifest, build one example to WebAssembly and start the site:
+
+```shell
+node site/tools/prep_examples.mjs --assets skip
+python site/tools/build_web_all.py release only minimal
+npm --prefix site start
+```
+
+Open `http://localhost:3000/examples/`. WebGPU (with JSPI) is used where available; examples with a WebGL2 build fall back automatically, and you can pick Auto, WebGPU or WebGL2 on the examples page or in a demo.
+
+## Next steps
+
+<ul>
+  <TutorialNextStep />
+  <li>
+    Browse the <Link to="/examples/">live examples</Link> or inspect the{' '}
+    <a href="https://github.com/Capati/odin-gpu/tree/main/examples">examples/ directory</a> to
+    see each feature in context.
+  </li>
+  <li>
+    Check the <a href="https://github.com/Capati/odin-gpu">repository README</a> for the current
+    implementation status and release notes.
+  </li>
+</ul>

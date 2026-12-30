@@ -71,7 +71,8 @@ step :: proc(dt: f32) -> bool {
 }
 
 get_framebuffer_size :: proc() -> (width, height: u32) {
-    rect := js.get_bounding_client_rect("body")
+    id := string(g_ctx.os.canvas_id[1:]) // remove the #
+    rect := js.get_bounding_client_rect(id)
 	dpi := get_dpi()
 	return u32(f32(rect.width) * dpi), u32(f32(rect.height) * dpi)
 }

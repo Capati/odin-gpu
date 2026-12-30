@@ -1,32 +1,49 @@
 {
   "name": "odin-gpu-site",
+  "version": "0.0.0",
   "private": true,
-  "version": "1.0.0",
-  "description": "Landing page and WebGPU showcase for the odin-gpu library",
-  "type": "module",
   "scripts": {
-    "prep": "node ./tools/prep_examples.mjs",
-    "docs": "node ./tools/gen_api_docs.mjs",
-    "predev": "node ./tools/gen_api_docs.mjs",
-    "dev": "astro dev",
-    "prebuild": "node ./tools/gen_api_docs.mjs",
-    "build": "astro build",
-    "preview": "astro preview"
-  },
-  "devDependencies": {
-    "@tailwindcss/vite": "^4.3.5",
-    "@types/node": "^26.6.12",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "tailwindcss": "^4.3.5",
-    "typescript": "^7.1.2"
+    "docusaurus": "docusaurus",
+    "start": "docusaurus start",
+    "build": "docusaurus build",
+    "swizzle": "docusaurus swizzle",
+    "deploy": "docusaurus deploy",
+    "clear": "docusaurus clear",
+    "serve": "docusaurus serve",
+    "write-translations": "docusaurus write-translations",
+    "write-heading-ids": "docusaurus write-heading-ids",
+    "typecheck": "tsc"
   },
   "dependencies": {
-    "@astrojs/react": "^7.1.11",
-    "@astrojs/sitemap": "^3.7.8",
-    "@astrojs/starlight": "^0.43.4",
-    "astro": "^7.5.3",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/faster": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@mdx-js/react": "^3.0.0",
+    "clsx": "^2.0.0",
+    "prism-react-renderer": "^2.3.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@docusaurus/module-type-aliases": "3.10.2",
+    "@docusaurus/tsconfig": "3.10.2",
+    "@docusaurus/types": "3.10.2",
+    "@types/react": "^19.0.0",
+    "typescript": "~6.0.2"
+  },
+  "browserslist": {
+    "production": [
+      ">0.5%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 3 chrome version",
+      "last 3 firefox version",
+      "last 5 safari version"
+    ]
+  },
+  "engines": {
+    "node": ">=20.0"
   }
 }

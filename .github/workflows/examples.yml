@@ -86,7 +86,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: examples-web-shard-${{ matrix.shard }}
-          path: site/public/examples
+          path: site/static/examples
           if-no-files-found: error
           retention-days: 7
 
@@ -98,13 +98,13 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           pattern: examples-web-shard-*
-          path: site/public/examples
+          path: site/static/examples
           merge-multiple: true
 
       - name: Upload merged example wasm
         uses: actions/upload-artifact@v7
         with:
           name: examples-web
-          path: site/public/examples
+          path: site/static/examples
           if-no-files-found: error
           retention-days: 90

@@ -1,7 +1,16 @@
-import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { getExampleCategory, type ExampleCategory } from "./categories";
+import manifest from '../../data/examples.json';
+
+export const EXAMPLE_CATEGORIES = [
+  'Basics',
+  'Rendering',
+  'Compute',
+  'Advanced',
+  'RT',
+  'UI',
+  'Assets',
+] as const;
+
+export type ExampleCategory = (typeof EXAMPLE_CATEGORIES)[number];
 
 export interface ExampleEntry {
   name: string;
@@ -9,36 +18,24 @@ export interface ExampleEntry {
   excerpt: string;
   screenshot: string | null;
   source: string;
-  /** False for native-only examples: card shown, no live demo. */
-  web: boolean;
-  /** True when a WebGL2 build is available; false means WebGPU-only on the web. */
-  webgl: boolean;
   category: ExampleCategory;
+  /** Browser-buildable; false for native-only examples. */
+  web: boolean;
+  /** Has a WebGL2 build target in addition to WebGPU. */
+  webgl: boolean;
+  /** Which browser builds are currently staged in site/static/examples. */
+  wasm: {
+    webgpu: boolean;
+    webgl2: boolean;
+  };
 }
 
-function resolveExamplesFile(): string {
-  const cwd = process.cwd();
-  const candidates = [
-    path.join(cwd, "data", "examples.json"),
-    path.join(cwd, "site", "data", "examples.json"),
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "data", "examples.json"),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  throw new Error(
-    `example manifest not found; run node site/tools/prep_examples.mjs first (looked in: ${candidates.join(", ")})`,
-  );
+export const examples = manifest as ExampleEntry[];
+
+export function examplePath(name: string): string {
+  return `/examples/${name}/`;
 }
 
-/** Read the staged manifest (written by tools/prep_examples.mjs). Build-time only. */
-export function getExamples(): ExampleEntry[] {
-  const raw = JSON.parse(readFileSync(resolveExamplesFile(), "utf8")) as Omit<
-    ExampleEntry,
-    "category"
-  >[];
-  return raw.map((example) => ({
-    ...example,
-    category: getExampleCategory(example.name),
-  }));
+export function exampleStaged(example: ExampleEntry): boolean {
+  return example.web && (example.wasm.webgpu || (example.webgl && example.wasm.webgl2));
 }

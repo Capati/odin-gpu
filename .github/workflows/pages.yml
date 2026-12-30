@@ -1,5 +1,5 @@
-# Builds the showcase site (landing page, API docs, gallery and one page per
-# example) and deploys it to GitHub Pages (https://capati.github.io/odin-gpu/).
+# Builds the showcase site (landing page, docs, getting started guide, gallery and
+# one page per example) and deploys it to GitHub Pages (https://capati.github.io/odin-gpu/).
 #
 # Example wasm artifacts come from the separate manual "Examples web" workflow
 # (examples.yml): this workflow downloads its latest successful `examples-web`
@@ -12,27 +12,14 @@
 # How it works:
 #
 #   1. The latest successful "Examples web" artifact is downloaded into
-#      site/public/examples/<name>/. Run Examples web first if examples, gpu
+#      site/static/examples/<name>/. Run Examples web first if examples, gpu
 #      (including gpu/wasm/) or web build tooling changed.
-#   2. node site/tools/prep_examples.mjs stages the Astro site content in site/
+#   2. node site/tools/prep_examples.mjs stages the site content in site/
 #      (examples.json manifest from each README.md, screenshots, shared JS,
 #      assets submodule).
-#   3. Astro's static build renders the landing page, docs, gallery and example
-#      pages into site/out/; its prebuild also runs `odin doc gpu`, so Odin is
-#      still required here.
-#   4. site/out/ is uploaded and deployed; no binaries are committed to git.
-#
-# Odin version: installed from the prebuilt monthly release tested by this repo
-# (see "Tested in Odin version" in the root README). To follow a newer monthly,
-# update `release:` and `branch:` below. `release` downloads the tag's binaries;
-# `branch` is the fallback if that tag has no release assets, and builds from
-# source with `build-type: release`. To float on the latest release instead,
-# drop `branch:` and set `release: latest`.
-#
-# The runner is pinned to ubuntu-24.04 because it ships LLVM 18 (which provides
-# `wasm-ld`), so setup-odin does not touch apt at all. ubuntu-latest moved to
-# 26.04, where `apt-key` no longer exists and the action spends minutes
-# installing LLVM 18 before compiling Odin from source.
+#   3. Docusaurus renders the landing page, docs, getting started guide,
+#      gallery and example viewer routes into site/build/.
+#   4. site/build/ is uploaded and deployed; no binaries are committed to git.
 
 # Manual only: run it from Actions -> Examples site -> Run workflow when you
 # want to refresh the showcase. Pushes to main intentionally do NOT rebuild
@@ -63,14 +50,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up Odin
-        uses: laytan/setup-odin@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          release: dev-2026-12a
-          branch: dev-2026-12a
-          build-type: release
-
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -99,18 +78,16 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: examples-web
-          path: site/public/examples
+          path: site/static/examples
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ steps.examples_run.outputs.run-id }}
 
       - name: Stage site content
         run: node site/tools/prep_examples.mjs
 
-      - name: Render site (Astro static build)
+      - name: Build site (Docusaurus)
         run: npm run build
         working-directory: site
-        env:
-          SITE_BASE_PATH: /odin-gpu
 
       - name: Setup Pages
         uses: actions/configure-pages@v6
@@ -118,7 +95,7 @@ jobs:
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: site/out
+          path: site/build
 
   deploy:
     needs: build

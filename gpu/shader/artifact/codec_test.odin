@@ -1,4 +1,5 @@
-﻿package artifact
+﻿#+build !js
+package artifact
 
 import "core:strings"
 import "core:testing"

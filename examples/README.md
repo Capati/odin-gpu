@@ -17,9 +17,11 @@ python examples/build_shaders.py
 ```
 
 Pass a target name to rebuild one example, for example
-`python examples/build_shaders.py compute_nbody`. On Vulkan, build with
-`-define:ODIN_SHADER_PACKAGE=true` to load the prebuilt packages instead of
-compiling WGSL at module creation:
+`python examples/build_shaders.py compute_nbody`. On Vulkan and WebGPU, build
+with `-define:ODIN_SHADER_PACKAGE=true` to load the prebuilt packages instead of
+compiling WGSL at module creation. WebGPU packages forward their WGSL payload
+to the normal WebGPU shader path; WebGL2 has no package path and keeps using
+WGSL. For example:
 
 ```shell
 python build.py compute_nbody run -define:ODIN_SHADER_PACKAGE=true

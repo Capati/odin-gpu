@@ -1,4 +1,3 @@
-#+build !js
 #+vet explicit-allocators
 package gpu
 
@@ -229,11 +228,12 @@ shader_package_validate_device :: proc(
                 return false
             }
         case .Subgroups:
-            if !device_has_feature(device, .Subgroup) &&
+            if !device_has_feature(device, .Subgroups) &&
+               !device_has_feature(device, .Subgroup) &&
                !device_has_feature(device, .Subgroup_Size_Control) {
                 gpu_report_validation_error(
                     device,
-                    "shader package requires the [Subgroup] or [Subgroup_Size_Control] feature",
+                    "shader package requires the [Subgroups], [Subgroup] or [Subgroup_Size_Control] feature",
                     loc,
                 )
                 return false

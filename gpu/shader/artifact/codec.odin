@@ -637,7 +637,7 @@ encode_metadata_body :: proc(
             return nil, "invalid payload configuration"
         }
     }
-    if len(w.buf) > int(max(u32)) {
+    if u64(len(w.buf)) > u64(max(u32)) {
         delete(w.buf)
         return nil, "metadata section too large"
     }

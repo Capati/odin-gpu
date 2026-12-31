@@ -131,8 +131,10 @@ Shader_Source_HLSL :: struct {
 Self-contained shader package (`.odsp`) bytes.
 
 The runtime decodes the package, validates its metadata against the device,
-and selects the payload for its backend. The module copies everything it keeps,
-so the caller may release `data` as soon as module creation returns.
+and selects the payload for its backend. WebGPU uses only the package's WGSL
+payload and forwards it through the normal WGSL module path. The module copies
+everything it keeps, so the caller may release `data` as soon as module
+creation returns.
 */
 Shader_Source_Package :: struct {
     data: []u8,
@@ -327,8 +329,8 @@ Creates a shader module.
 
 The Vulkan backend accepts SPIR-V, WGSL and packages; Direct3D 11 accepts WGSL,
 HLSL and DXBC; GLES/WebGL accepts GLSL and WGSL; the browser WebGPU backend
-accepts WGSL. Invalid or unsupported source is reported through the device
-validation path.
+accepts WGSL and packages carrying a WGSL payload. Invalid or unsupported
+source is reported through the device validation path.
 
 Inputs:
 

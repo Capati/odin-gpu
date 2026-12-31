@@ -1,9 +1,18 @@
 #+build js
 package application
 
-// Deterministic frame capture is only implemented by the native framework.
+// Core
+import "core:math/rand"
 
-capture_configure :: proc(width, height: ^u32) {}
+// Deterministic frame capture is only implemented by the native framework.
+// Browser captures still seed the context random generator so examples that
+// use core:math/rand produce reproducible frames across package and WGSL runs.
+
+CAPTURE_SEED :: u64(1)
+
+capture_configure :: proc(width, height: ^u32) {
+	rand.reset(CAPTURE_SEED)
+}
 
 capture_active :: proc() -> bool {
 	return false

@@ -88,10 +88,12 @@ load_shader_wgsl :: proc(
 // entry points live in the same module; pipelines select them by name.
 //
 // With ODIN_SHADER_PACKAGE, loads `<dir><name>.odsp` (built ahead of time by
-// `wgslc --package`) on backends that support packages. OpenGL ES / WebGL2 have
-// no desktop GL packages, so they explicitly use the WGSL loader instead.
-// Otherwise `<dir><name>.wgsl` is used: native Vulkan compiles it to SPIR-V
-// here, and the other backends receive the WGSL source.
+// `wgslc --package`) on backends that support packages. WebGPU packages use
+// their WGSL payload through the normal WebGPU path. OpenGL ES / WebGL2 have
+// no desktop GL packages, so they keep using the WGSL loader instead, as do
+// backends whose package path cannot represent this shader. Otherwise
+// `<dir><name>.wgsl` is used: native Vulkan compiles it to SPIR-V here, and the
+// other backends receive the WGSL source.
 @(require_results)
 load_shader :: proc(
     device: gpu.Device,

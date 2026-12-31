@@ -345,9 +345,10 @@ init_frame_resources :: proc(ctx: ^app.Application) {
 /*
 Creates the single shader module with pipeline-overridable constant reflection.
 With ODIN_SHADER_PACKAGE the prebuilt package carries that reflection on
-backends that support package constants. Direct3D 11 and OpenGL/GLES package
-modules reject non-empty pipeline constants, so this example explicitly uses
-the WGSL loader there even when ODIN_SHADER_PACKAGE is enabled.
+backends that support package constants. WebGPU packages forward their WGSL
+payload, so WGSL overrides keep working there. Direct3D 11 and OpenGL/GLES
+package modules reject non-empty pipeline constants, so this example explicitly
+uses the WGSL loader there even when ODIN_SHADER_PACKAGE is enabled.
 */
 create_shader_module :: proc(ctx: ^app.Application) -> gpu.Shader_Module {
     when app.ODIN_SHADER_PACKAGE {

@@ -125,7 +125,9 @@ function that reads or writes it.
 #assert(size_of(Shader_Source_MSL) == 20)
 #assert(size_of(Shader_Source_Metallib) == 20)
 #assert(size_of(Shader_Source_WGSL) == 8)
-#assert(size_of(Shader_Source_Package) == 16)
+// On wasm32 a slice is two 4-byte words. Package sources are resolved to WGSL
+// in Odin before the shim sees the descriptor.
+#assert(size_of(Shader_Source_Package) == 8)
 
 // -----------------------------------------------------------------------------
 // ComputePipelineDescriptor (`Compute_Pipeline_Descriptor`)

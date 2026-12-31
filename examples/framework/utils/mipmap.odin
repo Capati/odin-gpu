@@ -49,19 +49,23 @@ load_shader :: proc(device: gpu.Device) -> gpu.Shader_Module {
     descriptor := gpu.Shader_Module_Descriptor {
         label = "Mipmap generator",
     }
+    backend := gpu.device_backend(device)
 
+    // WebGPU package modules carry WGSL source; OpenGL ES / WebGL2 keep using
+    // the WGSL loader directly, matching the example shader loader.
     when ODIN_SHADER_PACKAGE {
-        descriptor.source = gpu.Shader_Source_Package {
-            data = #load("shaders/mipmap.odsp"),
+        if backend != .OpenGLES {
+            descriptor.source = gpu.Shader_Source_Package {
+                data = #load("shaders/mipmap.odsp"),
+            }
+            return gpu.device_create_shader_module(device, descriptor)
         }
-        return gpu.device_create_shader_module(device, descriptor)
     }
 
     when ODIN_OS == .JS {
         descriptor.source = gpu.Shader_Source_WGSL{code = MIPMAP_SHADER_SOURCE}
         return gpu.device_create_shader_module(device, descriptor)
     } else {
-        backend := gpu.device_backend(device)
         if backend == .Vulkan {
             runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
             words, compile_error := gpu.compile_wgsl_to_spirv(

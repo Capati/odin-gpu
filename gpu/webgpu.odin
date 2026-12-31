@@ -4,6 +4,7 @@ package gpu
 
 // Core
 import "base:runtime"
+import "core:fmt"
 import "core:log"
 import "core:strings"
 
@@ -1051,7 +1052,7 @@ webgpu_adapter_create_device :: proc(
     if js_device == nil {
         return nil
     }
-    return _webgpu_wrap_device(adapter, js_device, loc)
+    return _webgpu_wrap_device(adapter, js_device, descriptor, loc)
 }
 
 /*
@@ -3126,6 +3127,70 @@ webgpu_device_create_sampler :: proc(
 }
 
 /*
+Resolves the WGSL source for a WebGPU shader package.
+
+Inputs:
+
+- `device`: Device that will own the module and receive validation errors.
+- `data`: Caller-owned package bytes, copied before decoding.
+- `pkg`: Receives the decoded package; the returned string aliases its storage.
+- `loc`: Caller location forwarded to validation reporting.
+
+Returns:
+
+- `code`: Package WGSL source, valid until the caller destroys `pkg`.
+- `ok`: `true` when the package decoded, contained a WebGPU WGSL payload, and
+  passed device feature and limit validation.
+*/
+@(private = "file")
+webgpu_shader_package_wgsl_source :: proc(
+    device: Device,
+    data: []u8,
+    pkg: ^Shader_Package,
+    loc := #caller_location,
+) -> (
+    code: string,
+    ok: bool,
+) {
+    device_impl := _webgpu_device_impl(device, loc)
+    decode_err := shader_package_decode(data, device_impl.allocator, pkg)
+    if len(decode_err) > 0 {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf("invalid shader package: %s", decode_err),
+            loc,
+        )
+        return
+    }
+
+    section, _, found := shader_package_find_payload(pkg, .WebGPU, .Wgsl)
+    if !found {
+        gpu_report_validation_error(
+            device,
+            "shader package has no WGSL payload for the WebGPU backend " +
+            "(packages built with --no-wgsl cannot be used on WebGPU)",
+            loc,
+        )
+        return
+    }
+    if len(section.data) == 0 {
+        gpu_report_validation_error(
+            device,
+            "shader package WGSL payload for the WebGPU backend is empty",
+            loc,
+        )
+        return
+    }
+    if !shader_package_validate_device(device, pkg.decoded.metadata, loc) {
+        return
+    }
+
+    code = string(section.data)
+    ok = true
+    return
+}
+
+/*
 Creates a WebGPU shader module and registers its metadata.
 
 Inputs:
@@ -3136,15 +3201,37 @@ Inputs:
 Returns:
 
 - A new `Shader_Module` handle, or `{}` when creation fails.
+
+Note:
+
+- Package sources are decoded only for their WGSL payload and then fed through
+  the normal WGSL shader-module path.
 */
 webgpu_device_create_shader_module :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     loc := #caller_location,
 ) -> Shader_Module {
+    // Keep a decoded package alive until the shim has copied its WGSL source.
+    public := descriptor
+    pkg: Shader_Package
+    defer shader_package_destroy(&pkg)
+    if package_src, is_package := descriptor.source.(Shader_Source_Package); is_package {
+        code, package_ok := webgpu_shader_package_wgsl_source(
+            device,
+            package_src.data,
+            &pkg,
+            loc,
+        )
+        if !package_ok {
+            return {}
+        }
+        public.source = Shader_Source_WGSL{code = code}
+    }
+
     // Ask the shim for a module and mirror its metadata.
     out: Handle_Packed
-    webgpuDeviceCreateShaderModule(_webgpu_device_handle(device, loc), descriptor, &out)
+    webgpuDeviceCreateShaderModule(_webgpu_device_handle(device, loc), public, &out)
     if out == 0 {
         return {}
     }

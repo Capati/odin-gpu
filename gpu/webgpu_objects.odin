@@ -401,6 +401,7 @@ JS device callbacks.
 _webgpu_wrap_device :: proc(
     adapter: Adapter,
     js_device: Device,
+    descriptor: Device_Descriptor = {},
     loc := #caller_location,
 ) -> Device {
     if js_device == nil {
@@ -416,10 +417,11 @@ _webgpu_wrap_device :: proc(
                 adapter        = adapter,
                 dl_features    = adapter_impl.dl_features,
                 alignments     = adapter_impl.alignments,
-                backend        = .WebGPU,
-                is_embedded    = false,
-                shader_sources = {.WGSL},
-                allocator      = allocator,
+                backend                   = .WebGPU,
+                is_embedded               = false,
+                shader_sources            = {.WGSL, .Package},
+                allocator                 = allocator,
+                uncaptured_error_callback = descriptor.uncaptured_error_callback_info,
             },
             js_handle = js_device,
         }, allocator)

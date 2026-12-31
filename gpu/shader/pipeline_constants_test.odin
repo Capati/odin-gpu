@@ -101,7 +101,6 @@ fn main() {
 
     constants := []Pipeline_Constant {
         {key = "2", value = 2.5},
-        {key = "factor", value = 1.0},
         {key = "factor", value = 2.0},
         {key = "enabled", value = 1.0},
         {key = "size", value = 8.0},
@@ -111,7 +110,7 @@ fn main() {
 
     gain_scalar, gain_ok := pipeline_constants_scalar(lowered.module.overrides[0].init_const.?)
     testing.expect(t, gain_ok && gain_scalar.(f32) == f32(2.5))
-    // Duplicate keys keep the last value; integer targets truncate.
+    // Integer targets truncate fractional values.
     factor, factor_ok := pipeline_constants_scalar(lowered.module.overrides[1].init_const.?)
     testing.expect(t, factor_ok && factor.(i32) == i32(2))
     bool_scalar, bool_ok := pipeline_constants_scalar(lowered.module.overrides[2].init_const.?)
@@ -128,6 +127,30 @@ fn main() {
     )
     testing.expect(t, !unknown_ok)
     testing.expect(t, len(unknown_err) > 0)
+}
+
+@(test)
+test_apply_pipeline_constants_rejects_duplicate_keys :: proc(t: ^testing.T) {
+    src := `
+override factor: i32 = 0;
+
+@compute @workgroup_size(1)
+fn main() {
+    _ = factor;
+}
+`
+    lowered := pipeline_constants_lower(t, src)
+    defer lower_result_destroy(&lowered)
+    err, ok := apply_pipeline_constants(
+        lowered.module,
+        []Pipeline_Constant{
+            {key = "factor", value = 1.0},
+            {key = "factor", value = 2.0},
+        },
+    )
+    testing.expect(t, !ok)
+    testing.expect(t, len(err) > 0)
+    testing.expect(t, lowered.module.overrides[0].init_const.?.(Ir_Const_Scalar).value.(i32) == 0)
 }
 
 @(test)

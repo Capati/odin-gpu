@@ -538,6 +538,8 @@ Wgsl_HLSL_Entry :: struct {
     bindings:    string,
     // Owned entry-point interface snapshot used for pipeline validation.
     io:          Shader_Entry_Point_Io,
+    // Owned keys of statically used overrides that have no default.
+    required_overrides: []string,
 }
 
 /*
@@ -566,6 +568,12 @@ free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Al
             delete(entry.bindings, allocator)
         }
         shader_io_entry_destroy(&entry.io, allocator)
+        for key in entry.required_overrides {
+            delete(key, allocator)
+        }
+        if entry.required_overrides != nil {
+            delete(entry.required_overrides, allocator)
+        }
     }
     if entries != nil {
         delete(entries, allocator)
@@ -697,19 +705,34 @@ wgsl_compile_to_hlsl_entries :: proc(
                 continue
             }
             io: Shader_Entry_Point_Io
+            required_overrides: [dynamic]string
+            required_overrides.allocator = allocator
             if reflected := shader_io_find_reflected_entry(
                 reflection,
                 stage,
                 output.entry_point,
             ); reflected != nil {
                 io = shader_io_entry_from_reflection(lowered.module, reflected^, allocator)
+                for override_index in reflected.used_overrides {
+                    if int(override_index) >= len(reflection.overrides) {
+                        continue
+                    }
+                    override := reflection.overrides[int(override_index)]
+                    if !override.has_default {
+                        append(&required_overrides, strings.clone(
+                            shader.pipeline_constant_override_key(override),
+                            allocator,
+                        ))
+                    }
+                }
             }
             append(&out, Wgsl_HLSL_Entry {
-                entry_point = strings.clone(output.entry_point, allocator),
-                stage       = stage,
-                source      = strings.clone(output.source, allocator),
-                bindings    = strings.clone(output.bindings, allocator),
-                io          = io,
+                entry_point        = strings.clone(output.entry_point, allocator),
+                stage              = stage,
+                source             = strings.clone(output.source, allocator),
+                bindings           = strings.clone(output.bindings, allocator),
+                io                 = io,
+                required_overrides = required_overrides[:],
             })
         }
         shader.hlsl_result_destroy(&compiled)

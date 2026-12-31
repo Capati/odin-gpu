@@ -121,6 +121,8 @@ device_create_compute_pipeline :: proc(
         }
     }
 
+    valid &= pipeline_constants_validate_unique(device, descriptor.compilation_options.constants, loc)
+
     // Core validation failures never dispatch to the backend.
     if !valid {
         return {}
@@ -198,6 +200,8 @@ device_create_compute_pipeline_async :: proc(
             )
         }
     }
+
+    valid &= pipeline_constants_validate_unique(device, descriptor.compilation_options.constants, loc)
 
     // Notify the caller and skip dispatch when shared validation fails.
     if !valid {

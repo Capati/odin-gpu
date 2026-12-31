@@ -90,6 +90,8 @@ GL_Shader_Variant :: struct {
     source:   string,
     // Owned entry-point interface snapshot for WGSL modules.
     io:       Shader_Entry_Point_Io,
+    // Owned keys of statically used overrides that have no default.
+    required_overrides: []string,
 }
 
 /*
@@ -502,6 +504,12 @@ gl_free_shader_variant :: proc(
         delete(variant.source, allocator)
     }
     shader_io_entry_destroy(&variant.io, allocator)
+    for key in variant.required_overrides {
+        delete(key, allocator)
+    }
+    if variant.required_overrides != nil {
+        delete(variant.required_overrides, allocator)
+    }
     gl_free_shader_bindings(&variant.bindings, allocator)
     variant^ = {}
 }
@@ -1574,6 +1582,8 @@ gl_compile_shader_module :: proc(
             if len(variants) > 0 {
                 variants[len(variants) - 1].io = entry.io
                 entry.io = {}
+                variants[len(variants) - 1].required_overrides = entry.required_overrides
+                entry.required_overrides = nil
             }
         }
     // Other source languages cannot be consumed by WebGL2.
@@ -1727,6 +1737,8 @@ gl_shader_module_compile_specialized_variant :: proc(
     shader_io_entry_destroy(&variant.io, device_impl.allocator)
     variant.io = entries[entry_index].io
     entries[entry_index].io = {}
+    variant.required_overrides = entries[entry_index].required_overrides
+    entries[entry_index].required_overrides = nil
     return variant, true
 }
 

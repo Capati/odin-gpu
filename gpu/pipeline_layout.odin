@@ -1,6 +1,8 @@
 #+vet explicit-allocators
 package gpu
 
+import "core:fmt"
+
 /*
 Pipeline layout lifetime and creation.
 
@@ -74,6 +76,85 @@ Constant_Entry :: struct {
     // Value to assign to the constant. Converted to the constant's shader type
     // (bool, i32, u32, f32, or f16).
     value: f64,
+}
+
+/*
+Reports the first duplicate key in a pipeline constant list.
+
+Inputs:
+
+- `constants`: Requested pipeline constant entries.
+
+Returns:
+
+- The duplicated key and `true`, or an empty string and `false`.
+
+Note:
+
+- WebGPU models `constants` as a record, so duplicate keys cannot occur there.
+  This slice-based API rejects them instead of silently choosing one value.
+*/
+pipeline_constants_duplicate_key :: proc(constants: []Constant_Entry) -> (key: string, duplicate: bool) {
+    seen := make(map[string]bool, context.temp_allocator)
+    for constant in constants {
+        if seen[constant.key] {
+            return constant.key, true
+        }
+        seen[constant.key] = true
+    }
+    return "", false
+}
+
+/*
+Validates that a pipeline constant list has no duplicate keys.
+
+Returns `true` when the list is valid. On a duplicate, reports a validation
+error through `device` and returns `false`.
+*/
+pipeline_constants_validate_unique :: proc(
+    device: Device,
+    constants: []Constant_Entry,
+    loc := #caller_location,
+) -> bool {
+    key, duplicate := pipeline_constants_duplicate_key(constants)
+    return gpu_validate(
+        device,
+        !duplicate,
+        fmt.tprintf("pipeline constant '%s' is specified more than once", key),
+        loc,
+    )
+}
+
+/*
+Validates that every required override key is present in the supplied list.
+
+Required keys are statically used overrides without a default value. Reports a
+validation error and returns `false` when one is missing.
+*/
+pipeline_constants_validate_required :: proc(
+    device: Device,
+    required_keys: []string,
+    constants: []Constant_Entry,
+    loc := #caller_location,
+) -> bool {
+    supplied := make(map[string]bool, context.temp_allocator)
+    for constant in constants {
+        supplied[constant.key] = true
+    }
+    for key in required_keys {
+        if !supplied[key] {
+            return gpu_validate(
+                device,
+                false,
+                fmt.tprintf(
+                    "pipeline overridable constant '%s' has no default and was not supplied",
+                    key,
+                ),
+                loc,
+            )
+        }
+    }
+    return true
 }
 
 /*

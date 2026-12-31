@@ -983,6 +983,33 @@ _validate_render_pipeline_descriptor :: proc(
 ) -> bool {
     valid := true
 
+    valid &= pipeline_constants_validate_unique(
+        device,
+        descriptor.vertex.compilation_options.constants,
+        loc,
+    )
+    if fragment := descriptor.fragment; fragment != nil {
+        valid &= pipeline_constants_validate_unique(
+            device,
+            fragment.compilation_options.constants,
+            loc,
+        )
+    }
+    if mesh, has := descriptor.mesh.?; has {
+        valid &= pipeline_constants_validate_unique(
+            device,
+            mesh.compilation_options.constants,
+            loc,
+        )
+    }
+    if task, has := descriptor.task.?; has {
+        valid &= pipeline_constants_validate_unique(
+            device,
+            task.compilation_options.constants,
+            loc,
+        )
+    }
+
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 

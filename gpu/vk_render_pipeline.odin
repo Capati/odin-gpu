@@ -435,6 +435,8 @@ vk_create_render_pipeline :: proc(
                 device,
                 task_module_impl.reflection,
                 task_state.compilation_options,
+                .Task,
+                task_state.entry_point,
             )
             if !task_specialization_ok {
                 return {}
@@ -509,6 +511,8 @@ vk_create_render_pipeline :: proc(
             device,
             mesh_module_impl.reflection,
             mesh_state.compilation_options,
+            .Mesh,
+            mesh_state.entry_point,
         )
         if !mesh_specialization_ok {
             return {}
@@ -562,6 +566,8 @@ vk_create_render_pipeline :: proc(
             device,
             vertex_module_impl.reflection,
             descriptor.vertex.compilation_options,
+            .Vertex,
+            descriptor.vertex.entry_point,
         )
         if !vertex_specialization_ok {
             return {}
@@ -630,6 +636,8 @@ vk_create_render_pipeline :: proc(
             device,
             fragment_module_impl.reflection,
             frag.compilation_options,
+            .Fragment,
+            frag.entry_point,
         )
         if !fragment_spec_ok {
             return {}

@@ -563,6 +563,7 @@ d3d11_package_free_variant :: proc(variant: ^D3D11_Shader_Variant, allocator: ru
         allocator,
     )
     shader_io_entry_destroy(&variant.io, allocator)
+    d3d11_free_required_overrides(variant.required_overrides, allocator)
     variant^ = {}
 }
 
@@ -775,6 +776,18 @@ d3d11_create_shader_module_package :: proc(
             )
             return {}
         }
+        // Constants are unsupported for D3D11 packages, so every no-default
+        // override is unsatisfiable and must reject pipeline creation.
+        required: [dynamic]string
+        required.allocator = device_impl.allocator
+        for override in meta.overrides {
+            if override.has_default {
+                continue
+            }
+            key := override.has_id ? fmt.tprintf("%d", override.id) : override.name
+            append(&required, strings.clone(key, device_impl.allocator))
+        }
+        variant.required_overrides = required[:]
         variant.dxbc = make([]u8, len(section.data), device_impl.allocator)
         copy(variant.dxbc, section.data)
 

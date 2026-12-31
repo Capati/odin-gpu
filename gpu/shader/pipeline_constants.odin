@@ -7,8 +7,8 @@ Pipeline-overridable constant values supplied at pipeline creation.
 
 Each entry maps a WGSL `override` declaration to the value it should take for
 one pipeline stage. The key is the declaration's `@id` rendered as a decimal
-string when present, or the declaration name otherwise; later entries with the
-same key win, matching the `Pipeline_Compilation_Options.constants` contract.
+string when present, or the declaration name otherwise. Duplicate keys are
+rejected with a validation error.
 */
 Pipeline_Constant :: struct {
     // Override name or decimal `@id`.
@@ -146,9 +146,13 @@ apply_pipeline_constants :: proc(
         }
     }
 
-    // The last entry for a key wins.
+    // Reject duplicate keys before mutating any override initializer.
     requested := make(map[string]f64, context.temp_allocator)
     for constant in constants {
+        if _, exists := requested[constant.key]; exists {
+            return fmt.tprintf("pipeline constant '%s' is specified more than once", constant.key),
+                false
+        }
         requested[constant.key] = constant.value
     }
 
@@ -181,4 +185,59 @@ apply_pipeline_constants :: proc(
         o.init_expr = nil
     }
     return "", true
+}
+
+/*
+Returns the application-facing key for one reflected override.
+
+The key is the decimal `@id` when the declaration has one, and the declared
+name otherwise.
+*/
+pipeline_constant_override_key :: proc(override: Reflect_Override_Info) -> string {
+    if id, has_id := override.id.?; has_id {
+        return fmt.tprintf("%d", id)
+    }
+    return override.name
+}
+
+/*
+Finds a statically used override that has no default and was not supplied.
+
+Inputs:
+
+- `reflection`: Reflection for the shader module.
+- `entry`: Entry point being compiled.
+- `constants`: Requested pipeline constant values.
+
+Returns:
+
+- The missing override key and `true`, or an empty string and `false`.
+*/
+pipeline_constants_missing_default :: proc(
+    reflection: ^Reflect_Reflection,
+    entry: ^Reflect_Entry_Point_Info,
+    constants: []Pipeline_Constant,
+) -> (
+    key: string,
+    missing: bool,
+) {
+    supplied := make(map[string]bool, context.temp_allocator)
+    for constant in constants {
+        supplied[constant.key] = true
+    }
+    for override_index in entry.used_overrides {
+        index := int(override_index)
+        if index < 0 || index >= len(reflection.overrides) {
+            continue
+        }
+        override := reflection.overrides[index]
+        if override.has_default {
+            continue
+        }
+        override_key := pipeline_constant_override_key(override)
+        if !supplied[override_key] {
+            return override_key, true
+        }
+    }
+    return "", false
 }

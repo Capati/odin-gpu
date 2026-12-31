@@ -1363,3 +1363,135 @@ test_vk_package_real_files_spirv_versions :: proc(t: ^testing.T) {
         3,
     )
 }
+
+@(test)
+test_vk_wgsl_dependent_override_follows_parent :: proc(t: ^testing.T) {
+    fixture, ok := vk_package_device_create()
+    if !ok {
+        return
+    }
+    defer vk_package_device_destroy(fixture)
+
+    src := `
+override base_value: u32 = 1u;
+override derived_value: u32 = base_value * 2u + 1u;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(4)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 4u) {
+        out[i] = derived_value + i;
+    }
+}
+`
+    vk_package_reset_errors()
+    module := gpu.device_create_shader_module(fixture.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    testing.expectf(t, vk_package_test_errors == 0, "module error: %s", vk_package_error_text())
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    vk_package_reset_errors()
+    pipeline := gpu.device_create_compute_pipeline(fixture.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{{key = "base_value", value = 5.0}},
+        },
+    })
+    testing.expectf(t, vk_package_test_errors == 0, "pipeline error: %s", vk_package_error_text())
+    if pipeline == {} {
+        return
+    }
+    defer gpu.compute_pipeline_release(pipeline)
+    layout := gpu.compute_pipeline_get_bind_group_layout(pipeline, 0)
+    if layout == {} {
+        return
+    }
+    out_buffer := gpu.device_create_buffer(fixture.device, {
+        size = 16,
+        usage = {.Storage, .Copy_Src, .Copy_Dst},
+    })
+    readback := gpu.device_create_buffer(fixture.device, {
+        size = 16,
+        usage = {.Copy_Dst, .Map_Read},
+    })
+    if out_buffer == {} || readback == {} {
+        return
+    }
+    defer gpu.buffer_release(out_buffer)
+    defer gpu.buffer_release(readback)
+    vk_package_run_compute(t, fixture, pipeline, layout, out_buffer, readback, []u32{11, 12, 13, 14})
+}
+
+@(test)
+test_vk_pipeline_constant_validation_rules :: proc(t: ^testing.T) {
+    fixture, ok := vk_package_device_create()
+    if !ok {
+        return
+    }
+    defer vk_package_device_destroy(fixture)
+
+    src := `
+override required_value: u32;
+override unused_value: u32;
+override defaulted: u32 = 1u;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(4)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 4u) {
+        out[i] = required_value + defaulted + i;
+    }
+}
+`
+    module := gpu.device_create_shader_module(fixture.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    vk_package_reset_errors()
+    missing := gpu.device_create_compute_pipeline(fixture.device, {
+        module = module,
+        entry_point = "main",
+    })
+    testing.expect(t, missing == {}, "missing required override was accepted")
+    testing.expect(t, vk_package_test_errors > 0, "missing required override reported no error")
+
+    vk_package_reset_errors()
+    accepted := gpu.device_create_compute_pipeline(fixture.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{{key = "required_value", value = 2.0}},
+        },
+    })
+    testing.expectf(t, accepted != {}, "valid override failed: %s", vk_package_error_text())
+    if accepted != {} {
+        gpu.compute_pipeline_release(accepted)
+    }
+
+    vk_package_reset_errors()
+    duplicate := gpu.device_create_compute_pipeline(fixture.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{
+                {key = "required_value", value = 2.0},
+                {key = "required_value", value = 3.0},
+            },
+        },
+    })
+    testing.expect(t, duplicate == {}, "duplicate constant keys were accepted")
+    testing.expect(t, vk_package_test_errors > 0, "duplicate keys reported no error")
+}

@@ -727,6 +727,14 @@ gl_link_render_program :: proc(
         )
         return
     }
+    if !pipeline_constants_validate_required(
+        device,
+        vertex_variant.required_overrides,
+        descriptor.vertex.compilation_options.constants,
+        loc,
+    ) {
+        return
+    }
     // Pipeline constants recompile the vertex stage with the requested values
     // baked in; the temporary variant's shader is released after linking.
     vertex_specialized: GL_Shader_Variant
@@ -791,6 +799,14 @@ gl_link_render_program :: proc(
                 "render pipeline fragment entry point does not match the shader metadata",
                 loc,
             )
+            return
+        }
+        if !pipeline_constants_validate_required(
+            device,
+            fragment_variant.required_overrides,
+            frag.compilation_options.constants,
+            loc,
+        ) {
             return
         }
         if len(frag.compilation_options.constants) > 0 {

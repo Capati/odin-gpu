@@ -190,3 +190,164 @@ cts_pipeline_constants_specialize_compute :: proc(t: ^testing.T) {
         gpu.compute_pipeline_release(bad)
     }
 }
+
+@(test)
+cts_pipeline_constants_dependent_override :: proc(t: ^testing.T) {
+    when ODIN_OS == .JS {
+        return
+    }
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    src := `
+override base_value: u32 = 1u;
+override derived_value: u32 = base_value * 2u + 1u;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(4)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 4u) {
+        out[i] = derived_value + i;
+    }
+}
+`
+    module := gpu.device_create_shader_module(f.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    if module == {} {
+        testing.expect(t, false, "dependent override module failed")
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    pipeline := gpu.device_create_compute_pipeline(f.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{{key = "base_value", value = 5.0}},
+        },
+    })
+    if pipeline == {} {
+        testing.expect(t, false, "dependent override pipeline failed")
+        return
+    }
+    defer gpu.compute_pipeline_release(pipeline)
+
+    layout := gpu.compute_pipeline_get_bind_group_layout(pipeline, 0)
+    if layout == {} {
+        testing.expect(t, false, "dependent override layout missing")
+        return
+    }
+    data := gpu.device_create_buffer(f.device, {
+        size = 16,
+        usage = {.Storage, .Copy_Src},
+    })
+    readback := gpu.device_create_buffer(f.device, {
+        size = 16,
+        usage = {.Copy_Dst, .Map_Read},
+    })
+    if data == {} || readback == {} {
+        testing.expect(t, false, "dependent override buffers failed")
+        return
+    }
+    defer gpu.buffer_release(data)
+    defer gpu.buffer_release(readback)
+    group := gpu.device_create_bind_group(f.device, {
+        layout = layout,
+        entries = {
+            {
+                binding = 0,
+                resource = gpu.Buffer_Binding{buffer = data, offset = 0, size = 16},
+            },
+        },
+    })
+    if group == {} {
+        testing.expect(t, false, "dependent override bind group failed")
+        return
+    }
+    defer gpu.bind_group_release(group)
+
+    pipeline_constants_run(t, f, pipeline, data, readback, group)
+    values := cts_compute_readback(t, f, readback, 16)
+    defer delete(values)
+    expected := [4]u32{11, 12, 13, 14}
+    if len(values) == 4 {
+        for want, i in expected {
+            testing.expectf(t, values[i] == want, "dependent out[%d] = %d, want %d", i, values[i], want)
+        }
+    }
+}
+
+@(test)
+cts_pipeline_constants_validation_rules :: proc(t: ^testing.T) {
+    when ODIN_OS == .JS {
+        return
+    }
+    f := cts_make_fixture()
+    defer cts_destroy_fixture(f)
+
+    src := `
+override required_value: u32;
+override unused_value: u32;
+override defaulted: u32 = 1u;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(4)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 4u) {
+        out[i] = required_value + defaulted + i;
+    }
+}
+`
+    module := gpu.device_create_shader_module(f.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    if module == {} {
+        testing.expect(t, false, "validation rules module failed")
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    // A statically used override with no default must be supplied.
+    before := cts_errors()
+    missing := gpu.device_create_compute_pipeline(f.device, {
+        module = module,
+        entry_point = "main",
+    })
+    cts_expect_outcome(t, cts_errors() - before, true, "missing required override")
+    testing.expect(t, missing == {}, "pipeline missing a required override was accepted")
+
+    // The unused no-default override does not need a value.
+    before = cts_errors()
+    ok := gpu.device_create_compute_pipeline(f.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{{key = "required_value", value = 2.0}},
+        },
+    })
+    cts_expect_outcome(t, cts_errors() - before, false, "required override supplied")
+    testing.expect(t, ok != {}, "pipeline with the required override failed")
+    if ok != {} {
+        gpu.compute_pipeline_release(ok)
+    }
+
+    // Duplicate keys are rejected, even when the last would otherwise win.
+    before = cts_errors()
+    duplicate := gpu.device_create_compute_pipeline(f.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{
+                {key = "required_value", value = 2.0},
+                {key = "required_value", value = 3.0},
+            },
+        },
+    })
+    cts_expect_outcome(t, cts_errors() - before, true, "duplicate pipeline constant")
+    testing.expect(t, duplicate == {}, "pipeline with duplicate constant keys was accepted")
+}

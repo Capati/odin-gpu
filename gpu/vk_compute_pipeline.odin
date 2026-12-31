@@ -112,6 +112,8 @@ vk_create_compute_pipeline :: proc(
         device,
         module_impl.reflection,
         descriptor.compilation_options,
+        .Compute,
+        descriptor.entry_point,
     )
     if !specialization_ok {
         return {}

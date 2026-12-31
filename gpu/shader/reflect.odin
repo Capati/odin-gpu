@@ -192,6 +192,9 @@ Reflect_Entry_Point_Info :: struct {
     // Indices into `Reflect_Reflection.bindings` that are statically used by
     // this entry point (directly or through callees), sorted the same way.
     used_bindings:        []u32,
+    // Indices into `Reflect_Reflection.overrides` that are statically used by
+    // this entry point (directly or through callees).
+    used_overrides:       []u32,
     // Indices into `Reflect_Reflection.immediates`.
     used_immediates:      []u32,
 }
@@ -664,6 +667,7 @@ reflect_scan_expression_calls :: proc(
     seen: []u32,
     stamp: u32,
     calls: ^[dynamic]Ir_Function_Handle,
+    used: ^map[Ir_Override_Handle]bool,
 ) {
     // `seen` holds one traversal stamp per expression so a sub-expression
     // shared by several parents is only walked once per function.
@@ -681,146 +685,147 @@ reflect_scan_expression_calls :: proc(
     case Ir_Expr_Literal,
          Ir_Expr_Zero_Value,
          Ir_Expr_Constant,
-         Ir_Expr_Override,
          Ir_Expr_Global_Reference,
          Ir_Expr_Local_Variable,
          Ir_Expr_Function_Argument,
          Ir_Expr_Atomic_Result,
          Ir_Expr_Subgroup_Elect,
          Ir_Expr_Ray_Query_Result:
+    case Ir_Expr_Override:
+        used[kind.handle] = true
     case Ir_Expr_Compose:
         for component in kind.components {
-            reflect_scan_expression_calls(m, component, seen, stamp, calls)
+            reflect_scan_expression_calls(m, component, seen, stamp, calls, used)
         }
     case Ir_Expr_Load:
-        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls, used)
     case Ir_Expr_Access:
-        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls, used)
     case Ir_Expr_Access_Index:
-        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.index, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.index, seen, stamp, calls, used)
     case Ir_Expr_Access_Value:
-        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls, used)
     case Ir_Expr_Access_Index_Value:
-        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.index, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.index, seen, stamp, calls, used)
     case Ir_Expr_Swizzle:
-        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.base, seen, stamp, calls, used)
     case Ir_Expr_Splat:
-        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls, used)
     case Ir_Expr_Unary:
-        reflect_scan_expression_calls(m, kind.operand, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.operand, seen, stamp, calls, used)
     case Ir_Expr_Binary:
-        reflect_scan_expression_calls(m, kind.left, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.right, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.left, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.right, seen, stamp, calls, used)
     case Ir_Expr_Select:
-        reflect_scan_expression_calls(m, kind.condition, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.accept, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.reject, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.condition, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.accept, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.reject, seen, stamp, calls, used)
     case Ir_Expr_Call_Result:
         append(calls, kind.function)
     case Ir_Expr_Math:
         for arg in kind.args {
-            reflect_scan_expression_calls(m, arg, seen, stamp, calls)
+            reflect_scan_expression_calls(m, arg, seen, stamp, calls, used)
         }
     case Ir_Expr_Relational:
-        reflect_scan_expression_calls(m, kind.argument, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.argument, seen, stamp, calls, used)
     case Ir_Expr_Derivative:
-        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls, used)
     case Ir_Expr_As:
-        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls, used)
     case Ir_Expr_Bitcast:
-        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls, used)
     case Ir_Expr_Array_Length:
-        reflect_scan_expression_calls(m, kind.array, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.array, seen, stamp, calls, used)
     case Ir_Expr_Image_Sample:
-        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.sampler, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.sampler, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls, used)
         if e, ok := kind.array_index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.offset.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         #partial switch level in kind.level {
         case Ir_Sample_Exact:
-            reflect_scan_expression_calls(m, level.expr, seen, stamp, calls)
+            reflect_scan_expression_calls(m, level.expr, seen, stamp, calls, used)
         case Ir_Sample_Bias:
-            reflect_scan_expression_calls(m, level.expr, seen, stamp, calls)
+            reflect_scan_expression_calls(m, level.expr, seen, stamp, calls, used)
         case Ir_Sample_Gradient:
-            reflect_scan_expression_calls(m, level.dx, seen, stamp, calls)
-            reflect_scan_expression_calls(m, level.dy, seen, stamp, calls)
+            reflect_scan_expression_calls(m, level.dx, seen, stamp, calls, used)
+            reflect_scan_expression_calls(m, level.dy, seen, stamp, calls, used)
         }
         if e, ok := kind.depth_ref.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Expr_Image_Load:
-        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls, used)
         if e, ok := kind.array_index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.level.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.sample_index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.depth_ref.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Expr_Image_Query:
-        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls, used)
         if e, ok := kind.level.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Expr_Workgroup_Uniform_Load:
-        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls, used)
     case Ir_Expr_Image_Gather:
-        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.sampler, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.sampler, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls, used)
         if e, ok := kind.array_index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.offset.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.depth_ref.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Expr_Subgroup_Collective:
-        reflect_scan_expression_calls(m, kind.argument, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.argument, seen, stamp, calls, used)
     case Ir_Expr_Subgroup_Ballot:
         if e, ok := kind.predicate.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Expr_Subgroup_Gather:
-        reflect_scan_expression_calls(m, kind.argument, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.argument, seen, stamp, calls, used)
         if e, ok := kind.index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Expr_Cooperative_Load:
-        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.stride, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.stride, seen, stamp, calls, used)
     case Ir_Expr_Cooperative_Multiply_Add:
-        reflect_scan_expression_calls(m, kind.a, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.b, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.c, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.a, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.b, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.c, seen, stamp, calls, used)
     case Ir_Expr_Ray_Query_Get_Intersection:
-        reflect_scan_expression_calls(m, kind.query, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.query, seen, stamp, calls, used)
     case Ir_Expr_Hit_Object_Query:
-        reflect_scan_expression_calls(m, kind.hit_object, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.hit_object, seen, stamp, calls, used)
     case Ir_Expr_Buffer_View:
-        reflect_scan_expression_calls(m, kind.buffer, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.offset, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.buffer, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.offset, seen, stamp, calls, used)
     case Ir_Expr_Buffer_Array_View:
-        reflect_scan_expression_calls(m, kind.buffer, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.offset, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.size, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.buffer, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.offset, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.size, seen, stamp, calls, used)
     case Ir_Expr_Buffer_Length:
-        reflect_scan_expression_calls(m, kind.buffer, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.buffer, seen, stamp, calls, used)
     }
 }
 
@@ -841,6 +846,7 @@ reflect_scan_statement_calls :: proc(
     seen: []u32,
     stamp: u32,
     calls: ^[dynamic]Ir_Function_Handle,
+    used: ^map[Ir_Override_Handle]bool,
 ) {
     // Statements form a tree, so only the expressions they reference need a
     // visited set; the stamp is threaded through from the caller.
@@ -851,129 +857,129 @@ reflect_scan_statement_calls :: proc(
     stmt := &m.statements[idx]
     switch kind in stmt.kind {
     case Ir_Stmt_Store:
-        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls, used)
     case Ir_Stmt_Block:
         for child in kind.stmts {
-            reflect_scan_statement_calls(m, child, seen, stamp, calls)
+            reflect_scan_statement_calls(m, child, seen, stamp, calls, used)
         }
     case Ir_Stmt_If:
-        reflect_scan_expression_calls(m, kind.condition, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.condition, seen, stamp, calls, used)
         for child in kind.accept {
-            reflect_scan_statement_calls(m, child, seen, stamp, calls)
+            reflect_scan_statement_calls(m, child, seen, stamp, calls, used)
         }
         for child in kind.reject {
-            reflect_scan_statement_calls(m, child, seen, stamp, calls)
+            reflect_scan_statement_calls(m, child, seen, stamp, calls, used)
         }
     case Ir_Stmt_Switch:
-        reflect_scan_expression_calls(m, kind.selector, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.selector, seen, stamp, calls, used)
         for c in kind.cases {
             for selector in c.selectors {
-                reflect_scan_expression_calls(m, selector.value, seen, stamp, calls)
+                reflect_scan_expression_calls(m, selector.value, seen, stamp, calls, used)
             }
             for child in c.body {
-                reflect_scan_statement_calls(m, child, seen, stamp, calls)
+                reflect_scan_statement_calls(m, child, seen, stamp, calls, used)
             }
         }
     case Ir_Stmt_Loop:
         for child in kind.body {
-            reflect_scan_statement_calls(m, child, seen, stamp, calls)
+            reflect_scan_statement_calls(m, child, seen, stamp, calls, used)
         }
         for child in kind.continuing {
-            reflect_scan_statement_calls(m, child, seen, stamp, calls)
+            reflect_scan_statement_calls(m, child, seen, stamp, calls, used)
         }
         if e, ok := kind.break_if.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Stmt_Return:
         if e, ok := kind.value.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Stmt_Call:
         append(calls, kind.function)
         for arg in kind.args {
-            reflect_scan_expression_calls(m, arg, seen, stamp, calls)
+            reflect_scan_expression_calls(m, arg, seen, stamp, calls, used)
         }
         if e, ok := kind.result.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Stmt_Image_Store:
-        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls, used)
         if e, ok := kind.array_index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
-        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls, used)
     case Ir_Stmt_Image_Atomic:
-        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.image, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.coordinate, seen, stamp, calls, used)
         if e, ok := kind.array_index.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
-        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.value, seen, stamp, calls, used)
     case Ir_Stmt_Debug_Printf:
         for arg in kind.args {
-            reflect_scan_expression_calls(m, arg, seen, stamp, calls)
+            reflect_scan_expression_calls(m, arg, seen, stamp, calls, used)
         }
     case Ir_Stmt_Cooperative_Store:
-        reflect_scan_expression_calls(m, kind.target, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.stride, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.target, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.stride, seen, stamp, calls, used)
     case Ir_Stmt_Ray_Query:
-        reflect_scan_expression_calls(m, kind.query, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.query, seen, stamp, calls, used)
         if e, ok := kind.acceleration_structure.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.descriptor.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.hit_t.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.result.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Stmt_Trace_Ray:
-        reflect_scan_expression_calls(m, kind.acceleration_structure, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.descriptor, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.payload, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.acceleration_structure, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.descriptor, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.payload, seen, stamp, calls, used)
     case Ir_Stmt_Hit_Object:
-        reflect_scan_expression_calls(m, kind.hit_object, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.hit_object, seen, stamp, calls, used)
         if e, ok := kind.acceleration_structure.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.descriptor.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.payload.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.query.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.hint.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.bits.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Stmt_Reorder_Thread:
-        reflect_scan_expression_calls(m, kind.hint, seen, stamp, calls)
-        reflect_scan_expression_calls(m, kind.bits, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.hint, seen, stamp, calls, used)
+        reflect_scan_expression_calls(m, kind.bits, seen, stamp, calls, used)
     case Ir_Stmt_Barrier, Ir_Stmt_Break, Ir_Stmt_Continue, Ir_Stmt_Discard:
     case Ir_Stmt_Atomic:
-        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.pointer, seen, stamp, calls, used)
         if e, ok := kind.value.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.compare.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
         if e, ok := kind.result.?; ok {
-            reflect_scan_expression_calls(m, e, seen, stamp, calls)
+            reflect_scan_expression_calls(m, e, seen, stamp, calls, used)
         }
     case Ir_Stmt_Eval:
-        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls)
+        reflect_scan_expression_calls(m, kind.expr, seen, stamp, calls, used)
     }
 }
 
@@ -1002,6 +1008,7 @@ reflect_collect_entry_point_globals :: proc(
     m: ^Ir_Module,
     entry_function: Ir_Function_Handle,
     allocator: mem.Allocator,
+    used_overrides: ^map[Ir_Override_Handle]bool,
 ) -> map[Ir_Global_Handle]bool {
     refs := make(map[Ir_Global_Handle]bool, allocator)
     // Worklist of functions to visit, plus the per-function scratch space for
@@ -1038,13 +1045,35 @@ reflect_collect_entry_point_globals :: proc(
         // not emit (for example unused `let` initialisers): both can call
         // functions, and those callees may reference more globals.
         for stmt in fn.body {
-            reflect_scan_statement_calls(m, stmt, seen_expressions, stamp, &calls)
+            reflect_scan_statement_calls(m, stmt, seen_expressions, stamp, &calls, used_overrides)
         }
         for expr in fn.evaluated_exprs {
-            reflect_scan_expression_calls(m, expr, seen_expressions, stamp, &calls)
+            reflect_scan_expression_calls(m, expr, seen_expressions, stamp, &calls, used_overrides)
         }
     }
     return refs
+}
+
+@(private = "file")
+reflect_expr_uses_override :: proc(m: ^Ir_Module, handle: Ir_Expr_Handle) -> bool {
+    if int(handle) >= len(m.expressions) {
+        return false
+    }
+    e := &m.expressions[int(handle)]
+    #partial switch kind in e.kind {
+    case Ir_Expr_Override:
+        return true
+    case Ir_Expr_Unary:
+        return reflect_expr_uses_override(m, kind.operand)
+    case Ir_Expr_Binary:
+        return reflect_expr_uses_override(m, kind.left) ||
+            reflect_expr_uses_override(m, kind.right)
+    case Ir_Expr_As:
+        return reflect_expr_uses_override(m, kind.expr)
+    case Ir_Expr_Bitcast:
+        return reflect_expr_uses_override(m, kind.expr)
+    }
+    return false
 }
 
 /*
@@ -1200,19 +1229,29 @@ reflect_module :: proc(m: ^Ir_Module, backing: runtime.Allocator) -> ^Reflect_Re
                 component_count = inner.size
             }
         }
-        info.spec_ids = make([]u32, component_count, r.allocator)
-        for component in 0 ..< int(component_count) {
-            // An explicit `@id` only applies to the first component; the rest
-            // fall back to the next free ids.
-            preferred: Maybe(u32)
-            if explicit, has_id := o.id.?; has_id && component == 0 {
-                preferred = explicit
+        dependent := false
+        if expr, has := o.init_expr.?; has {
+            dependent = reflect_expr_uses_override(m, expr)
+        }
+        if dependent {
+            // Dependent overrides are computed by the driver from their
+            // parent's specialization value and cannot carry their own SpecId.
+            info.spec_ids = nil
+        } else {
+            info.spec_ids = make([]u32, component_count, r.allocator)
+            for component in 0 ..< int(component_count) {
+                // An explicit `@id` only applies to the first component; the rest
+                // fall back to the next free ids.
+                preferred: Maybe(u32)
+                if explicit, has_id := o.id.?; has_id && component == 0 {
+                    preferred = explicit
+                }
+                info.spec_ids[component] = reflect_allocate_spec_id(
+                    &used_spec_ids,
+                    &next_spec_id,
+                    preferred,
+                )
             }
-            info.spec_ids[component] = reflect_allocate_spec_id(
-                &used_spec_ids,
-                &next_spec_id,
-                preferred,
-            )
         }
         append(&overrides, info)
     }
@@ -1278,7 +1317,49 @@ reflect_module :: proc(m: ^Ir_Module, backing: runtime.Allocator) -> ^Reflect_Re
 
         // Walk the call graph once to learn which globals this entry point can
         // touch, then translate them through the reverse maps above.
-        refs := reflect_collect_entry_point_globals(m, ep.function, context.temp_allocator)
+        used_override_handles := make(map[Ir_Override_Handle]bool, context.temp_allocator)
+        refs := reflect_collect_entry_point_globals(
+            m,
+            ep.function,
+            context.temp_allocator,
+            &used_override_handles,
+        )
+        // Workgroup and subgroup size expressions are not part of the function
+        // body, but still statically use their overrides.
+        scan_seen := make([]u32, len(m.expressions), context.temp_allocator)
+        scan_calls: [dynamic]Ir_Function_Handle
+        scan_calls.allocator = context.temp_allocator
+        scan_stamp: u32 = 1
+        for expr in ep.workgroup_size_exprs {
+            if handle, has := expr.?; has {
+                reflect_scan_expression_calls(
+                    m,
+                    handle,
+                    scan_seen,
+                    scan_stamp,
+                    &scan_calls,
+                    &used_override_handles,
+                )
+            }
+        }
+        if expr, has := ep.subgroup_size_expr.?; has {
+            reflect_scan_expression_calls(
+                m,
+                expr,
+                scan_seen,
+                scan_stamp,
+                &scan_calls,
+                &used_override_handles,
+            )
+        }
+        used_overrides: [dynamic]u32
+        used_overrides.allocator = r.allocator
+        for handle in used_override_handles {
+            if int(handle) < len(m.overrides) {
+                append(&used_overrides, u32(handle))
+            }
+        }
+        info.used_overrides = used_overrides[:]
         used_bindings: [dynamic]u32
         used_bindings.allocator = r.allocator
         used_immediates: [dynamic]u32

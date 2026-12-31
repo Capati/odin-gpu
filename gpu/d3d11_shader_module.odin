@@ -226,6 +226,8 @@ D3D11_Shader_Variant :: struct {
     layout:      D3D11_DXBC_Layout_Metadata,
     // Owned entry-point interface snapshot for WGSL/package modules.
     io:          Shader_Entry_Point_Io,
+    // Owned keys of statically used overrides that have no default.
+    required_overrides: []string,
     // Lazily compiled native shader metadata.
     compiled:    ^D3D11_Compiled_Shader,
 }
@@ -1811,13 +1813,32 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
     err_msg: string,
     ok: bool,
 ) {
-    if len(constants) == 0 {
-        return d3d11_shader_module_get_compiled_shader(module, stage, layout, entry_point, loc)
-    }
-    if module.is_package {
+    if module.is_package && len(constants) > 0 {
         return nil,
             "pipeline constants are not supported for shader package modules on Direct3D 11",
             false
+    }
+    // Statically used overrides without defaults must be supplied, including on
+    // the path that reuses the module's default-compiled variant.
+    for &variant in module.variants {
+        if variant.stage != stage {
+            continue
+        }
+        if len(entry_point) > 0 && variant.entry_point != entry_point {
+            continue
+        }
+        if !pipeline_constants_validate_required(
+            module.device,
+            variant.required_overrides,
+            constants,
+            loc,
+        ) {
+            return nil, "a required pipeline constant was not supplied", false
+        }
+        break
+    }
+    if len(constants) == 0 {
+        return d3d11_shader_module_get_compiled_shader(module, stage, layout, entry_point, loc)
     }
     if len(module.wgsl_source) == 0 {
         return nil,
@@ -2141,6 +2162,18 @@ d3d11_free_variant_metadata :: proc(
 }
 
 /*
+Frees owned required-override keys.
+*/
+d3d11_free_required_overrides :: proc(keys: []string, allocator: runtime.Allocator) {
+    for key in keys {
+        delete(key, allocator)
+    }
+    if keys != nil {
+        delete(keys, allocator)
+    }
+}
+
+/*
 Compiles a WGSL shader module into D3D11 shader variants.
 
 Inputs:
@@ -2251,8 +2284,10 @@ d3d11_create_shader_module_wgsl :: proc(
             builtins    = metadata.builtins,
             layout      = metadata.layout,
             io          = entry.io,
+            required_overrides = entry.required_overrides,
         })
         entry.io = {}
+        entry.required_overrides = nil
     }
     // Failure rollback frees partial variants and their metadata.
     if !ok || len(variants) == 0 {
@@ -2271,6 +2306,7 @@ d3d11_create_shader_module_wgsl :: proc(
                 device_impl.allocator,
             )
             shader_io_entry_destroy(&variant.io, device_impl.allocator)
+            d3d11_free_required_overrides(variant.required_overrides, device_impl.allocator)
         }
         delete(variants)
         return {}
@@ -2710,6 +2746,7 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
                 impl.allocator,
             )
             shader_io_entry_destroy(&variant.io, impl.allocator)
+            d3d11_free_required_overrides(variant.required_overrides, impl.allocator)
         }
         if impl.variants != nil {
             delete(impl.variants, impl.allocator)

@@ -272,6 +272,14 @@ gl_create_compute_pipeline :: proc(
         )
         return {}
     }
+    if !pipeline_constants_validate_required(
+        device,
+        variant.required_overrides,
+        descriptor.compilation_options.constants,
+        loc,
+    ) {
+        return {}
+    }
     // Pipeline constants recompile the compute stage with the requested values
     // baked in; the temporary variant's shader is released after linking.
     specialized_variant: GL_Shader_Variant

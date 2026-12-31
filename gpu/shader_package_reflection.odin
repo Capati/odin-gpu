@@ -917,5 +917,17 @@ shader_package_build_reflection :: proc(
     }
     reflection.overrides = overrides
 
+    // Packages do not carry per-entry override usage, so require values for
+    // every no-default override conservatively.
+    if len(overrides) > 0 {
+        for &entry in reflection.entry_points {
+            used := make([]u32, len(overrides), reflection.allocator)
+            for i in 0 ..< len(overrides) {
+                used[i] = u32(i)
+            }
+            entry.used_overrides = used
+        }
+    }
+
     return out, true
 }

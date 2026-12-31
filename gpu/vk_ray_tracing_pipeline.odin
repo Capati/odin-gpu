@@ -225,6 +225,8 @@ vk_rt_stage_build :: proc(
         device,
         module_impl.reflection,
         stage.compilation_options,
+        public_stage,
+        stage.entry_point,
     )
     if !specialization_ok {
         ok = false

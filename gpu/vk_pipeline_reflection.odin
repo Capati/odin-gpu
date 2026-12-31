@@ -1590,10 +1590,39 @@ vk_build_specialization_info :: proc(
     device: Device,
     reflection: ^shader.Reflect_Reflection,
     options: Pipeline_Compilation_Options,
+    stage: Shader_Stage,
+    entry_point: string,
 ) -> (
     info: ^vk.SpecializationInfo,
     ok: bool,
 ) {
+    if !pipeline_constants_validate_unique(device, options.constants) {
+        return nil, false
+    }
+    // A statically used override without a default must be supplied even when
+    // the constant list is empty.
+    if reflection != nil {
+        if entry := shader_io_find_reflected_entry(reflection, stage, entry_point); entry != nil {
+            requested := make([]shader.Pipeline_Constant, len(options.constants), context.temp_allocator)
+            for constant, i in options.constants {
+                requested[i] = shader.Pipeline_Constant{key = constant.key, value = constant.value}
+            }
+            if key, missing := shader.pipeline_constants_missing_default(
+                reflection,
+                entry,
+                requested,
+            ); missing {
+                gpu_report_validation_error(
+                    device,
+                    fmt.tprintf(
+                        "pipeline overridable constant '%s' has no default and was not supplied",
+                        key,
+                    ),
+                )
+                return nil, false
+            }
+        }
+    }
     // No requested constants means no specialization info is needed.
     if len(options.constants) == 0 {
         return nil, true

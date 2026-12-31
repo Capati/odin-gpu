@@ -2156,6 +2156,252 @@ spirv_allocate_spec_id :: proc(b: ^Spirv_Module, preferred: Maybe(u32)) -> u32 {
 }
 
 /*
+Reports whether an expression depends on another override.
+*/
+@(private = "file")
+spirv_expr_uses_override :: proc(b: ^Spirv_Module, handle: Ir_Expr_Handle) -> bool {
+    if int(handle) >= len(b.m.expressions) {
+        return false
+    }
+    e := &b.m.expressions[int(handle)]
+    #partial switch kind in e.kind {
+    case Ir_Expr_Override:
+        return true
+    case Ir_Expr_Unary:
+        return spirv_expr_uses_override(b, kind.operand)
+    case Ir_Expr_Binary:
+        return spirv_expr_uses_override(b, kind.left) ||
+            spirv_expr_uses_override(b, kind.right)
+    case Ir_Expr_As:
+        return spirv_expr_uses_override(b, kind.expr)
+    case Ir_Expr_Bitcast:
+        return spirv_expr_uses_override(b, kind.expr)
+    }
+    return false
+}
+
+/*
+Emits one `OpSpecConstantOp` instruction.
+*/
+@(private = "file")
+spirv_emit_spec_op :: proc(
+    b: ^Spirv_Module,
+    ty_id: u32,
+    opcode: u32,
+    operands: []u32,
+) -> u32 {
+    id := spirv_new_id(b)
+    start := spirv_inst_begin(&b.globals, Op_SpecConstantOp)
+    spirv_inst_word(&b.globals, ty_id)
+    spirv_inst_word(&b.globals, id)
+    spirv_inst_word(&b.globals, opcode)
+    for operand in operands {
+        spirv_inst_word(&b.globals, operand)
+    }
+    spirv_inst_end(&b.globals, start)
+    return id
+}
+
+/*
+Maps a WGSL unary operator to a specialization-constant opcode.
+*/
+@(private = "file")
+spirv_spec_unary_opcode :: proc(kind: Ir_Unary_Op, scalar: Ir_Scalar_Kind) -> u32 {
+    // Floating-point specialization operations require the Kernel capability,
+    // so only integer and boolean operators are representable here.
+    #partial switch scalar {
+    case .F32, .F16, .F64:
+        return 0
+    }
+    #partial switch kind {
+    case .Negate:
+        #partial switch scalar {
+        case .I32, .I64:
+            return Op_SNegate
+        }
+    case .Logical_Not:
+        return Op_LogicalNot
+    case .Bitwise_Not:
+        return Op_Not
+    }
+    return 0
+}
+
+/*
+Maps a WGSL binary operator to a specialization-constant opcode.
+*/
+@(private = "file")
+spirv_spec_binary_opcode :: proc(
+    op: Ir_Binary_Op,
+    scalar: Ir_Scalar_Kind,
+) -> u32 {
+    if scalar == .F32 || scalar == .F16 || scalar == .F64 {
+        return 0
+    }
+    #partial switch op {
+    case .Add:
+        return Op_IAdd
+    case .Subtract:
+        return Op_ISub
+    case .Multiply:
+        return Op_IMul
+    case .Divide:
+        #partial switch scalar {
+        case .I32, .I64:
+            return Op_SDiv
+        case .U32, .U64:
+            return Op_UDiv
+        }
+    case .Modulo:
+        #partial switch scalar {
+        case .I32, .I64:
+            return Op_SRem
+        case .U32, .U64:
+            return Op_UMod
+        }
+    case .And:
+        return scalar == .Bool ? Op_LogicalAnd : Op_BitwiseAnd
+    case .Or:
+        return scalar == .Bool ? Op_LogicalOr : Op_BitwiseOr
+    case .Xor:
+        return Op_BitwiseXor
+    case .Shift_Left:
+        return Op_ShiftLeftLogical
+    case .Shift_Right:
+        #partial switch scalar {
+        case .I32, .I64:
+            return Op_ShiftRightArithmetic
+        case .U32, .U64:
+            return Op_ShiftRightLogical
+        }
+    }
+    return 0
+}
+
+/*
+Maps an `as` conversion to a specialization-constant opcode.
+*/
+@(private = "file")
+spirv_spec_convert_opcode :: proc(
+    from, to: Ir_Scalar_Kind,
+) -> u32 {
+    if from == to {
+        return Op_Bitcast
+    }
+    if from == .Bool || to == .Bool {
+        return 0
+    }
+    from_float := from == .F32 || from == .F16 || from == .F64
+    to_float := to == .F32 || to == .F16 || to == .F64
+    if from_float || to_float {
+        return 0
+    }
+    // Integer-to-integer conversions preserve the bit pattern when the widths
+    // match; narrowing/widening uses the signedness of the result.
+    if from == .I64 && to == .I32 || from == .U64 && to == .U32 {
+        return Op_Bitcast
+    }
+    #partial switch to {
+    case .I32, .I64:
+        return Op_SConvert
+    case .U32, .U64:
+        return Op_UConvert
+    }
+    return 0
+}
+
+/*
+Emits an override initializer expression as a chain of specialization
+operations.
+
+Returns the expression's id, whether that id was freshly emitted (so it may
+carry a `SpecId` decoration), and whether the expression was supported.
+*/
+@(private = "file")
+spirv_emit_spec_expression :: proc(
+    b: ^Spirv_Module,
+    handle: Ir_Expr_Handle,
+) -> (
+    id: u32,
+    fresh: bool,
+    ok: bool,
+) {
+    if int(handle) >= len(b.m.expressions) {
+        return 0, false, false
+    }
+    e := &b.m.expressions[int(handle)]
+    #partial switch kind in e.kind {
+    case Ir_Expr_Literal:
+        return spirv_literal_constant_id(b, e.ty, kind.value), false, true
+    case Ir_Expr_Constant:
+        return spirv_module_constant_id(b, kind.constant), false, true
+    case Ir_Expr_Override:
+        return spirv_override_value_id(b, kind.handle), false, true
+    case Ir_Expr_Unary:
+        operand, _, operand_ok := spirv_emit_spec_expression(b, kind.operand)
+        if !operand_ok {
+            return 0, false, false
+        }
+        scalar, scalar_ok := spirv_scalar_kind_of_type(b, e.ty)
+        if !scalar_ok {
+            return 0, false, false
+        }
+        opcode := spirv_spec_unary_opcode(kind.op, scalar)
+        if opcode == 0 {
+            return 0, false, false
+        }
+        return spirv_emit_spec_op(b, spirv_type_id(b, e.ty), opcode, {operand}), true, true
+    case Ir_Expr_Binary:
+        left, _, left_ok := spirv_emit_spec_expression(b, kind.left)
+        right, _, right_ok := spirv_emit_spec_expression(b, kind.right)
+        if !left_ok || !right_ok {
+            return 0, false, false
+        }
+        scalar, scalar_ok := spirv_scalar_kind_of_type(b, e.ty)
+        if !scalar_ok {
+            return 0, false, false
+        }
+        opcode := spirv_spec_binary_opcode(kind.op, scalar)
+        if opcode == 0 {
+            return 0, false, false
+        }
+        return spirv_emit_spec_op(
+            b,
+            spirv_type_id(b, e.ty),
+            opcode,
+            {left, right},
+        ), true, true
+    case Ir_Expr_As:
+        operand_handle := kind.expr
+        operand, _, operand_ok := spirv_emit_spec_expression(b, operand_handle)
+        if !operand_ok {
+            return 0, false, false
+        }
+        from_kind, from_ok := spirv_scalar_kind_of_type(
+            b,
+            b.m.expressions[int(operand_handle)].ty,
+        )
+        to_kind, to_ok := spirv_scalar_kind_of_type(b, e.ty)
+        if !from_ok || !to_ok {
+            return 0, false, false
+        }
+        opcode := spirv_spec_convert_opcode(from_kind, to_kind)
+        if opcode == 0 {
+            return 0, false, false
+        }
+        return spirv_emit_spec_op(b, spirv_type_id(b, e.ty), opcode, {operand}), true, true
+    case Ir_Expr_Bitcast:
+        operand_handle := kind.expr
+        operand, _, operand_ok := spirv_emit_spec_expression(b, operand_handle)
+        if !operand_ok {
+            return 0, false, false
+        }
+        return spirv_emit_spec_op(b, spirv_type_id(b, e.ty), Op_Bitcast, {operand}), true, true
+    }
+    return 0, false, false
+}
+
+/*
 Returns the id of the specialization constant for an override.
 
 A vector override becomes an `OpSpecConstantComposite` of scalar
@@ -2228,23 +2474,50 @@ spirv_override_value_id :: proc(b: ^Spirv_Module, handle: Ir_Override_Handle) ->
         }
         ty_id := spirv_scalar_type_id(b, kind)
         value := spirv_default_scalar_for_override(o, kind)
-        // If the initializer depends on other overrides, compute a concrete
-        // default so the specification constant still has a valid default.
+        dependent := false
         if _, has_const := o.init_const.?; !has_const {
             if expr, has_expr := o.init_expr.?; has_expr {
-                if eval, eval_ok := spirv_eval_const_expr(b, expr); eval_ok {
-                    if scalar, is_scalar := eval.(Ir_Const_Scalar); is_scalar {
-                        value = scalar.value
+                dependent = spirv_expr_uses_override(b, expr)
+                if dependent {
+                    // Preserve override dependencies as specialization
+                    // operations so the driver recomputes this override when
+                    // its parent is specialized. SPIR-V does not allow SpecId
+                    // on OpSpecConstantOp, so a dependent override cannot also
+                    // be specialized directly.
+                    if expr_id, fresh, expr_ok := spirv_emit_spec_expression(b, expr); expr_ok {
+                        if !fresh {
+                            true_id := spirv_scalar_constant_kind(b, .Bool, true)
+                            expr_id = spirv_emit_spec_op(
+                                b,
+                                ty_id,
+                                Op_Select,
+                                {true_id, expr_id, expr_id},
+                            )
+                        }
+                        id = expr_id
+                    } else {
+                        dependent = false
+                    }
+                }
+                if !dependent {
+                    if eval, eval_ok := spirv_eval_const_expr(b, expr); eval_ok {
+                        if scalar, is_scalar := eval.(Ir_Const_Scalar); is_scalar {
+                            value = scalar.value
+                        }
                     }
                 }
             }
         }
-        id = spirv_emit_spec_scalar(b, ty_id, kind, value)
-        pref: Maybe(u32)
-        if explicit, has_id := o.id.?; has_id {
-            pref = explicit
+        if id == 0 {
+            id = spirv_emit_spec_scalar(b, ty_id, kind, value)
         }
-        spirv_decorate(b, id, Dec_SpecId, spirv_allocate_spec_id(b, pref))
+        if !dependent {
+            pref: Maybe(u32)
+            if explicit, has_id := o.id.?; has_id {
+                pref = explicit
+            }
+            spirv_decorate(b, id, Dec_SpecId, spirv_allocate_spec_id(b, pref))
+        }
     }
     b.override_ids[handle] = id
     if len(o.name) > 0 {

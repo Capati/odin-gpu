@@ -128,6 +128,53 @@ shader_package_find_payload :: proc(
     return
 }
 
+/*
+Finds the payload section for one entry point, backend and section kind.
+
+Inputs:
+
+- `pkg`: Decoded package to search.
+- `backend`: Target backend recorded in payload metadata.
+- `kind`: Expected payload section kind.
+- `entry_index`: Entry-point index recorded in payload metadata.
+
+Returns:
+
+- `section`: View of the matching payload bytes, aliasing the package.
+- `payload`: Metadata record for the matching payload.
+- `ok`: `true` when a matching payload exists.
+*/
+@(require_results)
+shader_package_find_entry_payload :: proc(
+    pkg: ^Shader_Package,
+    backend: artifact.Backend_Kind,
+    kind: artifact.Section_Kind,
+    entry_index: u32,
+) -> (
+    section: artifact.Section_View,
+    payload: artifact.Payload_Metadata,
+    ok: bool,
+) {
+    if pkg == nil {
+        return
+    }
+    for record in pkg.decoded.metadata.payloads {
+        if record.backend != backend || record.entry_index != entry_index {
+            continue
+        }
+        index := int(record.section_index)
+        if index < 0 || index >= len(pkg.decoded.sections) {
+            continue
+        }
+        candidate := pkg.decoded.sections[index]
+        if candidate.kind != kind {
+            continue
+        }
+        return candidate, record, true
+    }
+    return
+}
+
 @(private = "file")
 shader_package_require_feature :: proc(
     device: Device,

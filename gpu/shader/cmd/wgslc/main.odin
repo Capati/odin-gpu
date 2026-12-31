@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import "core:flags"
 import "core:fmt"
@@ -50,6 +50,10 @@ Options :: struct {
     dxbc:           bool `usage:"Include a DXBC payload compiled with FXC (requires --package)."`,
     // Omit the default WGSL payload from a shader package.
     no_wgsl:        bool `usage:"Omit the WGSL payload from a shader package (requires --package)."`,
+    // Omit payloads whose backend cannot compile the shader instead of failing.
+    skip_unsupported: bool `usage:"Omit payload backends that cannot compile this shader instead of failing the package."`,
+    // Copy DXBC payloads and D3D11 metadata from an existing package.
+    reuse_dxbc:     string `args:"name=reuse-dxbc" usage:"Copy DXBC payloads and D3D11 metadata from an existing package instead of running FXC."`,
     // HLSL shader model, parsed by `parse_shader_model`.
     shader_model:   string `args:"name=shader-model" usage:"HLSL shader model (default 5_0)."`,
     // HLSL compiler target, parsed by `parse_compiler`.
@@ -783,6 +787,10 @@ main :: proc() {
             fmt.eprintln("wgslc: --entry is not supported with --package")
             os.exit(2)
         }
+        if len(options.reuse_dxbc) > 0 && options.dxbc {
+            fmt.eprintln("wgslc: --dxbc and --reuse-dxbc cannot be combined")
+            os.exit(2)
+        }
         if len(options.shader_model) > 0 || len(options.compiler) > 0 || options.binding_spaces {
             fmt.eprintln(
                 "wgslc: --package uses fixed D3D11 HLSL settings (FXC, shader model 5_0, flat registers); " +
@@ -801,6 +809,14 @@ main :: proc() {
         }
         if options.no_wgsl {
             fmt.eprintln("wgslc: --no-wgsl requires --package")
+            os.exit(2)
+        }
+        if len(options.reuse_dxbc) > 0 {
+            fmt.eprintln("wgslc: --reuse-dxbc requires --package")
+            os.exit(2)
+        }
+        if options.skip_unsupported {
+            fmt.eprintln("wgslc: --skip-unsupported requires --package")
             os.exit(2)
         }
         mode_count := (spirv_mode ? 1 : 0) + (glsl_mode ? 1 : 0) + (hlsl_mode ? 1 : 0)
@@ -838,12 +854,14 @@ main :: proc() {
     package_options: Package_Options
     if package_mode {
         package_options = Package_Options {
-            spirv       = options.spirv,
-            dxbc        = options.dxbc,
-            hlsl        = options.hlsl,
-            glsl        = options.glsl,
-            no_wgsl     = options.no_wgsl,
-            glsl_target = glsl_target,
+            spirv            = options.spirv,
+            dxbc             = options.dxbc,
+            hlsl             = options.hlsl,
+            glsl             = options.glsl,
+            no_wgsl          = options.no_wgsl,
+            skip_unsupported = options.skip_unsupported,
+            reuse_dxbc_path  = options.reuse_dxbc,
+            glsl_target      = glsl_target,
         }
         if !(package_options.spirv || package_options.dxbc || package_options.hlsl || package_options.glsl) {
             package_options.spirv = true

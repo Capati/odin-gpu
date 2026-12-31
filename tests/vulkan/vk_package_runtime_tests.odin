@@ -68,6 +68,8 @@ vk_package_build_compute :: proc(
     src: string,
     features: artifact.Language_Feature_Set,
     max_bind_groups: u32,
+    override_version_major: u8 = 0,
+    override_version_minor: u8 = 0,
 ) -> (
     data: []u8,
     ok: bool,
@@ -78,6 +80,16 @@ vk_package_build_compute :: proc(
         return nil, false
     }
     defer delete(words, context.allocator)
+    if len(words) < 2 {
+        return nil, false
+    }
+    version_major := u8((words[1] >> 16) & 0xFF)
+    version_minor := u8((words[1] >> 8) & 0xFF)
+    if override_version_major != 0 || override_version_minor != 0 {
+        version_major = override_version_major
+        version_minor = override_version_minor
+        words[1] = u32(version_major) << 16 | u32(version_minor) << 8
+    }
 
     payload_bytes := make([]u8, len(words) * 4, context.allocator)
     defer delete(payload_bytes, context.allocator)
@@ -164,8 +176,8 @@ vk_package_build_compute :: proc(
             entry_index = artifact.NO_ENTRY,
             stage = .None,
             config = artifact.Spirv_Config {
-                version_major = 1,
-                version_minor = 3,
+                version_major = version_major,
+                version_minor = version_minor,
             },
         },
     }
@@ -216,6 +228,11 @@ vk_package_build_workgroup :: proc() -> (data: []u8, ok: bool) {
         return nil, false
     }
     defer delete(words, context.allocator)
+    if len(words) < 2 {
+        return nil, false
+    }
+    version_major := u8((words[1] >> 16) & 0xFF)
+    version_minor := u8((words[1] >> 8) & 0xFF)
 
     payload_bytes := make([]u8, len(words) * 4, context.allocator)
     defer delete(payload_bytes, context.allocator)
@@ -279,8 +296,8 @@ vk_package_build_workgroup :: proc() -> (data: []u8, ok: bool) {
             entry_index = artifact.NO_ENTRY,
             stage = .None,
             config = artifact.Spirv_Config {
-                version_major = 1,
-                version_minor = 3,
+                version_major = version_major,
+                version_minor = version_minor,
             },
         },
     }
@@ -334,6 +351,12 @@ vk_package_build_wgsl_only :: proc() -> (data: []u8, ok: bool) {
 }
 
 @(private = "file")
+VK_PACKAGE_TRIANGLE_BYTES :: #load("../../examples/triangle/shaders/triangle.odsp", []u8)
+
+@(private = "file")
+VK_PACKAGE_COMPUTE_BYTES :: #load("../../examples/compute_shader/shaders/compute_shader.odsp", []u8)
+
+@(private = "file")
 VK_PACKAGE_MESH_BYTES :: #load("../../examples/mesh_shader/shaders/mesh_shader.odsp", []u8)
 
 @(private = "file")
@@ -363,6 +386,11 @@ vk_package_build_ray_pipeline :: proc() -> (data: []u8, ok: bool) {
         return nil, false
     }
     defer delete(words, context.allocator)
+    if len(words) < 2 {
+        return nil, false
+    }
+    version_major := u8((words[1] >> 16) & 0xFF)
+    version_minor := u8((words[1] >> 8) & 0xFF)
 
     payload_bytes := make([]u8, len(words) * 4, context.allocator)
     defer delete(payload_bytes, context.allocator)
@@ -395,8 +423,8 @@ vk_package_build_ray_pipeline :: proc() -> (data: []u8, ok: bool) {
             entry_index = artifact.NO_ENTRY,
             stage = .None,
             config = artifact.Spirv_Config {
-                version_major = 1,
-                version_minor = 3,
+                version_major = version_major,
+                version_minor = version_minor,
             },
         },
     }
@@ -1221,4 +1249,117 @@ test_vk_package_rejects_invalid_and_incompatible_packages :: proc(t: ^testing.T)
             vk_package_error_text(),
         )
     }
+
+    // SPIR-V version newer than the device supports must be rejected before
+    // the driver sees the module.
+    version_pkg, version_ok := vk_package_build_compute(
+        VK_PACKAGE_COMPUTE_SRC,
+        {},
+        0,
+        9,
+        9,
+    )
+    testing.expect(t, version_ok, "failed to build versioned package")
+    if version_ok {
+        defer delete(version_pkg, context.allocator)
+        vk_package_reset_errors()
+        version_module := gpu.device_create_shader_module(fixture.device, {
+            source = gpu.Shader_Source_Package{data = version_pkg},
+        })
+        testing.expect(t, version_module == {}, "unsupported SPIR-V version was accepted")
+        if version_module != {} {
+            gpu.shader_module_release(version_module)
+        }
+        testing.expect(
+            t,
+            strings.contains(vk_package_error_text(), "SPIR-V 9.9"),
+            "unexpected SPIR-V version error: %s",
+            vk_package_error_text(),
+        )
+        testing.expect(
+            t,
+            strings.contains(vk_package_error_text(), "supports up to SPIR-V"),
+            "unexpected device SPIR-V version error: %s",
+            vk_package_error_text(),
+        )
+    }
+}
+
+@(private = "file")
+vk_package_check_real_spirv_package :: proc(
+    t: ^testing.T,
+    name: string,
+    data: []u8,
+    want_major, want_minor: u8,
+) {
+    decoded: artifact.Decoded_Package
+    err := artifact.decode_package(data, context.allocator, &decoded)
+    testing.expectf(t, err == "", "%s decode failed: %s", name, err)
+    if err != "" {
+        return
+    }
+    defer artifact.package_destroy(&decoded)
+
+    found := false
+    for record in decoded.metadata.payloads {
+        if record.backend != .Vulkan {
+            continue
+        }
+        index := int(record.section_index)
+        if index <= 0 || index >= len(decoded.sections) {
+            continue
+        }
+        section := decoded.sections[index]
+        if section.kind != .Spirv {
+            continue
+        }
+        cfg, cfg_ok := record.config.(artifact.Spirv_Config)
+        testing.expectf(t, cfg_ok, "%s Vulkan payload has non-SPIR-V config", name)
+        if !cfg_ok || len(section.data) < 8 {
+            continue
+        }
+        word :=
+            u32(section.data[4]) |
+            (u32(section.data[5]) << 8) |
+            (u32(section.data[6]) << 16) |
+            (u32(section.data[7]) << 24)
+        header_major := u8((word >> 16) & 0xFF)
+        header_minor := u8((word >> 8) & 0xFF)
+        testing.expectf(
+            t,
+            cfg.version_major == header_major && cfg.version_minor == header_minor,
+            "%s metadata SPIR-V %d.%d does not match header %d.%d",
+            name,
+            cfg.version_major,
+            cfg.version_minor,
+            header_major,
+            header_minor,
+        )
+        testing.expectf(
+            t,
+            header_major == want_major && header_minor == want_minor,
+            "%s header SPIR-V %d.%d, want %d.%d",
+            name,
+            header_major,
+            header_minor,
+            want_major,
+            want_minor,
+        )
+        found = true
+    }
+    testing.expectf(t, found, "%s has no Vulkan SPIR-V payload", name)
+}
+
+@(test)
+test_vk_package_real_files_spirv_versions :: proc(t: ^testing.T) {
+    vk_package_check_real_spirv_package(t, "triangle", VK_PACKAGE_TRIANGLE_BYTES, 1, 3)
+    vk_package_check_real_spirv_package(t, "compute_shader", VK_PACKAGE_COMPUTE_BYTES, 1, 3)
+    vk_package_check_real_spirv_package(t, "mesh_shader", VK_PACKAGE_MESH_BYTES, 1, 4)
+    vk_package_check_real_spirv_package(
+        t,
+        "ray_traced_triangle",
+        VK_PACKAGE_RAY_QUERY_BYTES,
+        1,
+        3,
+    )
 }

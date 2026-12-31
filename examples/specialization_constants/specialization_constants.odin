@@ -344,22 +344,23 @@ init_frame_resources :: proc(ctx: ^app.Application) {
 
 /*
 Creates the single shader module with pipeline-overridable constant reflection.
-With ODIN_SHADER_PACKAGE the prebuilt package carries that reflection; without
-it the WGSL source is handed directly to the backend so the in-tree Vulkan
-compiler also keeps override metadata.
+With ODIN_SHADER_PACKAGE the prebuilt package carries that reflection on
+backends that support package constants. Direct3D 11 package modules reject
+non-empty pipeline constants, so this example explicitly uses the WGSL loader
+there even when ODIN_SHADER_PACKAGE is enabled.
 */
 create_shader_module :: proc(ctx: ^app.Application) -> gpu.Shader_Module {
     when app.ODIN_SHADER_PACKAGE {
+        if gpu.device_backend(ctx.device) == .D3D11 {
+            return app.load_shader_wgsl(
+                ctx.device,
+                #directory,
+                "shaders/specialization_constants",
+            )
+        }
         return app.load_shader(ctx.device, #directory, "shaders/specialization_constants")
     } else {
-        source := #load(#directory + "shaders/specialization_constants.wgsl", string)
-        return gpu.device_create_shader_module(
-            ctx.device,
-            {
-                label = TITLE + " - uber shader module",
-                source = gpu.Shader_Source_WGSL{code = source},
-            },
-        )
+        return app.load_shader_wgsl(ctx.device, #directory, "shaders/specialization_constants")
     }
 }
 

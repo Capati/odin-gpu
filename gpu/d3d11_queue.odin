@@ -2142,6 +2142,11 @@ d3d11_queue_submit_for_index :: proc(
         }
     }
 
+    // Surface debug-layer errors raised while replaying the submission.
+    if device_impl.info_queue != nil {
+        d3d11_debug_drain_info_queue(device_impl, loc)
+    }
+
     // Publish pending sync markers/query resolves and handle fence failure.
     {
         sync.guard(&state.mutex)

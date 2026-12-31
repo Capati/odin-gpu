@@ -399,6 +399,9 @@ D3D11_Device_Impl :: struct {
     d3d_context3: ^D3D11_IDeviceContext3,
     d3d_context4: ^D3D11_IDeviceContext4,
     annotation:   ^d3d11.IUserDefinedAnnotation,
+    info_queue:   ^d3d11.IInfoQueue,
+    debug_layer_enabled: bool,
+    debug_draining:      bool,
 
     // Registered Win32 event for ID3D11Device4::RegisterDeviceRemovedEvent.
     device_removed_event:      win32.HANDLE,
@@ -559,6 +562,8 @@ d3d11_create_device :: proc(
     if .Debug in instance_impl.flags || .Validation in instance_impl.flags {
         flags |= {.DEBUG}
     }
+    debug_layer_requested := .DEBUG in flags
+    debug_layer_enabled := debug_layer_requested
 
     // Try D3D11.1 then 11.0, retrying without debug layers if creation fails.
     feature_levels := [2]d3d11.FEATURE_LEVEL{d3d11.FEATURE_LEVEL._11_1, ._11_0}
@@ -579,6 +584,7 @@ d3d11_create_device :: proc(
     )
     if win32.FAILED(hr) && .DEBUG in flags {
         flags &= ~{.DEBUG}
+        debug_layer_enabled = false
         hr = d3d11.CreateDevice(
             cast(^dxgi.IAdapter)adapter_impl.dxgi_adapter,
             .UNKNOWN,
@@ -591,6 +597,9 @@ d3d11_create_device :: proc(
             &feature_level,
             &d3d_context,
         )
+    }
+    if debug_layer_requested && !debug_layer_enabled {
+        log.warn("D3D11: debug layer unavailable; continuing without D3D11 debug validation")
     }
     if !d3d_check_ok(hr, "D3D11: D3D11CreateDevice failed", loc) || d3d_device == nil {
         return nil
@@ -612,9 +621,10 @@ d3d11_create_device :: proc(
             backend                   = .D3D11,
             is_embedded               = false,
             tracks_resources          = true,
-            shader_sources            = {.WGSL, .DXBC, .HLSL},
+            shader_sources            = {.WGSL, .DXBC, .HLSL, .Package},
             d3d_device                = d3d_device,
             d3d_context               = d3d_context,
+            debug_layer_enabled       = debug_layer_enabled,
             lost_callback_info        = descriptor.lost_callback_info,
             uncaptured_error_callback = descriptor.uncaptured_error_callback_info,
         }, adapter_impl.allocator)
@@ -654,6 +664,10 @@ d3d11_create_device :: proc(
         if impl.annotation != nil {
             impl.annotation->Release()
             impl.annotation = nil
+        }
+        if impl.info_queue != nil {
+            impl.info_queue->Release()
+            impl.info_queue = nil
         }
         d3d_context->Release()
         d3d_device->Release()
@@ -728,6 +742,24 @@ d3d11_create_device :: proc(
         impl.annotation = annotation
     }
 
+    // Capture the debug-layer info queue when the debug device is active so
+    // debug-layer errors become GPU validation errors instead of disappearing
+    // into the debugger output.
+    if debug_layer_enabled {
+        queue: ^d3d11.IInfoQueue
+        if win32.SUCCEEDED(
+            d3d_device->QueryInterface(d3d11.IInfoQueue_UUID, cast(^rawptr)&queue),
+        ) &&
+           queue != nil {
+            impl.info_queue = queue
+            _ = queue->SetMessageCountLimit(4096)
+            queue->ClearStoredMessages()
+            log.debug("D3D11: debug layer enabled")
+        } else {
+            log.warn("D3D11: debug layer info queue unavailable")
+        }
+    }
+
     // Clone labels and initialize error-scope/blit-shader containers.
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, impl.allocator)
@@ -779,6 +811,11 @@ d3d11_create_device :: proc(
     if !d3d11_device_init_clear_pipeline(impl, loc) {
         d3d11_queue_state_uninit(impl, loc)
         return nil
+    }
+
+    // Report any debug-layer errors raised during device setup.
+    if impl.info_queue != nil {
+        d3d11_debug_drain_info_queue(impl, loc)
     }
 
     // Retain the adapter and mark creation successful.
@@ -1467,6 +1504,9 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
         if impl.d3d_context != nil {
             impl.d3d_context->Flush()
         }
+        if impl.info_queue != nil {
+            d3d11_debug_drain_info_queue(impl, loc)
+        }
 
         context.allocator = impl.allocator
 
@@ -1523,6 +1563,11 @@ d3d11_device_release :: proc(device: Device, loc := #caller_location) {
         }
         if impl.zero_buffer != nil {
             impl.zero_buffer->Release()
+        }
+        if impl.info_queue != nil {
+            d3d11_debug_drain_info_queue(impl, loc)
+            impl.info_queue->Release()
+            impl.info_queue = nil
         }
         if impl.annotation != nil {
             impl.annotation->Release()

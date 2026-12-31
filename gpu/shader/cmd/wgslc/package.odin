@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:crypto/sha2"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -9,12 +10,14 @@ import artifact "../../artifact"
 import shader "../.."
 
 Package_Options :: struct {
-    spirv:       bool,
-    dxbc:        bool,
-    hlsl:        bool,
-    glsl:        bool,
-    no_wgsl:     bool,
-    glsl_target: shader.Glsl_Target,
+    spirv:            bool,
+    dxbc:             bool,
+    hlsl:             bool,
+    glsl:             bool,
+    no_wgsl:          bool,
+    skip_unsupported: bool,
+    reuse_dxbc_path:  string,
+    glsl_target:      shader.Glsl_Target,
 }
 
 @(private = "file")
@@ -858,6 +861,128 @@ find_entry_index :: proc(entries: []artifact.Entry_Metadata, name: string, stage
 }
 
 @(private = "file")
+find_artifact_entry_index :: proc(
+    entries: []artifact.Entry_Metadata,
+    name: string,
+    stage: artifact.Stage,
+) -> int {
+    for entry, i in entries {
+        if entry.name == name && entry.stage == stage {
+            return i
+        }
+    }
+    return -1
+}
+
+@(private = "file")
+D3D_PACKAGE_HASH_VERSION :: "oda-d3d11-source-hash-v1"
+
+@(private = "file")
+d3d_hash_u32 :: proc(ctx: ^sha2.Context_256, value: u32) {
+    bytes := [4]u8 {
+        u8(value),
+        u8(value >> 8),
+        u8(value >> 16),
+        u8(value >> 24),
+    }
+    sha2.update(ctx, bytes[:])
+}
+
+@(private = "file")
+d3d_hash_string :: proc(ctx: ^sha2.Context_256, value: string) {
+    d3d_hash_u32(ctx, u32(len(value)))
+    if len(value) > 0 {
+        sha2.update(ctx, transmute([]u8)value)
+    }
+}
+
+@(private = "file")
+d3d_package_compiler_flags :: proc(profile: string) -> []string {
+    flags := make([]string, 6, context.temp_allocator)
+    flags[0] = "/nologo"
+    flags[1] = "/Ges"
+    flags[2] = "/T"
+    flags[3] = profile
+    flags[4] = "/E"
+    flags[5] = "oda_main"
+    return flags
+}
+
+@(private = "file")
+d3d_package_config :: proc(
+    stage: shader.Ir_Shader_Stage,
+    compiler_version: string,
+) -> artifact.D3D_Compiler_Config {
+    profile := artifact_d3d_profile(stage)
+    return artifact.D3D_Compiler_Config {
+        shader_model     = .V5_0,
+        compiler         = .Fxc,
+        compiler_version = compiler_version,
+        compiler_flags   = d3d_package_compiler_flags(profile),
+        hlsl_entry       = "oda_main",
+        profile          = profile,
+    }
+}
+
+@(private = "file")
+d3d_package_config_settings_match :: proc(
+    a, b: artifact.D3D_Compiler_Config,
+) -> bool {
+    if a.shader_model != b.shader_model ||
+       a.compiler != b.compiler ||
+       a.hlsl_entry != b.hlsl_entry ||
+       a.profile != b.profile ||
+       len(a.compiler_flags) != len(b.compiler_flags) {
+        return false
+    }
+    for i in 0 ..< len(a.compiler_flags) {
+        if a.compiler_flags[i] != b.compiler_flags[i] {
+            return false
+        }
+    }
+    return true
+}
+
+/*
+Hashes the current HLSL entry point together with the compiler settings that
+produce it. Reused DXBC must carry the same hash so source edits, entry-point
+changes and compiler-setting changes cannot silently keep stale bytecode.
+*/
+@(private = "file")
+d3d_package_source_hash :: proc(
+    entry_point: string,
+    stage: shader.Ir_Shader_Stage,
+    config: artifact.D3D_Compiler_Config,
+    hlsl_source: string,
+) -> string {
+    ctx: sha2.Context_256
+    sha2.init_256(&ctx)
+    d3d_hash_string(&ctx, D3D_PACKAGE_HASH_VERSION)
+    d3d_hash_string(&ctx, entry_point)
+    d3d_hash_u32(&ctx, u32(stage))
+    d3d_hash_u32(&ctx, u32(config.shader_model))
+    d3d_hash_u32(&ctx, u32(config.compiler))
+    d3d_hash_string(&ctx, config.compiler_version)
+    d3d_hash_u32(&ctx, u32(len(config.compiler_flags)))
+    for flag in config.compiler_flags {
+        d3d_hash_string(&ctx, flag)
+    }
+    d3d_hash_string(&ctx, config.hlsl_entry)
+    d3d_hash_string(&ctx, config.profile)
+    d3d_hash_string(&ctx, hlsl_source)
+
+    digest: [sha2.DIGEST_SIZE_256]u8
+    sha2.final(&ctx, digest[:])
+    hex_digits := "0123456789abcdef"
+    encoded := make([]u8, len(digest) * 2, context.temp_allocator)
+    for b, i in digest {
+        encoded[i * 2] = hex_digits[b >> 4]
+        encoded[i * 2 + 1] = hex_digits[b & 0x0F]
+    }
+    return string(encoded)
+}
+
+@(private = "file")
 run_fxc_version :: proc(fxc_path: string) -> string {
     ta := context.temp_allocator
     state, stdout, _, err := os.process_exec(
@@ -896,6 +1021,7 @@ find_fxc_path :: proc() -> string {
 compile_dxbc_with_fxc :: proc(
     fxc_path: string,
     hlsl_source: string,
+    compiler_flags: []string,
     profile: string,
     label: string,
 ) -> (
@@ -916,11 +1042,11 @@ compile_dxbc_with_fxc :: proc(
         return nil, "", fmt.tprintf("failed to write temporary HLSL source: %v", werr)
     }
 
-    flags := []string{"/nologo", "/Ges", "/T", profile, "/E", "oda_main"}
+    // Recorded metadata and the actual FXC invocation share the same flags.
     command: [dynamic]string
     command.allocator = ta
     append(&command, fxc_path)
-    append(&command, ..flags)
+    append(&command, ..compiler_flags)
     append(&command, "/Fo", out_path, src_path)
 
     state, stdout, stderr, run_err := os.process_exec(
@@ -1015,10 +1141,22 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
 
     builder: Package_Builder
     // GLSL has no external-texture representation; reject package builds that
-    // request GL payloads for a module declaring external textures.
-    if options.glsl {
+    // request GL payloads for a module declaring external textures, or omit it
+    // when the caller asked for best-effort payload selection.
+    glsl_requested := options.glsl
+    if glsl_requested {
         for b in meta.bindings {
             if b.kind == .External_Texture {
+                if options.skip_unsupported {
+                    fmt.eprintf(
+                        "wgslc: warning: omitting GLSL payload for '%s': " +
+                        "GLSL backend does not support external textures (binding '%s')\n",
+                        path,
+                        b.name,
+                    )
+                    glsl_requested = false
+                    break
+                }
                 return nil, fmt.aprintf(
                     "GLSL backend does not support external textures (binding '%s')",
                     b.name,
@@ -1032,6 +1170,57 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
     builder.payloads.allocator = ta
     builder.records.allocator = ta
 
+    // Load an existing package when DXBC payloads must be preserved on a
+    // machine that cannot run FXC. Decoded data aliases `reuse_bytes` and is
+    // only borrowed until the new package has been encoded.
+    reuse_bytes: []u8
+    reuse_decoded: artifact.Decoded_Package
+    reuse_loaded := false
+    reuse_has_dxbc := false
+    defer {
+        if reuse_loaded {
+            artifact.package_destroy(&reuse_decoded)
+        }
+        if reuse_bytes != nil {
+            delete(reuse_bytes, context.allocator)
+        }
+    }
+    if len(options.reuse_dxbc_path) > 0 {
+        data, reuse_read_err := os.read_entire_file(options.reuse_dxbc_path, context.allocator)
+        if reuse_read_err != nil {
+            return nil, fmt.aprintf(
+                "failed to read existing shader package '%s' for --reuse-dxbc",
+                options.reuse_dxbc_path,
+                allocator = context.allocator,
+            )
+        }
+        reuse_bytes = data
+        decode_err := artifact.decode_package(reuse_bytes, context.allocator, &reuse_decoded)
+        if len(decode_err) > 0 {
+            return nil, fmt.aprintf(
+                "existing shader package '%s' is invalid: %s",
+                options.reuse_dxbc_path,
+                decode_err,
+                allocator = context.allocator,
+            )
+        }
+        reuse_loaded = true
+        for record in reuse_decoded.metadata.payloads {
+            if record.backend != .D3D11 {
+                continue
+            }
+            section_index := int(record.section_index)
+            if section_index <= 0 || section_index >= len(reuse_decoded.sections) {
+                continue
+            }
+            if reuse_decoded.sections[section_index].kind == .Dxbc {
+                reuse_has_dxbc = true
+                break
+            }
+        }
+    }
+
+
     // SPIR-V payload (module-wide).
     if options.spirv {
         compiled := shader.spirv_compile(lowered.module)
@@ -1043,6 +1232,10 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
             return nil, fmt.aprintf("SPIR-V compilation failed", allocator = context.allocator)
         }
         words_bytes := spirv_bytes_le(compiled.words)
+        if len(compiled.words) < 2 {
+            return nil, fmt.aprintf("SPIR-V compilation produced a truncated module", allocator = context.allocator)
+        }
+        version_word := compiled.words[1]
         add_payload(
             &builder,
             .Spirv,
@@ -1051,16 +1244,18 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
             artifact.NO_ENTRY,
             .None,
             artifact.Spirv_Config {
-                version_major = 1,
-                version_minor = 3,
+                version_major = u8((version_word >> 16) & 0xFF),
+                version_minor = u8((version_word >> 8) & 0xFF),
                 integer_dot_product = false,
                 zero_initialize_workgroup_memory = false,
             },
         )
     }
 
-    // HLSL / DXBC payloads.
-    d3d11_requested := options.dxbc || options.hlsl
+    // HLSL / DXBC payloads. Reuse validation still compiles the current HLSL
+    // source so the stored source hash can prove the old DXBC is current.
+    emit_d3d11 := options.dxbc || options.hlsl
+    d3d11_requested := emit_d3d11 || reuse_has_dxbc
     hlsl_result: shader.Hlsl_Result
     hlsl_ok := false
     defer if hlsl_ok {
@@ -1077,22 +1272,42 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
             }
         }
         if !shader.hlsl_result_ok(&hlsl_result) {
-            if len(hlsl_result.diagnostics) > 0 {
+            if reuse_has_dxbc {
+                message := "HLSL compilation failed"
+                if len(hlsl_result.diagnostics) > 0 {
+                    message = hlsl_result.diagnostics[0].message
+                }
+                return nil, fmt.aprintf(
+                    "cannot preserve existing DXBC: current shader has no HLSL output (%s)",
+                    message,
+                    allocator = context.allocator,
+                )
+            }
+            if options.skip_unsupported {
+                fmt.eprintf(
+                    "wgslc: warning: omitting D3D11 payloads for '%s': " +
+                    "HLSL backend cannot compile this shader\n",
+                    path,
+                )
+                shader.hlsl_result_destroy(&hlsl_result)
+                hlsl_ok = false
+                d3d11_requested = false
+            } else if len(hlsl_result.diagnostics) > 0 {
                 return nil, fmt.aprintf(
                     "HLSL backend: %s",
                     hlsl_result.diagnostics[0].message,
                     allocator = context.allocator,
                 )
+            } else {
+                return nil, fmt.aprintf("HLSL compilation failed", allocator = context.allocator)
             }
-            return nil, fmt.aprintf("HLSL compilation failed", allocator = context.allocator)
-        }
-        if options.dxbc {
+        } else if options.dxbc {
             fxc_path := find_fxc_path()
             compiler_version = run_fxc_version(fxc_path)
         }
     }
 
-    if d3d11_requested {
+    if d3d11_requested && emit_d3d11 {
         for output in hlsl_result.outputs {
             entry_index := find_entry_index(builder.meta.entries, output.entry_point, output.stage)
             if entry_index < 0 {
@@ -1107,20 +1322,20 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
         for output in hlsl_result.outputs {
             entry_index := find_entry_index(builder.meta.entries, output.entry_point, output.stage)
             stage_value := builder.meta.entries[entry_index].stage
-            config := artifact.D3D_Compiler_Config {
-                shader_model = .V5_0,
-                compiler = .Fxc,
-                compiler_version = compiler_version,
-                compiler_flags = []string{"/nologo", "/Ges", "/T", artifact_d3d_profile(output.stage), "/E", "oda_main"},
-                hlsl_entry = "oda_main",
-                profile = artifact_d3d_profile(output.stage),
-            }
+            config := d3d_package_config(output.stage, compiler_version)
+            config.source_hash = d3d_package_source_hash(
+                output.entry_point,
+                output.stage,
+                config,
+                output.source,
+            )
             if options.dxbc {
                 fxc_path := find_fxc_path()
                 dxbc, _, compile_err := compile_dxbc_with_fxc(
                     fxc_path,
                     output.source,
-                    artifact_d3d_profile(output.stage),
+                    config.compiler_flags,
+                    config.profile,
                     fmt.tprintf("shader_%d", entry_index),
                 )
                 if len(compile_err) > 0 {
@@ -1150,13 +1365,142 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
         }
     }
 
+    // On machines without FXC, reuse DXBC payloads and D3D11 metadata from the
+    // existing package only after proving they still match the current HLSL
+    // entry points, compiler settings and source hash.
+    if reuse_loaded && reuse_has_dxbc {
+        matched_outputs := make([]bool, len(hlsl_result.outputs), context.temp_allocator)
+        reused_entries := make([]bool, len(builder.meta.entries), context.temp_allocator)
+        for old_entry, old_index in reuse_decoded.metadata.entries {
+            for record in reuse_decoded.metadata.payloads {
+                if record.backend != .D3D11 || record.entry_index != u32(old_index) {
+                    continue
+                }
+                section_index := int(record.section_index)
+                if section_index <= 0 || section_index >= len(reuse_decoded.sections) {
+                    continue
+                }
+                section := reuse_decoded.sections[section_index]
+                if section.kind != .Dxbc {
+                    continue
+                }
+                new_index := find_artifact_entry_index(
+                    builder.meta.entries,
+                    old_entry.name,
+                    old_entry.stage,
+                )
+                if new_index < 0 {
+                    return nil, fmt.aprintf(
+                        "existing shader package DXBC payload for entry point '%s' has no matching current entry point",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                if !old_entry.has_d3d11 || reused_entries[new_index] {
+                    return nil, fmt.aprintf(
+                        "existing shader package D3D11 metadata for entry point '%s' is inconsistent",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                old_config, config_ok := record.config.(artifact.D3D_Compiler_Config)
+                if !config_ok {
+                    return nil, fmt.aprintf(
+                        "existing shader package DXBC payload for entry point '%s' has invalid compiler metadata",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                output_index := -1
+                for output, candidate_index in hlsl_result.outputs {
+                    candidate_stage, stage_ok := artifact_stage(output.stage)
+                    if stage_ok &&
+                       output.entry_point == old_entry.name &&
+                       candidate_stage == old_entry.stage {
+                        output_index = candidate_index
+                        break
+                    }
+                }
+                if output_index < 0 {
+                    return nil, fmt.aprintf(
+                        "cannot preserve existing DXBC payload for entry point '%s': " +
+                        "current HLSL output no longer has this entry point",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                if matched_outputs[output_index] {
+                    return nil, fmt.aprintf(
+                        "existing shader package has duplicate DXBC payloads for entry point '%s'",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                output := hlsl_result.outputs[output_index]
+                desired_config := d3d_package_config(output.stage, old_config.compiler_version)
+                if !d3d_package_config_settings_match(old_config, desired_config) {
+                    return nil, fmt.aprintf(
+                        "existing DXBC payload for entry point '%s' was built with different " +
+                        "D3D compiler settings; rebuild it with FXC",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                if len(old_config.source_hash) == 0 {
+                    return nil, fmt.aprintf(
+                        "existing DXBC payload for entry point '%s' has no stored HLSL source hash; " +
+                        "rebuild it with FXC",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                expected_hash := d3d_package_source_hash(
+                    output.entry_point,
+                    output.stage,
+                    desired_config,
+                    output.source,
+                )
+                if expected_hash != old_config.source_hash {
+                    return nil, fmt.aprintf(
+                        "existing DXBC payload for entry point '%s' does not match the current HLSL source; " +
+                        "rebuild it with FXC",
+                        old_entry.name,
+                        allocator = context.allocator,
+                    )
+                }
+                matched_outputs[output_index] = true
+                reused_entries[new_index] = true
+                builder.meta.entries[new_index].has_d3d11 = true
+                builder.meta.entries[new_index].d3d11 = old_entry.d3d11
+                add_payload(
+                    &builder,
+                    .Dxbc,
+                    section.data,
+                    .D3D11,
+                    u32(new_index),
+                    builder.meta.entries[new_index].stage,
+                    record.config,
+                )
+            }
+        }
+        for output, output_index in hlsl_result.outputs {
+            if !matched_outputs[output_index] {
+                return nil, fmt.aprintf(
+                    "cannot preserve existing DXBC payloads: current HLSL entry point '%s' has no matching DXBC payload",
+                    output.entry_point,
+                    allocator = context.allocator,
+                )
+            }
+        }
+    }
+
     // GLSL payloads.
     glsl_result: shader.Glsl_Result
     glsl_ok := false
     defer if glsl_ok {
         shader.glsl_result_destroy(&glsl_result)
     }
-    if options.glsl {
+    if glsl_requested {
         glsl_result = shader.glsl_compile(lowered.module, shader.Glsl_Options{target = options.glsl_target})
         glsl_ok = true
         if len(glsl_result.diagnostics) > 0 {
@@ -1165,34 +1509,46 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
             }
         }
         if !shader.glsl_result_ok(&glsl_result) {
-            if len(glsl_result.diagnostics) > 0 {
+            if options.skip_unsupported {
+                fmt.eprintf(
+                    "wgslc: warning: omitting GLSL payload for '%s': " +
+                    "GLSL backend cannot compile this shader\n",
+                    path,
+                )
+                shader.glsl_result_destroy(&glsl_result)
+                glsl_ok = false
+                glsl_requested = false
+            } else if len(glsl_result.diagnostics) > 0 {
                 return nil, fmt.aprintf(
                     "GLSL backend: %s",
                     glsl_result.diagnostics[0].message,
                     allocator = context.allocator,
                 )
+            } else {
+                return nil, fmt.aprintf("GLSL compilation failed", allocator = context.allocator)
             }
-            return nil, fmt.aprintf("GLSL compilation failed", allocator = context.allocator)
         }
-        for output in glsl_result.outputs {
-            entry_index := find_entry_index(builder.meta.entries, output.entry_point, output.stage)
-            if entry_index < 0 {
-                return nil, fmt.aprintf(
-                    "internal error: GLSL output has no matching entry point",
-                    allocator = context.allocator,
+        if glsl_requested {
+            for output in glsl_result.outputs {
+                entry_index := find_entry_index(builder.meta.entries, output.entry_point, output.stage)
+                if entry_index < 0 {
+                    return nil, fmt.aprintf(
+                        "internal error: GLSL output has no matching entry point",
+                        allocator = context.allocator,
+                    )
+                }
+                builder.meta.entries[entry_index].has_gl = true
+                builder.meta.entries[entry_index].gl = output.metadata
+                add_payload(
+                    &builder,
+                    .Glsl,
+                    transmute([]u8)output.source,
+                    .GL,
+                    u32(entry_index),
+                    builder.meta.entries[entry_index].stage,
+                    artifact.Glsl_Config{target = artifact_glsl_target(options.glsl_target)},
                 )
             }
-            builder.meta.entries[entry_index].has_gl = true
-            builder.meta.entries[entry_index].gl = output.metadata
-            add_payload(
-                &builder,
-                .Glsl,
-                transmute([]u8)output.source,
-                .GL,
-                u32(entry_index),
-                builder.meta.entries[entry_index].stage,
-                artifact.Glsl_Config{target = artifact_glsl_target(options.glsl_target)},
-            )
         }
     }
 

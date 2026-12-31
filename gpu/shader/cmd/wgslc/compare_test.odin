@@ -1380,3 +1380,218 @@ test_package_metadata_matches_sidecars_and_reflection :: proc(t: ^testing.T) {
     testing.expectf(t, len(report.diffs) == 0, "%d metadata differences reported", len(report.diffs))
 }
 
+
+
+@(private = "file")
+compare_package_u32_le :: proc(data: []u8, offset: int) -> (value: u32, ok: bool) {
+    if offset < 0 || offset + 4 > len(data) {
+        return 0, false
+    }
+    value =
+        u32(data[offset]) |
+        (u32(data[offset + 1]) << 8) |
+        (u32(data[offset + 2]) << 16) |
+        (u32(data[offset + 3]) << 24)
+    return value, true
+}
+
+@(private = "file")
+compare_dxbc_program :: proc(data: []u8) -> (shader_type: u16, major: u8, ok: bool) {
+    if len(data) < 36 || string(data[:4]) != "DXBC" {
+        return 0, 0, false
+    }
+    chunk_count, count_ok := compare_package_u32_le(data, 28)
+    if !count_ok || chunk_count == 0 || chunk_count > 64 {
+        return 0, 0, false
+    }
+    for i in 0 ..< int(chunk_count) {
+        chunk_offset, offset_ok := compare_package_u32_le(data, 32 + i * 4)
+        if !offset_ok || int(chunk_offset) + 8 > len(data) {
+            continue
+        }
+        chunk_id := string(data[int(chunk_offset) : int(chunk_offset) + 4])
+        if chunk_id != "SHDR" && chunk_id != "SHEX" {
+            continue
+        }
+        token, token_ok := compare_package_u32_le(data, int(chunk_offset) + 8)
+        if !token_ok {
+            return 0, 0, false
+        }
+        return u16((token >> 16) & 0xFFFF), u8((token >> 4) & 0xF), true
+    }
+    return 0, 0, false
+}
+
+@(private = "file")
+compare_expected_d3d_profile :: proc(stage: artifact.Stage) -> string {
+    switch stage {
+    case .Vertex:
+        return "vs_5_0"
+    case .Fragment:
+        return "ps_5_0"
+    case .Compute:
+        return "cs_5_0"
+    case .None, .Task, .Mesh, .Ray_Generation, .Miss, .Any_Hit, .Closest_Hit:
+        return ""
+    }
+    return ""
+}
+
+@(private = "file")
+compare_expected_dxbc_type :: proc(stage: artifact.Stage) -> (u16, bool) {
+    switch stage {
+    case .Vertex:
+        return 1, true
+    case .Fragment:
+        return 0, true
+    case .Compute:
+        return 5, true
+    case .None, .Task, .Mesh, .Ray_Generation, .Miss, .Any_Hit, .Closest_Hit:
+        return 0, false
+    }
+    return 0, false
+}
+
+@(test)
+test_package_files_metadata_matches_payload_headers :: proc(t: ^testing.T) {
+    package_count := 0
+    dxbc_count := 0
+    spirv_count := 0
+    compute_dxbc_count := 0
+
+    walker := os.walker_create("examples")
+    defer os.walker_destroy(&walker)
+    for info in os.walker_walk(&walker) {
+        if _, werr := os.walker_error(&walker); werr != nil {
+            continue
+        }
+        full := info.fullpath
+        if strings.contains(full, "\\temp\\") || strings.contains(full, "/temp/") ||
+           strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
+           strings.contains(full, "testdata") {
+            continue
+        }
+        if info.type != .Regular || !strings.has_suffix(info.name, ".odsp") {
+            continue
+        }
+        package_count += 1
+        data, read_err := os.read_entire_file(full, context.allocator)
+        if read_err != nil {
+            testing.expectf(t, false, "%s: read failed", full)
+            continue
+        }
+        decoded: artifact.Decoded_Package
+        derr := artifact.decode_package(data, context.allocator, &decoded)
+        if derr != "" {
+            testing.expectf(t, false, "%s: decode failed: %s", full, derr)
+            delete(data, context.allocator)
+            continue
+        }
+        defer delete(data, context.allocator)
+
+        for record in decoded.metadata.payloads {
+            if record.backend != .D3D11 && record.backend != .Vulkan {
+                continue
+            }
+            index := int(record.section_index)
+            if index <= 0 || index >= len(decoded.sections) {
+                continue
+            }
+            section := decoded.sections[index]
+            switch section.kind {
+            case .Dxbc, .Hlsl:
+                config, config_ok := record.config.(artifact.D3D_Compiler_Config)
+                testing.expectf(t, config_ok, "%s: D3D payload has no D3D config", full)
+                if !config_ok {
+                    continue
+                }
+                entry := decoded.metadata.entries[int(record.entry_index)]
+                want_profile := compare_expected_d3d_profile(entry.stage)
+                testing.expectf(
+                    t,
+                    len(want_profile) > 0,
+                    "%s: entry %s has unsupported D3D stage %v",
+                    full,
+                    entry.name,
+                    entry.stage,
+                )
+                testing.expectf(
+                    t,
+                    config.profile == want_profile,
+                    "%s: entry %s profile %s, want %s",
+                    full,
+                    entry.name,
+                    config.profile,
+                    want_profile,
+                )
+                flag_profile := ""
+                for flag, flag_index in config.compiler_flags {
+                    if flag == "/T" && flag_index + 1 < len(config.compiler_flags) {
+                        flag_profile = config.compiler_flags[flag_index + 1]
+                    }
+                }
+                testing.expectf(
+                    t,
+                    flag_profile == want_profile,
+                    "%s: entry %s compiler flags /T %s, want %s",
+                    full,
+                    entry.name,
+                    flag_profile,
+                    want_profile,
+                )
+                if section.kind == .Dxbc {
+                    shader_type, major, type_ok := compare_dxbc_program(section.data)
+                    want_type, stage_ok := compare_expected_dxbc_type(entry.stage)
+                    testing.expectf(
+                        t,
+                        type_ok && stage_ok && shader_type == want_type && major == 5,
+                        "%s: entry %s DXBC type %d major %d, want type %d major 5",
+                        full,
+                        entry.name,
+                        shader_type,
+                        major,
+                        want_type,
+                    )
+                    dxbc_count += 1
+                    if entry.stage == .Compute {
+                        compute_dxbc_count += 1
+                    }
+                }
+            case .Spirv:
+                config, config_ok := record.config.(artifact.Spirv_Config)
+                testing.expectf(t, config_ok, "%s: SPIR-V payload has no SPIR-V config", full)
+                if !config_ok || len(section.data) < 8 {
+                    continue
+                }
+                word, word_ok := compare_package_u32_le(section.data, 4)
+                major := u8((word >> 16) & 0xFF)
+                minor := u8((word >> 8) & 0xFF)
+                testing.expectf(
+                    t,
+                    word_ok && config.version_major == major && config.version_minor == minor,
+                    "%s: SPIR-V metadata %d.%d does not match header %d.%d",
+                    full,
+                    config.version_major,
+                    config.version_minor,
+                    major,
+                    minor,
+                )
+                spirv_count += 1
+            case .Glsl, .Wgsl, .Metadata:
+            }
+        }
+        artifact.package_destroy(&decoded)
+    }
+
+    testing.expectf(t, package_count > 0, "no real .odsp packages found")
+    testing.expectf(t, dxbc_count > 0, "no real DXBC payloads found")
+    testing.expectf(t, compute_dxbc_count > 0, "no real compute DXBC payloads found")
+    testing.expectf(t, spirv_count > 0, "no real SPIR-V payloads found")
+    fmt.printfln(
+        "PACKAGE-FILES packages=%d dxbc=%d compute_dxbc=%d spirv=%d",
+        package_count,
+        dxbc_count,
+        compute_dxbc_count,
+        spirv_count,
+    )
+}

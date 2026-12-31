@@ -856,6 +856,12 @@ d3d11_surface_present_index :: proc(impl: ^D3D11_Surface_Impl, loc := #caller_lo
     // Present and clear the acquired state; occluded windows still succeed.
     hr := impl.swapchain->Present(impl.sync_interval, impl.present_flags)
     impl.acquired = false
+    if impl.base.device != nil {
+        device_impl := d3d11_device_get_impl(impl.base.device, loc)
+        if device_impl.info_queue != nil {
+            d3d11_debug_drain_info_queue(device_impl, loc)
+        }
+    }
     if win32.FAILED(hr) && hr != dxgi.STATUS_OCCLUDED {
         return .Error
     }

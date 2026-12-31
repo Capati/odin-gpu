@@ -61,6 +61,29 @@ load_shader_wgsl_source :: proc(
     return gpu.device_create_shader_module(device, descriptor, loc)
 }
 
+// Loads an example shader module from its `.wgsl` source even when
+// ODIN_SHADER_PACKAGE is enabled. Backends whose package path cannot represent
+// the shader can choose this WGSL loader explicitly.
+@(require_results)
+load_shader_wgsl :: proc(
+    device: gpu.Device,
+    $dir: string,
+    $name: string,
+    loc := #caller_location,
+) -> gpu.Shader_Module {
+    // Hand the WGSL source to the backend so reflection metadata (including
+    // pipeline-overridable constants) is preserved on Vulkan as well.
+    source := #load(dir + name + ".wgsl", string)
+    return gpu.device_create_shader_module(
+        device,
+        {
+            label = name,
+            source = gpu.Shader_Source_WGSL{code = source},
+        },
+        loc,
+    )
+}
+
 // Loads an example shader module from the example directory. Render and compute
 // entry points live in the same module; pipelines select them by name.
 //

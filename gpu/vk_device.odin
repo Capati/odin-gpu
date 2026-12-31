@@ -306,6 +306,10 @@ VK_Device_Impl :: struct {
     queue_flags:                 vk.QueueFlags,
     // Private capability flags copied from the adapter.
     caps:                        VK_Private_Capabilities,
+    // Highest SPIR-V version this logical device accepts (including enabled
+    // SPIR-V 1.4 extension on pre-1.2 devices).
+    max_spirv_major:             u8,
+    max_spirv_minor:             u8,
 
     // Default layouts shared by pipelines that do not need descriptors or push
     // constants.
@@ -939,6 +943,28 @@ vk_create_device :: proc(
         }
     }
     resize(&extensions_to_enable, unique_extension_count)
+
+    // Highest SPIR-V version accepted by this logical device. Vulkan core
+    // versions imply SPIR-V 1.0, 1.3, 1.5 and 1.6 respectively; older devices
+    // can additionally enable SPIR-V 1.4 through VK_KHR_spirv_1_4.
+    max_spirv_minor: u8 = 0
+    switch {
+    case api_version >= vk.API_VERSION_1_3:
+        max_spirv_minor = 6
+    case api_version >= vk.API_VERSION_1_2:
+        max_spirv_minor = 5
+    case api_version >= vk.API_VERSION_1_1:
+        max_spirv_minor = 3
+    }
+    if api_version < vk.API_VERSION_1_2 {
+        for extension in extensions_to_enable {
+            if extension == vk.KHR_SPIRV_1_4_EXTENSION_NAME && max_spirv_minor < 4 {
+                max_spirv_minor = 4
+            }
+        }
+    }
+    impl.max_spirv_major = 1
+    impl.max_spirv_minor = max_spirv_minor
 
     // Core Vulkan 1.0 features that follow the adapter's downlevel set. The
     // requested-only flags are filled again by `vk_fill_device_features`.

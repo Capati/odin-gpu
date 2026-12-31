@@ -18,6 +18,19 @@ validated against the device before conversion to runtime reflection.
 Copies little-endian SPIR-V payload bytes into 32-bit word storage.
 */
 @(private = "file")
+vk_shader_package_spirv_version :: proc(data: []u8) -> (major, minor: u8, ok: bool) {
+    if len(data) < 8 {
+        return 0, 0, false
+    }
+    word :=
+        u32(data[4]) |
+        (u32(data[5]) << 8) |
+        (u32(data[6]) << 16) |
+        (u32(data[7]) << 24)
+    return u8((word >> 16) & 0xFF), u8((word >> 8) & 0xFF), true
+}
+
+@(private = "file")
 shader_package_copy_spirv_words :: proc(
     data: []u8,
     allocator: runtime.Allocator,
@@ -100,6 +113,32 @@ vk_shader_package_prepare :: proc(
         gpu_report_validation_error(
             device,
             "shader package has no SPIR-V payload for the Vulkan backend",
+            loc,
+        )
+        return
+    }
+
+    major, minor, version_ok := vk_shader_package_spirv_version(section.data)
+    if !version_ok {
+        gpu_report_validation_error(
+            device,
+            "shader package SPIR-V payload has no valid version header",
+            loc,
+        )
+        return
+    }
+    impl := vk_device_get_impl(device, loc)
+    if major > impl.max_spirv_major ||
+       (major == impl.max_spirv_major && minor > impl.max_spirv_minor) {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf(
+                "shader package requires SPIR-V %d.%d, but the device supports up to SPIR-V %d.%d",
+                major,
+                minor,
+                impl.max_spirv_major,
+                impl.max_spirv_minor,
+            ),
             loc,
         )
         return

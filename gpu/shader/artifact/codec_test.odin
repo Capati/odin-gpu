@@ -1,5 +1,6 @@
 ﻿package artifact
 
+import "core:strings"
 import "core:testing"
 
 @(private = "file")
@@ -1063,4 +1064,62 @@ test_package_mesh_task_ray_metadata :: proc(t: ^testing.T) {
     bad_entries[0].incoming_payload_name = "incoming"
     bad.entries = bad_entries
     expect_encode_fail(t, bad, nil, "incoming payload on task")
+}
+
+
+@(test)
+test_package_rejects_spirv_version_mismatch :: proc(t: ^testing.T) {
+    with_fixture(t, proc(t: ^testing.T, meta: Metadata, payloads: []Payload_Section) {
+        encoded, err := encode_package(meta, payloads, context.allocator)
+        testing.expect_value(t, err, "")
+        if err != "" {
+            return
+        }
+        defer delete(encoded, context.allocator)
+
+        // Encoding rejects metadata whose version differs from the module header.
+        bad_meta := meta
+        bad_payload_meta := make([]Payload_Metadata, len(meta.payloads), context.temp_allocator)
+        copy(bad_payload_meta, meta.payloads)
+        bad_cfg := bad_payload_meta[0].config.(Spirv_Config)
+        bad_cfg.version_minor += 1
+        bad_payload_meta[0].config = bad_cfg
+        bad_meta.payloads = bad_payload_meta
+        expect_encode_fail(t, bad_meta, payloads, "SPIR-V metadata version mismatch")
+
+        // Decoding rejects a payload whose header version differs from metadata.
+        mutated := make([]u8, len(encoded), context.temp_allocator)
+        copy(mutated, encoded)
+        header := [8]u8{0x03, 0x02, 0x23, 0x07, 0x00, 0x03, 0x01, 0x00}
+        found := -1
+        for i in 0 ..< len(mutated) - len(header) + 1 {
+            match := true
+            for b, j in header {
+                if mutated[i + j] != b {
+                    match = false
+                    break
+                }
+            }
+            if match {
+                found = i
+                break
+            }
+        }
+        testing.expect(t, found >= 0, "SPIR-V payload header not found")
+        if found >= 0 {
+            mutated[found + 5] = 0x04 // header becomes SPIR-V 1.4, metadata stays 1.3
+            pkg: Decoded_Package
+            derr := decode_package(mutated, context.allocator, &pkg)
+            testing.expect(t, len(derr) > 0, "mismatched SPIR-V header version was accepted")
+            testing.expect(
+                t,
+                strings.contains(derr, "SPIR-V"),
+                "unexpected mismatch error: %s",
+                derr,
+            )
+            if derr == "" {
+                package_destroy(&pkg)
+            }
+        }
+    })
 }

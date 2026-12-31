@@ -674,6 +674,9 @@ D3D_Compiler_Config :: struct {
     compiler_flags:   []string,
     hlsl_entry:       string,
     profile:          string,
+    // SHA-256 over the HLSL source, entry point and compiler settings used to
+    // produce this payload; empty for synthetic fixtures.
+    source_hash:      string,
 }
 
 Glsl_Config :: struct {

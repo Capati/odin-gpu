@@ -109,6 +109,26 @@ D3D11_External_Texture_Meta :: struct {
 }
 
 /*
+Layout metadata for the D3D11 internal constant buffer and immediates.
+*/
+D3D11_DXBC_Layout_Metadata :: struct {
+    // Register space of the internal constant buffer (always 0 on D3D11).
+    internal_space:    u32,
+    // Register slot of the internal constant buffer (b13 on D3D11).
+    internal_register: u32,
+    // Whether the entry point reads immediates from the internal buffer.
+    has_immediate:     bool,
+    // Register space of the immediate block (always 0 on D3D11).
+    immediate_space:   u32,
+    // Register slot of the immediate block (b13 on D3D11).
+    immediate_register: u32,
+    // Rounded byte size of the immediate block.
+    immediate_size:    u32,
+    // External-texture expansions referenced by this entry point.
+    externals:         []D3D11_External_Texture_Meta,
+}
+
+/*
 Reflected native shader resource register entry.
 */
 D3D11_Resource_Binding :: struct {
@@ -147,6 +167,8 @@ D3D11_DXBC_Metadata :: struct {
     inputs:    []D3D11_Input_Param,
     // Reflected builtin usage flags.
     builtins:  D3D11_DXBC_Builtins,
+    // Internal-buffer, immediate and external-texture metadata.
+    layout:    D3D11_DXBC_Layout_Metadata,
 }
 
 /*
@@ -175,6 +197,8 @@ D3D11_Compiled_Shader :: struct {
     // Owned binding-map copy for pipeline-constant specializations; nil when
     // `bindings` borrows a module variant's slice.
     owned_bindings: []D3D11_Shader_Binding,
+    // Layout metadata with an owned copy of the external-texture list.
+    layout:         D3D11_DXBC_Layout_Metadata,
 }
 
 /*
@@ -198,7 +222,9 @@ D3D11_Shader_Variant :: struct {
     inputs:      []D3D11_Input_Param,
     // Reflected builtin flags.
     builtins:    D3D11_DXBC_Builtins,
-    // Owned entry-point interface snapshot for WGSL modules.
+    // Internal-buffer, immediate and external-texture metadata.
+    layout:      D3D11_DXBC_Layout_Metadata,
+    // Owned entry-point interface snapshot for WGSL/package modules.
     io:          Shader_Entry_Point_Io,
     // Lazily compiled native shader metadata.
     compiled:    ^D3D11_Compiled_Shader,
@@ -237,6 +263,8 @@ D3D11_Shader_Module_Impl :: struct {
     // Owned WGSL source, kept so pipeline-constant specializations can be
     // compiled at pipeline creation; empty for precompiled DXBC modules.
     wgsl_source: string,
+    // Whether the module was loaded from a shader package.
+    is_package: bool,
     // UAV slot budget used when recompiling WGSL specializations.
     uav_slot_count: u32,
     // Cached specializations compiled with non-empty pipeline constants.
@@ -253,9 +281,12 @@ D3D11_Shader_Module_Impl :: struct {
     inputs:      []D3D11_Input_Param,
     // Reflected builtin flags.
     builtins:    D3D11_DXBC_Builtins,
+    // Internal-buffer, immediate and external-texture metadata for single-stage
+    // modules.
+    layout:      D3D11_DXBC_Layout_Metadata,
     // Lazily compiled single-stage shader.
     dxbc_shader: ^D3D11_Compiled_Shader,
-    // WGSL entry-point variants.
+    // WGSL/package entry-point variants.
     variants:    []D3D11_Shader_Variant,
     // Owned compilation diagnostic messages.
     messages:    [dynamic]Compilation_Message,
@@ -535,6 +566,31 @@ Note:
 - Resets `meta` to a zero value after freeing.
 */
 @(private = "file")
+d3d11_destroy_layout_metadata :: proc(
+    layout: ^D3D11_DXBC_Layout_Metadata,
+    allocator: runtime.Allocator,
+) {
+    if layout.externals != nil {
+        delete(layout.externals, allocator)
+    }
+    layout^ = {}
+}
+
+@(private = "file")
+d3d11_clone_layout_metadata :: proc(
+    src: D3D11_DXBC_Layout_Metadata,
+    allocator: runtime.Allocator,
+) -> D3D11_DXBC_Layout_Metadata {
+    out := src
+    out.externals = nil
+    if len(src.externals) > 0 {
+        out.externals = make([]D3D11_External_Texture_Meta, len(src.externals), allocator)
+        copy(out.externals, src.externals)
+    }
+    return out
+}
+
+@(private = "file")
 d3d11_destroy_dxbc_metadata :: proc(meta: ^D3D11_DXBC_Metadata, allocator: runtime.Allocator) {
     // Free semantic names, then the input/resource/binding slices.
     for &input in meta.inputs {
@@ -551,6 +607,7 @@ d3d11_destroy_dxbc_metadata :: proc(meta: ^D3D11_DXBC_Metadata, allocator: runti
     if meta.bindings != nil {
         delete(meta.bindings, allocator)
     }
+    d3d11_destroy_layout_metadata(&meta.layout, allocator)
     meta^ = {}
 }
 
@@ -733,6 +790,9 @@ d3d11_parse_binding_map :: proc(
     // Parse the format header, builtins and per-line binding metadata.
     header_ok := false
     has_builtins := false
+    has_special := false
+    layout: D3D11_DXBC_Layout_Metadata
+    layout.internal_register = D3D11_INTERNAL_CBV_SLOT
     builtins: D3D11_DXBC_Builtins
     i := 0
     for i < len(text) {
@@ -789,7 +849,7 @@ d3d11_parse_binding_map :: proc(
             continue
         }
         if fields[0] == "special" {
-            if len(fields) != 3 {
+            if len(fields) != 3 || has_special {
                 return d3d11_parse_binding_map_error(
                     &bindings,
                     &resources,
@@ -798,10 +858,33 @@ d3d11_parse_binding_map :: proc(
                     "HLSL binding map internal constant buffer metadata is malformed",
                 )
             }
+            space, space_ok := d3d11_parse_u32_full(fields[1])
+            register, register_ok := d3d11_parse_u32_full(fields[2])
+            if !space_ok || !register_ok {
+                return d3d11_parse_binding_map_error(
+                    &bindings,
+                    &resources,
+                    &inputs,
+                    allocator,
+                    "HLSL binding map internal constant buffer metadata is malformed",
+                )
+            }
+            if space != 0 || register != D3D11_INTERNAL_CBV_SLOT {
+                return d3d11_parse_binding_map_error(
+                    &bindings,
+                    &resources,
+                    &inputs,
+                    allocator,
+                    "DXBC binding map internal constant buffer must use register space 0, b13",
+                )
+            }
+            layout.internal_space = space
+            layout.internal_register = register
+            has_special = true
             continue
         }
         if fields[0] == "immediate" {
-            if len(fields) != 4 {
+            if len(fields) != 4 || layout.has_immediate {
                 return d3d11_parse_binding_map_error(
                     &bindings,
                     &resources,
@@ -810,6 +893,24 @@ d3d11_parse_binding_map :: proc(
                     "HLSL binding map immediate metadata is malformed",
                 )
             }
+            space, space_ok := d3d11_parse_u32_full(fields[1])
+            register, register_ok := d3d11_parse_u32_full(fields[2])
+            size, size_ok := d3d11_parse_u32_full(fields[3])
+            if !space_ok || !register_ok || !size_ok ||
+               space != 0 || register != D3D11_INTERNAL_CBV_SLOT ||
+               size == 0 || size > MAX_IMMEDIATE_DATA_BYTES || size % 4 != 0 {
+                return d3d11_parse_binding_map_error(
+                    &bindings,
+                    &resources,
+                    &inputs,
+                    allocator,
+                    "HLSL binding map immediate metadata is malformed",
+                )
+            }
+            layout.has_immediate = true
+            layout.immediate_space = space
+            layout.immediate_register = register
+            layout.immediate_size = size
             continue
         }
         if fields[0] == "workgroup" {
@@ -1176,12 +1277,18 @@ d3d11_parse_binding_map :: proc(
         d3d11_add_resource_metadata(&resources, .Srv, ext.planes[2])
         d3d11_add_resource_metadata(&resources, .Cbv, ext.params)
     }
+    // Copy the external-texture metadata into owned storage.
+    if len(externals) > 0 {
+        layout.externals = make([]D3D11_External_Texture_Meta, len(externals), allocator)
+        copy(layout.externals, externals)
+    }
     // Return slice views of the validated metadata arrays.
     return D3D11_DXBC_Metadata {
             bindings  = bindings[:],
             resources = resources[:],
             inputs    = inputs[:],
             builtins  = builtins,
+            layout    = layout,
         }, "", true
 }
 
@@ -1216,7 +1323,8 @@ d3d11_validate_dxbc_bindings :: proc(
     err_msg: string,
     ok: bool,
 ) {
-    // Verify every native resource appears in the reflected bindings.
+    // Verify every native resource appears in the reflected bindings and every
+    // reflected binding has a native resource entry.
     for resource in compiled.resources {
         found := false
         for binding in compiled.bindings {
@@ -1229,11 +1337,61 @@ d3d11_validate_dxbc_bindings :: proc(
             return "DXBC shader resource bindings do not match its binding map", false
         }
     }
-    if len(compiled.bindings) == 0 {
+    for binding in compiled.bindings {
+        found := false
+        for resource in compiled.resources {
+            if binding.class == resource.class && binding.slot == resource.slot {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return "DXBC shader resource bindings do not match its binding map", false
+        }
+    }
+
+    // The runtime always binds the internal constant buffer in register space
+    // 0 at b13; any other baked placement cannot be satisfied.
+    if compiled.layout.internal_space != 0 ||
+       compiled.layout.internal_register != D3D11_INTERNAL_CBV_SLOT {
+        return fmt.tprintf(
+            "DXBC shader internal constant buffer is bound at space %d, b%d; " +
+            "Direct3D 11 binds it at space 0, b%d",
+            compiled.layout.internal_space,
+            compiled.layout.internal_register,
+            D3D11_INTERNAL_CBV_SLOT,
+        ), false
+    }
+    if compiled.layout.has_immediate {
+        if compiled.layout.immediate_space != 0 ||
+           compiled.layout.immediate_register != D3D11_INTERNAL_CBV_SLOT ||
+           compiled.layout.immediate_size == 0 ||
+           compiled.layout.immediate_size > MAX_IMMEDIATE_DATA_BYTES ||
+           compiled.layout.immediate_size % 4 != 0 {
+            return "DXBC shader immediate metadata does not match the Direct3D 11 internal constant buffer",
+                false
+        }
+    }
+
+    if len(compiled.bindings) == 0 && !compiled.layout.has_immediate {
         return "", true
     }
     if layout == nil {
+        if compiled.layout.has_immediate {
+            return "DXBC shader uses immediate data but no pipeline layout was supplied", false
+        }
         return "DXBC shader resources require a pipeline layout", false
+    }
+    if compiled.layout.has_immediate &&
+       layout.immediate_size < compiled.layout.immediate_size {
+        return fmt.tprintf(
+            "pipeline layout immediate_size %d is smaller than the DXBC shader requirement %d",
+            layout.immediate_size,
+            compiled.layout.immediate_size,
+        ), false
+    }
+    if len(compiled.bindings) == 0 {
+        return "", true
     }
     device_impl := d3d11_device_get_impl(module.device, loc)
     adapter_impl := d3d11_adapter_get_impl(device_impl.adapter, loc)
@@ -1289,6 +1447,33 @@ d3d11_validate_dxbc_bindings :: proc(
                 return "DXBC shader binding class does not match the pipeline layout", false
             }
         }
+        // External-texture sub-bindings must agree with the external metadata.
+        if binding.role != .Default {
+            matched := false
+            for ext in compiled.layout.externals {
+                if ext.group != binding.group || ext.binding != binding.binding {
+                    continue
+                }
+                expected_slot: u32
+                #partial switch binding.role {
+                case .External_Plane0:
+                    expected_slot = ext.planes[0]
+                case .External_Plane1:
+                    expected_slot = ext.planes[1]
+                case .External_Plane2:
+                    expected_slot = ext.planes[2]
+                case .External_Params:
+                    expected_slot = ext.params
+                }
+                if binding.slot == expected_slot {
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                return "DXBC shader external texture metadata does not match its binding map", false
+            }
+        }
         visible := false
         switch stage {
         case .Vertex:
@@ -1304,6 +1489,17 @@ d3d11_validate_dxbc_bindings :: proc(
         }
         if !visible {
             return "DXBC shader binding is not visible to the pipeline stage", false
+        }
+    }
+    // External texture layout entries must be referenced by matching external
+    // metadata rather than ordinary bindings.
+    for ext in compiled.layout.externals {
+        if ext.group >= layout.bind_group_layout_count {
+            return "DXBC external texture is not declared in the pipeline layout", false
+        }
+        info, found := layout.bindings[ext.group][ext.binding]
+        if !found || !info.external {
+            return "DXBC external texture is not declared in the pipeline layout", false
         }
     }
     return "", true
@@ -1363,6 +1559,7 @@ d3d11_create_compiled_shader_from :: proc(
     bindings: []D3D11_Shader_Binding,
     resources: []D3D11_Resource_Binding,
     inputs: []D3D11_Input_Param,
+    layout: D3D11_DXBC_Layout_Metadata,
     loc := #caller_location,
 ) -> (
     compiled: ^D3D11_Compiled_Shader,
@@ -1434,6 +1631,7 @@ d3d11_create_compiled_shader_from :: proc(
     for resource in resources {
         append(&compiled.resources, resource)
     }
+    compiled.layout = d3d11_clone_layout_metadata(layout, module.allocator)
     return compiled, "", true
 }
 
@@ -1466,6 +1664,7 @@ d3d11_create_compiled_shader :: proc(
         module.bindings,
         module.resources,
         module.inputs,
+        module.layout,
         loc,
     )
 }
@@ -1527,6 +1726,7 @@ d3d11_shader_module_get_compiled_shader :: proc(
                 variant.bindings,
                 variant.resources,
                 variant.inputs,
+                variant.layout,
                 loc,
             )
             if !created_ok {
@@ -1614,8 +1814,15 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
     if len(constants) == 0 {
         return d3d11_shader_module_get_compiled_shader(module, stage, layout, entry_point, loc)
     }
+    if module.is_package {
+        return nil,
+            "pipeline constants are not supported for shader package modules on Direct3D 11",
+            false
+    }
     if len(module.wgsl_source) == 0 {
-        return nil, "pipeline constants require a WGSL shader module with reflection metadata", false
+        return nil,
+            "pipeline constants require a WGSL shader module with reflection metadata",
+            false
     }
 
     // Reuse a cached specialization with the same stage, entry point and
@@ -1691,6 +1898,7 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
                 metadata.bindings,
                 metadata.resources,
                 metadata.inputs,
+                metadata.layout.externals,
                 module.allocator,
             )
             msg := "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
@@ -1712,6 +1920,7 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
             metadata.bindings,
             metadata.resources,
             metadata.inputs,
+            metadata.layout.externals,
             module.allocator,
         )
         if len(dxbc_err) > 0 {
@@ -1732,6 +1941,7 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
         owned_bindings,
         metadata.resources,
         metadata.inputs,
+        metadata.layout,
         loc,
     )
     delete(dxbc, module.allocator)
@@ -1739,6 +1949,7 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
         metadata.bindings,
         metadata.resources,
         metadata.inputs,
+        metadata.layout.externals,
         module.allocator,
     )
     if !created_ok {
@@ -1824,12 +2035,9 @@ d3d11_compile_hlsl_to_dxbc :: proc(
     ep_cstr := strings.clone_to_cstring("oda_main", ta)
     prof_cstr := strings.clone_to_cstring(profile, ta)
     src_bytes := transmute([]u8)source
+    // Match the offline FXC package compile flags so runtime WGSL and package
+    // DXBC captures are deterministic across debug and release builds.
     flags: u32 = u32(1) << uint(d3dcompiler.D3DCOMPILE_FLAG.ENABLE_STRICTNESS)
-    when ODIN_DEBUG {
-        flags |=
-            (u32(1) << uint(d3dcompiler.D3DCOMPILE_FLAG.DEBUG)) |
-            (u32(1) << uint(d3dcompiler.D3DCOMPILE_FLAG.SKIP_OPTIMIZATION))
-    }
     code_blob: ^d3dcompiler.ID3DBlob
     error_blob: ^d3dcompiler.ID3DBlob
     hr := d3dcompiler.Compile(
@@ -1905,11 +2113,11 @@ Inputs:
 - `bindings`, `resources`, `inputs`: Metadata slices to free.
 - `allocator`: Allocator owning them and input semantic name copies.
 */
-@(private = "file")
 d3d11_free_variant_metadata :: proc(
     bindings: []D3D11_Shader_Binding,
     resources: []D3D11_Resource_Binding,
     inputs: []D3D11_Input_Param,
+    externals: []D3D11_External_Texture_Meta,
     allocator: runtime.Allocator,
 ) {
     // Free slices and input semantic-name copies.
@@ -1926,6 +2134,9 @@ d3d11_free_variant_metadata :: proc(
     }
     if inputs != nil {
         delete(inputs, allocator)
+    }
+    if externals != nil {
+        delete(externals, allocator)
     }
 }
 
@@ -2024,6 +2235,7 @@ d3d11_create_shader_module_wgsl :: proc(
                 metadata.bindings,
                 metadata.resources,
                 metadata.inputs,
+                metadata.layout.externals,
                 device_impl.allocator,
             )
             ok = false
@@ -2037,6 +2249,7 @@ d3d11_create_shader_module_wgsl :: proc(
             resources   = metadata.resources,
             inputs      = metadata.inputs,
             builtins    = metadata.builtins,
+            layout      = metadata.layout,
             io          = entry.io,
         })
         entry.io = {}
@@ -2054,6 +2267,7 @@ d3d11_create_shader_module_wgsl :: proc(
                 variant.bindings,
                 variant.resources,
                 variant.inputs,
+                variant.layout.externals,
                 device_impl.allocator,
             )
             shader_io_entry_destroy(&variant.io, device_impl.allocator)
@@ -2113,6 +2327,7 @@ d3d11_publish_single_stage_module :: proc(
     impl_ptr.resources = metadata.resources
     impl_ptr.inputs = metadata.inputs
     impl_ptr.builtins = metadata.builtins
+    impl_ptr.layout = metadata.layout
     return new_handle(Shader_Module, device, module_handle)
 }
 
@@ -2229,6 +2444,9 @@ d3d11_create_shader_module_impl :: proc(
     }
     if hlsl_src, is_hlsl := descriptor.source.(Shader_Source_HLSL); is_hlsl {
         return d3d11_create_shader_module_hlsl(device, descriptor, hlsl_src, loc)
+    }
+    if package_src, is_package := descriptor.source.(Shader_Source_Package); is_package {
+        return d3d11_create_shader_module_package(device, descriptor, package_src, loc)
     }
     src, is_dxbc := descriptor.source.(Shader_Source_DXBC)
     if !is_dxbc {
@@ -2488,6 +2706,7 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
                 variant.bindings,
                 variant.resources,
                 variant.inputs,
+                variant.layout.externals,
                 impl.allocator,
             )
             shader_io_entry_destroy(&variant.io, impl.allocator)
@@ -2536,6 +2755,7 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
         if impl.resources != nil {
             delete(impl.resources, impl.allocator)
         }
+        d3d11_destroy_layout_metadata(&impl.layout, impl.allocator)
         delete(impl.label, device_impl.allocator)
         remove_handle_impl(&device_impl.shader_modules, impl.handle)
     }
@@ -2582,5 +2802,6 @@ d3d11_release_compiled_shader :: proc(
     if compiled.bytecode != nil {
         delete(compiled.bytecode, module.allocator)
     }
+    d3d11_destroy_layout_metadata(&compiled.layout, module.allocator)
     free(compiled, module.allocator)
 }

@@ -565,6 +565,7 @@ write_payload_config :: proc(w: ^Encoder_Writer, kind: Section_Kind, cfg: Payloa
         }
         w_string(w, c.hlsl_entry)
         w_string(w, c.profile)
+        w_string(w, c.source_hash)
         return true
     case .Glsl:
         c, ok := cfg.(Glsl_Config)
@@ -691,6 +692,18 @@ validate_payload_bytes :: proc(kind: Section_Kind, data: []u8) -> string {
         return "metadata is not a payload"
     }
     return ""
+}
+
+@(private = "file")
+spirv_payload_version :: proc(data: []u8) -> (major, minor: u8, ok: bool) {
+    if len(data) < 8 {
+        return 0, 0, false
+    }
+    version, version_ok := get_u32(data, 4)
+    if !version_ok {
+        return 0, 0, false
+    }
+    return u8((version >> 16) & 0xFF), u8((version >> 8) & 0xFF), true
 }
 
 @(private = "file")
@@ -871,7 +884,19 @@ validate_metadata_payloads :: proc(meta: Metadata, payloads: []Section_View) -> 
             return "payload kind, backend and config do not match"
         }
         switch kind {
-        case .Spirv, .Wgsl:
+        case .Spirv:
+            if p.entry_index != NO_ENTRY || p.stage != .None {
+                return "module-wide payload must use NO_ENTRY and Stage.None"
+            }
+            cfg, cfg_ok := p.config.(Spirv_Config)
+            if !cfg_ok {
+                return "SPIR-V payload metadata is not a SPIR-V config"
+            }
+            major, minor, version_ok := spirv_payload_version(view.data)
+            if !version_ok || major != cfg.version_major || minor != cfg.version_minor {
+                return "SPIR-V payload header version does not match metadata"
+            }
+        case .Wgsl:
             if p.entry_index != NO_ENTRY || p.stage != .None {
                 return "module-wide payload must use NO_ENTRY and Stage.None"
             }
@@ -1401,7 +1426,8 @@ read_payload_config :: proc(r: ^Reader, kind: Section_Kind) -> (cfg: Payload_Con
         }
         entry, eok := r_string(r); if !eok { return nil, false }
         profile, pok := r_string(r); if !pok { return nil, false }
-        return D3D_Compiler_Config{shader_model=Hlsl_Shader_Model(model), compiler=Hlsl_Compiler(comp), compiler_version=version, compiler_flags=flags[:], hlsl_entry=entry, profile=profile}, true
+        source_hash, hok := r_string(r); if !hok { return nil, false }
+        return D3D_Compiler_Config{shader_model=Hlsl_Shader_Model(model), compiler=Hlsl_Compiler(comp), compiler_version=version, compiler_flags=flags[:], hlsl_entry=entry, profile=profile, source_hash=source_hash}, true
     case .Glsl:
         target, tok := r_enum(r, 1, u8(GLSL_Target.Gl_4_5)); if !tok { return nil, false }
         return Glsl_Config{target=GLSL_Target(target)}, true

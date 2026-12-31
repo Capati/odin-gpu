@@ -4,7 +4,9 @@
 package gpu
 
 // Core
+import "core:fmt"
 import "core:log"
+import "core:strings"
 import win32 "core:sys/windows"
 
 // Vendor
@@ -66,6 +68,62 @@ d3d_check_ok :: #force_inline proc(
     log.errorf("D3D11: [%0x] - %v", u32(res), message, location = loc)
 
     return false
+}
+
+/*
+Drains D3D11 debug-layer error and corruption messages.
+
+Inputs:
+
+- `impl`: Device whose `ID3D11InfoQueue` is drained.
+- `loc`: Caller location attached to validation reports.
+
+Note:
+
+- Only `.CORRUPTION` and `.ERROR` severities are reported; warnings and info
+  messages are discarded. Each error is reported through the normal uncaptured
+  GPU error path, which makes capture harnesses treat debug-layer errors as
+  failures.
+*/
+d3d11_debug_drain_info_queue :: proc(
+    impl: ^D3D11_Device_Impl,
+    loc := #caller_location,
+) {
+    queue := impl.info_queue
+    if queue == nil || impl.debug_draining {
+        return
+    }
+    impl.debug_draining = true
+    defer impl.debug_draining = false
+
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    count := int(queue->GetNumStoredMessages())
+    for i in 0 ..< count {
+        byte_size: win32.SIZE_T
+        // The size-only query returns S_FALSE while filling the byte count.
+        if win32.FAILED(queue->GetMessage(u64(i), nil, &byte_size)) || byte_size == 0 {
+            continue
+        }
+        raw := make([]u8, int(byte_size), ta)
+        message := cast(^d3d11.MESSAGE)raw_data(raw)
+        if win32.FAILED(queue->GetMessage(u64(i), message, &byte_size)) {
+            continue
+        }
+        if message.Severity != .CORRUPTION && message.Severity != .ERROR {
+            continue
+        }
+        description := "unknown D3D11 debug layer error"
+        if message.pDescription != nil {
+            cloned := strings.clone_from_cstring(message.pDescription, ta)
+            if len(cloned) > 0 {
+                description = strings.trim_space(cloned)
+            }
+        }
+        text := fmt.tprintf("D3D11 debug layer error: %s", description)
+        gpu_report_error(Device(impl), .Validation, text, loc)
+    }
+    queue->ClearStoredMessages()
 }
 
 /*

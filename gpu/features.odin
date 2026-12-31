@@ -309,7 +309,10 @@ Feature_Name :: enum i32 {
     //
     // This is a web and native feature.
     Subgroups,
-    // Tier 1 texture format capabilities.
+    // Tier 1 texture format capabilities. Vulkan and D3D11 advertise this when
+    // their capability probes succeed. GL Tier 1 support remains a future item;
+    // GL currently exposes rendering to normalized 16-bit formats through the
+    // native Texture_Format_16Bit_Norm extension without requiring Tier 1.
     Texture_Formats_Tier1,
     // Tier 2 texture format capabilities.
     Texture_Formats_Tier2,

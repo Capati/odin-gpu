@@ -153,9 +153,17 @@ gl_adapter_fill_features :: proc(adapter: ^GL_Adapter_Impl) {
     gl_adapter_add_feature(adapter, .Depth32_Float_Stencil8)
     gl_adapter_add_feature(adapter, .Texture_Adapter_Specific_Format_Features)
     // Format, sampling and addressing features follow the probed extensions.
+    // Native extension behavior: Texture_Format_16Bit_Norm alone exposes the
+    // normalized 16-bit formats including rendering, blending, multisampling,
+    // resolve and read-only/write-only storage where the GL context supports
+    // it, without requiring Texture_Formats_Tier1.
     if caps.has_norm16 {
         gl_adapter_add_feature(adapter, .Texture_Format_16Bit_Norm)
     }
+    // Future item: GL does not advertise Texture_Formats_Tier1 yet. Doing so
+    // requires probing every Tier 1 format requirement (including storage for
+    // the complete Tier 1 storage list and RG11B10 renderability) and gating
+    // Tier 1-only usages on the feature.
     if caps.has_float_linear {
         gl_adapter_add_feature(adapter, .Float32_Filterable)
     }

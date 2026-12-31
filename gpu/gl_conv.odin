@@ -1251,12 +1251,16 @@ gl_texture_format_capabilities :: proc(
         result = renderable
     case .R16_Unorm, .RG16_Unorm, .RGBA16_Unorm:
         if caps.has_norm16 {
+            // Native extension: rendering to normalized 16-bit formats is
+            // exposed with Texture_Format_16Bit_Norm alone, without Tier 1.
             result = filterable_renderable
         }
     case .R16_Snorm, .RG16_Snorm, .RGBA16_Snorm:
         if caps.has_norm16 {
             // EXT_texture_norm16 only makes UNORM renderable; SNORM
-            // rendering additionally requires EXT_render_snorm.
+            // rendering additionally requires EXT_render_snorm. This remains
+            // part of the native extension behavior until GL Tier 1 support
+            // gates Tier 1-only usages on Texture_Formats_Tier1.
             if caps.has_render_snorm {
                 result = filterable_renderable
             } else {

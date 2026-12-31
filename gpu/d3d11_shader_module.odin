@@ -598,7 +598,7 @@ d3d11_clone_layout_metadata :: proc(
     return out
 }
 
-@(private = "file")
+@(private = "package")
 d3d11_destroy_dxbc_metadata :: proc(meta: ^D3D11_DXBC_Metadata, allocator: runtime.Allocator) {
     // Free semantic names, then the input/resource/binding slices.
     for &input in meta.inputs {
@@ -1954,24 +1954,21 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
     }
     entry := &entries[entry_index]
 
-    metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
-        entry.bindings,
+    metadata, metadata_ok := d3d11_dxbc_metadata_from_entry(
+        entry.metadata,
         module.allocator,
     )
-    if !bindings_ok {
-        return nil, bindings_err, false
+    if !metadata_ok {
+        return nil, fmt.tprintf(
+            "shader entry point '%s' has invalid D3D11 metadata",
+            entry.entry_point,
+        ), false
     }
     if stage == .Vertex {
         builtins := metadata.builtins
         if (builtins.uses_vertex_id || builtins.uses_instance_id) &&
            !builtins.has_offset_contract {
-            d3d11_free_variant_metadata(
-                metadata.bindings,
-                metadata.resources,
-                metadata.inputs,
-                metadata.layout.externals,
-                module.allocator,
-            )
+            d3d11_destroy_dxbc_metadata(&metadata, module.allocator)
             msg := "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
                 "D3D11 builtin-offset contract"
             return nil, msg, false
@@ -1987,13 +1984,7 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
         loc,
     )
     if !dxbc_ok {
-        d3d11_free_variant_metadata(
-            metadata.bindings,
-            metadata.resources,
-            metadata.inputs,
-            metadata.layout.externals,
-            module.allocator,
-        )
+        d3d11_destroy_dxbc_metadata(&metadata, module.allocator)
         if len(dxbc_err) > 0 {
             err_msg = strings.clone(dxbc_err, default_temp_allocator())
             delete(dxbc_err, module.allocator)
@@ -2001,33 +1992,27 @@ d3d11_shader_module_get_compiled_shader_with_constants :: proc(
         return nil, err_msg, false
     }
 
-    // Copy the binding slice because the compiled shader outlives the
-    // temporary HLSL entry metadata.
-    owned_bindings := make([]D3D11_Shader_Binding, len(metadata.bindings), module.allocator)
-    copy(owned_bindings, metadata.bindings)
     created, created_err, created_ok := d3d11_create_compiled_shader_from(
         module,
         stage,
         dxbc,
-        owned_bindings,
+        metadata.bindings,
         metadata.resources,
         metadata.inputs,
         metadata.layout,
         loc,
     )
     delete(dxbc, module.allocator)
-    d3d11_free_variant_metadata(
-        metadata.bindings,
-        metadata.resources,
-        metadata.inputs,
-        metadata.layout.externals,
-        module.allocator,
-    )
+    if created_ok {
+        // The compiled shader outlives the temporary HLSL entry metadata and
+        // takes ownership of its binding slice.
+        created.owned_bindings = metadata.bindings
+        metadata.bindings = nil
+    }
+    d3d11_destroy_dxbc_metadata(&metadata, module.allocator)
     if !created_ok {
-        delete(owned_bindings, module.allocator)
         return nil, created_err, false
     }
-    created.owned_bindings = owned_bindings
 
     if binding_error, valid := d3d11_validate_dxbc_bindings(
         module,
@@ -2275,22 +2260,31 @@ d3d11_create_shader_module_wgsl :: proc(
 
     variants := make([dynamic]D3D11_Shader_Variant, 0, len(entries), device_impl.allocator)
     ok := true
-    // Parse each entry's binding metadata and validate builtin contracts.
+    // Convert each entry's structured metadata and validate builtin contracts.
     for &entry in entries {
-        metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
-            entry.bindings,
+        variant, metadata_ok := d3d11_variant_metadata_from_entry(
+            entry.entry_point,
+            entry.stage,
+            entry.metadata,
             device_impl.allocator,
         )
-        if !bindings_ok {
-            gpu_report_validation_error(device, bindings_err, loc)
+        if !metadata_ok {
+            gpu_report_validation_error(
+                device,
+                fmt.tprintf(
+                    "shader entry point '%s' has invalid D3D11 metadata",
+                    entry.entry_point,
+                ),
+                loc,
+            )
             ok = false
             break
         }
         if entry.stage == .Vertex {
-            builtins := metadata.builtins
+            builtins := variant.builtins
             if (builtins.uses_vertex_id || builtins.uses_instance_id) &&
                !builtins.has_offset_contract {
-                d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
+                d3d11_package_free_variant(&variant, device_impl.allocator)
                 gpu_report_validation_error(
                     device,
                     "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
@@ -2314,57 +2308,25 @@ d3d11_create_shader_module_wgsl :: proc(
                 gpu_report_validation_error(device, compile_err, loc)
                 delete(compile_err, device_impl.allocator)
             }
-            d3d11_free_variant_metadata(
-                metadata.bindings,
-                metadata.resources,
-                metadata.inputs,
-                metadata.layout.externals,
-                device_impl.allocator,
-            )
+            d3d11_package_free_variant(&variant, device_impl.allocator)
             ok = false
             break
         }
-        append(&variants, D3D11_Shader_Variant {
-            entry_point = strings.clone(entry.entry_point, device_impl.allocator),
-            stage       = entry.stage,
-            dxbc        = dxbc,
-            bindings    = metadata.bindings,
-            resources   = metadata.resources,
-            inputs      = metadata.inputs,
-            builtins    = metadata.builtins,
-            layout      = metadata.layout,
-            io          = entry.io,
-            required_overrides = entry.required_overrides,
-            inferred_bindings = entry.inferred_bindings,
-            inferred_immediate_size = entry.inferred_immediate_size,
-            has_inferred_layout = entry.has_inferred_layout,
-        })
+        variant.dxbc = dxbc
+        variant.io = entry.io
         entry.io = {}
+        variant.required_overrides = entry.required_overrides
         entry.required_overrides = nil
+        variant.inferred_bindings = entry.inferred_bindings
         entry.inferred_bindings = nil
-        entry.has_inferred_layout = false
+        variant.inferred_immediate_size = entry.inferred_immediate_size
+        variant.has_inferred_layout = entry.has_inferred_layout
+        append(&variants, variant)
     }
     // Failure rollback frees partial variants and their metadata.
     if !ok || len(variants) == 0 {
         for &variant in variants {
-            if len(variant.entry_point) > 0 {
-                delete(variant.entry_point, device_impl.allocator)
-            }
-            if variant.dxbc != nil {
-                delete(variant.dxbc, device_impl.allocator)
-            }
-            d3d11_free_variant_metadata(
-                variant.bindings,
-                variant.resources,
-                variant.inputs,
-                variant.layout.externals,
-                device_impl.allocator,
-            )
-            shader_io_entry_destroy(&variant.io, device_impl.allocator)
-            d3d11_free_required_overrides(variant.required_overrides, device_impl.allocator)
-            if variant.inferred_bindings != nil {
-                delete(variant.inferred_bindings, device_impl.allocator)
-            }
+            d3d11_package_free_variant(&variant, device_impl.allocator)
         }
         delete(variants)
         return {}

@@ -6,23 +6,24 @@ package gpu
 import "base:runtime"
 import "core:strings"
 
+import artifact "shader/artifact"
 import shader "shader"
 
 /*
 WebGL2 WGSL compiler integration wrappers for JavaScript builds.
 
 Wraps the in-tree parser, lowering, validator and GLSL ES backend to compile a
-WGSL module into per-entry GLSL ES 3.00 sources plus their binding sidecars.
-Only vertex and fragment entry points are emitted because WebGL2 has no compute
-stage. Returned entry lists are caller-owned and freed with
+WGSL module into per-entry GLSL ES 3.00 sources plus their structured binding
+metadata. Only vertex and fragment entry points are emitted because WebGL2 has
+no compute stage. Returned entry lists are caller-owned and freed with
 `free_wgsl_glsl_entries`.
 */
 
 /*
 One GLSL ES shader variant produced from a WGSL entry point.
 
-Owns its entry-point name, GLSL ES source text and binding sidecar. Free a whole
-entry list with `free_wgsl_glsl_entries`.
+Owns its entry-point name, GLSL ES source text and structured binding metadata.
+Free a whole entry list with `free_wgsl_glsl_entries`.
 */
 Wgsl_GLSL_Entry :: struct {
     // Owned WGSL entry-point name.
@@ -31,8 +32,8 @@ Wgsl_GLSL_Entry :: struct {
     stage:       Shader_Stage,
     // Owned generated GLSL ES source text.
     source:      string,
-    // Owned binding sidecar consumed by the GLES/WebGL2 backend.
-    bindings:    string,
+    // Owned structured binding metadata consumed by the GLES/WebGL2 backend.
+    metadata:    artifact.GL_Entry_Metadata,
     // Owned entry-point interface snapshot used for pipeline validation.
     io:          Shader_Entry_Point_Io,
     // Owned keys of statically used overrides that have no default.
@@ -119,9 +120,7 @@ free_wgsl_glsl_entries :: proc(entries: []Wgsl_GLSL_Entry, allocator: runtime.Al
         if entry.source != "" {
             delete(entry.source, allocator)
         }
-        if entry.bindings != "" {
-            delete(entry.bindings, allocator)
-        }
+        shader.glsl_metadata_destroy(entry.metadata, allocator)
         shader_io_entry_destroy(&entry.io, allocator)
         for key in entry.required_overrides {
             delete(key, allocator)
@@ -306,7 +305,7 @@ wgsl_compile_to_glsl_entries :: proc(
                 entry_point        = strings.clone(output.entry_point, allocator),
                 stage              = stage,
                 source             = strings.clone(output.source, allocator),
-                bindings           = strings.clone(output.bindings, allocator),
+                metadata           = shader.glsl_metadata_clone(output.metadata, allocator),
                 io                 = io,
                 required_overrides = required_overrides[:],
             })

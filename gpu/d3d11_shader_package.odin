@@ -547,7 +547,7 @@ d3d11_package_validate_metadata :: proc(
     return "", true
 }
 
-@(private = "file")
+@(private = "package")
 d3d11_package_free_variant :: proc(variant: ^D3D11_Shader_Variant, allocator: runtime.Allocator) {
     if len(variant.entry_point) > 0 {
         delete(variant.entry_point, allocator)
@@ -570,39 +570,35 @@ d3d11_package_free_variant :: proc(variant: ^D3D11_Shader_Variant, allocator: ru
     variant^ = {}
 }
 
-@(private = "file")
-d3d11_package_create_variant_metadata :: proc(
-    entry: artifact.Entry_Metadata,
-    stage: Shader_Stage,
+@(private = "package")
+d3d11_dxbc_metadata_from_entry :: proc(
+    d: artifact.D3D11_Entry_Metadata,
     allocator: runtime.Allocator,
 ) -> (
-    variant: D3D11_Shader_Variant,
+    metadata: D3D11_DXBC_Metadata,
     ok: bool,
 ) {
-    d := entry.d3d11
-    variant.entry_point = strings.clone(entry.name, allocator)
-    variant.stage = stage
-    variant.builtins = D3D11_DXBC_Builtins {
+    metadata.builtins = D3D11_DXBC_Builtins {
         uses_vertex_id      = d.builtins.uses_vertex_id,
         uses_instance_id    = d.builtins.uses_instance_id,
         has_offset_contract = d.builtins.has_offset_contract,
     }
-    variant.layout.internal_space = d.internal_space
-    variant.layout.internal_register = d.internal_register
-    variant.layout.has_immediate = d.has_immediate
-    variant.layout.immediate_space = d.immediate_space
-    variant.layout.immediate_register = d.immediate_register
-    variant.layout.immediate_size = d.immediate_size
+    metadata.layout.internal_space = d.internal_space
+    metadata.layout.internal_register = d.internal_register
+    metadata.layout.has_immediate = d.has_immediate
+    metadata.layout.immediate_space = d.immediate_space
+    metadata.layout.immediate_register = d.immediate_register
+    metadata.layout.immediate_size = d.immediate_size
 
-    variant.bindings = make([]D3D11_Shader_Binding, len(d.bindings), allocator)
+    metadata.bindings = make([]D3D11_Shader_Binding, len(d.bindings), allocator)
     for binding, i in d.bindings {
         class, class_ok := d3d11_package_class(binding.class)
         role, role_ok := d3d11_package_role(binding.role)
         if !class_ok || !role_ok {
-            d3d11_package_free_variant(&variant, allocator)
+            d3d11_destroy_dxbc_metadata(&metadata, allocator)
             return {}, false
         }
-        variant.bindings[i] = D3D11_Shader_Binding {
+        metadata.bindings[i] = D3D11_Shader_Binding {
             group   = binding.group,
             binding = binding.binding,
             class   = class,
@@ -611,27 +607,27 @@ d3d11_package_create_variant_metadata :: proc(
         }
     }
 
-    variant.resources = make([]D3D11_Resource_Binding, len(d.resources), allocator)
+    metadata.resources = make([]D3D11_Resource_Binding, len(d.resources), allocator)
     for resource, i in d.resources {
         class, class_ok := d3d11_package_class(resource.class)
         if !class_ok {
-            d3d11_package_free_variant(&variant, allocator)
+            d3d11_destroy_dxbc_metadata(&metadata, allocator)
             return {}, false
         }
-        variant.resources[i] = D3D11_Resource_Binding {
+        metadata.resources[i] = D3D11_Resource_Binding {
             class = class,
             slot  = resource.register,
         }
     }
 
-    variant.inputs = make([]D3D11_Input_Param, len(d.inputs), allocator)
+    metadata.inputs = make([]D3D11_Input_Param, len(d.inputs), allocator)
     for input, i in d.inputs {
         component, component_ok := d3d11_package_component_type(input.component_type)
         if !component_ok {
-            d3d11_package_free_variant(&variant, allocator)
+            d3d11_destroy_dxbc_metadata(&metadata, allocator)
             return {}, false
         }
-        variant.inputs[i] = D3D11_Input_Param {
+        metadata.inputs[i] = D3D11_Input_Param {
             semantic_name       = strings.clone(input.semantic_name, allocator),
             semantic_index      = input.semantic_index,
             component_type      = component,
@@ -642,19 +638,45 @@ d3d11_package_create_variant_metadata :: proc(
     }
 
     if len(d.external_textures) > 0 {
-        variant.layout.externals = make(
+        metadata.layout.externals = make(
             []D3D11_External_Texture_Meta,
             len(d.external_textures),
             allocator,
         )
         for ext, i in d.external_textures {
-            variant.layout.externals[i] = D3D11_External_Texture_Meta {
+            metadata.layout.externals[i] = D3D11_External_Texture_Meta {
                 group   = ext.group,
                 binding = ext.binding,
                 planes  = {ext.planes[0].register, ext.planes[1].register, ext.planes[2].register},
                 params  = ext.params.register,
             }
         }
+    }
+    return metadata, true
+}
+
+@(private = "package")
+d3d11_variant_metadata_from_entry :: proc(
+    entry_name: string,
+    stage: Shader_Stage,
+    d: artifact.D3D11_Entry_Metadata,
+    allocator: runtime.Allocator,
+) -> (
+    variant: D3D11_Shader_Variant,
+    ok: bool,
+) {
+    metadata, metadata_ok := d3d11_dxbc_metadata_from_entry(d, allocator)
+    if !metadata_ok {
+        return {}, false
+    }
+    variant = D3D11_Shader_Variant {
+        entry_point = strings.clone(entry_name, allocator),
+        stage       = stage,
+        bindings    = metadata.bindings,
+        resources   = metadata.resources,
+        inputs      = metadata.inputs,
+        builtins    = metadata.builtins,
+        layout      = metadata.layout,
     }
     return variant, true
 }
@@ -763,9 +785,10 @@ d3d11_create_shader_module_package :: proc(
             )
             return {}
         }
-        variant, metadata_ok := d3d11_package_create_variant_metadata(
-            entry,
+        variant, metadata_ok := d3d11_variant_metadata_from_entry(
+            entry.name,
             stage,
+            entry.d3d11,
             device_impl.allocator,
         )
         if !metadata_ok {

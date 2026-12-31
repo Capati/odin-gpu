@@ -1592,10 +1592,21 @@ gl_compile_shader_module :: proc(
         has_io_metadata = true
         ok = true
         for &entry in entries {
-            if !gl_compile_variant_into(
+            bindings, bindings_err, bindings_ok := gl_bindings_from_metadata(
+                entry.entry_point,
+                entry.stage,
+                entry.metadata,
+                device_impl.allocator,
+            )
+            if !bindings_ok {
+                gpu_report_validation_error(device, bindings_err, loc)
+                ok = false
+                break
+            }
+            if !gl_compile_variant_with_bindings_into(
                 device,
                 entry.source,
-                entry.bindings,
+                bindings,
                 entry.stage,
                 nil,
                 device_impl.allocator,
@@ -1789,15 +1800,25 @@ gl_shader_module_compile_specialized_variant :: proc(
         return {}, false
     }
 
+    bindings, bindings_err, bindings_ok := gl_bindings_from_metadata(
+        entries[entry_index].entry_point,
+        entries[entry_index].stage,
+        entries[entry_index].metadata,
+        device_impl.allocator,
+    )
+    if !bindings_ok {
+        gpu_report_validation_error(device, bindings_err, loc)
+        return {}, false
+    }
     variants: [dynamic]GL_Shader_Variant
     variants.allocator = device_impl.allocator
     messages: [dynamic]Compilation_Message
     messages.allocator = device_impl.allocator
     defer gl_free_compilation_messages(messages[:], device_impl.allocator)
-    if !gl_compile_variant_into(
+    if !gl_compile_variant_with_bindings_into(
         device,
         entries[entry_index].source,
-        entries[entry_index].bindings,
+        bindings,
         entries[entry_index].stage,
         nil,
         device_impl.allocator,

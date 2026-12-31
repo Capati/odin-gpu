@@ -6,6 +6,7 @@ import "base:runtime"
 import "core:mem"
 import "core:strings"
 
+import artifact "shader/artifact"
 import shader "shader"
 
 /*
@@ -15,8 +16,9 @@ Wraps the in-tree parser, lowering, validator, SPIR-V/HLSL backends and
 reflection extraction for the Vulkan, D3D11 and tooling call sites.
 `compile_wgsl_module` produces SPIR-V plus reflection using device-filtered
 features and limits, while `wgsl_compile_to_hlsl_entries` emits per-entry HLSL
-sources and binding sidecars for the D3D11 backend. Every owned result is
-released with `wgsl_compile_result_destroy` or `free_wgsl_hlsl_entries`.
+sources and structured binding metadata for the D3D11 backend. Every owned
+result is released with `wgsl_compile_result_destroy` or
+`free_wgsl_hlsl_entries`.
 */
 
 /*
@@ -543,8 +545,8 @@ compile_wgsl_to_spirv :: proc(src: string, allocator: runtime.Allocator) -> (wor
 /*
 One HLSL shader variant produced from a WGSL entry point.
 
-Owns its entry-point name, HLSL source text and binding sidecar. Free a whole
-entry list with `free_wgsl_hlsl_entries`.
+Owns its entry-point name, HLSL source text and structured binding metadata.
+Free a whole entry list with `free_wgsl_hlsl_entries`.
 */
 Wgsl_HLSL_Entry :: struct {
     // Owned WGSL entry-point name.
@@ -553,8 +555,8 @@ Wgsl_HLSL_Entry :: struct {
     stage:       Shader_Stage,
     // Owned generated HLSL source text.
     source:      string,
-    // Owned binding sidecar consumed by the D3D11 backend.
-    bindings:    string,
+    // Owned structured binding metadata consumed by the D3D11 backend.
+    metadata:    artifact.D3D11_Entry_Metadata,
     // Owned entry-point interface snapshot used for pipeline validation.
     io:          Shader_Entry_Point_Io,
     // Owned keys of statically used overrides that have no default.
@@ -589,9 +591,7 @@ free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Al
         if entry.source != "" {
             delete(entry.source, allocator)
         }
-        if entry.bindings != "" {
-            delete(entry.bindings, allocator)
-        }
+        shader.hlsl_metadata_destroy(entry.metadata, allocator)
         shader_io_entry_destroy(&entry.io, allocator)
         for key in entry.required_overrides {
             delete(key, allocator)
@@ -609,7 +609,8 @@ free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Al
 }
 
 /*
-Compiles every entry point of a WGSL module to HLSL plus binding sidecars.
+Compiles every entry point of a WGSL module to HLSL plus structured binding
+metadata.
 
 Inputs:
 
@@ -779,7 +780,7 @@ wgsl_compile_to_hlsl_entries :: proc(
                 entry_point             = strings.clone(output.entry_point, allocator),
                 stage                   = stage,
                 source                  = strings.clone(output.source, allocator),
-                bindings                = strings.clone(output.bindings, allocator),
+                metadata                = shader.hlsl_metadata_clone(output.metadata, allocator),
                 io                      = io,
                 required_overrides      = required_overrides[:],
                 inferred_bindings       = inferred_bindings,

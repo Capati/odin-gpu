@@ -117,6 +117,8 @@ GL_Shader_Module_Impl :: struct {
     messages:   []Compilation_Message,
     // True when variants carry reflected WGSL entry-point IO metadata.
     has_io_metadata: bool,
+    // True when the module was created from a `.odsp` shader package.
+    is_package:      bool,
     // Set once the module is torn down. The WebGL2 backend has no shader
     // destroy entry point, so this stays `false`; the flag is kept for parity
     // with the other backends and defensive shader-deletion checks.
@@ -382,7 +384,7 @@ Inputs:
 - `bindings`: Metadata to free; the struct is reset to its zero value.
 - `allocator`: Allocator that owns the cloned strings and arrays.
 */
-@(private = "file")
+@(private = "package")
 gl_free_shader_bindings :: proc(bindings: ^GL_Shader_Bindings, allocator: runtime.Allocator) {
     // Release the entry-point name and each cloned GLSL name.
     if bindings.entry_point != "" {
@@ -441,7 +443,7 @@ Inputs:
 - `messages`: Message slice whose strings and storage are freed.
 - `allocator`: Allocator that owns the message strings and the array.
 */
-@(private = "file")
+@(private = "package")
 gl_free_compilation_messages :: proc(
     messages: []Compilation_Message,
     allocator: runtime.Allocator,
@@ -467,7 +469,7 @@ Inputs:
 - `delete_shaders`: When true the native GL shader objects are deleted;
   pass `false` when the GL objects were already torn down with the device.
 */
-@(private = "file")
+@(private = "package")
 gl_free_shader_variants :: proc(
     variants: []GL_Shader_Variant,
     allocator: runtime.Allocator,
@@ -1416,11 +1418,11 @@ Returns:
 - `true` when the variant was compiled and appended; `false` after
   reporting a validation error, in which case nothing is retained.
 */
-@(private = "file")
-gl_compile_variant_into :: proc(
+@(private = "package")
+gl_compile_variant_with_bindings_into :: proc(
     device: Device,
     shader_text: string,
-    bindings_text: string,
+    bindings: GL_Shader_Bindings,
     stage: Shader_Stage,
     defines: []Shader_Define,
     allocator: runtime.Allocator,
@@ -1429,22 +1431,7 @@ gl_compile_variant_into :: proc(
     loc := #caller_location,
 ) -> bool {
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    // The stage must map onto a GL shader type.
-    if stage != .Vertex && stage != .Fragment && stage != .Compute {
-        gpu_report_validation_error(device, "unsupported shader stage", loc)
-        return false
-    }
-    // Parse the sidecar before touching the GL context.
-    if len(shader_text) == 0 {
-        gpu_report_validation_error(device, "GLSL ES shader source is empty", loc)
-        return false
-    }
-
-    bindings, bindings_ok := gl_parse_glsl_bindings(device, bindings_text, stage, allocator, loc)
-    if !bindings_ok {
-        return false
-    }
-
+    owned_bindings := bindings
     // Compile the source for the requested stage.
     source_text := gl_inject_defines(shader_text, defines)
     target: u32 = gl.FRAGMENT_SHADER
@@ -1455,7 +1442,7 @@ gl_compile_variant_into :: proc(
     }
     shader := gl.create_shader(target)
     if shader == 0 {
-        gl_free_shader_bindings(&bindings, allocator)
+        gl_free_shader_bindings(&owned_bindings, allocator)
         gpu_report_validation_error(device, "failed to create GL shader", loc)
         return false
     }
@@ -1474,7 +1461,7 @@ gl_compile_variant_into :: proc(
             loc,
         )
         gl.delete_shader(shader)
-        gl_free_shader_bindings(&bindings, allocator)
+        gl_free_shader_bindings(&owned_bindings, allocator)
         return false
     }
 
@@ -1482,7 +1469,7 @@ gl_compile_variant_into :: proc(
     append(variants, GL_Shader_Variant {
         shader   = shader,
         stage    = stage,
-        bindings = bindings,
+        bindings = owned_bindings,
         source   = strings.clone(source_text, allocator),
     })
     if trimmed := strings.trim_space(info_log); len(trimmed) > 0 {
@@ -1492,6 +1479,46 @@ gl_compile_variant_into :: proc(
         })
     }
     return true
+}
+
+@(private = "file")
+gl_compile_variant_into :: proc(
+    device: Device,
+    shader_text: string,
+    bindings_text: string,
+    stage: Shader_Stage,
+    defines: []Shader_Define,
+    allocator: runtime.Allocator,
+    variants: ^[dynamic]GL_Shader_Variant,
+    messages: ^[dynamic]Compilation_Message,
+    loc := #caller_location,
+) -> bool {
+    // The stage must map onto a GL shader type.
+    if stage != .Vertex && stage != .Fragment && stage != .Compute {
+        gpu_report_validation_error(device, "unsupported shader stage", loc)
+        return false
+    }
+    // Parse the sidecar before touching the GL context.
+    if len(shader_text) == 0 {
+        gpu_report_validation_error(device, "GLSL ES shader source is empty", loc)
+        return false
+    }
+
+    bindings, bindings_ok := gl_parse_glsl_bindings(device, bindings_text, stage, allocator, loc)
+    if !bindings_ok {
+        return false
+    }
+    return gl_compile_variant_with_bindings_into(
+        device,
+        shader_text,
+        bindings,
+        stage,
+        defines,
+        allocator,
+        variants,
+        messages,
+        loc,
+    )
 }
 
 /*
@@ -1586,6 +1613,18 @@ gl_compile_shader_module :: proc(
                 entry.required_overrides = nil
             }
         }
+    // Prebuilt shader packages are consumed on desktop OpenGL only.
+    case Shader_Source_Package:
+        when ODIN_OS != .JS {
+            return gl_create_shader_module_package(device, descriptor, src, loc)
+        } else {
+            gpu_report_validation_error(
+                device,
+                "shader packages are not supported on WebGL2/OpenGL ES; use Shader_Source_WGSL",
+                loc,
+            )
+            return {}
+        }
     // Other source languages cannot be consumed by WebGL2.
     case:
         gpu_report_validation_error(
@@ -1632,6 +1671,37 @@ gl_compile_shader_module :: proc(
 }
 
 /*
+Validates pipeline constants for one GL shader variant.
+
+Package modules reject any non-empty constant list before required-override
+checking, matching the package behavior of the other backends. WGSL modules
+require every statically used override without a default to be supplied.
+*/
+@(private = "package")
+gl_shader_module_validate_pipeline_constants :: proc(
+    device: Device,
+    module: ^GL_Shader_Module_Impl,
+    variant: ^GL_Shader_Variant,
+    constants: []Constant_Entry,
+    loc := #caller_location,
+) -> bool {
+    if module.is_package && len(constants) > 0 {
+        gpu_report_validation_error(
+            device,
+            "pipeline constants are not supported for shader package modules on OpenGL",
+            loc,
+        )
+        return false
+    }
+    return pipeline_constants_validate_required(
+        device,
+        variant.required_overrides,
+        constants,
+        loc,
+    )
+}
+
+/*
 Compiles one WGSL entry point with pipeline-overridable constants applied.
 
 Inputs:
@@ -1668,6 +1738,14 @@ gl_shader_module_compile_specialized_variant :: proc(
     variant: GL_Shader_Variant,
     ok: bool,
 ) {
+    if module.is_package && len(constants) > 0 {
+        gpu_report_validation_error(
+            device,
+            "pipeline constants are not supported for shader package modules on OpenGL",
+            loc,
+        )
+        return {}, false
+    }
     if len(module.wgsl_source) == 0 {
         gpu_report_validation_error(
             device,

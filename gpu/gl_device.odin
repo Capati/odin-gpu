@@ -290,7 +290,7 @@ gl_create_device :: proc(
                 alignments                = adapter_impl.alignments,
                 backend                   = gl_backend_type(&adapter_impl.caps),
                 is_embedded               = false,
-                shader_sources            = {.GLSL, .WGSL},
+                shader_sources            = {.GLSL, .WGSL, .Package},
                 allocator                 = adapter_impl.allocator,
                 uncaptured_error_callback = descriptor.uncaptured_error_callback_info,
             },

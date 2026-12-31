@@ -59,11 +59,24 @@ D3D11_NOT_RUN = {
     "ray_traced_triangle": "Direct3D 11 does not support ray queries (no DXBC package payload)",
     "texture_binding_arrays": "Direct3D 11 does not support binding arrays (no DXBC package payload)",
 }
+# Examples whose deterministic package-vs-WGSL comparison cannot run on OpenGL.
+GL_NOT_RUN = {
+    "mesh_shader": "OpenGL does not support mesh shaders (no GLSL package payload)",
+    "ray_traced_triangle": "OpenGL does not support ray queries (no GLSL package payload)",
+    "texture_binding_arrays": "OpenGL does not support binding arrays (no GLSL package payload)",
+}
 # Examples that intentionally use the WGSL loader in both package and non-package
 # modes on a backend. They still build and run in both modes, but their captures do
-# not exercise shader-package loading.
+# not exercise shader-package loading. OpenGL shader packages are desktop GL only;
+# the example loader redirects OpenGL ES / WebGL2 to its WGSL loader.
 WGSL_BOTH_MODES = {
     "dx11": {
+        "specialization_constants": (
+            "uses the WGSL loader in both package and non-package modes; "
+            "does not test packages"
+        ),
+    },
+    "gl": {
         "specialization_constants": (
             "uses the WGSL loader in both package and non-package modes; "
             "does not test packages"
@@ -77,6 +90,8 @@ def not_run_reason(target: str, backend: str | None) -> str | None:
         return NOT_RENDERABLE[target]
     if backend == "dx11" and target in D3D11_NOT_RUN:
         return D3D11_NOT_RUN[target]
+    if backend == "gl" and target in GL_NOT_RUN:
+        return GL_NOT_RUN[target]
     return None
 
 

@@ -727,9 +727,10 @@ gl_link_render_program :: proc(
         )
         return
     }
-    if !pipeline_constants_validate_required(
+    if !gl_shader_module_validate_pipeline_constants(
         device,
-        vertex_variant.required_overrides,
+        vertex_module,
+        vertex_variant,
         descriptor.vertex.compilation_options.constants,
         loc,
     ) {
@@ -801,9 +802,10 @@ gl_link_render_program :: proc(
             )
             return
         }
-        if !pipeline_constants_validate_required(
+        if !gl_shader_module_validate_pipeline_constants(
             device,
-            fragment_variant.required_overrides,
+            fragment_module,
+            fragment_variant,
             frag.compilation_options.constants,
             loc,
         ) {

@@ -272,9 +272,10 @@ gl_create_compute_pipeline :: proc(
         )
         return {}
     }
-    if !pipeline_constants_validate_required(
+    if !gl_shader_module_validate_pipeline_constants(
         device,
-        variant.required_overrides,
+        module_impl,
+        variant,
         descriptor.compilation_options.constants,
         loc,
     ) {

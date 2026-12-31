@@ -522,6 +522,28 @@ device_texture_format_features :: proc(
        !device_has_feature(device, .Float32_Blendable) {
         format_features.flags -= {.Blendable}
     }
+
+    // Feature-gated format usages must stay disabled even when raw adapter
+    // capabilities expose them. GL always reads adapter capabilities, and
+    // other backends do so when Texture_Adapter_Specific_Format_Features is
+    // enabled.
+    #partial switch format {
+    case .RG11B10_Ufloat:
+        if !device_has_feature(device, .RG11B10_Ufloat_Renderable) {
+            format_features.allowed_usages &~= {.Render_Attachment, .Transient_Attachment}
+            format_features.flags &~= {.Multisample_Resolve}
+        }
+    case .BGRA8_Unorm:
+        if !device_has_feature(device, .BGRA8_Unorm_Storage) {
+            format_features.allowed_usages &~= {.Storage_Binding, .Storage_Atomic}
+            format_features.flags &~= {
+                .Storage_Read_Only,
+                .Storage_Write_Only,
+                .Storage_Read_Write,
+                .Storage_Atomic,
+            }
+        }
+    }
     return format_features
 }
 

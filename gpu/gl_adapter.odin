@@ -162,6 +162,9 @@ gl_adapter_fill_features :: proc(adapter: ^GL_Adapter_Impl) {
     if caps.has_float_color && caps.has_float_blend {
         gl_adapter_add_feature(adapter, .Float32_Blendable)
     }
+    if caps.has_float_color {
+        gl_adapter_add_feature(adapter, .RG11B10_Ufloat_Renderable)
+    }
     if caps.has_border_clamp {
         gl_adapter_add_feature(adapter, .Address_Mode_Clamp_To_Border)
         gl_adapter_add_feature(adapter, .Address_Mode_Clamp_To_Zero)

@@ -224,6 +224,7 @@ Feature_Name :: enum i32 {
     // - Vulkan
     // - DX12
     // - Metal
+    // - OpenGL (with EXT_color_buffer_float on GLES/WebGL2, always on desktop GL)
     // - WebGPU
     //
     // This is a web and native feature.

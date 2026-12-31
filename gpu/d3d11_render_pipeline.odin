@@ -476,6 +476,13 @@ d3d11_create_render_pipeline :: proc(
     if descriptor.depth_stencil != nil {
         bias = descriptor.depth_stencil.bias
     }
+    // D3D11 documents MultisampleEnable as only selecting the line algorithm on
+    // feature level 10.1+, but NVIDIA's D3D11 driver can make MSAA triangle
+    // depth results nondeterministic when it is set. Keep it enabled only for
+    // line topologies, which still need quadrilateral line antialiasing.
+    is_line_topology :=
+        primitive.topology == .Line_List || primitive.topology == .Line_Strip
+    multisample_enable := win32.BOOL(sample_count > 1 && is_line_topology)
     rasterizer_state: ^d3d11.IRasterizerState
     if primitive.conservative {
         if device_impl.d3d_device3 == nil {
@@ -503,7 +510,7 @@ d3d11_create_render_pipeline :: proc(
             SlopeScaledDepthBias  = bias.slope_scale,
             DepthClipEnable       = !primitive.unclipped_depth,
             ScissorEnable         = true,
-            MultisampleEnable     = sample_count > 1,
+            MultisampleEnable     = multisample_enable,
             AntialiasedLineEnable = false,
             ForcedSampleCount     = 0,
             ConservativeRaster    = .ON,
@@ -537,7 +544,7 @@ d3d11_create_render_pipeline :: proc(
             SlopeScaledDepthBias  = bias.slope_scale,
             DepthClipEnable       = !primitive.unclipped_depth,
             ScissorEnable         = true,
-            MultisampleEnable     = sample_count > 1,
+            MultisampleEnable     = multisample_enable,
             AntialiasedLineEnable = false,
         }
         if device_impl.d3d_device->CreateRasterizerState(&rast_desc, &rasterizer_state) !=

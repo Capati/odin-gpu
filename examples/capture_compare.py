@@ -58,11 +58,6 @@ D3D11_NOT_RUN = {
     "mesh_shader": "Direct3D 11 does not support mesh shaders (no DXBC package payload)",
     "ray_traced_triangle": "Direct3D 11 does not support ray queries (no DXBC package payload)",
     "texture_binding_arrays": "Direct3D 11 does not support binding arrays (no DXBC package payload)",
-    "msaa": "Direct3D 11 MSAA capture is nondeterministic run-to-run even for identical binaries",
-    "msaa_alpha_to_coverage": (
-        "Direct3D 11 MSAA alpha-to-coverage capture is nondeterministic run-to-run "
-        "even for identical binaries"
-    ),
 }
 # Examples that intentionally use the WGSL loader in both package and non-package
 # modes on a backend. They still build and run in both modes, but their captures do

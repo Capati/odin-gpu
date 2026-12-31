@@ -452,8 +452,13 @@ test_d3d11_package_immediate_layout_and_constants :: proc(t: ^testing.T) {
     }
     defer gpu.shader_module_release(module)
 
-    // Missing layout immediate block mismatches the baked immediate metadata.
+    // An explicit layout with a smaller immediate block mismatches the baked
+    // immediate metadata.
+    empty_layout := gpu.device_create_pipeline_layout(fixture.device, {})
+    testing.expect(t, empty_layout != {})
+    defer gpu.pipeline_layout_release(empty_layout)
     pipeline := gpu.device_create_compute_pipeline(fixture.device, {
+        layout      = empty_layout,
         module      = module,
         entry_point = "cs_main",
     })
@@ -468,6 +473,7 @@ test_d3d11_package_immediate_layout_and_constants :: proc(t: ^testing.T) {
     g_d3d11_package_errors = 0
     g_d3d11_package_error_len = 0
     const_pipeline := gpu.device_create_compute_pipeline(fixture.device, {
+        layout          = empty_layout,
         module          = module,
         entry_point     = "cs_main",
         compilation_options = {
@@ -505,8 +511,25 @@ test_d3d11_package_rejects_binding_layout_mismatch :: proc(t: ^testing.T) {
     }
     defer gpu.shader_module_release(module)
 
-    // Missing the bind group expected by cs_main must fail pipeline creation.
+    // Omitting the layout infers one from the package binding metadata.
+    inferred := gpu.device_create_compute_pipeline(fixture.device, {
+        module      = module,
+        entry_point = "cs_main",
+    })
+    testing.expect(t, inferred != {}, "package inferred compute pipeline failed")
+    testing.expect_value(t, g_d3d11_package_errors, 0)
+    if inferred != {} {
+        testing.expect(t, gpu.compute_pipeline_get_bind_group_layout(inferred, 0) != {})
+        gpu.compute_pipeline_release(inferred)
+    }
+
+    // A mismatched explicit layout must still fail pipeline creation.
+    empty_layout := gpu.device_create_pipeline_layout(fixture.device, {})
+    defer gpu.pipeline_layout_release(empty_layout)
+    g_d3d11_package_errors = 0
+    g_d3d11_package_error_len = 0
     pipeline := gpu.device_create_compute_pipeline(fixture.device, {
+        layout      = empty_layout,
         module      = module,
         entry_point = "cs_main",
     })

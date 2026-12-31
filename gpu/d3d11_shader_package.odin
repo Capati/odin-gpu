@@ -564,6 +564,9 @@ d3d11_package_free_variant :: proc(variant: ^D3D11_Shader_Variant, allocator: ru
     )
     shader_io_entry_destroy(&variant.io, allocator)
     d3d11_free_required_overrides(variant.required_overrides, allocator)
+    if variant.inferred_bindings != nil {
+        delete(variant.inferred_bindings, allocator)
+    }
     variant^ = {}
 }
 
@@ -824,6 +827,20 @@ d3d11_create_shader_module_package :: proc(
                 loc,
             )
             return {}
+        }
+        inferred, failed_group, failed_binding, inferred_ok :=
+            pipeline_inferred_stage_from_reflection(
+                reflection_state.reflection,
+                reflected,
+                stage,
+                device_impl.allocator,
+            )
+        _ = failed_group
+        _ = failed_binding
+        if inferred_ok {
+            variant.inferred_bindings = inferred.bindings
+            variant.inferred_immediate_size = inferred.immediate_size
+            variant.has_inferred_layout = true
         }
         append(&variants, variant)
     }

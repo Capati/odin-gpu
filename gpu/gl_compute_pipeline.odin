@@ -313,6 +313,7 @@ gl_create_compute_pipeline :: proc(
         inferred, needed, inferred_ok := gl_infer_pipeline_layout(
             device,
             inferred_stages[:],
+            descriptor.label,
             loc,
         )
         if !inferred_ok {

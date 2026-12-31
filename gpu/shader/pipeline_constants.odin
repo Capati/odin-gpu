@@ -107,6 +107,68 @@ pipeline_constant_scalar_value :: proc(
 }
 
 /*
+Returns the placeholder scalar for an override without a declared default.
+
+Placeholder values are only used to compile a module's default variant; any
+pipeline that omits a required override is rejected before that variant can be
+used. Numeric placeholders use one instead of zero so they remain valid as
+array sizes and divisors.
+*/
+@(private = "file")
+pipeline_override_placeholder_scalar :: proc(kind: Ir_Scalar_Kind) -> Ir_Scalar_Value {
+    switch kind {
+    case .Bool:
+        return false
+    case .I32:
+        return i32(1)
+    case .U32:
+        return u32(1)
+    case .F32:
+        return f32(1)
+    case .F16:
+        return f16(1)
+    case .I64:
+        return i64(1)
+    case .U64:
+        return u64(1)
+    case .F64:
+        return f64(1)
+    }
+    return i32(1)
+}
+
+/*
+Fills compile-time placeholders for overrides that have no default.
+
+Backends that bake overrides into source must still produce a module variant
+when a required override has no default. Call this after reflection has
+recorded which overrides are required and before emitting backend source.
+*/
+pipeline_fill_missing_override_placeholders :: proc(m: ^Ir_Module) {
+    for &o in m.overrides {
+        if o.init_const != nil || o.init_expr != nil {
+            continue
+        }
+        ty := ir_type_get(m, o.ty)
+        #partial switch inner in ty.inner {
+        case Ir_Scalar_Type:
+            o.init_const = Ir_Const_Scalar {
+                value = pipeline_override_placeholder_scalar(inner.kind),
+            }
+        case Ir_Vector_Type:
+            components := make([]Ir_Const_Value, int(inner.size), m.allocator)
+            value := Ir_Const_Scalar {
+                value = pipeline_override_placeholder_scalar(inner.scalar),
+            }
+            for i in 0 ..< len(components) {
+                components[i] = value
+            }
+            o.init_const = Ir_Const_Composite{components = components}
+        }
+    }
+}
+
+/*
 Applies requested pipeline-overridable constants to a lowered module.
 
 Every matched override has its default replaced by the requested value, so back

@@ -559,6 +559,12 @@ Wgsl_HLSL_Entry :: struct {
     io:          Shader_Entry_Point_Io,
     // Owned keys of statically used overrides that have no default.
     required_overrides: []string,
+    // Inferred layout bindings when reflection metadata is available.
+    inferred_bindings:      []Pipeline_Layout_Inferred_Binding,
+    // Rounded immediate data bytes required by this entry point.
+    inferred_immediate_size: u32,
+    // True when `inferred_bindings` came from reflection metadata.
+    has_inferred_layout:    bool,
 }
 
 /*
@@ -592,6 +598,9 @@ free_wgsl_hlsl_entries :: proc(entries: []Wgsl_HLSL_Entry, allocator: runtime.Al
         }
         if entry.required_overrides != nil {
             delete(entry.required_overrides, allocator)
+        }
+        if entry.inferred_bindings != nil {
+            delete(entry.inferred_bindings, allocator)
         }
     }
     if entries != nil {
@@ -685,6 +694,10 @@ wgsl_compile_to_hlsl_entries :: proc(
     reflection := shader.reflect_module(lowered.module, ta)
     defer shader.reflect_destroy(reflection)
 
+    // Overrides without defaults still have to compile for module creation;
+    // reflection above records them as required for pipeline creation.
+    shader.pipeline_fill_missing_override_placeholders(lowered.module)
+
     // Accumulate one entry per compiled output; partial results are freed on
     // any later failure.
     out: [dynamic]Wgsl_HLSL_Entry
@@ -726,6 +739,9 @@ wgsl_compile_to_hlsl_entries :: proc(
             io: Shader_Entry_Point_Io
             required_overrides: [dynamic]string
             required_overrides.allocator = allocator
+            inferred_bindings: []Pipeline_Layout_Inferred_Binding
+            inferred_immediate_size: u32
+            has_inferred_layout := false
             if reflected := shader_io_find_reflected_entry(
                 reflection,
                 stage,
@@ -744,14 +760,31 @@ wgsl_compile_to_hlsl_entries :: proc(
                         ))
                     }
                 }
+                inferred, failed_group, failed_binding, inferred_ok :=
+                    pipeline_inferred_stage_from_reflection(
+                        reflection,
+                        reflected,
+                        stage,
+                        allocator,
+                    )
+                _ = failed_group
+                _ = failed_binding
+                if inferred_ok {
+                    inferred_bindings = inferred.bindings
+                    inferred_immediate_size = inferred.immediate_size
+                    has_inferred_layout = true
+                }
             }
             append(&out, Wgsl_HLSL_Entry {
-                entry_point        = strings.clone(output.entry_point, allocator),
-                stage              = stage,
-                source             = strings.clone(output.source, allocator),
-                bindings           = strings.clone(output.bindings, allocator),
-                io                 = io,
-                required_overrides = required_overrides[:],
+                entry_point             = strings.clone(output.entry_point, allocator),
+                stage                   = stage,
+                source                  = strings.clone(output.source, allocator),
+                bindings                = strings.clone(output.bindings, allocator),
+                io                      = io,
+                required_overrides      = required_overrides[:],
+                inferred_bindings       = inferred_bindings,
+                inferred_immediate_size = inferred_immediate_size,
+                has_inferred_layout     = has_inferred_layout,
             })
         }
         shader.hlsl_result_destroy(&compiled)

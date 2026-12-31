@@ -228,6 +228,12 @@ D3D11_Shader_Variant :: struct {
     io:          Shader_Entry_Point_Io,
     // Owned keys of statically used overrides that have no default.
     required_overrides: []string,
+    // Inferred layout bindings from WGSL reflection or package metadata.
+    inferred_bindings:      []Pipeline_Layout_Inferred_Binding,
+    // Rounded immediate data bytes required by this entry point.
+    inferred_immediate_size: u32,
+    // True when inferred layout metadata is available for this variant.
+    has_inferred_layout:    bool,
     // Lazily compiled native shader metadata.
     compiled:    ^D3D11_Compiled_Shader,
 }
@@ -1776,6 +1782,50 @@ d3d11_shader_module_get_compiled_shader :: proc(
 }
 
 /*
+Returns inferred layout metadata for one stage/entry point when available.
+
+Inputs:
+
+- `module`: Shader module implementation.
+- `stage`: Pipeline stage being created.
+- `entry_point`: Requested entry point name.
+
+Returns:
+
+- `inferred`: Stage binding metadata and immediate size.
+- `ok`: `true` when the matching variant carries inferred layout metadata.
+*/
+@(require_results)
+d3d11_shader_module_inferred_stage :: proc(
+    module: ^D3D11_Shader_Module_Impl,
+    stage: Shader_Stage,
+    entry_point: string,
+    loc := #caller_location,
+) -> (
+    inferred: Pipeline_Layout_Inferred_Stage,
+    ok: bool,
+) {
+    _ = loc
+    for &variant in module.variants {
+        if variant.stage != stage {
+            continue
+        }
+        if len(entry_point) > 0 && variant.entry_point != entry_point {
+            continue
+        }
+        if !variant.has_inferred_layout {
+            return {}, false
+        }
+        return Pipeline_Layout_Inferred_Stage {
+            stage          = stage,
+            bindings       = variant.inferred_bindings,
+            immediate_size = variant.inferred_immediate_size,
+        }, true
+    }
+    return {}, false
+}
+
+/*
 Returns or compiles a shader specialized for pipeline-overridable constants.
 
 Inputs:
@@ -2285,9 +2335,14 @@ d3d11_create_shader_module_wgsl :: proc(
             layout      = metadata.layout,
             io          = entry.io,
             required_overrides = entry.required_overrides,
+            inferred_bindings = entry.inferred_bindings,
+            inferred_immediate_size = entry.inferred_immediate_size,
+            has_inferred_layout = entry.has_inferred_layout,
         })
         entry.io = {}
         entry.required_overrides = nil
+        entry.inferred_bindings = nil
+        entry.has_inferred_layout = false
     }
     // Failure rollback frees partial variants and their metadata.
     if !ok || len(variants) == 0 {
@@ -2307,6 +2362,9 @@ d3d11_create_shader_module_wgsl :: proc(
             )
             shader_io_entry_destroy(&variant.io, device_impl.allocator)
             d3d11_free_required_overrides(variant.required_overrides, device_impl.allocator)
+            if variant.inferred_bindings != nil {
+                delete(variant.inferred_bindings, device_impl.allocator)
+            }
         }
         delete(variants)
         return {}
@@ -2747,6 +2805,9 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
             )
             shader_io_entry_destroy(&variant.io, impl.allocator)
             d3d11_free_required_overrides(variant.required_overrides, impl.allocator)
+            if variant.inferred_bindings != nil {
+                delete(variant.inferred_bindings, impl.allocator)
+            }
         }
         if impl.variants != nil {
             delete(impl.variants, impl.allocator)

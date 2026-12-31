@@ -671,7 +671,8 @@ Inputs:
 Returns:
 
 - The linked GL program (`0` on failure), the texture-unit to sampler-slot
-  map, the texture binding feeding each unit, and whether linking succeeded.
+  map, the texture binding feeding each unit, an inferred layout when the
+  descriptor omitted its layout, and whether linking succeeded.
 
 Note:
 
@@ -679,6 +680,9 @@ Note:
   object is created; a depth-only pipeline gets a dummy fragment shader so
   the program still links, and the program is deleted again when binding
   application fails.
+- When the descriptor has no explicit layout, a layout is inferred from the
+  specialized stage binding metadata. The returned inferred layout transfers
+  ownership to the caller on success.
 */
 @(private = "file")
 gl_link_render_program :: proc(
@@ -693,11 +697,9 @@ gl_link_render_program :: proc(
     sampler_map: [GL_MAX_TEXTURE_SLOTS]i32,
     texture_sources: [GL_MAX_TEXTURE_SLOTS]GL_Texture_Unit_Source,
     immediate_descs: []GL_Immediate_Desc,
+    inferred_layout: Pipeline_Layout,
     ok: bool,
 ) {
-    link_state: GL_Sampler_Link_State
-    gl_sampler_link_state_init(&link_state, layout_impl)
-
     // Count the views so multiview pipelines can recompile the vertex stage.
     multiview_views := gl_popcount_u32(descriptor.multiview_mask)
     // Resolve and validate the vertex module, its stage and entry point.
@@ -758,16 +760,6 @@ gl_link_render_program :: proc(
         vertex_specialized = specialized
         vertex_variant = &vertex_specialized
     }
-    if !gl_validate_module_bindings_layout(
-        device,
-        layout_impl,
-        &vertex_variant.bindings,
-        .Vertex,
-        layout_empty,
-        loc,
-    ) {
-        return
-    }
 
     fragment_module: ^GL_Shader_Module_Impl
     fragment_variant: ^GL_Shader_Variant
@@ -777,8 +769,13 @@ gl_link_render_program :: proc(
     }
     // The fragment stage is optional (depth-only pipelines).
     if frag := descriptor.fragment; frag != nil {
-        fragment_module, ok = gl_lookup_shader_module(device, frag.module, loc)
-        if !ok {
+        fragment_lookup_ok: bool
+        fragment_module, fragment_lookup_ok = gl_lookup_shader_module(
+            device,
+            frag.module,
+            loc,
+        )
+        if !fragment_lookup_ok {
             return
         }
         if !gl_shader_module_has_stage(fragment_module, .Fragment) {
@@ -827,17 +824,72 @@ gl_link_render_program :: proc(
             fragment_specialized = specialized
             fragment_variant = &fragment_specialized
         }
-        if !gl_validate_module_bindings_layout(
+    }
+
+    // Resolve a layout inferred from the specialized stage bindings when the
+    // pipeline descriptor omitted one.
+    effective_layout_impl := layout_impl
+    effective_layout_empty := layout_empty
+    inferred_committed := false
+    defer if inferred_layout != {} && !inferred_committed {
+        gl_pipeline_layout_release(inferred_layout, loc)
+        inferred_layout = {}
+    }
+    if layout_empty {
+        inferred_stages: [2]GL_Inferred_Stage_Bindings
+        inferred_stage_count := 0
+        inferred_stages[inferred_stage_count] = {
+            bindings = &vertex_variant.bindings,
+            stage    = .Vertex,
+        }
+        inferred_stage_count += 1
+        if fragment_variant != nil {
+            inferred_stages[inferred_stage_count] = {
+                bindings = &fragment_variant.bindings,
+                stage    = .Fragment,
+            }
+            inferred_stage_count += 1
+        }
+        inferred, needed, inferred_ok := gl_infer_pipeline_layout(
             device,
-            layout_impl,
-            &fragment_variant.bindings,
-            .Fragment,
-            layout_empty,
+            inferred_stages[:inferred_stage_count],
+            descriptor.label,
             loc,
-        ) {
+        )
+        if !inferred_ok {
             return
         }
+        if needed {
+            inferred_layout = inferred
+            effective_layout_impl = gl_pipeline_layout_get_impl(inferred_layout, loc)
+            effective_layout_empty = false
+        }
     }
+
+    if !gl_validate_module_bindings_layout(
+        device,
+        effective_layout_impl,
+        &vertex_variant.bindings,
+        .Vertex,
+        effective_layout_empty,
+        loc,
+    ) {
+        return
+    }
+    if fragment_variant != nil &&
+       !gl_validate_module_bindings_layout(
+           device,
+           effective_layout_impl,
+           &fragment_variant.bindings,
+           .Fragment,
+           effective_layout_empty,
+           loc,
+       ) {
+        return
+    }
+
+    link_state: GL_Sampler_Link_State
+    gl_sampler_link_state_init(&link_state, effective_layout_impl)
 
     // Create the program and make sure it is deleted again on failure.
     program = gl.create_program()
@@ -1019,7 +1071,7 @@ gl_link_render_program :: proc(
     // Apply both stages so the program's bindings cover the whole pipeline.
     valid := apply_bindings(
         &vertex_variant.bindings,
-        layout_impl,
+        effective_layout_impl,
         program,
         &link_state,
         device,
@@ -1028,7 +1080,7 @@ gl_link_render_program :: proc(
     if valid && fragment_variant != nil {
         valid = apply_bindings(
             &fragment_variant.bindings,
-            layout_impl,
+            effective_layout_impl,
             program,
             &link_state,
             device,
@@ -1046,6 +1098,7 @@ gl_link_render_program :: proc(
     immediate_descs = immediate_builder[:]
     sampler_map = link_state.sampler_map
     texture_sources = link_state.texture_sources
+    inferred_committed = true
     ok = true
     return
 }
@@ -1240,6 +1293,7 @@ gl_create_render_pipeline :: proc(
     }
 
     // Resolve the optional explicit pipeline layout.
+    layout_handle := descriptor.layout
     layout_empty := descriptor.layout == {}
     var_layout_impl: ^GL_Pipeline_Layout_Impl
     if !layout_empty {
@@ -1346,14 +1400,15 @@ gl_create_render_pipeline :: proc(
     }
 
     // Link the GL program and bake its binding map.
-    program, sampler_map, texture_sources, immediate_descs, link_ok := gl_link_render_program(
-        device,
-        device_impl,
-        descriptor,
-        var_layout_impl,
-        layout_empty,
-        loc,
-    )
+    program, sampler_map, texture_sources, immediate_descs, inferred_layout, link_ok :=
+        gl_link_render_program(
+            device,
+            device_impl,
+            descriptor,
+            var_layout_impl,
+            layout_empty,
+            loc,
+        )
     // Restore the shared VAO after linking; draws bind the pipeline VAO again.
     if vao != 0 {
         gl.bind_vertex_array(device_impl.main_vao)
@@ -1361,6 +1416,11 @@ gl_create_render_pipeline :: proc(
     if !link_ok {
         cleanup_build(device_impl, program, vao, vertex_buffers, &vertex_attributes, nil)
         return {}
+    }
+    if inferred_layout != {} {
+        layout_handle = inferred_layout
+        layout_empty = false
+        var_layout_impl = gl_pipeline_layout_get_impl(inferred_layout, loc)
     }
 
     // Copy the color target state and blend descriptors.
@@ -1422,7 +1482,7 @@ gl_create_render_pipeline :: proc(
     impl, handle := add_impl(&device_impl.render_pipelines, GL_Render_Pipeline_Impl {
         base = _Render_Pipeline_Impl {
             device                  = device,
-            layout                  = descriptor.layout,
+            layout                  = layout_handle,
             is_empty_layout         = layout_empty,
             has_depth_stencil       = descriptor.depth_stencil != nil,
             depth_format            = depth_format,
@@ -1465,6 +1525,9 @@ gl_create_render_pipeline :: proc(
         if immediate_descs != nil {
             delete(immediate_descs, device_impl.allocator)
         }
+        if inferred_layout != {} {
+            gl_pipeline_layout_release(inferred_layout, loc)
+        }
         return {}
     }
     // Record the handle and read-only flags used by bundle validation.
@@ -1496,7 +1559,7 @@ gl_create_render_pipeline :: proc(
         impl.vertex_last[slot] = last
     }
     // Retain the explicit layout, then clone the optional label.
-    if !layout_empty {
+    if descriptor.layout != {} {
         gl_pipeline_layout_add_ref(descriptor.layout, loc)
     }
     if descriptor.label != "" {

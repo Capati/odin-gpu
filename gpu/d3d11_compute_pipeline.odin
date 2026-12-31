@@ -128,14 +128,49 @@ d3d11_create_compute_pipeline :: proc(
     device_impl := d3d11_device_get_impl(device, loc)
 
     // Resolve the optional pipeline layout before compiling the shader variant.
+    layout_handle := descriptor.layout
     is_empty_layout := descriptor.layout == {}
     layout_impl: ^D3D11_Pipeline_Layout_Impl
     if !is_empty_layout {
         layout_impl = d3d11_pipeline_layout_get_impl(descriptor.layout, loc)
     }
 
-    // Compile or validate the compute shader against the resolved layout.
+    // Infer a layout from reflected shader metadata when none was supplied.
     module := d3d11_shader_module_get_impl(descriptor.module, loc)
+    owns_inferred_layout := false
+    if is_empty_layout &&
+       !(module.is_package && len(descriptor.compilation_options.constants) > 0) {
+        inferred_stage, has_inferred := d3d11_shader_module_inferred_stage(
+            module,
+            .Compute,
+            descriptor.entry_point,
+            loc,
+        )
+        if has_inferred &&
+           (len(inferred_stage.bindings) > 0 || inferred_stage.immediate_size > 0) {
+            inferred := pipeline_layout_infer(
+                device,
+                []Pipeline_Layout_Inferred_Stage{inferred_stage},
+                {
+                    label           = descriptor.label,
+                    keep_child_refs = false,
+                },
+                loc,
+            )
+            if inferred == {} {
+                return {}
+            }
+            layout_handle = inferred
+            is_empty_layout = false
+            layout_impl = d3d11_pipeline_layout_get_impl(inferred, loc)
+            owns_inferred_layout = true
+        }
+    }
+    defer if owns_inferred_layout {
+        d3d11_pipeline_layout_release(layout_handle, loc)
+    }
+
+    // Compile or validate the compute shader against the resolved layout.
     compiled, msg, ok := d3d11_shader_module_get_compiled_shader_with_constants(
         module,
         .Compute,
@@ -164,7 +199,7 @@ d3d11_create_compute_pipeline :: proc(
         D3D11_Compute_Pipeline_Impl {
             base = _Compute_Pipeline_Impl {
                 device          = device,
-                layout          = descriptor.layout,
+                layout          = layout_handle,
                 is_empty_layout = is_empty_layout,
             },
             compute_shader = compiled.compute_shader,
@@ -176,10 +211,11 @@ d3d11_create_compute_pipeline :: proc(
     )
     // Clone the label and retain the layout (if any) and shader module.
     pipeline_impl.label = strings.clone(descriptor.label, device_impl.allocator)
-    if !is_empty_layout {
+    if descriptor.layout != {} {
         d3d11_pipeline_layout_add_ref(descriptor.layout, loc)
     }
     d3d11_shader_module_add_ref(descriptor.module, loc)
+    owns_inferred_layout = false
     return new_handle(Compute_Pipeline, device, pipeline_handle)
 }
 

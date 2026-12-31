@@ -238,11 +238,7 @@ wgsl_compile_to_glsl_entries :: proc(
     // the reflection above records them as required for pipeline creation, so
     // any pipeline that omits one is rejected before this placeholder variant
     // can be used.
-    for &o in lowered.module.overrides {
-        if o.init_const == nil && o.init_expr == nil {
-            o.init_const = shader.Ir_Const_Zero{}
-        }
-    }
+    shader.pipeline_fill_missing_override_placeholders(lowered.module)
 
     // Accumulate compiled variants; compute entry points only compile when the
     // GLSL target supports them, and partial results are freed on failure.

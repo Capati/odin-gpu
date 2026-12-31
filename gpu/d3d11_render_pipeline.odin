@@ -253,6 +253,7 @@ d3d11_create_render_pipeline :: proc(
     }
 
     // Resolve the optional layout and compile the vertex shader variant.
+    layout_handle := descriptor.layout
     is_empty_layout := descriptor.layout == {}
     layout_impl: ^D3D11_Pipeline_Layout_Impl
     if !is_empty_layout {
@@ -260,6 +261,71 @@ d3d11_create_render_pipeline :: proc(
     }
 
     vertex_module := d3d11_shader_module_get_impl(descriptor.vertex.module, loc)
+    owns_inferred_layout := false
+    if is_empty_layout {
+        stages: [2]Pipeline_Layout_Inferred_Stage
+        stage_count := 0
+        needed := false
+        can_infer := !(vertex_module.is_package &&
+            len(descriptor.vertex.compilation_options.constants) > 0)
+        vs_inferred, vs_inferred_ok := d3d11_shader_module_inferred_stage(
+            vertex_module,
+            .Vertex,
+            descriptor.vertex.entry_point,
+            loc,
+        )
+        if vs_inferred_ok {
+            stages[0] = vs_inferred
+            stage_count = 1
+            needed = len(vs_inferred.bindings) > 0 || vs_inferred.immediate_size > 0
+        } else {
+            can_infer = false
+        }
+        if fragment := descriptor.fragment; fragment != nil {
+            fragment_module := d3d11_shader_module_get_impl(fragment.module, loc)
+            if fragment_module.is_package &&
+               len(fragment.compilation_options.constants) > 0 {
+                can_infer = false
+            }
+            ps_inferred, ps_inferred_ok := d3d11_shader_module_inferred_stage(
+                fragment_module,
+                .Fragment,
+                fragment.entry_point,
+                loc,
+            )
+            if ps_inferred_ok {
+                stages[1] = ps_inferred
+                stage_count = 2
+                needed = needed ||
+                    len(ps_inferred.bindings) > 0 ||
+                    ps_inferred.immediate_size > 0
+            } else {
+                can_infer = false
+            }
+        }
+        if can_infer && needed {
+            inferred := pipeline_layout_infer(
+                device,
+                stages[:stage_count],
+                {
+                    label           = descriptor.label,
+                    keep_child_refs = false,
+                },
+                loc,
+            )
+            if inferred == {} {
+                return {}
+            }
+            layout_handle = inferred
+            is_empty_layout = false
+            layout_impl = d3d11_pipeline_layout_get_impl(inferred, loc)
+            owns_inferred_layout = true
+        }
+    }
+    defer if owns_inferred_layout {
+        d3d11_pipeline_layout_release(layout_handle, loc)
+    }
+
     compiled_vs, vs_msg, vs_ok := d3d11_shader_module_get_compiled_shader_with_constants(
         vertex_module,
         .Vertex,
@@ -634,7 +700,7 @@ d3d11_create_render_pipeline :: proc(
         D3D11_Render_Pipeline_Impl {
             base = _Render_Pipeline_Impl {
                 device                  = device,
-                layout                  = descriptor.layout,
+                layout                  = layout_handle,
                 is_empty_layout         = is_empty_layout,
                 requires_blend_constant = _render_pipeline_uses_blend_constant(descriptor),
             },
@@ -657,9 +723,10 @@ d3d11_create_render_pipeline :: proc(
     )
     // Clone the label, retain shader modules/layout and populate offline metadata.
     pipeline_impl.label = strings.clone(descriptor.label, device_impl.allocator)
-    if !is_empty_layout {
+    if descriptor.layout != {} {
         d3d11_pipeline_layout_add_ref(descriptor.layout, loc)
     }
+    owns_inferred_layout = false
     d3d11_shader_module_add_ref(descriptor.vertex.module, loc)
     if descriptor.fragment != nil {
         d3d11_shader_module_add_ref(descriptor.fragment.module, loc)

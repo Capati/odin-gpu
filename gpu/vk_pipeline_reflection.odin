@@ -4,7 +4,6 @@ package gpu
 
 // Core
 import "core:fmt"
-import "core:slice"
 
 // Vendor
 import vk "vendor:vulkan"
@@ -335,385 +334,6 @@ vk_shader_stage_name :: proc(stage: shader.Ir_Shader_Stage) -> string {
 }
 
 /*
-Maps an IR image dimension to its texture-view dimension.
-
-Inputs:
-
-- `dimension`: IR image dimension from shader reflection.
-
-Returns:
-
-- `view_dimension`: Matching `Texture_View_Dimension`.
-- `multisampled`: `true` when the dimension is `.D2_Multisampled`; otherwise
-  `false`.
-
-Note:
-
-- `.D2_Multisampled` maps to a `.D2` view dimension with `multisampled` set.
-*/
-@(require_results)
-vk_image_dimension_to_view_dimension :: proc(
-    dimension: shader.Ir_Image_Dimension,
-) -> (
-    view_dimension: Texture_View_Dimension,
-    multisampled: bool,
-) {
-    switch dimension {
-    case .D1:
-        return .D1, false
-    case .D2:
-        return .D2, false
-    case .D2_Array:
-        return .D2_Array, false
-    case .D3:
-        return .D3, false
-    case .Cube:
-        return .Cube, false
-    case .Cube_Array:
-        return .Cube_Array, false
-    case .D2_Multisampled:
-        return .D2, true
-    }
-    return .D2, false
-}
-
-/*
-Converts an IR texel format from shader reflection into a public texture format.
-
-Inputs:
-
-- `format`: IR texel format to convert.
-
-Returns:
-
-- `out`: Matching `Texture_Format`, or `.Undefined` when unsupported.
-- `ok`: `true` when `format` maps to a supported texture format; `false` for
-  `.None` and `.R64_Uint`.
-
-Note:
-
-- Packed formats such as `.Rgb10a2_Unorm` and `.Rg11b10_Ufloat` are translated
-  to their public spelling.
-*/
-@(require_results)
-vk_texel_format_to_texture_format :: proc(
-    format: shader.Ir_Texel_Format,
-) -> (
-    out: Texture_Format,
-    ok: bool,
-) {
-    switch format {
-    case .None:
-        return .Undefined, false
-    case .R32_Float:
-        return .R32_Float, true
-    case .R32_Sint:
-        return .R32_Sint, true
-    case .R32_Uint:
-        return .R32_Uint, true
-    case .Rg32_Float:
-        return .RG32_Float, true
-    case .Rg32_Sint:
-        return .RG32_Sint, true
-    case .Rg32_Uint:
-        return .RG32_Uint, true
-    case .Rgba8_Unorm:
-        return .RGBA8_Unorm, true
-    case .Rgba8_Snorm:
-        return .RGBA8_Snorm, true
-    case .Rgba8_Uint:
-        return .RGBA8_Uint, true
-    case .Rgba8_Sint:
-        return .RGBA8_Sint, true
-    case .Rgba16_Float:
-        return .RGBA16_Float, true
-    case .Rgba16_Unorm:
-        return .RGBA16_Unorm, true
-    case .Rgba16_Snorm:
-        return .RGBA16_Snorm, true
-    case .Rgba16_Uint:
-        return .RGBA16_Uint, true
-    case .Rgba16_Sint:
-        return .RGBA16_Sint, true
-    case .Rgba32_Float:
-        return .RGBA32_Float, true
-    case .Rgba32_Uint:
-        return .RGBA32_Uint, true
-    case .Rgba32_Sint:
-        return .RGBA32_Sint, true
-    case .R8_Unorm:
-        return .R8_Unorm, true
-    case .R8_Snorm:
-        return .R8_Snorm, true
-    case .R8_Uint:
-        return .R8_Uint, true
-    case .R8_Sint:
-        return .R8_Sint, true
-    case .R16_Float:
-        return .R16_Float, true
-    case .R16_Unorm:
-        return .R16_Unorm, true
-    case .R16_Snorm:
-        return .R16_Snorm, true
-    case .R16_Uint:
-        return .R16_Uint, true
-    case .R16_Sint:
-        return .R16_Sint, true
-    case .Rg8_Unorm:
-        return .RG8_Unorm, true
-    case .Rg8_Snorm:
-        return .RG8_Snorm, true
-    case .Rg8_Uint:
-        return .RG8_Uint, true
-    case .Rg8_Sint:
-        return .RG8_Sint, true
-    case .Rg16_Float:
-        return .RG16_Float, true
-    case .Rg16_Unorm:
-        return .RG16_Unorm, true
-    case .Rg16_Snorm:
-        return .RG16_Snorm, true
-    case .Rg16_Uint:
-        return .RG16_Uint, true
-    case .Rg16_Sint:
-        return .RG16_Sint, true
-    case .Rgb10a2_Unorm:
-        return .RGB10A2_Unorm, true
-    case .Rgb10a2_Uint:
-        return .RGB10A2_Uint, true
-    case .Rg11b10_Ufloat:
-        return .RG11B10_Ufloat, true
-    case .R64_Uint:
-        return .Undefined, false
-    case .Bgra8_Unorm:
-        return .BGRA8_Unorm, true
-    }
-    return .Undefined, false
-}
-
-/*
-Maps an IR access mode to a public storage-texture access mode.
-
-Inputs:
-
-- `access`: IR access mode from shader reflection.
-
-Returns:
-
-- `out`: Matching `Storage_Texture_Access`, or `.Undefined` when unknown.
-- `ok`: `true` when `access` mapped; `false` otherwise.
-*/
-@(require_results)
-vk_access_mode_to_storage_access :: proc(
-    access: shader.Ir_Access_Mode,
-) -> (
-    out: Storage_Texture_Access,
-    ok: bool,
-) {
-    switch access {
-    case .Read:
-        return .Read_Only, true
-    case .Write:
-        return .Write_Only, true
-    case .Read_Write:
-        return .Read_Write, true
-    case .Atomic:
-        return .Atomic, true
-    }
-    return .Undefined, false
-}
-
-/*
-Infers the bind group layout entry implied by a shader binding.
-
-The returned entry has its binding number, array count and type populated;
-visibility is left for the caller to fill from the entry points that use it.
-
-Inputs:
-
-- `binding`: Reflected shader binding to translate.
-
-Returns:
-
-- `entry`: Inferred layout entry with binding metadata and type.
-- `ok`: `true` when the binding kind is supported; `false` when reflection
-  metadata is missing or the binding cannot be represented.
-
-Note:
-
-- Uniform buffer arrays and external textures are rejected.
-- Unbounded binding arrays use `BINDING_ARRAY_UNBOUNDED`; fixed arrays copy
-  their reflected count.
-- Storage buffer read-only access maps to `.Read_Only_Storage`; depth cubes map
-  to `.D2_Array` views.
-*/
-@(require_results)
-vk_reflected_binding_to_layout_entry :: proc(
-    binding: shader.Reflect_Binding_Info,
-    loc := #caller_location,
-) -> (
-    entry: Bind_Group_Layout_Entry,
-    ok: bool,
-) {
-    entry.binding = binding.binding
-    // Fixed arrays copy their declared length; unbounded arrays use the sentinel.
-    if binding.is_binding_array {
-        if count, fixed := binding.binding_array_size.?; fixed {
-            entry.count = count
-        } else {
-            entry.count = BINDING_ARRAY_UNBOUNDED
-        }
-    }
-
-    // Minimum binding size defaults to zero when the shader sets no minimum.
-    min_size: u64 = 0
-    if size, has_size := binding.min_binding_size.?; has_size {
-        min_size = u64(size)
-    }
-
-    // Translate each reflected binding kind into its layout variant.
-    #partial switch binding.kind {
-    case .Uniform_Buffer:
-        // Uniform buffers are never binding arrays in this backend.
-        if binding.is_binding_array {
-            return {}, false
-        }
-        entry.type = Buffer_Binding_Layout {
-            type               = .Uniform,
-            has_dynamic_offset = false,
-            min_binding_size   = min_size,
-        }
-        return entry, true
-    case .Storage_Buffer:
-        // Non-array read-only storage buffers infer the read-only layout type.
-        buffer_type: Buffer_Binding_Type = .Storage
-        if !binding.is_binding_array && binding.access == .Read {
-            buffer_type = .Read_Only_Storage
-        }
-        entry.type = Buffer_Binding_Layout {
-            type               = buffer_type,
-            has_dynamic_offset = false,
-            min_binding_size   = binding.is_binding_array ? 0 : min_size,
-        }
-        return entry, true
-    case .Sampled_Texture, .Depth_Texture:
-        // Sample type comes from the image class and scalar kind below.
-        image, has_image := binding.image.?
-        if !has_image {
-            return {}, false
-        }
-        view_dimension, multisampled := vk_image_dimension_to_view_dimension(image.dimension)
-        if image.class == .Depth {
-            if view_dimension == .Cube || view_dimension == .Cube_Array {
-                // Depth cube textures are represented as 2D arrays in WGSL.
-                view_dimension = .D2_Array
-            }
-            entry.type = Texture_Binding_Layout {
-                sample_type    = .Depth,
-                view_dimension = view_dimension,
-                multisampled   = multisampled,
-            }
-        } else {
-            sample_type := Texture_Sample_Type.Float
-            #partial switch image.scalar {
-            case .I32:
-                sample_type = .Sint
-            case .U32:
-                sample_type = .Uint
-            case .F16, .F32:
-                sample_type = .Float
-            }
-            entry.type = Texture_Binding_Layout {
-                sample_type    = sample_type,
-                view_dimension = view_dimension,
-                multisampled   = multisampled,
-            }
-        }
-        return entry, true
-    case .Storage_Texture:
-        // Storage textures require a supported format and access mode.
-        info, has_info := binding.storage_texture.?
-        if !has_info {
-            return {}, false
-        }
-        format, format_ok := vk_texel_format_to_texture_format(info.format)
-        access, access_ok := vk_access_mode_to_storage_access(info.access)
-        if !format_ok || !access_ok {
-            return {}, false
-        }
-        view_dimension, _ := vk_image_dimension_to_view_dimension(info.dimension)
-        entry.type = Storage_Texture_Binding_Layout {
-            access         = access,
-            format         = format,
-            view_dimension = view_dimension,
-        }
-        return entry, true
-    case .Sampler:
-        entry.type = Sampler_Binding_Layout {
-            type = .Filtering,
-        }
-        return entry, true
-    case .Comparison_Sampler:
-        entry.type = Sampler_Binding_Layout {
-            type = .Comparison,
-        }
-        return entry, true
-    case .Acceleration_Structure:
-        entry.type = Acceleration_Structure_Binding_Layout{}
-        return entry, true
-    case .External_Texture:
-        // External textures cannot be represented in an inferred Vulkan layout.
-        _ = loc
-        return {}, false
-    }
-    return {}, false
-}
-
-/*
-Reports whether two binding layout types carry equivalent constraints.
-
-Inputs:
-
-- `a`: First binding type variant.
-- `b`: Second binding type variant.
-
-Returns:
-
-- `true` when `a` and `b` are the same layout variant with equal fields;
-  `false` when the variants differ or any layout field differs.
-
-Note:
-
-- Visibility, binding number and array count are not part of `Binding_Type`;
-  compare those separately.
-*/
-@(require_results)
-vk_binding_type_equivalent :: proc(a, b: Binding_Type) -> bool {
-    // Compare matching concrete layout variants field-for-field.
-    #partial switch ta in a {
-    case Buffer_Binding_Layout:
-        tb, ok := b.(Buffer_Binding_Layout)
-        return ok && ta == tb
-    case Sampler_Binding_Layout:
-        tb, ok := b.(Sampler_Binding_Layout)
-        return ok && ta == tb
-    case Texture_Binding_Layout:
-        tb, ok := b.(Texture_Binding_Layout)
-        return ok && ta == tb
-    case Storage_Texture_Binding_Layout:
-        tb, ok := b.(Storage_Texture_Binding_Layout)
-        return ok && ta == tb
-    case Acceleration_Structure_Binding_Layout:
-        tb, ok := b.(Acceleration_Structure_Binding_Layout)
-        return ok && ta == tb
-    case External_Texture_Binding_Layout:
-        tb, ok := b.(External_Texture_Binding_Layout)
-        return ok && ta == tb
-    }
-    return false
-}
-
-/*
 Validates that a bind group layout entry can serve a reflected shader binding.
 
 Inputs:
@@ -934,7 +554,7 @@ vk_layout_entry_accepts_binding :: proc(
             )
             return false
         }
-        view_dimension, multisampled := vk_image_dimension_to_view_dimension(image.dimension)
+        view_dimension, multisampled := pipeline_image_dimension_to_view_dimension(image.dimension)
         if image.class == .Depth && (view_dimension == .Cube || view_dimension == .Cube_Array) {
             view_dimension = .D2_Array
         }
@@ -1009,8 +629,8 @@ vk_layout_entry_accepts_binding :: proc(
         if !has_info {
             return false
         }
-        format, format_ok := vk_texel_format_to_texture_format(info.format)
-        access, access_ok := vk_access_mode_to_storage_access(info.access)
+        format, format_ok := pipeline_ir_texel_format_to_texture_format(info.format)
+        access, access_ok := pipeline_ir_access_mode_to_storage_access(info.access)
         layout_format := entry_type.format
         if layout_format == .Undefined {
             layout_format = .RGBA8_Unorm
@@ -1019,7 +639,7 @@ vk_layout_entry_accepts_binding :: proc(
         if layout_access == .Undefined {
             layout_access = .Write_Only
         }
-        view_dimension, _ := vk_image_dimension_to_view_dimension(info.dimension)
+        view_dimension, _ := pipeline_image_dimension_to_view_dimension(info.dimension)
         if !format_ok ||
            !access_ok ||
            layout_format != format ||
@@ -1218,10 +838,9 @@ vk_pipeline_layout_validate_reflected :: proc(
 Infers a default pipeline layout from the reflected bindings and immediates
 used by the supplied stages.
 
-Bindings are grouped by bind group, duplicate bindings across stages are merged
-when their types and counts agree, and each group becomes a bind group layout
-with sorted entries. A layout with no used groups is still created so the
-caller always receives a valid pipeline layout or `{}`.
+Reflected bindings and immediates are translated into the shared inferred-layout
+input and handed to `pipeline_layout_infer`, which merges cross-stage bindings,
+sorts group entries and creates the child layouts and pipeline layout.
 
 Inputs:
 
@@ -1238,7 +857,6 @@ Returns:
 Note:
 
 - Using immediates requires the `Immediates` feature.
-- Partially created bind group layouts are released if later creation fails.
 - The returned layout owns its inferred bind group layouts so applications can
   query and bind them while the pipeline is alive.
 */
@@ -1252,23 +870,31 @@ vk_pipeline_layout_infer :: proc(
     ta := default_temp_allocator()
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
-    limits := _device_get_internal_impl(device, loc).limits
-    // Temporary per-group entry lists used while collecting reflected bindings.
-    groups: [MAX_BIND_GROUPS][dynamic]Bind_Group_Layout_Entry
-    group_used: [MAX_BIND_GROUPS]bool
-    max_group: int = -1
-    immediate_size: u32
-
+    inferred_stages: [dynamic]Pipeline_Layout_Inferred_Stage
+    inferred_stages.allocator = ta
     for stage in stages {
-        // Raw SPIR-V stages have no reflection metadata to infer from.
         if stage.reflection == nil || stage.entry == nil {
             continue
         }
-        reflection := stage.reflection
-        entry := stage.entry
-
-        // Immediates require the device feature before inference can proceed.
-        if len(entry.used_immediates) > 0 && !device_has_feature(device, .Immediates) {
+        inferred, failed_group, failed_binding, ok := pipeline_inferred_stage_from_reflection(
+            stage.reflection,
+            stage.entry,
+            stage.stage,
+            ta,
+        )
+        if !ok {
+            gpu_report_validation_error(
+                device,
+                fmt.tprintf(
+                    "cannot infer a bind group layout for shader binding %d:%d",
+                    failed_group,
+                    failed_binding,
+                ),
+                loc,
+            )
+            return {}
+        }
+        if inferred.immediate_size > 0 && !device_has_feature(device, .Immediates) {
             gpu_report_validation_error(
                 device,
                 "shader uses immediates but the [Immediates] feature is not enabled",
@@ -1276,136 +902,21 @@ vk_pipeline_layout_infer :: proc(
             )
             return {}
         }
-        for immediate_index in entry.used_immediates {
-            if int(immediate_index) >= len(reflection.immediates) {
-                continue
-            }
-            immediate := reflection.immediates[int(immediate_index)]
-            // Round each immediate requirement up to 4-byte alignment.
-            immediate_size = max(immediate_size, (immediate.layout.size + 3) & ~u32(3))
-        }
-
-        for binding_index in entry.used_bindings {
-            if int(binding_index) >= len(reflection.bindings) {
-                continue
-            }
-            binding := reflection.bindings[int(binding_index)]
-            // Enforce the device's bind group limit before allocating a group.
-            if binding.group >= limits.max_bind_groups || binding.group >= MAX_BIND_GROUPS {
-                gpu_report_validation_error(
-                    device,
-                    fmt.tprintf(
-                        "shader binding group %d exceeds the device's " +
-                        "`max_bind_groups` limit of %d",
-                        binding.group,
-                        limits.max_bind_groups,
-                    ),
-                    loc,
-                )
-                return {}
-            }
-            inferred, ok := vk_reflected_binding_to_layout_entry(binding, loc)
-            if !ok {
-                gpu_report_validation_error(
-                    device,
-                    fmt.tprintf(
-                        "cannot infer a bind group layout for shader binding %d:%d",
-                        binding.group,
-                        binding.binding,
-                    ),
-                    loc,
-                )
-                return {}
-            }
-            // Visibility starts with this stage and is merged across stages.
-            inferred.visibility = {stage.stage}
-
-            group := int(binding.group)
-            group_used[group] = true
-            max_group = max(max_group, group)
-
-            // Merge duplicate bindings only when type and count agree.
-            merged := false
-            for &existing in groups[group] {
-                if existing.binding != inferred.binding {
-                    continue
-                }
-                if !vk_binding_type_equivalent(existing.type, inferred.type) ||
-                   existing.count != inferred.count {
-                    gpu_report_validation_error(
-                        device,
-                        fmt.tprintf(
-                            "shader stages declare incompatible binding types " +
-                            "for group %d binding %d",
-                            binding.group,
-                            binding.binding,
-                        ),
-                        loc,
-                    )
-                    return {}
-                }
-                existing.visibility |= inferred.visibility
-                merged = true
-                break
-            }
-            if !merged {
-                groups[group].allocator = ta
-                append(&groups[group], inferred)
-            }
-        }
+        append(&inferred_stages, inferred)
     }
 
-    // No reflected bindings: create an empty layout carrying only immediates.
-    if max_group < 0 {
-        return vk_create_pipeline_layout(device, {
-                label          = label,
-                immediate_size = immediate_size,
-            }, loc)
-    }
-
-    // Build one sorted bind group layout per used group.
-    group_layouts := make([]Bind_Group_Layout, max_group + 1, ta)
-    for group in 0 ..< max_group + 1 {
-        if !group_used[group] || len(groups[group]) == 0 {
-            continue
-        }
-        entries := groups[group][:]
-        slice.sort_by(entries, proc(a, b: Bind_Group_Layout_Entry) -> bool {
-            return a.binding < b.binding
-        })
-        group_layouts[group] = device_create_bind_group_layout(device, {
-                entries = entries,
-            }, loc)
-        if group_layouts[group] == {} {
-            // Release layouts created before this failure.
-            for previous in 0 ..< group {
-                if group_layouts[previous] != {} {
-                    vk_bind_group_layout_release(group_layouts[previous], loc)
-                }
-            }
-            return {}
-        }
-    }
-
-    layout := vk_create_pipeline_layout(device, {
-            label              = label,
-            bind_group_layouts = group_layouts,
-            immediate_size     = immediate_size,
-        }, loc)
+    layout := pipeline_layout_infer(
+        device,
+        inferred_stages[:],
+        {
+            label           = label,
+            keep_child_refs = true,
+        },
+        loc,
+    )
     if layout == {} {
-        // Release all inferred child layouts when pipeline layout creation fails.
-        for group_layout in group_layouts {
-            if group_layout != {} {
-                vk_bind_group_layout_release(group_layout, loc)
-            }
-        }
         return {}
     }
-
-    // Keep the creation-time references alive: the inferred bind group layouts
-    // are exposed through `pipeline_get_bind_group_layout`, so applications
-    // create bind groups from them while the pipeline is alive. The pipeline
-    // layout releases them when it is destroyed.
     layout_impl := vk_pipeline_layout_get_impl(layout, loc)
     layout_impl.owns_bind_group_layouts = true
     return layout

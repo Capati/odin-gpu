@@ -8,8 +8,8 @@ Module-scope declarations of the HLSL backend.
 This file turns the scanned module into the declarations a shader needs: the
 register of every resource and uniform buffer, the internal constants buffer
 that carries immediates and builtins, named and override constants, private
-globals, struct types and the binding sidecar that travels next to the
-generated source.
+globals, struct types and the structured binding metadata emitted alongside
+the generated source.
 
 Two conventions run through it. Register assignment is decided once, in
 `hlsl_prepare_bindings` and `hlsl_prepare_uniform_buffers`, and every writer
@@ -1053,7 +1053,7 @@ Each record carries the cbuffer name, the instance name, whether the buffer has
 to go through the decomposed block representation and, for a buffer whose whole
 value is a matrix, whether that matrix is a tight one with inline columns. The
 records are sorted by group and binding, which keeps both the generated source
-and the sidecar deterministic.
+and structured metadata deterministic.
 
 Inputs:
 
@@ -1123,7 +1123,7 @@ hlsl_prepare_uniform_buffers :: proc(e: ^Hlsl_Emitter) -> bool {
         append(&e.ubos, info)
     }
 
-    // Sort UBOs by (group, binding) for deterministic output and sidecars.
+    // Sort UBOs by (group, binding) for deterministic output and metadata.
     for i in 1 ..< len(e.ubos) {
         key := e.ubos[i]
         key_g := e.m.globals[int(key.global)]
@@ -2100,44 +2100,7 @@ hlsl_emit_preamble_declarations :: proc(e: ^Hlsl_Emitter) {
 }
 
 /*
-Returns the sidecar spelling of a shader stage.
-
-Inputs:
-
-- `stage`: stage to name.
-
-Returns:
-
-- The lowercase stage name the sidecar parser expects, or `unknown` for a stage
-  without one.
-*/
-hlsl_stage_sidecar_name :: proc(stage: Ir_Shader_Stage) -> string {
-    switch stage {
-    case .Vertex:
-        // The names match what the sidecar parser expects.
-        return "vertex"
-    case .Fragment:
-        return "fragment"
-    case .Compute:
-        return "compute"
-    case .Task:
-        return "task"
-    case .Mesh:
-        return "mesh"
-    case .Ray_Generation:
-        return "ray_generation"
-    case .Miss:
-        return "miss"
-    case .Any_Hit:
-        return "any_hit"
-    case .Closest_Hit:
-        return "closest_hit"
-    }
-    return "unknown"
-}
-
-/*
-Returns the sidecar suffix of a shader model.
+Returns the shader model suffix used by profile names.
 
 Inputs:
 
@@ -2214,7 +2177,7 @@ hlsl_profile_name :: proc(stage: Ir_Shader_Stage, model: Hlsl_Shader_Model) -> s
 }
 
 /*
-Collects the input sidecar entries of one entry point input.
+Collects the structured vertex-input entries of one entry point input.
 
 A value bound through `@location` becomes one entry; a struct input is walked
 member by member. Matrices and aggregates have no single component mask and
@@ -2222,18 +2185,17 @@ contribute nothing, and a builtin has no input layout at all.
 
 Inputs:
 
-- `sb`: builder of the sidecar; unused, kept for the symmetric signature.
 - `e`: emitter holding the module.
 - `ty`: type of the input value or struct.
 - `binding`: binding of the input, if it has one.
 - `entries`: list the collected entries are appended to.
 */
-hlsl_append_input_sidecar :: proc(
-    sb: ^strings.Builder,
+@(private = "package")
+hlsl_append_vertex_input :: proc(
     e: ^Hlsl_Emitter,
     ty: Ir_Type_Handle,
     binding: Maybe(Ir_Io_Binding),
-    entries: ^[dynamic]Hlsl_Input_Sidecar_Entry,
+    entries: ^[dynamic]Hlsl_Vertex_Input_Entry,
 ) {
     // A bound value contributes one entry; a struct is walked instead.
     if b, has := binding.?; has {
@@ -2257,7 +2219,7 @@ hlsl_append_input_sidecar :: proc(
             if shape.kind == .Vector {
                 mask = (1 << uint(shape.size)) - 1
             }
-            append(entries, Hlsl_Input_Sidecar_Entry {
+            append(entries, Hlsl_Vertex_Input_Entry {
                 location  = loc.location,
                 component = component,
                 mask      = mask,
@@ -2270,173 +2232,23 @@ hlsl_append_input_sidecar :: proc(
     }
     if st, is_struct := ir_type_get(e.m, ty).inner.(Ir_Struct_Type); is_struct {
         for member in st.members {
-            hlsl_append_input_sidecar(sb, e, member.ty, member.binding, entries)
+            hlsl_append_vertex_input(e, member.ty, member.binding, entries)
         }
     }
 }
 
 /*
-One input sidecar entry of a vertex shader.
+One structured vertex-input entry of a shader.
 
 Entries describe the input layout the consumer needs: the shader location, the
 component type letter and the mask of components the input reads.
 */
-Hlsl_Input_Sidecar_Entry :: struct {
+@(private = "package")
+Hlsl_Vertex_Input_Entry :: struct {
     // Shader location the entry was bound to.
     location:  u32,
     // Component type letter: `f`, `s` or `u`.
     component: string,
     // Bit mask of the components the input reads.
     mask:      int,
-}
-
-/*
-Returns the sidecar spelling of an HLSL compiler selection.
-
-Inputs:
-
-- `compiler`: compiler to name.
-
-Returns:
-
-- The compiler name the sidecar parser expects.
-*/
-hlsl_compiler_sidecar_name :: proc(compiler: Hlsl_Compiler) -> string {
-    // The names match what the sidecar parser expects.
-    switch compiler {
-    case .Fxc:
-        return "fxc"
-    case .Dxc_2018:
-        return "dxc_2018"
-    case .Dxc_2021:
-        return "dxc_2021"
-    }
-    return "fxc"
-}
-
-/*
-Builds the binding sidecar text of one shader variant.
-
-The sidecar lists the stage, entry point, profile and compiler, the internal
-constants placement, the immediate block, the workgroup size, the builtin flags,
-the external texture placement, the unique resource registers, the vertex input
-layout and one line of binding metadata per assigned resource.
-
-Inputs:
-
-- `e`: emitter holding the prepared bindings, options and entry point.
-
-Returns:
-
-- The complete sidecar text, allocated with the temporary allocator.
-*/
-hlsl_build_binding_sidecar :: proc(e: ^Hlsl_Emitter) -> string {
-    sb := strings.builder_make(context.temp_allocator)
-    if e.options.binding_spaces {
-        strings.write_string(&sb, HLSL_SIDECAR_HEADER)
-    } else {
-        strings.write_string(&sb, "# oda dxbc bindings v2")
-    }
-    strings.write_byte(&sb, '\n')
-    fmt.sbprintf(&sb, "stage %s\n", hlsl_stage_sidecar_name(e.ep.stage))
-    fmt.sbprintf(&sb, "entry %s\n", e.ep.name)
-    fmt.sbprintf(&sb, "hlsl_entry oda_main\n")
-    fmt.sbprintf(&sb, "profile %s\n", hlsl_profile_name(e.ep.stage, e.options.shader_model))
-    fmt.sbprintf(&sb, "compiler %s\n", hlsl_compiler_sidecar_name(e.options.compiler))
-    fmt.sbprintf(&sb, "special %d %d\n", e.internal_space, e.internal_register)
-    if e.has_immediate {
-        fmt.sbprintf(
-            &sb,
-            "immediate %d %d %d\n",
-            e.internal_space,
-            e.internal_register,
-            e.immediate_size,
-        )
-    }
-    if e.ep.stage == .Compute {
-        fmt.sbprintf(
-            &sb,
-            "workgroup %d %d %d\n",
-            e.ep.workgroup_size[0],
-            e.ep.workgroup_size[1],
-            e.ep.workgroup_size[2],
-        )
-    }
-    fmt.sbprintf(
-        &sb,
-        "builtins %d %d %d\n",
-        e.uses_vertex_id ? 1 : 0,
-        e.uses_instance_id ? 1 : 0,
-        e.has_offset_contract ? 1 : 0,
-    )
-    // External texture expansion metadata. Comment lines are accepted by the
-    // D3D11 sidecar parser and carry the complete 3-plane + params placement
-    // for D3D12-ready consumers.
-    for info in e.external_textures {
-        fmt.sbprintf(
-            &sb,
-            "# oda external %d %d %d %d %d %d %d %d %d %d\n",
-            info.group,
-            info.binding,
-            info.planes[0].space,
-            info.planes[0].register,
-            info.planes[1].space,
-            info.planes[1].register,
-            info.planes[2].space,
-            info.planes[2].register,
-            info.params.space,
-            info.params.register,
-        )
-    }
-    // Resource list (unique class + register pairs).
-    for a in e.bindings {
-        resource_class := a.class
-        switch resource_class {
-        case 'b', 't', 's', 'u':
-        case:
-            continue
-        }
-        if e.options.binding_spaces {
-            fmt.sbprintf(&sb, "resource %c %d %d\n", resource_class, a.space, a.register)
-        } else {
-            fmt.sbprintf(&sb, "resource %c %d\n", resource_class, a.register)
-        }
-    }
-    if e.ep.stage == .Vertex {
-        entries: [dynamic]Hlsl_Input_Sidecar_Entry
-        entries.allocator = context.temp_allocator
-        for arg in e.entry_fn.arguments {
-            hlsl_append_input_sidecar(&sb, e, arg.ty, arg.binding, &entries)
-        }
-        // Match D3D11 input metadata order with shader_location.
-        for i in 1 ..< len(entries) {
-            key := entries[i]
-            j := i
-            for j > 0 && entries[j - 1].location > key.location {
-                entries[j] = entries[j - 1]
-                j -= 1
-            }
-            entries[j] = key
-        }
-        for entry in entries {
-            fmt.sbprintf(
-                &sb,
-                "input TEXCOORD %d %s %d %d\n",
-                entry.location,
-                entry.component,
-                entry.mask,
-                entry.location,
-            )
-        }
-    }
-    if e.options.binding_spaces {
-        for a in e.bindings {
-            fmt.sbprintf(&sb, "%d %d %c %d %d\n", a.group, a.binding, a.class, a.space, a.register)
-        }
-    } else {
-        for a in e.bindings {
-            fmt.sbprintf(&sb, "%d %d %c %d\n", a.group, a.binding, a.class, a.register)
-        }
-    }
-    return strings.to_string(sb)
 }

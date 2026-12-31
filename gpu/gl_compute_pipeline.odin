@@ -113,7 +113,7 @@ Applies a compute variant's binding metadata to a linked program.
 Inputs:
 
 - `device`: Device used to report validation errors.
-- `bindings`: Parsed sidecar metadata of the compute variant.
+- `bindings`: Structured binding metadata of the compute variant.
 - `layout_impl`: Resolved pipeline layout, or `nil` for the empty layout.
 - `program`: Linked GL program whose bindings are patched.
 - `link_state`: Output texture-unit, sampler and texture-source assignments.

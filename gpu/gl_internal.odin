@@ -12,8 +12,8 @@ import gl "lib/gl"
 WebGL2/GLES backend definitions shared by every file of the backend.
 
 Holds the backend's fixed slot limits, the typed handle-map keys and resource
-table aliases for every GLES object, the shader-binding metadata parsed from
-`.glsl.bindings` sidecars, the context capability record probed at adapter
+table aliases for every GLES object, structured shader-binding metadata, the
+context capability record probed at adapter
 creation, and the small helpers used across the backend for extension lookup,
 bit counting, canvas-selector comparison and owned label replacement.
 */
@@ -438,9 +438,7 @@ Handle-to-implementation table for GLES queues.
 GL_DHM_Queues                 :: DHM_Resource(GL_Queue_Impl, GL_Queue_Handle)
 
 /*
-Binding info parsed from the `.glsl.bindings` sidecar of a GLSL ES shader.
-
-Describes one uniform block and the interface it binds to.
+Binding metadata for one uniform block and the interface it binds to.
 */
 GL_Shader_Binding_Block :: struct {
     // Bind group index the block belongs to.
@@ -455,10 +453,8 @@ GL_Shader_Binding_Block :: struct {
 }
 
 /*
-Binding info parsed from the `.glsl.bindings` sidecar of a GLSL ES shader.
-
-Describes one storage image binding and the shader-visible shape the pipeline
-layout must match.
+Binding metadata for one storage image and the shader-visible shape the
+pipeline layout must match.
 */
 GL_Shader_Binding_Image :: struct {
     // Bind group index of the storage image.
@@ -476,9 +472,8 @@ GL_Shader_Binding_Image :: struct {
 }
 
 /*
-Binding info parsed from the `.glsl.bindings` sidecar of a GLSL ES shader.
-
-Describes one texture binding and its optional paired sampler binding.
+Binding metadata for one texture binding and its optional paired sampler
+binding.
 */
 GL_Shader_Binding_Sampler :: struct {
     // Bind group index of the sampled texture.
@@ -547,7 +542,7 @@ GL_Immediate_Kind :: enum u8 {
 }
 
 /*
-One immediate-data leaf parsed from the `.glsl.bindings` sidecar.
+One structured immediate-data leaf.
 */
 GL_Shader_Immediate :: struct {
     // Byte offset inside the immediate data block.
@@ -575,14 +570,14 @@ GL_Immediate_Desc :: struct {
 }
 
 /*
-Parsed `.glsl.bindings` (v2) sidecar metadata for one GLSL ES shader stage.
+Structured binding metadata for one GLSL ES shader stage.
 
-The WebGL2 backend has no reflection, so the compiler reads the binding table
-from this metadata instead; v2 records also carry the shader-visible sampler
-and storage shape used to validate pipeline layouts.
+The WebGL2 backend has no reflection, so the compiler supplies this metadata
+instead; it carries the binding table plus the shader-visible sampler and
+storage shape used to validate pipeline layouts.
 */
 GL_Shader_Bindings :: struct {
-    // Whether a sidecar was present and parsed for the shader.
+    // Whether binding metadata is available for the shader.
     has_metadata: bool,
     // Shader stage the metadata describes.
     stage:        Shader_Stage,

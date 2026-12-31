@@ -345,7 +345,7 @@ Inputs:
 
 - `device`: Device used to report validation errors.
 - `layout_impl`: Resolved pipeline layout, or `nil` for the empty layout.
-- `bindings`: Binding metadata parsed from the variant's sidecar.
+- `bindings`: Structured binding metadata of the variant.
 - `stage`: Shader stage the variant compiles for.
 - `layout_empty`: Whether the pipeline was created without a layout.
 
@@ -374,7 +374,7 @@ gl_validate_module_bindings_layout :: proc(
         if !layout_empty && gl_layout_has_entries(layout_impl) {
             gpu_report_validation_error(
                 device,
-                "shader module uses resources but has no GLSL ES binding sidecar",
+                "shader module uses resources but has no GLSL ES binding metadata",
                 loc,
             )
             return false
@@ -617,7 +617,7 @@ Collects the active immediate uniform locations of a linked GL program.
 Inputs:
 
 - `program`: Linked GL program.
-- `bindings`: Parsed sidecar metadata of one stage.
+- `bindings`: Structured binding metadata of one stage.
 - `out`: Destination list receiving resolved descriptors.
 
 Note:
@@ -982,7 +982,7 @@ gl_link_render_program :: proc(
         device: Device,
         loc := #caller_location,
     ) -> bool {
-        // No sidecar metadata means there is nothing to bind or check.
+        // No binding metadata means there is nothing to bind or check.
         if !bindings.has_metadata {
             return true
         }

@@ -8,8 +8,8 @@ import artifact "artifact"
 /*
 Builds the structured D3D11 metadata of one finished HLSL variant.
 
-The arrays and strings are allocated with the temporary allocator, matching the
-sidecar builder. `hlsl_metadata_clone` deep-copies them into a result allocator.
+The arrays and strings are allocated with the temporary allocator;
+`hlsl_metadata_clone` deep-copies them into a result allocator.
 */
 hlsl_build_metadata :: proc(e: ^Hlsl_Emitter) -> artifact.D3D11_Entry_Metadata {
     ta := context.temp_allocator
@@ -115,12 +115,12 @@ hlsl_build_metadata :: proc(e: ^Hlsl_Emitter) -> artifact.D3D11_Entry_Metadata {
     meta.resources = resources[:]
     meta.external_textures = external_textures[:]
 
-    // Vertex inputs are collected in location order, matching the sidecar.
+    // Vertex inputs are collected and sorted by shader location.
     if e.ep.stage == .Vertex {
-        entries: [dynamic]Hlsl_Input_Sidecar_Entry
+        entries: [dynamic]Hlsl_Vertex_Input_Entry
         entries.allocator = ta
         for arg in e.entry_fn.arguments {
-            hlsl_append_input_sidecar(nil, e, arg.ty, arg.binding, &entries)
+            hlsl_append_vertex_input(e, arg.ty, arg.binding, &entries)
         }
         for i in 1 ..< len(entries) {
             key := entries[i]

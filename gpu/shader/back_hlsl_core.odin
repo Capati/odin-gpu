@@ -10,7 +10,8 @@ import artifact "artifact"
 Public entry points and shared state of the HLSL backend.
 
 `hlsl_compile` turns a lowered `Ir_Module` into one `Hlsl_Output` per entry point: the generated
-HLSL source plus the binding sidecar the Direct3D backend reads to place resources. This file
+HLSL source plus the structured binding metadata the Direct3D backend reads to place resources.
+This file
 holds the options, the result type that owns the generated text, the emitter state every other
 HLSL file shares, and the diagnostic helpers that report unsupported features.
 
@@ -63,8 +64,8 @@ HLSL compiler family the generated source is meant to be compiled with.
 Note:
 
 - Only the fact that the compiler is not FXC matters for code generation: it enables the shader
-  model 6 features. The concrete value selects the profile and compiler lines of the binding
-  sidecar.
+  model 6 features. The concrete value participates in profile selection for tooling and
+  validation.
 */
 Hlsl_Compiler :: enum u8 {
     // Direct3D 11 compiler: shader model 5 only, no 64-bit integers.
@@ -83,7 +84,7 @@ Hlsl_Options :: struct {
     // entry points of the module are compiled.
     entry_point:                  string,
     // Shader model and compiler family of the generated HLSL. Together they
-    // decide which scalar types the target accepts and the sidecar profile line.
+    // decide which scalar types the target accepts and the profile name.
     shader_model:                 Hlsl_Shader_Model,
     // Compiler family the generated source is written for.
     compiler:                     Hlsl_Compiler,
@@ -177,8 +178,8 @@ One allocated resource binding, in bind-group order.
 
 Note:
 
-- The binder appends one entry per resource while it walks the globals, and the sidecar writer
-  emits them in that same order.
+- The binder appends one entry per resource while it walks the globals, and
+  structured metadata records them in that same order.
 */
 Hlsl_Binding_Assign :: struct {
     // Global the resource belongs to.
@@ -223,8 +224,8 @@ Hlsl_Query_Helper :: struct {
 }
 
 /*
-One HLSL shader variant (one entry point and one stage) together with the binding sidecar
-consumed by the Direct3D 11 backend.
+One HLSL shader variant (one entry point and one stage) together with the
+structured binding metadata consumed by the Direct3D 11 backend.
 */
 Hlsl_Output :: struct {
     // Name of the WGSL entry point this variant was built for.
@@ -233,14 +234,12 @@ Hlsl_Output :: struct {
     stage:       Ir_Shader_Stage,
     // Generated HLSL source for the entry point.
     source:      string,
-    // Binding sidecar consumed by the Direct3D backend.
-    bindings:    string,
-    // Structured binding metadata for package emission.
+    // Structured binding metadata for the backend and package emission.
     metadata:    artifact.D3D11_Entry_Metadata,
 }
 
 /*
-Hlsl_Result owns the generated HLSL sources, binding sidecars and diagnostics.
+Hlsl_Result owns the generated HLSL sources, binding metadata and diagnostics.
 */
 Hlsl_Result :: struct {
     // One variant per compiled entry point.
@@ -268,7 +267,6 @@ hlsl_result_destroy :: proc(result: ^Hlsl_Result) {
     for output in result.outputs {
         delete(output.entry_point, result.allocator)
         delete(output.source, result.allocator)
-        delete(output.bindings, result.allocator)
         hlsl_metadata_destroy(output.metadata, result.allocator)
     }
     delete(result.outputs)
@@ -301,12 +299,6 @@ hlsl_result_ok :: proc(result: ^Hlsl_Result) -> bool {
 }
 
 /*
-Header line of the D3D12-style binding sidecar, which carries register spaces. The flat D3D11
-sidecar starts with "# oda dxbc bindings v2" instead.
-*/
-HLSL_SIDECAR_HEADER :: "# oda hlsl bindings v1"
-
-/*
 One finished variant before it is copied into the result's allocator.
 
 Note:
@@ -321,9 +313,7 @@ Hlsl_Temp_Output :: struct {
     stage:       Ir_Shader_Stage,
     // Generated HLSL source.
     source:      string,
-    // Binding sidecar for the Direct3D backend.
-    bindings:    string,
-    // Structured binding metadata for package emission.
+    // Structured binding metadata for the backend and package emission.
     metadata:    artifact.D3D11_Entry_Metadata,
 }
 
@@ -471,7 +461,7 @@ Hlsl_Emitter :: struct {
     sampler_pair_seen:       map[Hlsl_Sampler_Pair_Key]bool,
     // HLSL names assigned to each recorded texture/sampler pair.
     sampler_pair_names:      map[Hlsl_Sampler_Pair_Key]string,
-    // Sampler metadata emitted into the binding sidecar.
+    // Sampler metadata emitted into structured binding metadata.
     sampler_uniforms:        [dynamic]Hlsl_Sampler_Uniform,
     // Textures used without a paired sampler.
     texture_standalone:      map[Ir_Global_Handle]bool,
@@ -891,7 +881,6 @@ hlsl_compile :: proc(m: ^Ir_Module, options := HLSL_OPTIONS_DEFAULT) -> Hlsl_Res
             entry_point = strings.clone(output.entry_point, result.allocator),
             stage       = output.stage,
             source      = strings.clone(output.source, result.allocator),
-            bindings    = strings.clone(output.bindings, result.allocator),
             metadata    = hlsl_metadata_clone(output.metadata, result.allocator),
         })
     }
@@ -912,8 +901,8 @@ Inputs:
 
 Returns:
 
-- The variant, with the source and sidecar borrowed from temporary memory, and true; or an empty
-  variant and false after reporting a diagnostic.
+- The variant, with the source and metadata borrowed from temporary memory, and
+  true; or an empty variant and false after reporting a diagnostic.
 */
 hlsl_compile_entry_point :: proc(
     m: ^Ir_Module,
@@ -943,7 +932,6 @@ hlsl_compile_entry_point :: proc(
         entry_point = ep.name,
         stage       = ep.stage,
         source      = strings.to_string(sb^),
-        bindings    = hlsl_build_binding_sidecar(&e),
         metadata    = hlsl_build_metadata(&e),
     }
     return output, true

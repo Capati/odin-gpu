@@ -2,6 +2,8 @@ package shader
 import "core:fmt"
 import "core:strings"
 
+import artifact "artifact"
+
 /*
 Module-scope declarations for the GLSL ES 3.00 backend.
 
@@ -914,8 +916,8 @@ Returns:
 
 Note:
 
-- Blocks are sorted by (group, binding) so the generated source and the
-  sidecar are deterministic, and `e.ubo_by_global` is rebuilt afterwards.
+- Blocks are sorted by (group, binding) so the generated source and metadata
+  are deterministic, and `e.ubo_by_global` is rebuilt afterwards.
 */
 glsl_prepare_uniform_buffers :: proc(e: ^Glsl_Emitter) -> bool {
     for i in 0 ..< len(e.m.globals) {
@@ -927,7 +929,7 @@ glsl_prepare_uniform_buffers :: proc(e: ^Glsl_Emitter) -> bool {
         if g.address_space != .Uniform {
             continue
         }
-        // Every uniform buffer needs a group/binding for the block name and sidecar.
+        // Every uniform buffer needs a group/binding for the block name and metadata.
         rb, rb_ok := glsl_binding_for_global(g^)
         if !rb_ok {
             glsl_emit_error(e, g.span, "uniform buffer '%s' has no binding", g.name)
@@ -976,7 +978,7 @@ glsl_prepare_uniform_buffers :: proc(e: ^Glsl_Emitter) -> bool {
         append(&e.ubos, info)
     }
 
-    // Insertion sort by (group, binding): deterministic source and sidecar order.
+    // Insertion sort by (group, binding): deterministic source and metadata order.
     for i in 1 ..< len(e.ubos) {
         key := e.ubos[i]
         key_g := e.m.globals[int(key.global)]
@@ -1003,28 +1005,75 @@ glsl_prepare_uniform_buffers :: proc(e: ^Glsl_Emitter) -> bool {
 }
 
 /*
-Returns the sidecar scalar token for an immediate leaf.
-
-Inputs:
-
-- `kind`: IR scalar kind.
-
-Returns:
-
-- `"f32"`, `"i32"`, `"u32"`, or `""` when the kind has no GLSL uniform
-  representation.
+Returns the structured metadata kind of a scalar immediate leaf.
 */
-glsl_immediate_scalar_token :: proc(kind: Ir_Scalar_Kind) -> string {
+@(private = "file")
+glsl_immediate_scalar_kind :: proc(kind: Ir_Scalar_Kind) -> (artifact.Immediate_Kind, bool) {
     switch kind {
     case .F32:
-        return "f32"
+        return .F32, true
     case .I32:
-        return "i32"
+        return .I32, true
     case .U32:
-        return "u32"
+        return .U32, true
     case .Bool, .F16, .I64, .U64, .F64:
     }
-    return ""
+    return .F32, false
+}
+
+@(private = "file")
+glsl_immediate_vector_kind :: proc(
+    scalar: Ir_Scalar_Kind,
+    size: u8,
+) -> (artifact.Immediate_Kind, bool) {
+    #partial switch scalar {
+    case .F32:
+        switch size {
+        case 2: return .F32x2, true
+        case 3: return .F32x3, true
+        case 4: return .F32x4, true
+        }
+    case .I32:
+        switch size {
+        case 2: return .I32x2, true
+        case 3: return .I32x3, true
+        case 4: return .I32x4, true
+        }
+    case .U32:
+        switch size {
+        case 2: return .U32x2, true
+        case 3: return .U32x3, true
+        case 4: return .U32x4, true
+        }
+    }
+    return .F32, false
+}
+
+@(private = "file")
+glsl_immediate_matrix_kind :: proc(
+    columns, rows: u8,
+) -> (artifact.Immediate_Kind, bool) {
+    switch columns {
+    case 2:
+        switch rows {
+        case 2: return .Mat2x2, true
+        case 3: return .Mat2x3, true
+        case 4: return .Mat2x4, true
+        }
+    case 3:
+        switch rows {
+        case 2: return .Mat3x2, true
+        case 3: return .Mat3x3, true
+        case 4: return .Mat3x4, true
+        }
+    case 4:
+        switch rows {
+        case 2: return .Mat4x2, true
+        case 3: return .Mat4x3, true
+        case 4: return .Mat4x4, true
+        }
+    }
+    return .F32, false
 }
 
 /*
@@ -1057,8 +1106,8 @@ glsl_collect_immediate_items :: proc(
     t := ir_type_get(e.m, ty)
     #partial switch inner in t.inner {
     case Ir_Scalar_Type:
-        token := glsl_immediate_scalar_token(inner.kind)
-        if token == "" {
+        kind, kind_ok := glsl_immediate_scalar_kind(inner.kind)
+        if !kind_ok {
             glsl_emit_unsupported(
                 e,
                 span,
@@ -1070,13 +1119,13 @@ glsl_collect_immediate_items :: proc(
         append(&e.immediates, Glsl_Immediate_Item {
             offset     = base_offset,
             size_bytes = 4,
-            kind       = token,
+            kind       = kind,
             path       = path,
         })
         return true
     case Ir_Vector_Type:
-        token := glsl_immediate_scalar_token(inner.scalar)
-        if token == "" {
+        kind, kind_ok := glsl_immediate_vector_kind(inner.scalar, inner.size)
+        if !kind_ok {
             glsl_emit_unsupported(
                 e,
                 span,
@@ -1088,7 +1137,7 @@ glsl_collect_immediate_items :: proc(
         append(&e.immediates, Glsl_Immediate_Item {
             offset     = base_offset,
             size_bytes = u32(inner.size) * 4,
-            kind       = fmt.aprintf("%sx%d", token, inner.size, allocator = context.temp_allocator),
+            kind       = kind,
             path       = path,
         })
         return true
@@ -1101,7 +1150,8 @@ glsl_collect_immediate_items :: proc(
             )
             return false
         }
-        if inner.columns < 2 || inner.columns > 4 || inner.rows < 2 || inner.rows > 4 {
+        kind, kind_ok := glsl_immediate_matrix_kind(inner.columns, inner.rows)
+        if !kind_ok {
             glsl_emit_unsupported(e, span, "GLSL ES 3.00 immediates do not support this matrix shape")
             return false
         }
@@ -1111,7 +1161,7 @@ glsl_collect_immediate_items :: proc(
         append(&e.immediates, Glsl_Immediate_Item {
             offset     = base_offset,
             size_bytes = u32(inner.columns) * col_stride,
-            kind       = fmt.aprintf("mat%dx%d", inner.columns, inner.rows, allocator = context.temp_allocator),
+            kind       = kind,
             path       = path,
         })
         return true
@@ -2327,174 +2377,4 @@ glsl_emit_preamble_declarations :: proc(e: ^Glsl_Emitter) {
        len(e.images) > 0 {
         strings.write_byte(sb, '\n')
     }
-}
-
-/*
-Returns the sidecar dimension token for an image dimension.
-*/
-glsl_sidecar_dimension_token :: proc(dimension: Ir_Image_Dimension) -> string {
-    switch dimension {
-    case .D1:
-        return "1d"
-    case .D2:
-        return "2d"
-    case .D2_Array:
-        return "2d-array"
-    case .D3:
-        return "3d"
-    case .Cube:
-        return "cube"
-    case .Cube_Array:
-        return "cube-array"
-    case .D2_Multisampled:
-        return "2d-ms"
-    }
-    return "undefined"
-}
-
-/*
-Returns the sidecar sample-type token for a combined sampler uniform:
-`depth`, `i32`, `u32` or `f32`.
-*/
-glsl_sidecar_sample_token :: proc(su: Glsl_Sampler_Uniform) -> string {
-    if su.is_depth {
-        return "depth"
-    }
-    #partial switch su.scalar {
-    case .I32:
-        return "i32"
-    case .U32:
-        return "u32"
-    }
-    return "f32"
-}
-
-/*
-Returns the sidecar token for a storage texture or storage buffer access mode.
-*/
-glsl_sidecar_access_token :: proc(access: Ir_Access_Mode) -> string {
-    switch access {
-    case .Read:
-        return "read"
-    case .Write:
-        return "write"
-    case .Read_Write:
-        return "read-write"
-    case .Atomic:
-        return "atomic"
-    }
-    return "read-write"
-}
-
-/*
-Builds the binding sidecar consumed by the GL/WebGL2 runtime.
-
-Inputs:
-
-- `e`: emitter whose `ubos` and `sampler_uniforms` are final.
-
-Returns:
-
-- Temp-allocated text: the `GLSL_SIDECAR_HEADER` line, `stage`/`entry`
-  lines, one `block group binding name` line per uniform block, one
-  `ssbo group binding name access` line per storage block, one
-  `image group binding name dimension format access` line per storage image and
-  one `sampler tex_group tex_binding smp_group smp_binding name dimension sample
-  comparison` line per sampler uniform (`-` when the texture has no sampler).
-*/
-glsl_build_binding_sidecar :: proc(e: ^Glsl_Emitter) -> string {
-    // Header line plus one record per binding.
-    sb := strings.builder_make(context.temp_allocator)
-    strings.write_string(&sb, GLSL_SIDECAR_HEADER)
-    strings.write_byte(&sb, '\n')
-    ir_stage_name := "fragment"
-    #partial switch e.ep.stage {
-    case .Vertex:
-        ir_stage_name = "vertex"
-    case .Fragment:
-        ir_stage_name = "fragment"
-    case .Compute:
-        ir_stage_name = "compute"
-    }
-    fmt.sbprintf(&sb, "stage %s\n", ir_stage_name)
-    fmt.sbprintf(&sb, "entry %s\n", e.ep.name)
-    if e.immediate_size > 0 {
-        fmt.sbprintf(&sb, "immediate_size %d\n", e.immediate_size)
-    }
-
-    // Uniform blocks in emit order (already sorted).
-    for ubo in e.ubos {
-        g := e.m.globals[int(ubo.global)]
-        rb := g.binding.? or_else Ir_Resource_Binding{}
-        fmt.sbprintf(&sb, "block %d %d %s\n", rb.group, rb.binding, ubo.block_name)
-    }
-    // Immediate-data uniform leaves in declaration order.
-    for item in e.immediates {
-        fmt.sbprintf(
-            &sb,
-            "immediate %d %d %s %s\n",
-            item.offset,
-            item.size_bytes,
-            item.kind,
-            item.path,
-        )
-    }
-    // Storage buffer blocks in emit order (already sorted).
-    for ssbo in e.ssbos {
-        g := e.m.globals[int(ssbo.global)]
-        rb := g.binding.? or_else Ir_Resource_Binding{}
-        fmt.sbprintf(
-            &sb,
-            "ssbo %d %d %s %s\n",
-            rb.group,
-            rb.binding,
-            ssbo.block_name,
-            glsl_sidecar_access_token(g.access),
-        )
-    }
-    // Storage image uniforms in emit order.
-    for img in e.images {
-        fmt.sbprintf(
-            &sb,
-            "image %d %d %s %s %s %s\n",
-            img.group,
-            img.binding,
-            img.name,
-            glsl_sidecar_dimension_token(img.dimension),
-            img.glsl_format,
-            glsl_sidecar_access_token(img.access),
-        )
-    }
-    // Sampler bindings; standalone textures use `-` for the sampler.
-    for su in e.sampler_uniforms {
-        dimension := glsl_sidecar_dimension_token(su.dimension)
-        sample := glsl_sidecar_sample_token(su)
-        comparison := su.has_sampler && su.comparison ? "comparison" : "-"
-        if su.has_sampler {
-            fmt.sbprintf(
-                &sb,
-                "sampler %d %d %d %d %s %s %s %s\n",
-                su.texture_group,
-                su.texture_binding,
-                su.sampler_group,
-                su.sampler_binding,
-                su.name,
-                dimension,
-                sample,
-                comparison,
-            )
-        } else {
-            fmt.sbprintf(
-                &sb,
-                "sampler %d %d - - %s %s %s %s\n",
-                su.texture_group,
-                su.texture_binding,
-                su.name,
-                dimension,
-                sample,
-                comparison,
-            )
-        }
-    }
-    return strings.to_string(sb)
 }

@@ -364,8 +364,7 @@ Inputs:
 Note:
 
 - Allocating names before emission makes the mapping independent of emission
-  order, so the generated text is deterministic and the binding sidecar can
-  list globals in a stable order.
+  order, so the generated text and binding metadata are deterministic.
 */
 glsl_prepare_module_names :: proc(e: ^Glsl_Emitter) {
     // Struct type names, in type index order.

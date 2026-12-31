@@ -8,8 +8,8 @@ import artifact "artifact"
 /*
 Builds the structured GL metadata of one finished GLSL variant.
 
-The arrays and strings are allocated with the temporary allocator, matching the
-sidecar builder. `glsl_metadata_clone` deep-copies them into a result allocator.
+The arrays and strings are allocated with the temporary allocator;
+`glsl_metadata_clone` deep-copies them into a result allocator.
 */
 glsl_build_metadata :: proc(e: ^Glsl_Emitter) -> artifact.GL_Entry_Metadata {
     ta := context.temp_allocator
@@ -88,11 +88,10 @@ glsl_build_metadata :: proc(e: ^Glsl_Emitter) -> artifact.GL_Entry_Metadata {
 
     immediates := make([dynamic]artifact.GL_Immediate, 0, len(e.immediates), ta)
     for item in e.immediates {
-        kind, _ := glsl_artifact_immediate_kind(item.kind)
         append(&immediates, artifact.GL_Immediate {
             offset     = item.offset,
             size_bytes = item.size_bytes,
-            kind       = kind,
+            kind       = item.kind,
             glsl_name  = strings.clone(item.path, ta),
         })
     }
@@ -116,55 +115,6 @@ glsl_artifact_format :: proc(format: Ir_Texel_Format) -> artifact.Texel_Format {
 glsl_artifact_access :: proc(access: Ir_Access_Mode) -> artifact.Access_Mode {
     // The artifact enum mirrors the IR enum order with a +1 offset (Read = 1).
     return artifact.Access_Mode(int(access) + 1)
-}
-
-@(private = "file")
-glsl_artifact_immediate_kind :: proc(token: string) -> (artifact.Immediate_Kind, bool) {
-    switch token {
-    case "f32":
-        return .F32, true
-    case "i32":
-        return .I32, true
-    case "u32":
-        return .U32, true
-    case "f32x2":
-        return .F32x2, true
-    case "f32x3":
-        return .F32x3, true
-    case "f32x4":
-        return .F32x4, true
-    case "i32x2":
-        return .I32x2, true
-    case "i32x3":
-        return .I32x3, true
-    case "i32x4":
-        return .I32x4, true
-    case "u32x2":
-        return .U32x2, true
-    case "u32x3":
-        return .U32x3, true
-    case "u32x4":
-        return .U32x4, true
-    case "mat2x2":
-        return .Mat2x2, true
-    case "mat2x3":
-        return .Mat2x3, true
-    case "mat2x4":
-        return .Mat2x4, true
-    case "mat3x2":
-        return .Mat3x2, true
-    case "mat3x3":
-        return .Mat3x3, true
-    case "mat3x4":
-        return .Mat3x4, true
-    case "mat4x2":
-        return .Mat4x2, true
-    case "mat4x3":
-        return .Mat4x3, true
-    case "mat4x4":
-        return .Mat4x4, true
-    }
-    return .F32, false
 }
 
 glsl_metadata_clone :: proc(

@@ -176,7 +176,6 @@ test_gl_glsl_target_feature_gates :: proc(t: ^testing.T) {
     testing.expect(t, shader.glsl_target_at_least(.OpenGL_4_2, 4, 2))
     testing.expect(t, shader.glsl_target_at_least(.OpenGL_ES_3_2, 3, 2))
 
-    testing.expect_value(t, gpu.GL_GLSL_BINDINGS_HEADER, shader.GLSL_SIDECAR_HEADER)
     caps := gpu.GL_Capabilities{}
     testing.expect(t, !gpu.gl_cube_map_array_supported(&caps))
     caps.has_cube_map_array = true

@@ -12,7 +12,7 @@ odin test tests/cts
 
 Select the D3D11 or unified GL backend with `-define:CTS_USE_D3D11=true` or
 `-define:CTS_USE_GL=true`. The GL configuration runs on native WGL/EGL contexts
-and also compiles the GL-only sidecar/layout validation tests.
+and also compiles the GL-only metadata/layout validation tests.
 
 Add `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to turn tracked leaks into
 failures; that is the gate used here.
@@ -258,5 +258,5 @@ Upstream additions:
   `cube_array_test.odin` (cube-array texture, view and sampler),
   `bind_groups_plus_vertex_buffers_test.odin` (combined slot-limit validation),
   `render_indirect_validation_test.odin` (CPU indirect argument validation), and
-  `render_gl_sidecar_validation_test.odin` (v2 GLSL sidecar metadata checked
-  against pipeline layouts, built only under `CTS_USE_GL`).
+  `render_gl_metadata_validation_test.odin` (structured GL shader metadata
+  checked against pipeline layouts, built only under `CTS_USE_GL`).

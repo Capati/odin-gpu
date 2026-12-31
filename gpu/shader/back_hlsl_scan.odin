@@ -2005,7 +2005,7 @@ Accepts or rejects a builtin used by the entry point.
 Only the builtins the generated shader can express are accepted per stage: the
 vertex and fragment system values, the compute invocation indices and the
 workgroup counters the wrapper rebuilds from `SV_GroupID`. Accepting a builtin
-also records which of them the shader uses, so the sidecar and the entry
+also records which of them the shader uses, so the metadata and the entry
 wrapper know what to declare.
 
 Inputs:

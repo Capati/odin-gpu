@@ -2119,7 +2119,7 @@ glsl_sampler_type_string :: proc(
     string,
     bool,
 ) {
-    // The name only lives until the sidecar is written, so temp memory is fine.
+    // The name only lives until metadata is built, so temp memory is fine.
     sb := strings.builder_make(context.temp_allocator)
     if !glsl_write_sampler_type(e, &sb, image, comparison, span) {
         return "", false
@@ -2159,7 +2159,7 @@ glsl_unpaired_uniform_name :: proc(tg, tb: u32) -> string {
 }
 
 /*
-Reports whether one sampler uniform sorts before another in the sidecar.
+Reports whether one sampler uniform sorts before another in metadata.
 
 Inputs:
 
@@ -2202,8 +2202,8 @@ Note:
   `e.sampler_pair_names` and `e.texture_sampler_name` for the emitter.
 - A depth texture that is also read with `textureLoad` cannot use a comparison
   sampler, because GLSL ES 3.00 gives it a single sampler type.
-- Uniforms are sorted by texture group/binding so the source and the sidecar
-  are deterministic.
+- Uniforms are sorted by texture group/binding so the source and binding
+  metadata are deterministic.
 */
 glsl_finalize_samplers :: proc(e: ^Glsl_Emitter) -> bool {
     for i in 0 ..< len(e.m.globals) {

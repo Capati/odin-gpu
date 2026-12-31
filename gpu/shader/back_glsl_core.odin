@@ -11,15 +11,16 @@ GLSL driver for the shader IR.
 
 Compiles a typed `Ir_Module` into one GLSL vertex, fragment or compute shader
 per entry point for the selected `Glsl_Target` (GLSL ES for WebGL2/OpenGL ES
-and desktop GLSL for OpenGL 3.3+). Each variant is returned with a sidecar
-describing the sampler/uniform bindings that the GL/WebGL2 runtime has to bind.
+and desktop GLSL for OpenGL 3.3+). Each variant is returned with structured
+metadata describing the sampler/uniform bindings that the GL/WebGL2 runtime has
+to bind.
 Features the selected target cannot express (for example compute on ES 3.00,
 storage textures on ES 3.00, or 64-bit scalars) are rejected with
 `glsl-unsupported` diagnostics instead of emitting broken code.
 
 Entry point: `glsl_compile`, which walks `glsl_compile_entry_point` ->
 `glsl_scan_and_validate` -> `glsl_emit_shader` ->
-`glsl_build_binding_sidecar`. Ownership: everything reachable from
+`glsl_build_metadata`. Ownership: everything reachable from
 `Glsl_Result` is allocated with the caller allocator and released by
 `glsl_result_destroy`; per-variant scratch memory uses the temp allocator and
 dies with `glsl_compile`.
@@ -213,7 +214,7 @@ GLSL_OPTIONS_DEFAULT :: Glsl_Options{}
 
 /*
 One GLSL shader variant (one entry point and one stage) together with the
-binding sidecar consumed by the GL/WebGL2 backend.
+structured binding metadata consumed by the GL/WebGL2 backend.
 */
 Glsl_Output :: struct {
     // Name of the compiled entry point.
@@ -222,14 +223,12 @@ Glsl_Output :: struct {
     stage:       Ir_Shader_Stage,
     // Generated GLSL source text.
     source:      string,
-    // Binding sidecar text; starts with `GLSL_SIDECAR_HEADER`.
-    bindings:    string,
-    // Structured binding metadata for package emission.
+    // Structured binding metadata for the backend and package emission.
     metadata:    artifact.GL_Entry_Metadata,
 }
 
 /*
-`Glsl_Result` owns the generated GLSL sources, binding sidecars and diagnostics.
+`Glsl_Result` owns the generated GLSL sources, binding metadata and diagnostics.
 */
 Glsl_Result :: struct {
     // Compiled variants, one per selected entry point.
@@ -257,7 +256,6 @@ glsl_result_destroy :: proc(result: ^Glsl_Result) {
     for output in result.outputs {
         delete(output.entry_point, result.allocator)
         delete(output.source, result.allocator)
-        delete(output.bindings, result.allocator)
         glsl_metadata_destroy(output.metadata, result.allocator)
     }
     delete(result.outputs)
@@ -288,17 +286,6 @@ glsl_result_ok :: proc(result: ^Glsl_Result) -> bool {
 }
 
 /*
-Magic first line of the binding sidecar produced by
-`glsl_build_binding_sidecar`; the GL/WebGL2 runtime uses it to reject
-sidecars written by an incompatible emitter version.
-
-Sidecar v2 adds trailing metadata tokens to `sampler`, `image` and `ssbo`
-records describing the shader-visible texture/sampler shape and storage
-access; the runtime uses them to validate pipeline layouts against the shader.
-*/
-GLSL_SIDECAR_HEADER :: "# oda glsl bindings v2"
-
-/*
 Name of the internal uniform carrying the draw's `first_instance` value.
 
 The GLSL emitter declares it in vertex variants that read
@@ -317,7 +304,6 @@ Glsl_Temp_Output :: struct {
     entry_point: string,
     stage:       Ir_Shader_Stage,
     source:      string,
-    bindings:    string,
     metadata:    artifact.GL_Entry_Metadata,
 }
 
@@ -422,7 +408,7 @@ Glsl_Emitter :: struct {
     ubos:          [dynamic]Glsl_Ubo_Info,
     ubo_by_global: map[Ir_Global_Handle]int,
 
-    // Immediate-data uniform leaves exposed through the binding sidecar.
+    // Immediate-data uniform leaves described by structured binding metadata.
     immediates:     [dynamic]Glsl_Immediate_Item,
     // Total size in bytes of the shader's immediate data block.
     immediate_size: u32,
@@ -477,8 +463,8 @@ Glsl_Sampler_Pair_Key :: struct {
 
 /*
 One emitted combined-sampler uniform together with the texture and sampler
-binding metadata recorded in the sidecar. `has_sampler` is false for
-standalone texel-fetch textures that have no sampler state.
+binding metadata. `has_sampler` is false for standalone texel-fetch textures
+that have no sampler state.
 */
 Glsl_Sampler_Uniform :: struct {
     // Group and binding of the texture global.
@@ -579,8 +565,8 @@ Glsl_Immediate_Item :: struct {
     offset:     u32,
     // Bytes covered by this leaf in the WGSL immediate layout.
     size_bytes: u32,
-    // Sidecar type token such as `f32x4` or `mat4x4`.
-    kind:       string,
+    // Structured immediate kind consumed by metadata and package emission.
+    kind:       artifact.Immediate_Kind,
     // GLSL access path, e.g. `u_params.f_color`.
     path:       string,
 }
@@ -673,8 +659,8 @@ Inputs:
 
 Returns:
 
-- A `Glsl_Result` owning the generated sources, sidecars and diagnostics. Free
-  it with `glsl_result_destroy`.
+- A `Glsl_Result` owning the generated sources, structured metadata and
+  diagnostics. Free it with `glsl_result_destroy`.
 
 Note:
 
@@ -799,7 +785,6 @@ glsl_compile :: proc(m: ^Ir_Module, options := GLSL_OPTIONS_DEFAULT) -> Glsl_Res
             entry_point = strings.clone(output.entry_point, result.allocator),
             stage       = output.stage,
             source      = strings.clone(output.source, result.allocator),
-            bindings    = strings.clone(output.bindings, result.allocator),
             metadata    = glsl_metadata_clone(output.metadata, result.allocator),
         })
     }
@@ -846,12 +831,11 @@ glsl_compile_entry_point :: proc(
         return {}, false
     }
 
-    // Capture the emitted source and its binding sidecar.
+    // Capture the emitted source and structured binding metadata.
     output = Glsl_Temp_Output {
         entry_point = ep.name,
         stage       = ep.stage,
         source      = strings.to_string(sb^),
-        bindings    = glsl_build_binding_sidecar(&e),
         metadata    = glsl_build_metadata(&e),
     }
     return output, true

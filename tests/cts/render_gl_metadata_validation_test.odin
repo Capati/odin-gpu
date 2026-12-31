@@ -6,12 +6,12 @@ import "core:testing"
 // Local
 import gpu "../../gpu"
 
-// GL-sidecar metadata validation: the v2 `.glsl.bindings` records the shader's
+// GL metadata validation: structured shader metadata records the shader's
 // sampler shape and storage image/block access, so pipeline creation must reject
 // layouts that disagree. Runs only under `-define:CTS_USE_GL=true`, where the
-// native GL backend consumes GLSL sidecars.
+// native GL backend consumes structured binding metadata.
 
-SIDECAR_SAMPLER_WGSL :: `
+GL_METADATA_SAMPLER_WGSL :: `
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 
@@ -21,7 +21,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 }
 `
 
-SIDECAR_STORAGE_COMPUTE_WGSL :: `
+GL_METADATA_STORAGE_COMPUTE_WGSL :: `
 @group(0) @binding(0) var<storage, read> source: array<u32>;
 @group(0) @binding(1) var image: texture_storage_2d<rgba8unorm, write>;
 
@@ -33,20 +33,20 @@ fn cs_main() {
 `
 
 @(test)
-cts_gl_sidecar_texture_layout_validation :: proc(t: ^testing.T) {
+cts_gl_texture_layout_validation :: proc(t: ^testing.T) {
     when CTS_USE_GL {
         f := cts_make_fixture()
         defer cts_destroy_fixture(f)
         vertex := cts_create_vertex_module(f.device)
         defer gpu.shader_module_release(vertex)
         fragment := gpu.device_create_shader_module(f.device, {
-            source = gpu.Shader_Source_WGSL{code = SIDECAR_SAMPLER_WGSL},
+            source = gpu.Shader_Source_WGSL{code = GL_METADATA_SAMPLER_WGSL},
         })
         defer if fragment != {} {
             gpu.shader_module_release(fragment)
         }
         if vertex == {} || fragment == {} {
-            testing.expect(t, false, "failed to create sidecar validation modules")
+            testing.expect(t, false, "failed to create GL metadata validation modules")
             return
         }
 
@@ -107,18 +107,18 @@ cts_gl_sidecar_texture_layout_validation :: proc(t: ^testing.T) {
 }
 
 @(test)
-cts_gl_sidecar_storage_layout_validation :: proc(t: ^testing.T) {
+cts_gl_storage_layout_validation :: proc(t: ^testing.T) {
     when CTS_USE_GL {
         f := cts_make_fixture()
         defer cts_destroy_fixture(f)
         module := gpu.device_create_shader_module(f.device, {
-            source = gpu.Shader_Source_WGSL{code = SIDECAR_STORAGE_COMPUTE_WGSL},
+            source = gpu.Shader_Source_WGSL{code = GL_METADATA_STORAGE_COMPUTE_WGSL},
         })
         defer if module != {} {
             gpu.shader_module_release(module)
         }
         if module == {} {
-            testing.expect(t, false, "failed to create storage sidecar module")
+            testing.expect(t, false, "failed to create storage metadata module")
             return
         }
 

@@ -1228,29 +1228,19 @@ reflect_module :: proc(m: ^Ir_Module, backing: runtime.Allocator) -> ^Reflect_Re
                 component_count = inner.size
             }
         }
-        dependent := false
-        if expr, has := o.init_expr.?; has {
-            dependent = reflect_expr_uses_override(m, expr)
-        }
-        if dependent {
-            // Dependent overrides are computed by the driver from their
-            // parent's specialization value and cannot carry their own SpecId.
-            info.spec_ids = nil
-        } else {
-            info.spec_ids = make([]u32, component_count, r.allocator)
-            for component in 0 ..< int(component_count) {
-                // An explicit `@id` only applies to the first component; the rest
-                // fall back to the next free ids.
-                preferred: Maybe(u32)
-                if explicit, has_id := o.id.?; has_id && component == 0 {
-                    preferred = explicit
-                }
-                info.spec_ids[component] = reflect_allocate_spec_id(
-                    &used_spec_ids,
-                    &next_spec_id,
-                    preferred,
-                )
+        info.spec_ids = make([]u32, component_count, r.allocator)
+        for component in 0 ..< int(component_count) {
+            // An explicit `@id` only applies to the first component; the rest
+            // fall back to the next free ids.
+            preferred: Maybe(u32)
+            if explicit, has_id := o.id.?; has_id && component == 0 {
+                preferred = explicit
             }
+            info.spec_ids[component] = reflect_allocate_spec_id(
+                &used_spec_ids,
+                &next_spec_id,
+                preferred,
+            )
         }
         append(&overrides, info)
     }

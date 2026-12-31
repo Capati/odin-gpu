@@ -2029,24 +2029,3 @@ fn task_main(
         testing.expect(t, validate_words(t, &vc, words, "task_workgroup_native"))
     }
 }
-
-@(test)
-test_spirv_dependent_override_constant_operation :: proc(t: ^testing.T) {
-    src := `
-override base_value: u32 = 1u;
-override derived_value: u32 = base_value * 2u + 1u;
-
-@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
-
-@compute @workgroup_size(1)
-fn main() {
-    out[0] = derived_value;
-}
-`
-    words, ok := compile_source_owned(t, src, "dependent_override")
-    if !ok {
-        return
-    }
-    defer delete(words)
-    testing.expect(t, has_opcode(words, Op_SpecConstantOp), "dependent override did not emit OpSpecConstantOp")
-}

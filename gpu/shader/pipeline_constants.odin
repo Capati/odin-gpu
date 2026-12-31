@@ -112,7 +112,9 @@ Returns the placeholder scalar for an override without a declared default.
 Placeholder values are only used to compile a module's default variant; any
 pipeline that omits a required override is rejected before that variant can be
 used. Numeric placeholders use one instead of zero so they remain valid as
-array sizes and divisors.
+array sizes and divisors. Known limitation: placeholder value 1 can still fail
+for expressions such as `value - 1` when used as an array size; such shaders
+must supply the override for the placeholder variant to compile.
 */
 @(private = "file")
 pipeline_override_placeholder_scalar :: proc(kind: Ir_Scalar_Kind) -> Ir_Scalar_Value {

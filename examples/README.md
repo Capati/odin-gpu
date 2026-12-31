@@ -88,6 +88,7 @@ is reported as not run.
 - [Compute Image Processing](#compute-image-processing)
 - [Compute N-Body System](#compute-n-body-system)
 - [Compute Shader Cloth Simulation](#compute-shader-cloth-simulation)
+- [Indirect Rendering](#indirect-rendering)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -459,6 +460,16 @@ collision update two storage buffers, and the final substep recalculates vertex
 normals. The compute-written buffer is drawn directly as a vertex buffer with
 the cloth texture, plus a glTF collision sphere, depth testing and ImGui wind
 and pause controls.
+
+### Indirect Rendering
+
+Draws a dense forest of 12 plant meshes with 2048 instances each (24576 objects)
+from one combined glTF vertex/index buffer, a per-instance vertex buffer and
+indexed indirect draw commands stored in a GPU buffer. Plants sample a 12-layer
+texture array with alpha cutouts, a baked glTF sphere provides the sky gradient
+and a circular ground plane uses a repeating dry texture. The Statistics
+overlay reports the object count; when the optional first-instance indirect
+feature is unavailable the example falls back to direct indexed draws.
 
 ### Compute Shader
 

@@ -208,8 +208,8 @@ camera_on_input_event :: proc(camera: ^Camera, event: Event) {
             rotate = camera_orbit_delta(camera, delta)
         } else if camera.mouse_buttons.middle {
             // Pan in the camera's screen plane: dragging right moves the eye
-            // left (the scene follows the cursor), dragging down moves the eye
-            // up.
+            // right, dragging down moves the eye down (camera follows the
+            // drag, matching the reference first-person middle-mouse pan).
             translate += camera_pan_delta(camera, delta)
         }
         if camera.mouse_buttons.right {
@@ -357,8 +357,8 @@ camera_pan_delta :: proc(camera: ^Camera, delta: [2]f32) -> la.Vector3f32 {
     inv_dy: f32 = 1.0 if !camera.invert_dy else -1.0
     right := camera_right(camera)
     up := camera_up(camera)
-    translate := right * (-delta[0] * inv_dx * camera.pan_speed)
-    translate += up * (delta[1] * inv_dy * camera.pan_speed)
+    translate := right * (delta[0] * inv_dx * camera.pan_speed)
+    translate += up * (-delta[1] * inv_dy * camera.pan_speed)
     return translate
 }
 
@@ -372,7 +372,9 @@ camera_apply_touch_pan_pinch :: proc(
     previous_distance, distance: f32,
 ) {
     translate := la.Vector3f32{0, 0, 0}
-    translate += camera_pan_delta(camera, delta_center)
+    // Touch panning keeps direct-manipulation semantics: dragging fingers
+    // right moves the eye left so content follows the fingers.
+    translate += camera_pan_delta(camera, {-delta_center[0], -delta_center[1]})
 
     if previous_distance > 0 && distance > 0 {
         forward := camera_forward(camera)

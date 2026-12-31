@@ -282,25 +282,29 @@ camera_mouse_pan_and_wheel_use_camera_basis :: proc(t: ^testing.T) {
     camera.wheel_speed = 0.5
     camera_set_orbit(&camera, {0, 0, 0}, 5, {0, 0, 0})
 
-    // Middle-drag right moves the eye left; both eye and target translate.
+    // Middle-drag right moves the eye right and drag down moves the eye down;
+    // both eye and target translate with the drag.
     camera_on_input_event(&camera, Mouse_Button_Event{
         button = .Middle,
         pos    = {10, 20},
         action = .Pressed,
     })
     camera_on_input_event(&camera, Mouse_Motion_Event{pos = {20, 20}})
-    testing.expect(t, camera_almost_eq_vec3(camera.position, {-1, 0, 5}))
-    testing.expect(t, camera_almost_eq_vec3(camera.target, {-1, 0, 0}))
+    testing.expect(t, camera_almost_eq_vec3(camera.position, {1, 0, 5}))
+    testing.expect(t, camera_almost_eq_vec3(camera.target, {1, 0, 0}))
+    camera_on_input_event(&camera, Mouse_Motion_Event{pos = {20, 30}})
+    testing.expect(t, camera_almost_eq_vec3(camera.position, {1, -1, 5}))
+    testing.expect(t, camera_almost_eq_vec3(camera.target, {1, -1, 0}))
     camera_on_input_event(&camera, Mouse_Button_Event{
         button = .Middle,
-        pos    = {20, 20},
+        pos    = {20, 30},
         action = .Released,
     })
 
     // Positive wheel zooms in along the view direction without moving target.
     camera_on_input_event(&camera, Mouse_Wheel_Event{0, 1})
-    testing.expect(t, camera_almost_eq_vec3(camera.position, {-1, 0, 4.5}))
-    testing.expect(t, camera_almost_eq_vec3(camera.target, {-1, 0, 0}))
+    testing.expect(t, camera_almost_eq_vec3(camera.position, {1, -1, 4.5}))
+    testing.expect(t, camera_almost_eq_vec3(camera.target, {1, -1, 0}))
 }
 
 @(test)

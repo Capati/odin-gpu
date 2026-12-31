@@ -4,6 +4,18 @@
 
 ### Added
 
+- `examples/indirect_draw/`: indirect rendering example (ported from
+  SaschaWillems/Vulkan's `indirectdraw`): draws 12 plant meshes with 2048
+  instances each (24576 objects) from one combined glTF vertex/index buffer,
+  a per-instance vertex buffer (position, Y rotation, scale and texture-array
+  layer) and indexed indirect draw commands uploaded to a `{.Indirect,
+  .Copy_Dst}` buffer. Plant instances use deterministic xorshift32 placement,
+  sample a 12-layer 512x512 KTX texture array with alpha cutouts, and are
+  combined with a baked circular ground plane and gradient sky sphere under a
+  first-person camera and Statistics overlay. Requests optional
+  `.Indirect_First_Instance` support and falls back to equivalent direct
+  indexed draws when unavailable; runs on Vulkan, D3D11, desktop OpenGL 4.3+
+  and browser WebGPU (WebGL2 lacks indirect draws).
 - `examples/compute_cloth/`: compute shader cloth simulation example (ported
   from SaschaWillems/Vulkan's `computecloth`): simulates a 60x60 particle grid
   held together by horizontal, vertical and diagonal springs with 64 ping-pong
@@ -19,6 +31,10 @@
 
 ### Fixed
 
+- Framework camera: middle-mouse panning now moves the eye in the drag
+  direction (right drag pans right, down drag pans down), matching the
+  reference first-person pan instead of moving opposite to the pointer.
+  Two-finger touch panning keeps its direct-manipulation direction.
 - D3D11: compute bind-group replay now clears the previous compute SRV/UAV
   bindings when installing a new set, preventing a resource from being bound as
   both shader input and UAV at once during ping-pong bind-group swaps such as

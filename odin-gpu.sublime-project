@@ -32,13 +32,30 @@
                     "cmd": ["python", "build.py", "clear_screen", "run"]
                 },
                 {
+                    "name": "Run Clear Screen (D3D11)",
+                    "cmd": ["python", "build.py", "clear_screen", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Clear Screen (GL)",
                     "cmd": ["python", "build.py", "clear_screen", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Clear Screen (D3D11)",
+                    "name": "Run Clear Screen (Shader Package)",
                     "cmd": ["python", "build.py", "clear_screen", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Clear Screen (Shader Package GL)",
+                    "cmd": ["python", "build.py", "clear_screen", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Clear Screen (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "clear_screen", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -64,13 +81,30 @@
                     "cmd": ["python", "build.py", "pristine_grid", "run"]
                 },
                 {
+                    "name": "Run Pristine Grid (D3D11)",
+                    "cmd": ["python", "build.py", "pristine_grid", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Pristine Grid (GL)",
                     "cmd": ["python", "build.py", "pristine_grid", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Pristine Grid (D3D11)",
+                    "name": "Run Pristine Grid (Shader Package)",
                     "cmd": ["python", "build.py", "pristine_grid", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Pristine Grid (Shader Package GL)",
+                    "cmd": ["python", "build.py", "pristine_grid", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Pristine Grid (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "pristine_grid", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -96,13 +130,30 @@
                     "cmd": ["python", "build.py", "msaa", "run"]
                 },
                 {
+                    "name": "Run Multisampling (D3D11)",
+                    "cmd": ["python", "build.py", "msaa", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Multisampling (GL)",
                     "cmd": ["python", "build.py", "msaa", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Multisampling (D3D11)",
+                    "name": "Run Multisampling (Shader Package)",
                     "cmd": ["python", "build.py", "msaa", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Multisampling (Shader Package GL)",
+                    "cmd": ["python", "build.py", "msaa", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Multisampling (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "msaa", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -128,13 +179,30 @@
                     "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run"]
                 },
                 {
+                    "name": "Run Multisampling Alpha to Coverage (D3D11)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Multisampling Alpha to Coverage (GL)",
                     "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Multisampling Alpha to Coverage (D3D11)",
+                    "name": "Run Multisampling Alpha to Coverage (Shader Package)",
                     "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Multisampling Alpha to Coverage (Shader Package GL)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Multisampling Alpha to Coverage (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "msaa_alpha_to_coverage", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -160,13 +228,30 @@
                     "cmd": ["python", "build.py", "shadow_mapping", "run"]
                 },
                 {
+                    "name": "Run Shadow Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Shadow Mapping (GL)",
                     "cmd": ["python", "build.py", "shadow_mapping", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Shadow Mapping (D3D11)",
+                    "name": "Run Shadow Mapping (Shader Package)",
                     "cmd": ["python", "build.py", "shadow_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Shadow Mapping (Shader Package GL)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Shadow Mapping (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "shadow_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -192,13 +277,30 @@
                     "cmd": ["python", "build.py", "hdr_bloom", "run"]
                 },
                 {
+                    "name": "Run HDR Bloom (D3D11)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run HDR Bloom (GL)",
                     "cmd": ["python", "build.py", "hdr_bloom", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run HDR Bloom (D3D11)",
+                    "name": "Run HDR Bloom (Shader Package)",
                     "cmd": ["python", "build.py", "hdr_bloom", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run HDR Bloom (Shader Package GL)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run HDR Bloom (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "hdr_bloom", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -224,13 +326,30 @@
                     "cmd": ["python", "build.py", "specialization_constants", "run"]
                 },
                 {
+                    "name": "Run Specialization Constants (D3D11)",
+                    "cmd": ["python", "build.py", "specialization_constants", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Specialization Constants (GL)",
                     "cmd": ["python", "build.py", "specialization_constants", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Specialization Constants (D3D11)",
+                    "name": "Run Specialization Constants (Shader Package)",
                     "cmd": ["python", "build.py", "specialization_constants", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Specialization Constants (Shader Package GL)",
+                    "cmd": ["python", "build.py", "specialization_constants", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Specialization Constants (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "specialization_constants", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -256,13 +375,30 @@
                     "cmd": ["python", "build.py", "vertex_attributes", "run"]
                 },
                 {
+                    "name": "Run Vertex Attributes (D3D11)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Vertex Attributes (GL)",
                     "cmd": ["python", "build.py", "vertex_attributes", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Vertex Attributes (D3D11)",
+                    "name": "Run Vertex Attributes (Shader Package)",
                     "cmd": ["python", "build.py", "vertex_attributes", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Vertex Attributes (Shader Package GL)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Vertex Attributes (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "vertex_attributes", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -288,13 +424,30 @@
                     "cmd": ["python", "build.py", "texture_mapping", "run"]
                 },
                 {
+                    "name": "Run Texture Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "texture_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Texture Mapping (GL)",
                     "cmd": ["python", "build.py", "texture_mapping", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Texture Mapping (D3D11)",
+                    "name": "Run Texture Mapping (Shader Package)",
                     "cmd": ["python", "build.py", "texture_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Texture Mapping (Shader Package GL)",
+                    "cmd": ["python", "build.py", "texture_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Texture Mapping (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "texture_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -320,13 +473,30 @@
                     "cmd": ["python", "build.py", "texture_array", "run"]
                 },
                 {
+                    "name": "Run Texture Array (D3D11)",
+                    "cmd": ["python", "build.py", "texture_array", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Texture Array (GL)",
                     "cmd": ["python", "build.py", "texture_array", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Texture Array (D3D11)",
+                    "name": "Run Texture Array (Shader Package)",
                     "cmd": ["python", "build.py", "texture_array", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Texture Array (Shader Package GL)",
+                    "cmd": ["python", "build.py", "texture_array", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Texture Array (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "texture_array", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -341,6 +511,11 @@
                 {
                     "name": "Run Texture Binding Arrays",
                     "cmd": ["python", "build.py", "texture_binding_arrays", "run"]
+                },
+                {
+                    "name": "Run Texture Binding Arrays (Shader Package)",
+                    "cmd": ["python", "build.py", "texture_binding_arrays", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
                 },
 
                 {
@@ -365,13 +540,30 @@
                     "cmd": ["python", "build.py", "mipmap_generation", "run"]
                 },
                 {
+                    "name": "Run Runtime Mip Map Generation (D3D11)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Runtime Mip Map Generation (GL)",
                     "cmd": ["python", "build.py", "mipmap_generation", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Runtime Mip Map Generation (D3D11)",
+                    "name": "Run Runtime Mip Map Generation (Shader Package)",
                     "cmd": ["python", "build.py", "mipmap_generation", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Runtime Mip Map Generation (Shader Package GL)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Runtime Mip Map Generation (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "mipmap_generation", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -397,13 +589,30 @@
                     "cmd": ["python", "build.py", "spherical_env_mapping", "run"]
                 },
                 {
+                    "name": "Run Spherical Environment Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Spherical Environment Mapping (GL)",
                     "cmd": ["python", "build.py", "spherical_env_mapping", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Spherical Environment Mapping (D3D11)",
+                    "name": "Run Spherical Environment Mapping (Shader Package)",
                     "cmd": ["python", "build.py", "spherical_env_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Spherical Environment Mapping (Shader Package GL)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Spherical Environment Mapping (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "spherical_env_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -429,13 +638,30 @@
                     "cmd": ["python", "build.py", "screenshot", "run"]
                 },
                 {
+                    "name": "Run Screenshot (D3D11)",
+                    "cmd": ["python", "build.py", "screenshot", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Screenshot (GL)",
                     "cmd": ["python", "build.py", "screenshot", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Screenshot (D3D11)",
+                    "name": "Run Screenshot (Shader Package)",
                     "cmd": ["python", "build.py", "screenshot", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Screenshot (Shader Package GL)",
+                    "cmd": ["python", "build.py", "screenshot", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Screenshot (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "screenshot", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -461,13 +687,30 @@
                     "cmd": ["python", "build.py", "pbr_basic", "run"]
                 },
                 {
+                    "name": "Run Physical Based Shading Basics (D3D11)",
+                    "cmd": ["python", "build.py", "pbr_basic", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Physical Based Shading Basics (GL)",
                     "cmd": ["python", "build.py", "pbr_basic", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Physical Based Shading Basics (D3D11)",
+                    "name": "Run Physical Based Shading Basics (Shader Package)",
                     "cmd": ["python", "build.py", "pbr_basic", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Physical Based Shading Basics (Shader Package GL)",
+                    "cmd": ["python", "build.py", "pbr_basic", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Physical Based Shading Basics (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "pbr_basic", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -493,13 +736,30 @@
                     "cmd": ["python", "build.py", "gears", "run"]
                 },
                 {
+                    "name": "Run Gears (D3D11)",
+                    "cmd": ["python", "build.py", "gears", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Gears (GL)",
                     "cmd": ["python", "build.py", "gears", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Gears (D3D11)",
+                    "name": "Run Gears (Shader Package)",
                     "cmd": ["python", "build.py", "gears", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Gears (Shader Package GL)",
+                    "cmd": ["python", "build.py", "gears", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Gears (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "gears", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -525,13 +785,30 @@
                     "cmd": ["python", "build.py", "text_overlay", "run"]
                 },
                 {
+                    "name": "Run Text Overlay (D3D11)",
+                    "cmd": ["python", "build.py", "text_overlay", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Text Overlay (GL)",
                     "cmd": ["python", "build.py", "text_overlay", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Text Overlay (D3D11)",
+                    "name": "Run Text Overlay (Shader Package)",
                     "cmd": ["python", "build.py", "text_overlay", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Text Overlay (Shader Package GL)",
+                    "cmd": ["python", "build.py", "text_overlay", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Text Overlay (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "text_overlay", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -557,13 +834,30 @@
                     "cmd": ["python", "build.py", "offscreen", "run"]
                 },
                 {
+                    "name": "Run Offscreen Rendering (D3D11)",
+                    "cmd": ["python", "build.py", "offscreen", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Offscreen Rendering (GL)",
                     "cmd": ["python", "build.py", "offscreen", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Offscreen Rendering (D3D11)",
+                    "name": "Run Offscreen Rendering (Shader Package)",
                     "cmd": ["python", "build.py", "offscreen", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Offscreen Rendering (Shader Package GL)",
+                    "cmd": ["python", "build.py", "offscreen", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Offscreen Rendering (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "offscreen", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -589,13 +883,30 @@
                     "cmd": ["python", "build.py", "radial_blur", "run"]
                 },
                 {
+                    "name": "Run Full Screen Radial Blur Effect (D3D11)",
+                    "cmd": ["python", "build.py", "radial_blur", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Full Screen Radial Blur Effect (GL)",
                     "cmd": ["python", "build.py", "radial_blur", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Full Screen Radial Blur Effect (D3D11)",
+                    "name": "Run Full Screen Radial Blur Effect (Shader Package)",
                     "cmd": ["python", "build.py", "radial_blur", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Full Screen Radial Blur Effect (Shader Package GL)",
+                    "cmd": ["python", "build.py", "radial_blur", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Full Screen Radial Blur Effect (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "radial_blur", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -621,13 +932,30 @@
                     "cmd": ["python", "build.py", "particle_system", "run"]
                 },
                 {
+                    "name": "Run CPU Based Particle System (D3D11)",
+                    "cmd": ["python", "build.py", "particle_system", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run CPU Based Particle System (GL)",
                     "cmd": ["python", "build.py", "particle_system", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run CPU Based Particle System (D3D11)",
+                    "name": "Run CPU Based Particle System (Shader Package)",
                     "cmd": ["python", "build.py", "particle_system", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run CPU Based Particle System (Shader Package GL)",
+                    "cmd": ["python", "build.py", "particle_system", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run CPU Based Particle System (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "particle_system", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -653,13 +981,30 @@
                     "cmd": ["python", "build.py", "deferred", "run"]
                 },
                 {
+                    "name": "Run Deferred Shading (D3D11)",
+                    "cmd": ["python", "build.py", "deferred", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Deferred Shading (GL)",
                     "cmd": ["python", "build.py", "deferred", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Deferred Shading (D3D11)",
+                    "name": "Run Deferred Shading (Shader Package)",
                     "cmd": ["python", "build.py", "deferred", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Deferred Shading (Shader Package GL)",
+                    "cmd": ["python", "build.py", "deferred", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Deferred Shading (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "deferred", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -685,13 +1030,30 @@
                     "cmd": ["python", "build.py", "parallax_mapping", "run"]
                 },
                 {
+                    "name": "Run Parallax Mapping (D3D11)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Parallax Mapping (GL)",
                     "cmd": ["python", "build.py", "parallax_mapping", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Parallax Mapping (D3D11)",
+                    "name": "Run Parallax Mapping (Shader Package)",
                     "cmd": ["python", "build.py", "parallax_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Parallax Mapping (Shader Package GL)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Parallax Mapping (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "parallax_mapping", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -717,13 +1079,30 @@
                     "cmd": ["python", "build.py", "minimal", "run"]
                 },
                 {
+                    "name": "Run Minimal (D3D11)",
+                    "cmd": ["python", "build.py", "minimal", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Minimal (GL)",
                     "cmd": ["python", "build.py", "minimal", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Minimal (D3D11)",
+                    "name": "Run Minimal (Shader Package)",
                     "cmd": ["python", "build.py", "minimal", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Minimal (Shader Package GL)",
+                    "cmd": ["python", "build.py", "minimal", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Minimal (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "minimal", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -758,6 +1137,23 @@
                     "cmd": ["python", "build.py", "triangle", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
+                {
+                    "name": "Run Triangle (Shader Package)",
+                    "cmd": ["python", "build.py", "triangle", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Triangle (Shader Package GL)",
+                    "cmd": ["python", "build.py", "triangle", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Triangle (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "triangle", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Square",
@@ -781,13 +1177,30 @@
                     "cmd": ["python", "build.py", "square", "run"]
                 },
                 {
+                    "name": "Run Square (D3D11)",
+                    "cmd": ["python", "build.py", "square", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Square (GL)",
                     "cmd": ["python", "build.py", "square", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Square (D3D11)",
+                    "name": "Run Square (Shader Package)",
                     "cmd": ["python", "build.py", "square", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Square (Shader Package GL)",
+                    "cmd": ["python", "build.py", "square", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Square (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "square", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -813,41 +1226,84 @@
                     "cmd": ["python", "build.py", "blend", "run"]
                 },
                 {
+                    "name": "Run Blend (D3D11)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Blend (GL)",
                     "cmd": ["python", "build.py", "blend", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Blend (D3D11)",
+                    "name": "Run Blend (Shader Package)",
                     "cmd": ["python", "build.py", "blend", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Blend (Shader Package GL)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Blend (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
                 {
                     "name": "Build Blend sRGB",
-                    "cmd": ["python", "build.py", "blend", "-define:USE_SRGB=true"]
+                    "cmd": ["python", "build.py", "blend",
+                        "-define:USE_SRGB=true"]
                 },
                 {
                     "name": "Build Blend sRGB (WebGPU)",
-                    "cmd": ["python", "build.py", "blend", "web", "-define:USE_SRGB=true"]
+                    "cmd": ["python", "build.py", "blend", "web",
+                        "-define:USE_SRGB=true"]
                 },
                 {
                     "name": "Build Blend sRGB (WebGL)",
-                    "cmd": ["python", "build.py", "blend", "web", "-define:USE_SRGB=true",
+                    "cmd": ["python", "build.py", "blend", "web",
+                        "-define:USE_SRGB=true",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
                     "name": "Run Blend sRGB",
-                    "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true"]
-                },
-                {
-                    "name": "Run Blend sRGB (GL)",
-                    "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true",
-                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:USE_SRGB=true"]
                 },
                 {
                     "name": "Run Blend sRGB (D3D11)",
-                    "cmd": ["python", "build.py", "blend", "run", "-define:USE_SRGB=true",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:USE_SRGB=true",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
+                    "name": "Run Blend sRGB (GL)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:USE_SRGB=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Blend sRGB (Shader Package)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:USE_SRGB=true",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Blend sRGB (Shader Package GL)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:USE_SRGB=true",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Blend sRGB (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "blend", "run",
+                        "-define:USE_SRGB=true",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -873,13 +1329,30 @@
                     "cmd": ["python", "build.py", "vertex_buffer", "run"]
                 },
                 {
+                    "name": "Run Vertex Buffer (D3D11)",
+                    "cmd": ["python", "build.py", "vertex_buffer", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Vertex Buffer (GL)",
                     "cmd": ["python", "build.py", "vertex_buffer", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Vertex Buffer (D3D11)",
+                    "name": "Run Vertex Buffer (Shader Package)",
                     "cmd": ["python", "build.py", "vertex_buffer", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Vertex Buffer (Shader Package GL)",
+                    "cmd": ["python", "build.py", "vertex_buffer", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Vertex Buffer (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "vertex_buffer", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -914,6 +1387,23 @@
                     "cmd": ["python", "build.py", "immediates", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
+                {
+                    "name": "Run Immediates (Shader Package)",
+                    "cmd": ["python", "build.py", "immediates", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Immediates (Shader Package GL)",
+                    "cmd": ["python", "build.py", "immediates", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Immediates (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "immediates", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
 
                 {
                     "name": "Build Coordinate System",
@@ -937,13 +1427,30 @@
                     "cmd": ["python", "build.py", "coordinate_system", "run"]
                 },
                 {
+                    "name": "Run Coordinate System (D3D11)",
+                    "cmd": ["python", "build.py", "coordinate_system", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Coordinate System (GL)",
                     "cmd": ["python", "build.py", "coordinate_system", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Coordinate System (D3D11)",
+                    "name": "Run Coordinate System (Shader Package)",
                     "cmd": ["python", "build.py", "coordinate_system", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Coordinate System (Shader Package GL)",
+                    "cmd": ["python", "build.py", "coordinate_system", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Coordinate System (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "coordinate_system", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -969,13 +1476,30 @@
                     "cmd": ["python", "build.py", "out_of_bounds_viewport", "run"]
                 },
                 {
+                    "name": "Run Out-of-bounds Viewport (D3D11)",
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Out-of-bounds Viewport (GL)",
                     "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Out-of-bounds Viewport (D3D11)",
+                    "name": "Run Out-of-bounds Viewport (Shader Package)",
                     "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Out-of-bounds Viewport (Shader Package GL)",
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Out-of-bounds Viewport (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "out_of_bounds_viewport", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1001,13 +1525,30 @@
                     "cmd": ["python", "build.py", "prng", "run"]
                 },
                 {
+                    "name": "Run Pseudorandom Number Generation (D3D11)",
+                    "cmd": ["python", "build.py", "prng", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Pseudorandom Number Generation (GL)",
                     "cmd": ["python", "build.py", "prng", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Pseudorandom Number Generation (D3D11)",
+                    "name": "Run Pseudorandom Number Generation (Shader Package)",
                     "cmd": ["python", "build.py", "prng", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Pseudorandom Number Generation (Shader Package GL)",
+                    "cmd": ["python", "build.py", "prng", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Pseudorandom Number Generation (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "prng", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1033,13 +1574,30 @@
                     "cmd": ["python", "build.py", "textured_cube", "run"]
                 },
                 {
+                    "name": "Run Textured Cube (D3D11)",
+                    "cmd": ["python", "build.py", "textured_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Textured Cube (GL)",
                     "cmd": ["python", "build.py", "textured_cube", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Textured Cube (D3D11)",
+                    "name": "Run Textured Cube (Shader Package)",
                     "cmd": ["python", "build.py", "textured_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Textured Cube (Shader Package GL)",
+                    "cmd": ["python", "build.py", "textured_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Textured Cube (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "textured_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1065,13 +1623,30 @@
                     "cmd": ["python", "build.py", "rotating_cube", "run"]
                 },
                 {
+                    "name": "Run Rotating Cube (D3D11)",
+                    "cmd": ["python", "build.py", "rotating_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Rotating Cube (GL)",
                     "cmd": ["python", "build.py", "rotating_cube", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Rotating Cube (D3D11)",
+                    "name": "Run Rotating Cube (Shader Package)",
                     "cmd": ["python", "build.py", "rotating_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Rotating Cube (Shader Package GL)",
+                    "cmd": ["python", "build.py", "rotating_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Rotating Cube (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "rotating_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1097,13 +1672,30 @@
                     "cmd": ["python", "build.py", "two_cubes", "run"]
                 },
                 {
+                    "name": "Run Two Cubes (D3D11)",
+                    "cmd": ["python", "build.py", "two_cubes", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Two Cubes (GL)",
                     "cmd": ["python", "build.py", "two_cubes", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Two Cubes (D3D11)",
+                    "name": "Run Two Cubes (Shader Package)",
                     "cmd": ["python", "build.py", "two_cubes", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Two Cubes (Shader Package GL)",
+                    "cmd": ["python", "build.py", "two_cubes", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Two Cubes (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "two_cubes", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1129,13 +1721,30 @@
                     "cmd": ["python", "build.py", "instanced_cube", "run"]
                 },
                 {
+                    "name": "Run Instanced Cube (D3D11)",
+                    "cmd": ["python", "build.py", "instanced_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Instanced Cube (GL)",
                     "cmd": ["python", "build.py", "instanced_cube", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Instanced Cube (D3D11)",
+                    "name": "Run Instanced Cube (Shader Package)",
                     "cmd": ["python", "build.py", "instanced_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Instanced Cube (Shader Package GL)",
+                    "cmd": ["python", "build.py", "instanced_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Instanced Cube (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "instanced_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1161,13 +1770,30 @@
                     "cmd": ["python", "build.py", "cubemap", "run"]
                 },
                 {
+                    "name": "Run Cubemap (D3D11)",
+                    "cmd": ["python", "build.py", "cubemap", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Cubemap (GL)",
                     "cmd": ["python", "build.py", "cubemap", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Cubemap (D3D11)",
+                    "name": "Run Cubemap (Shader Package)",
                     "cmd": ["python", "build.py", "cubemap", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Cubemap (Shader Package GL)",
+                    "cmd": ["python", "build.py", "cubemap", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Cubemap (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "cubemap", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1188,13 +1814,30 @@
                     "cmd": ["python", "build.py", "cubemap_array", "run"]
                 },
                 {
+                    "name": "Run Cube Map Array (D3D11)",
+                    "cmd": ["python", "build.py", "cubemap_array", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Cube Map Array (GL)",
                     "cmd": ["python", "build.py", "cubemap_array", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Cube Map Array (D3D11)",
+                    "name": "Run Cube Map Array (Shader Package)",
                     "cmd": ["python", "build.py", "cubemap_array", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Cube Map Array (Shader Package GL)",
+                    "cmd": ["python", "build.py", "cubemap_array", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Cube Map Array (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "cubemap_array", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1220,13 +1863,30 @@
                     "cmd": ["python", "build.py", "texture_3d", "run"]
                 },
                 {
+                    "name": "Run 3D Texture (D3D11)",
+                    "cmd": ["python", "build.py", "texture_3d", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run 3D Texture (GL)",
                     "cmd": ["python", "build.py", "texture_3d", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run 3D Texture (D3D11)",
+                    "name": "Run 3D Texture (Shader Package)",
                     "cmd": ["python", "build.py", "texture_3d", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run 3D Texture (Shader Package GL)",
+                    "cmd": ["python", "build.py", "texture_3d", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run 3D Texture (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "texture_3d", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1252,13 +1912,30 @@
                     "cmd": ["python", "build.py", "points", "run"]
                 },
                 {
+                    "name": "Run Points (D3D11)",
+                    "cmd": ["python", "build.py", "points", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Points (GL)",
                     "cmd": ["python", "build.py", "points", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Points (D3D11)",
+                    "name": "Run Points (Shader Package)",
                     "cmd": ["python", "build.py", "points", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Points (Shader Package GL)",
+                    "cmd": ["python", "build.py", "points", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Points (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "points", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1284,13 +1961,30 @@
                     "cmd": ["python", "build.py", "gltf_cube", "run"]
                 },
                 {
+                    "name": "Run GLTF Cube (D3D11)",
+                    "cmd": ["python", "build.py", "gltf_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run GLTF Cube (GL)",
                     "cmd": ["python", "build.py", "gltf_cube", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run GLTF Cube (D3D11)",
+                    "name": "Run GLTF Cube (Shader Package)",
                     "cmd": ["python", "build.py", "gltf_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run GLTF Cube (Shader Package GL)",
+                    "cmd": ["python", "build.py", "gltf_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run GLTF Cube (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "gltf_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1316,13 +2010,30 @@
                     "cmd": ["python", "build.py", "gltf_viewer", "run"]
                 },
                 {
+                    "name": "Run GLTF Viewer (D3D11)",
+                    "cmd": ["python", "build.py", "gltf_viewer", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run GLTF Viewer (GL)",
                     "cmd": ["python", "build.py", "gltf_viewer", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run GLTF Viewer (D3D11)",
+                    "name": "Run GLTF Viewer (Shader Package)",
                     "cmd": ["python", "build.py", "gltf_viewer", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run GLTF Viewer (Shader Package GL)",
+                    "cmd": ["python", "build.py", "gltf_viewer", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run GLTF Viewer (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "gltf_viewer", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1348,13 +2059,30 @@
                     "cmd": ["python", "build.py", "stencil_triangles", "run"]
                 },
                 {
+                    "name": "Run Stencil Triangles (D3D11)",
+                    "cmd": ["python", "build.py", "stencil_triangles", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Stencil Triangles (GL)",
                     "cmd": ["python", "build.py", "stencil_triangles", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Stencil Triangles (D3D11)",
+                    "name": "Run Stencil Triangles (Shader Package)",
                     "cmd": ["python", "build.py", "stencil_triangles", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Stencil Triangles (Shader Package GL)",
+                    "cmd": ["python", "build.py", "stencil_triangles", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Stencil Triangles (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "stencil_triangles", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1380,13 +2108,30 @@
                     "cmd": ["python", "build.py", "cube", "run"]
                 },
                 {
+                    "name": "Run Cube (D3D11)",
+                    "cmd": ["python", "build.py", "cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Cube (GL)",
                     "cmd": ["python", "build.py", "cube", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Cube (D3D11)",
+                    "name": "Run Cube (Shader Package)",
                     "cmd": ["python", "build.py", "cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Cube (Shader Package GL)",
+                    "cmd": ["python", "build.py", "cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Cube (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1412,13 +2157,30 @@
                     "cmd": ["python", "build.py", "microui", "run"]
                 },
                 {
+                    "name": "Run MicroUI (D3D11)",
+                    "cmd": ["python", "build.py", "microui", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run MicroUI (GL)",
                     "cmd": ["python", "build.py", "microui", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run MicroUI (D3D11)",
+                    "name": "Run MicroUI (Shader Package)",
                     "cmd": ["python", "build.py", "microui", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run MicroUI (Shader Package GL)",
+                    "cmd": ["python", "build.py", "microui", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run MicroUI (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "microui", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1444,15 +2206,33 @@
                     "cmd": ["python", "build.py", "imgui", "run"]
                 },
                 {
+                    "name": "Run ImGui (D3D11)",
+                    "cmd": ["python", "build.py", "imgui", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run ImGui (GL)",
                     "cmd": ["python", "build.py", "imgui", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run ImGui (D3D11)",
+                    "name": "Run ImGui (Shader Package)",
                     "cmd": ["python", "build.py", "imgui", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run ImGui (Shader Package GL)",
+                    "cmd": ["python", "build.py", "imgui", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run ImGui (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "imgui", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
+
                 {
                     "name": "Build Probe",
                     "cmd": ["python", "build.py", "probe"]
@@ -1466,15 +2246,33 @@
                     "cmd": ["python", "build.py", "probe", "run"]
                 },
                 {
+                    "name": "Run Probe (D3D11)",
+                    "cmd": ["python", "build.py", "probe", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Probe (GL)",
                     "cmd": ["python", "build.py", "probe", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Probe (D3D11)",
+                    "name": "Run Probe (Shader Package)",
                     "cmd": ["python", "build.py", "probe", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Probe (Shader Package GL)",
+                    "cmd": ["python", "build.py", "probe", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Probe (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "probe", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
+
                 {
                     "name": "Build OBJ Model",
                     "cmd": ["python", "build.py", "obj_model"]
@@ -1497,15 +2295,33 @@
                     "cmd": ["python", "build.py", "obj_model", "run"]
                 },
                 {
+                    "name": "Run OBJ Model (D3D11)",
+                    "cmd": ["python", "build.py", "obj_model", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run OBJ Model (GL)",
                     "cmd": ["python", "build.py", "obj_model", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run OBJ Model (D3D11)",
+                    "name": "Run OBJ Model (Shader Package)",
                     "cmd": ["python", "build.py", "obj_model", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run OBJ Model (Shader Package GL)",
+                    "cmd": ["python", "build.py", "obj_model", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run OBJ Model (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "obj_model", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
+
                 {
                     "name": "Build Info",
                     "cmd": ["python", "build.py", "info"]
@@ -1528,15 +2344,33 @@
                     "cmd": ["python", "build.py", "info", "run"]
                 },
                 {
+                    "name": "Run Info (D3D11)",
+                    "cmd": ["python", "build.py", "info", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Info (GL)",
                     "cmd": ["python", "build.py", "info", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Info (D3D11)",
+                    "name": "Run Info (Shader Package)",
                     "cmd": ["python", "build.py", "info", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Info (Shader Package GL)",
+                    "cmd": ["python", "build.py", "info", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Info (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "info", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
+
                 {
                     "name": "Build Fractal Cube",
                     "cmd": ["python", "build.py", "fractal_cube"]
@@ -1559,13 +2393,30 @@
                     "cmd": ["python", "build.py", "fractal_cube", "run"]
                 },
                 {
+                    "name": "Run Fractal Cube (D3D11)",
+                    "cmd": ["python", "build.py", "fractal_cube", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Fractal Cube (GL)",
                     "cmd": ["python", "build.py", "fractal_cube", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Fractal Cube (D3D11)",
+                    "name": "Run Fractal Cube (Shader Package)",
                     "cmd": ["python", "build.py", "fractal_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Fractal Cube (Shader Package GL)",
+                    "cmd": ["python", "build.py", "fractal_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Fractal Cube (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "fractal_cube", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1586,13 +2437,30 @@
                     "cmd": ["python", "build.py", "compute_image_processing", "run"]
                 },
                 {
+                    "name": "Run Compute Image Processing (D3D11)",
+                    "cmd": ["python", "build.py", "compute_image_processing", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Compute Image Processing (GL)",
                     "cmd": ["python", "build.py", "compute_image_processing", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Compute Image Processing (D3D11)",
+                    "name": "Run Compute Image Processing (Shader Package)",
                     "cmd": ["python", "build.py", "compute_image_processing", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Compute Image Processing (Shader Package GL)",
+                    "cmd": ["python", "build.py", "compute_image_processing", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute Image Processing (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "compute_image_processing", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1610,8 +2478,12 @@
                 },
                 {
                     "name": "Run Compute N-Body System",
+                    "cmd": ["python", "build.py", "compute_nbody", "run"]
+                },
+                {
+                    "name": "Run Compute N-Body System (D3D11)",
                     "cmd": ["python", "build.py", "compute_nbody", "run",
-                        "-define:ODIN_SHADER_PACKAGE=true"]
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
                 {
                     "name": "Run Compute N-Body System (GL)",
@@ -1619,8 +2491,20 @@
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Compute N-Body System (D3D11)",
+                    "name": "Run Compute N-Body System (Shader Package)",
                     "cmd": ["python", "build.py", "compute_nbody", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Compute N-Body System (Shader Package GL)",
+                    "cmd": ["python", "build.py", "compute_nbody", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute N-Body System (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "compute_nbody", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1641,9 +2525,9 @@
                     "cmd": ["python", "build.py", "compute_cloth", "run"]
                 },
                 {
-                    "name": "Run Compute Cloth Simulation (Shader Package)",
+                    "name": "Run Compute Cloth Simulation (D3D11)",
                     "cmd": ["python", "build.py", "compute_cloth", "run",
-                        "-define:ODIN_SHADER_PACKAGE=true"]
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
                 {
                     "name": "Run Compute Cloth Simulation (GL)",
@@ -1651,8 +2535,20 @@
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Compute Cloth Simulation (D3D11)",
+                    "name": "Run Compute Cloth Simulation (Shader Package)",
                     "cmd": ["python", "build.py", "compute_cloth", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Compute Cloth Simulation (Shader Package GL)",
+                    "cmd": ["python", "build.py", "compute_cloth", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute Cloth Simulation (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "compute_cloth", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1673,13 +2569,30 @@
                     "cmd": ["python", "build.py", "compute_shader", "run"]
                 },
                 {
+                    "name": "Run Compute Shader (D3D11)",
+                    "cmd": ["python", "build.py", "compute_shader", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Compute Shader (GL)",
                     "cmd": ["python", "build.py", "compute_shader", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Compute Shader (D3D11)",
+                    "name": "Run Compute Shader (Shader Package)",
                     "cmd": ["python", "build.py", "compute_shader", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Compute Shader (Shader Package GL)",
+                    "cmd": ["python", "build.py", "compute_shader", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Compute Shader (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "compute_shader", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1700,13 +2613,30 @@
                     "cmd": ["python", "build.py", "game_of_life", "run"]
                 },
                 {
+                    "name": "Run Game of Life (D3D11)",
+                    "cmd": ["python", "build.py", "game_of_life", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Game of Life (GL)",
                     "cmd": ["python", "build.py", "game_of_life", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Game of Life (D3D11)",
+                    "name": "Run Game of Life (Shader Package)",
                     "cmd": ["python", "build.py", "game_of_life", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Game of Life (Shader Package GL)",
+                    "cmd": ["python", "build.py", "game_of_life", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Game of Life (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "game_of_life", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1727,13 +2657,30 @@
                     "cmd": ["python", "build.py", "timestamp_query", "run"]
                 },
                 {
+                    "name": "Run Timestamp Query (D3D11)",
+                    "cmd": ["python", "build.py", "timestamp_query", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Timestamp Query (GL)",
                     "cmd": ["python", "build.py", "timestamp_query", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Timestamp Query (D3D11)",
+                    "name": "Run Timestamp Query (Shader Package)",
                     "cmd": ["python", "build.py", "timestamp_query", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Timestamp Query (Shader Package GL)",
+                    "cmd": ["python", "build.py", "timestamp_query", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Timestamp Query (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "timestamp_query", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1759,13 +2706,30 @@
                     "cmd": ["python", "build.py", "occlusion_query", "run"]
                 },
                 {
+                    "name": "Run Occlusion Query (D3D11)",
+                    "cmd": ["python", "build.py", "occlusion_query", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Occlusion Query (GL)",
                     "cmd": ["python", "build.py", "occlusion_query", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Occlusion Query (D3D11)",
+                    "name": "Run Occlusion Query (Shader Package)",
                     "cmd": ["python", "build.py", "occlusion_query", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Occlusion Query (Shader Package GL)",
+                    "cmd": ["python", "build.py", "occlusion_query", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Occlusion Query (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "occlusion_query", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1791,13 +2755,30 @@
                     "cmd": ["python", "build.py", "render_bundles", "run"]
                 },
                 {
+                    "name": "Run Render Bundles (D3D11)",
+                    "cmd": ["python", "build.py", "render_bundles", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Render Bundles (GL)",
                     "cmd": ["python", "build.py", "render_bundles", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Render Bundles (D3D11)",
+                    "name": "Run Render Bundles (Shader Package)",
                     "cmd": ["python", "build.py", "render_bundles", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Render Bundles (Shader Package GL)",
+                    "cmd": ["python", "build.py", "render_bundles", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Render Bundles (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "render_bundles", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1814,13 +2795,30 @@
                     "cmd": ["python", "build.py", "mesh_shader", "run"]
                 },
                 {
+                    "name": "Run Mesh Shader (D3D11)",
+                    "cmd": ["python", "build.py", "mesh_shader", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Mesh Shader (GL)",
                     "cmd": ["python", "build.py", "mesh_shader", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Mesh Shader (D3D11)",
+                    "name": "Run Mesh Shader (Shader Package)",
                     "cmd": ["python", "build.py", "mesh_shader", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Mesh Shader (Shader Package GL)",
+                    "cmd": ["python", "build.py", "mesh_shader", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Mesh Shader (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "mesh_shader", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1837,13 +2835,30 @@
                     "cmd": ["python", "build.py", "ray_traced_triangle", "run"]
                 },
                 {
+                    "name": "Run Ray Traced Triangle (D3D11)",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Ray Traced Triangle (GL)",
                     "cmd": ["python", "build.py", "ray_traced_triangle", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Ray Traced Triangle (D3D11)",
+                    "name": "Run Ray Traced Triangle (Shader Package)",
                     "cmd": ["python", "build.py", "ray_traced_triangle", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Ray Traced Triangle (Shader Package GL)",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Ray Traced Triangle (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "ray_traced_triangle", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1860,13 +2875,30 @@
                     "cmd": ["python", "build.py", "threaded_upload", "run"]
                 },
                 {
+                    "name": "Run Threaded Upload (D3D11)",
+                    "cmd": ["python", "build.py", "threaded_upload", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Threaded Upload (GL)",
                     "cmd": ["python", "build.py", "threaded_upload", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Threaded Upload (D3D11)",
+                    "name": "Run Threaded Upload (Shader Package)",
                     "cmd": ["python", "build.py", "threaded_upload", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Threaded Upload (Shader Package GL)",
+                    "cmd": ["python", "build.py", "threaded_upload", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Threaded Upload (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "threaded_upload", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 },
 
@@ -1892,13 +2924,30 @@
                     "cmd": ["python", "build.py", "games/flappy_bird", "run"]
                 },
                 {
+                    "name": "Run Tappy Plane (D3D11)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "run",
+                        "-define:GPU_DEFAULT_BACKEND=DX11"]
+                },
+                {
                     "name": "Run Tappy Plane (GL)",
                     "cmd": ["python", "build.py", "games/flappy_bird", "run",
                         "-define:GPU_DEFAULT_BACKEND=GL"]
                 },
                 {
-                    "name": "Run Tappy Plane (D3D11)",
+                    "name": "Run Tappy Plane (Shader Package)",
                     "cmd": ["python", "build.py", "games/flappy_bird", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true"]
+                },
+                {
+                    "name": "Run Tappy Plane (Shader Package GL)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
+                        "-define:GPU_DEFAULT_BACKEND=GL"]
+                },
+                {
+                    "name": "Run Tappy Plane (Shader Package D3D11)",
+                    "cmd": ["python", "build.py", "games/flappy_bird", "run",
+                        "-define:ODIN_SHADER_PACKAGE=true",
                         "-define:GPU_DEFAULT_BACKEND=DX11"]
                 }
             ]

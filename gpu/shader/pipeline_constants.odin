@@ -188,6 +188,107 @@ apply_pipeline_constants :: proc(
 }
 
 /*
+Resolves every override to an effective scalar value.
+
+Supplied constants are applied first; remaining initializer expressions are
+then evaluated in declaration/dependency order and folded into concrete
+initializers. Overrides without a default and without a supplied value remain
+uninitialized and contribute a zero entry.
+
+Returns the effective values in override declaration order.
+*/
+resolve_pipeline_constants :: proc(
+    m: ^Ir_Module,
+    constants: []Pipeline_Constant,
+) -> (
+    values: []Ir_Const_Value,
+    err: string,
+    ok: bool,
+) {
+    if apply_err, applied := apply_pipeline_constants(m, constants); !applied {
+        return nil, apply_err, false
+    }
+    values = make([]Ir_Const_Value, len(m.overrides), context.temp_allocator)
+    // The SPIR-V constant evaluator only reads the module pointer.
+    fake: Spirv_Module
+    fake.m = m
+    for &o, i in m.overrides {
+        if c, has := o.init_const.?; has {
+            values[i] = c
+            continue
+        }
+        if expr, has := o.init_expr.?; has {
+            evaluated, evaluated_ok := spirv_eval_const_expr(&fake, expr)
+            if !evaluated_ok {
+                return nil, fmt.tprintf(
+                    "override '%s' has an initializer that cannot be evaluated",
+                    o.name,
+                ), false
+            }
+            o.init_const = evaluated
+            o.init_expr = nil
+            values[i] = evaluated
+            continue
+        }
+        kind, kind_ok := spirv_scalar_kind_of_type(&fake, o.ty)
+        if !kind_ok {
+            return nil, fmt.tprintf("override '%s' has an unsupported type", o.name), false
+        }
+        values[i] = Ir_Const_Scalar{spirv_default_scalar_for_override(o, kind)}
+    }
+    // Resolve workgroup/subgroup size expressions now so validation can apply
+    // device limits and the backend emits concrete execution modes.
+    for &ep in m.entry_points {
+        #unroll for dim in 0 ..< 3 {
+            if expr, has := ep.workgroup_size_exprs[dim].?; has {
+                evaluated, ok := spirv_eval_const_expr(&fake, expr)
+                if !ok {
+                    return nil, fmt.tprintf(
+                        "workgroup size expression of entry point '%s' cannot be evaluated",
+                        ep.name,
+                    ), false
+                }
+                scalar, is_scalar := evaluated.(Ir_Const_Scalar)
+                value: u32
+                #partial switch v in scalar.value {
+                case u32:
+                    value = v
+                case i32:
+                    value = u32(v)
+                }
+                if !is_scalar || value == 0 {
+                    return nil, fmt.tprintf(
+                        "workgroup size expression of entry point '%s' is not positive",
+                        ep.name,
+                    ), false
+                }
+                ep.workgroup_size[dim] = value
+                ep.workgroup_size_exprs[dim] = nil
+            }
+        }
+        if expr, has := ep.subgroup_size_expr.?; has {
+            evaluated, ok := spirv_eval_const_expr(&fake, expr)
+            if !ok {
+                return nil, fmt.tprintf(
+                    "subgroup size expression of entry point '%s' cannot be evaluated",
+                    ep.name,
+                ), false
+            }
+            if scalar, is_scalar := evaluated.(Ir_Const_Scalar); is_scalar {
+                #partial switch v in scalar.value {
+                case u32:
+                    ep.subgroup_size = v
+                case i32:
+                    ep.subgroup_size = u32(v)
+                }
+            }
+            ep.subgroup_size_expr = nil
+        }
+    }
+    return values, "", true
+}
+
+/*
 Returns the application-facing key for one reflected override.
 
 The key is the decimal `@id` when the declaration has one, and the declared

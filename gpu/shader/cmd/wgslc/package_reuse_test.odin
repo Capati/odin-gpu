@@ -190,3 +190,37 @@ test_package_reuse_rejects_edited_shader_without_fxc :: proc(t: ^testing.T) {
         delete(renamed_err, context.allocator)
     }
 }
+
+@(test)
+test_wgslc_package_rejects_dependent_override :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "wgslc-dependent-*", context.allocator)
+    testing.expect_value(t, err, nil)
+    if err != nil {
+        return
+    }
+    defer os.remove_all(dir)
+    path := fmt.aprintf("%s/dependent.wgsl", dir, allocator = context.allocator)
+    defer delete(path)
+    src := `
+override a: u32 = 1u;
+override b: u32 = a * 2u;
+
+@compute @workgroup_size(1)
+fn main() {
+    _ = b;
+}
+`
+    if !write_shader_source(t, path, src) {
+        return
+    }
+    data, build_err := build_package_bytes(
+        path,
+        Package_Options{no_wgsl = true},
+        context.allocator,
+    )
+    testing.expect(t, data == nil, "dependent override package was built")
+    testing.expect(t, strings.contains(build_err, "depends on another override"))
+    if len(build_err) > 0 {
+        delete(build_err, context.allocator)
+    }
+}

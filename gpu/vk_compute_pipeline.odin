@@ -107,14 +107,17 @@ vk_create_compute_pipeline :: proc(
         return {}
     }
 
-    // Encode pipeline overrides into Vulkan specialization constants.
-    specialization_info, specialization_ok := vk_build_specialization_info(
-        device,
-        module_impl.reflection,
-        descriptor.compilation_options,
-        .Compute,
-        descriptor.entry_point,
-    )
+    stage_module, specialization_info, specialization_ok :=
+        vk_prepare_pipeline_stage_constants(
+            device,
+            module_impl,
+            descriptor.compilation_options,
+            .Compute,
+            .Compute,
+            descriptor.entry_point,
+            &reflected,
+            loc,
+        )
     if !specialization_ok {
         return {}
     }
@@ -165,7 +168,7 @@ vk_create_compute_pipeline :: proc(
         sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
         flags               = subgroup_options.flags,
         stage               = {.COMPUTE},
-        module              = module_impl.vk_shader_module,
+        module              = stage_module,
         pName               = strings.clone_to_cstring(descriptor.entry_point, ta),
         pSpecializationInfo = specialization_info,
     }

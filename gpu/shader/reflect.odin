@@ -1054,7 +1054,6 @@ reflect_collect_entry_point_globals :: proc(
     return refs
 }
 
-@(private = "file")
 reflect_expr_uses_override :: proc(m: ^Ir_Module, handle: Ir_Expr_Handle) -> bool {
     if int(handle) >= len(m.expressions) {
         return false

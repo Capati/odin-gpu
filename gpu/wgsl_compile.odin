@@ -33,6 +33,9 @@ Wgsl_Compile_Options :: struct {
     limits: shader.Valid_Limits,
     // SPIR-V generator options (version and device capability switches).
     spirv:  shader.Spirv_Options,
+    // Requested pipeline-overridable constants to substitute before validation
+    // and SPIR-V emission.
+    constants: []shader.Pipeline_Constant,
 }
 
 /*
@@ -434,6 +437,22 @@ compile_wgsl_module :: proc(
     if has_error_diagnostic(lowered.diagnostics) {
         result.diagnostics = clone_diagnostics(lowered.diagnostics, result.allocator)
         return result
+    }
+
+    // Substitute requested overrides before validation so shaped resources and
+    // device limits are checked against the specialized values.
+    if len(options.constants) > 0 {
+        if _, resolve_err, resolved := shader.resolve_pipeline_constants(
+            lowered.module,
+            options.constants,
+        ); !resolved {
+            result.diagnostics = make([]shader.Diag_Diagnostic, 1, result.allocator)
+            result.diagnostics[0] = shader.Diag_Diagnostic {
+                severity = .Error,
+                message  = strings.clone(resolve_err, result.allocator),
+            }
+            return result
+        }
     }
 
     // Filter device-dependent language features and apply device limits when a

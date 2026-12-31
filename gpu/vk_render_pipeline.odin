@@ -431,13 +431,17 @@ vk_create_render_pipeline :: proc(
             ) {
                 return {}
             }
-            task_specialization, task_specialization_ok := vk_build_specialization_info(
-                device,
-                task_module_impl.reflection,
-                task_state.compilation_options,
-                .Task,
-                task_state.entry_point,
-            )
+            task_stage_module, task_specialization, task_specialization_ok :=
+                vk_prepare_pipeline_stage_constants(
+                    device,
+                    task_module_impl,
+                    task_state.compilation_options,
+                    .Task,
+                    .Task,
+                    task_state.entry_point,
+                    &task_reflected,
+                    loc,
+                )
             if !task_specialization_ok {
                 return {}
             }
@@ -458,7 +462,7 @@ vk_create_render_pipeline :: proc(
                 sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
                 flags               = task_subgroup.flags,
                 stage               = {.TASK_EXT},
-                module              = task_module_impl.vk_shader_module,
+                module              = task_stage_module,
                 pName               = strings.clone_to_cstring(task_state.entry_point, ta),
                 pSpecializationInfo = task_specialization,
             }
@@ -489,6 +493,20 @@ vk_create_render_pipeline :: proc(
         if !mesh_reflected_ok {
             return {}
         }
+        mesh_stage_module, mesh_specialization, mesh_specialization_ok :=
+            vk_prepare_pipeline_stage_constants(
+                device,
+                mesh_module_impl,
+                mesh_state.compilation_options,
+                .Mesh,
+                .Mesh,
+                mesh_state.entry_point,
+                &mesh_reflected,
+                loc,
+            )
+        if !mesh_specialization_ok {
+            return {}
+        }
         if !vk_render_pipeline_workgroup_limits_ok(
             device,
             mesh_reflected.entry,
@@ -500,21 +518,11 @@ vk_create_render_pipeline :: proc(
         }
         if !vk_render_pipeline_mesh_output_ok(
             device,
-            mesh_module_impl.reflection,
+            mesh_reflected.reflection,
             mesh_reflected.entry,
             limits,
             loc,
         ) {
-            return {}
-        }
-        mesh_specialization, mesh_specialization_ok := vk_build_specialization_info(
-            device,
-            mesh_module_impl.reflection,
-            mesh_state.compilation_options,
-            .Mesh,
-            mesh_state.entry_point,
-        )
-        if !mesh_specialization_ok {
             return {}
         }
         mesh_subgroup, mesh_subgroup_ok := vk_subgroup_stage_options(
@@ -534,7 +542,7 @@ vk_create_render_pipeline :: proc(
             sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
             flags               = mesh_subgroup.flags,
             stage               = {.MESH_EXT},
-            module              = mesh_module_impl.vk_shader_module,
+            module              = mesh_stage_module,
             pName               = strings.clone_to_cstring(mesh_state.entry_point, ta),
             pSpecializationInfo = mesh_specialization,
         }
@@ -562,13 +570,17 @@ vk_create_render_pipeline :: proc(
         if !vertex_reflected_ok {
             return {}
         }
-        vertex_specialization, vertex_specialization_ok := vk_build_specialization_info(
-            device,
-            vertex_module_impl.reflection,
-            descriptor.vertex.compilation_options,
-            .Vertex,
-            descriptor.vertex.entry_point,
-        )
+        vertex_stage_module, vertex_specialization, vertex_specialization_ok :=
+            vk_prepare_pipeline_stage_constants(
+                device,
+                vertex_module_impl,
+                descriptor.vertex.compilation_options,
+                .Vertex,
+                .Vertex,
+                descriptor.vertex.entry_point,
+                &vertex_reflected,
+                loc,
+            )
         if !vertex_specialization_ok {
             return {}
         }
@@ -589,7 +601,7 @@ vk_create_render_pipeline :: proc(
             sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
             flags               = vertex_subgroup.flags,
             stage               = {.VERTEX},
-            module              = vertex_module_impl.vk_shader_module,
+            module              = vertex_stage_module,
             pName               = strings.clone_to_cstring(descriptor.vertex.entry_point, ta),
             pSpecializationInfo = vertex_specialization,
         }
@@ -632,13 +644,17 @@ vk_create_render_pipeline :: proc(
         reflected_stages[reflected_count] = fragment_reflected
         reflected_count += 1
 
-        fragment_spec, fragment_spec_ok := vk_build_specialization_info(
-            device,
-            fragment_module_impl.reflection,
-            frag.compilation_options,
-            .Fragment,
-            frag.entry_point,
-        )
+        fragment_stage_module, fragment_spec, fragment_spec_ok :=
+            vk_prepare_pipeline_stage_constants(
+                device,
+                fragment_module_impl,
+                frag.compilation_options,
+                .Fragment,
+                .Fragment,
+                frag.entry_point,
+                &fragment_reflected,
+                loc,
+            )
         if !fragment_spec_ok {
             return {}
         }
@@ -658,7 +674,7 @@ vk_create_render_pipeline :: proc(
             sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
             flags               = fragment_subgroup_options.flags,
             stage               = {.FRAGMENT},
-            module              = fragment_module_impl.vk_shader_module,
+            module              = fragment_stage_module,
             pName               = strings.clone_to_cstring(frag.entry_point, ta),
             pSpecializationInfo = fragment_spec,
         }

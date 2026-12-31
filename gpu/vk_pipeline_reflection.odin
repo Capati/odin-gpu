@@ -234,12 +234,36 @@ vk_reflected_stage_find :: proc(
     if reflection == nil {
         return {}, true
     }
+    return vk_reflected_stage_find_in_reflection(
+        module.device,
+        reflection,
+        entry_point,
+        expected,
+        public_stage,
+        loc,
+    )
+}
+
+/*
+Same as `vk_reflected_stage_find`, but searches an explicit reflection view.
+*/
+@(require_results)
+vk_reflected_stage_find_in_reflection :: proc(
+    device: Device,
+    reflection: ^shader.Reflect_Reflection,
+    entry_point: string,
+    expected: shader.Ir_Shader_Stage,
+    public_stage: Shader_Stage,
+    loc := #caller_location,
+) -> (
+    stage: VK_Reflected_Stage,
+    ok: bool,
+) {
     for i in 0 ..< len(reflection.entry_points) {
         entry := &reflection.entry_points[i]
         if entry.name != entry_point {
             continue
         }
-        device := module.device
         // Report a clear error when the named entry point is in another stage.
         if entry.stage != expected {
             gpu_report_validation_error(
@@ -263,7 +287,7 @@ vk_reflected_stage_find :: proc(
 
     // The module has reflection but no entry point matched the requested name.
     gpu_report_validation_error(
-        module.device,
+        device,
         fmt.tprintf("shader entry point '%s' was not found", entry_point),
         loc,
     )
@@ -1585,19 +1609,88 @@ Note:
 - Specialization values are packed into one byte block with each value aligned
   to its encoded width.
 */
+/*
+Selects the native shader module and specialization data for one stage.
+
+WGSL modules with requested constants are compiled with those constants
+substituted and use the specialized reflection. Packages and raw SPIR-V keep
+their native specialization-constant path.
+*/
 @(require_results)
-vk_build_specialization_info :: proc(
+vk_prepare_pipeline_stage_constants :: proc(
+    device: Device,
+    module_impl: ^VK_Shader_Module_Impl,
+    options: Pipeline_Compilation_Options,
+    expected: shader.Ir_Shader_Stage,
+    public_stage: Shader_Stage,
+    entry_point: string,
+    reflected: ^VK_Reflected_Stage,
+    loc := #caller_location,
+) -> (
+    vk_module: vk.ShaderModule,
+    specialization: ^vk.SpecializationInfo,
+    ok: bool,
+) {
+    vk_module = module_impl.vk_shader_module
+    if len(options.constants) > 0 && len(module_impl.compiled.source) > 0 {
+        if !vk_validate_pipeline_constants(
+            device,
+            module_impl.reflection,
+            options,
+            public_stage,
+            entry_point,
+            loc,
+        ) {
+            return 0, nil, false
+        }
+        specialized_module, specialized_reflection, specialized_ok :=
+            vk_shader_module_get_wgsl_specialized(
+                device,
+                module_impl,
+                options.constants,
+                loc,
+            )
+        if !specialized_ok {
+            return 0, nil, false
+        }
+        updated, updated_ok := vk_reflected_stage_find_in_reflection(
+            device,
+            specialized_reflection,
+            entry_point,
+            expected,
+            public_stage,
+            loc,
+        )
+        if !updated_ok {
+            return 0, nil, false
+        }
+        reflected^ = updated
+        return specialized_module, nil, true
+    }
+    specialization, ok = vk_build_specialization_info(
+        device,
+        module_impl.reflection,
+        options,
+        public_stage,
+        entry_point,
+    )
+    if !ok {
+        return 0, nil, false
+    }
+    return vk_module, specialization, true
+}
+
+@(require_results)
+vk_validate_pipeline_constants :: proc(
     device: Device,
     reflection: ^shader.Reflect_Reflection,
     options: Pipeline_Compilation_Options,
     stage: Shader_Stage,
     entry_point: string,
-) -> (
-    info: ^vk.SpecializationInfo,
-    ok: bool,
-) {
-    if !pipeline_constants_validate_unique(device, options.constants) {
-        return nil, false
+    loc := #caller_location,
+) -> bool {
+    if !pipeline_constants_validate_unique(device, options.constants, loc) {
+        return false
     }
     // A statically used override without a default must be supplied even when
     // the constant list is empty.
@@ -1618,10 +1711,28 @@ vk_build_specialization_info :: proc(
                         "pipeline overridable constant '%s' has no default and was not supplied",
                         key,
                     ),
+                    loc,
                 )
-                return nil, false
+                return false
             }
         }
+    }
+    return true
+}
+
+@(require_results)
+vk_build_specialization_info :: proc(
+    device: Device,
+    reflection: ^shader.Reflect_Reflection,
+    options: Pipeline_Compilation_Options,
+    stage: Shader_Stage,
+    entry_point: string,
+) -> (
+    info: ^vk.SpecializationInfo,
+    ok: bool,
+) {
+    if !vk_validate_pipeline_constants(device, reflection, options, stage, entry_point) {
+        return nil, false
     }
     // No requested constants means no specialization info is needed.
     if len(options.constants) == 0 {

@@ -1495,3 +1495,183 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     testing.expect(t, duplicate == {}, "duplicate constant keys were accepted")
     testing.expect(t, vk_package_test_errors > 0, "duplicate keys reported no error")
 }
+
+@(private = "file")
+vk_dependent_run_case :: proc(
+    t: ^testing.T,
+    fixture: VK_Package_Device,
+    module: gpu.Shader_Module,
+    constants: []gpu.Constant_Entry,
+    expected: []u32,
+) {
+    vk_package_reset_errors()
+    pipeline := gpu.device_create_compute_pipeline(fixture.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {constants = constants},
+    })
+    testing.expectf(t, pipeline != {}, "pipeline failed: %s", vk_package_error_text())
+    if pipeline == {} {
+        return
+    }
+    defer gpu.compute_pipeline_release(pipeline)
+    layout := gpu.compute_pipeline_get_bind_group_layout(pipeline, 0)
+    if layout == {} {
+        testing.expect(t, false, "layout missing")
+        return
+    }
+    out_buffer := gpu.device_create_buffer(fixture.device, {
+        size = 16,
+        usage = {.Storage, .Copy_Src, .Copy_Dst},
+    })
+    readback := gpu.device_create_buffer(fixture.device, {
+        size = 16,
+        usage = {.Copy_Dst, .Map_Read},
+    })
+    if out_buffer == {} || readback == {} {
+        testing.expect(t, false, "buffers failed")
+        return
+    }
+    defer gpu.buffer_release(out_buffer)
+    defer gpu.buffer_release(readback)
+    vk_package_run_compute(t, fixture, pipeline, layout, out_buffer, readback, expected)
+}
+
+@(test)
+test_vk_dependent_override_matrix :: proc(t: ^testing.T) {
+    fixture, ok := vk_package_device_create()
+    if !ok {
+        return
+    }
+    defer vk_package_device_destroy(fixture)
+    src := `
+override a: u32 = 1u;
+override b: u32 = a * 2u + 1u;
+override c: u32 = b + 10u;
+override flag: bool = false;
+override not_flag: bool = !flag;
+override base_f: f32 = 1.0;
+override derived_f: f32 = base_f * 2.0 + 0.5;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(1)
+fn main() {
+    out[0] = a;
+    out[1] = b;
+    out[2] = c;
+    out[3] = select(0u, 1000u, not_flag) + u32(derived_f * 10.0);
+}
+`
+    module := gpu.device_create_shader_module(fixture.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    vk_dependent_run_case(t, fixture, module, nil, []u32{1, 3, 13, 1025})
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "a", value = 5.0}},
+        []u32{5, 11, 21, 1025},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "b", value = 7.0}},
+        []u32{1, 7, 17, 1025},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "a", value = 5.0}, {key = "b", value = 7.0}},
+        []u32{5, 7, 17, 1025},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "c", value = 100.0}},
+        []u32{1, 3, 100, 1025},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "flag", value = 1.0}},
+        []u32{1, 3, 13, 25},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "not_flag", value = 0.0}},
+        []u32{1, 3, 13, 25},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "base_f", value = 3.0}},
+        []u32{1, 3, 13, 1065},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "derived_f", value = 9.0}},
+        []u32{1, 3, 13, 1090},
+    )
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{{key = "base_f", value = 3.0}, {key = "derived_f", value = 9.0}},
+        []u32{1, 3, 13, 1090},
+    )
+}
+
+@(test)
+test_vk_override_workgroup_and_array_sizes :: proc(t: ^testing.T) {
+    fixture, ok := vk_package_device_create()
+    if !ok {
+        return
+    }
+    defer vk_package_device_destroy(fixture)
+    src := `
+override wg_size: u32 = 1u;
+override arr_size: u32 = 1u;
+var<workgroup> tmp: array<u32, arr_size>;
+
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+
+@compute @workgroup_size(wg_size)
+fn main(@builtin(local_invocation_index) idx: u32) {
+    if (idx < arr_size) {
+        tmp[idx] = idx + 1u;
+    }
+    workgroupBarrier();
+    if (idx == 0u) {
+        out[0] = tmp[arr_size - 1u] + arr_size;
+        out[1] = 0u;
+        out[2] = 0u;
+        out[3] = 0u;
+    }
+}
+`
+    module := gpu.device_create_shader_module(fixture.device, {
+        source = gpu.Shader_Source_WGSL{code = src},
+    })
+    if module == {} {
+        return
+    }
+    defer gpu.shader_module_release(module)
+
+    vk_dependent_run_case(t, fixture, module, nil, []u32{2, 0, 0, 0})
+    vk_dependent_run_case(
+        t, fixture, module,
+        []gpu.Constant_Entry{
+            {key = "wg_size", value = 4.0},
+            {key = "arr_size", value = 4.0},
+        },
+        []u32{8, 0, 0, 0},
+    )
+    vk_package_reset_errors()
+    invalid := gpu.device_create_compute_pipeline(fixture.device, {
+        module = module,
+        entry_point = "main",
+        compilation_options = {
+            constants = []gpu.Constant_Entry{{key = "wg_size", value = 99999.0}},
+        },
+    })
+    testing.expect(t, invalid == {}, "oversized workgroup override was accepted")
+    testing.expect(t, vk_package_test_errors > 0, "oversized workgroup override reported no error")
+}

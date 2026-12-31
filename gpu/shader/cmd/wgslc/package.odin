@@ -1134,6 +1134,20 @@ build_package_bytes :: proc(path: string, options: Package_Options, allocator: r
     reflection := shader.reflect_module(lowered.module, ta)
     defer shader.reflect_destroy(reflection)
 
+    // Packages use native specialization constants and cannot evaluate
+    // override expressions that depend on other overrides.
+    for override in reflection.overrides {
+        if expr, has := override.init_expr.?; has &&
+           shader.reflect_expr_uses_override(lowered.module, expr) {
+            return nil, fmt.aprintf(
+                "shader package cannot contain override '%s' because it depends on another " +
+                "override; use the WGSL loader for this shader",
+                override.name,
+                allocator = context.allocator,
+            )
+        }
+    }
+
     meta, meta_err := build_artifact_metadata(lowered.module, parsed.unit, reflection)
     if len(meta_err) > 0 {
         return nil, meta_err

@@ -221,13 +221,17 @@ vk_rt_stage_build :: proc(
     }
 
     // Build override specialization from the module reflection and options.
-    specialization_info, specialization_ok := vk_build_specialization_info(
-        device,
-        module_impl.reflection,
-        stage.compilation_options,
-        public_stage,
-        stage.entry_point,
-    )
+    stage_module, specialization_info, specialization_ok :=
+        vk_prepare_pipeline_stage_constants(
+            device,
+            module_impl,
+            stage.compilation_options,
+            expected,
+            public_stage,
+            stage.entry_point,
+            &reflected,
+            loc,
+        )
     if !specialization_ok {
         ok = false
         return
@@ -237,7 +241,7 @@ vk_rt_stage_build :: proc(
     create_info = vk.PipelineShaderStageCreateInfo {
         sType               = .PIPELINE_SHADER_STAGE_CREATE_INFO,
         stage               = vk_rt_stage_flags(expected),
-        module              = module_impl.vk_shader_module,
+        module              = stage_module,
         pName               = strings.clone_to_cstring(stage.entry_point, temp),
         pSpecializationInfo = specialization_info,
     }

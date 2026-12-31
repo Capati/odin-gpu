@@ -36,6 +36,21 @@ distinct from the public `Shader_Module` handle.
 VK_Shader_Module_Handle :: distinct hm.Handle64
 
 /*
+One WGSL specialization compiled with concrete override values.
+
+Cached on the owning shader module so pipelines with equivalent effective
+values share the emitted SPIR-V and native Vulkan shader module.
+*/
+VK_Specialized_Shader_Module :: struct {
+    // Effective override values' bits plus every compile option that affects SPIR-V.
+    key:              []u64,
+    // Owned specialized compile result, including reflection and IR.
+    compiled:         Wgsl_Compile_Result,
+    // Native Vulkan module created from `compiled.spirv_words`.
+    vk_shader_module: vk.ShaderModule,
+}
+
+/*
 Backend state for one Vulkan shader module.
 
 The embedded `base` carries the device and reference count shared by every
@@ -62,6 +77,8 @@ VK_Shader_Module_Impl :: struct {
     package_reflection: Shader_Package_Reflection,
     // Validated passthrough entry point metadata supplied with raw SPIR-V.
     entry_points:      []Passthrough_Shader_Entry_Point,
+    // Cached WGSL modules compiled with concrete override values.
+    specialized:       [dynamic]VK_Specialized_Shader_Module,
     // Handle assigned by the device's shader module table.
     handle:            VK_Shader_Module_Handle,
 }
@@ -511,6 +528,199 @@ vk_shader_module_get_internal_impl :: proc "contextless" (
 }
 
 /*
+Returns the SPIR-V compiler options used for WGSL modules on `device_impl`.
+*/
+@(private = "file")
+vk_wgsl_spirv_options :: proc(device_impl: ^VK_Device_Impl) -> shader.Spirv_Options {
+    return {
+        integer_dot_product              = device_impl.caps.shader_integer_dot_product,
+        zero_initialize_workgroup_memory = device_impl.caps.zero_initialize_workgroup_memory,
+    }
+}
+
+/*
+Computes the cache key for a WGSL specialization.
+
+The key contains the SPIR-V options and every effective override value's bits
+after supplied values and dependent expressions have been resolved.
+*/
+@(private = "file")
+vk_wgsl_specialization_key :: proc(
+    device_impl: ^VK_Device_Impl,
+    src: string,
+    constants: []Constant_Entry,
+) -> (
+    key: []u64,
+    err: string,
+    ok: bool,
+) {
+    parsed := shader.wgsl_parse(src)
+    defer shader.wgsl_parse_result_destroy(&parsed)
+    if !shader.wgsl_parse_ok(&parsed) {
+        return nil, "WGSL specialization source failed to parse", false
+    }
+    lowered := shader.lower_module(parsed.unit, src)
+    defer shader.lower_result_destroy(&lowered)
+    if len(lowered.diagnostics) > 0 {
+        for diagnostic in lowered.diagnostics {
+            if diagnostic.severity == .Error {
+                return nil, "WGSL specialization source failed to lower", false
+            }
+        }
+    }
+    request := make([]shader.Pipeline_Constant, len(constants), context.temp_allocator)
+    for constant, i in constants {
+        request[i] = shader.Pipeline_Constant{key = constant.key, value = constant.value}
+    }
+    values, resolve_err, resolved := shader.resolve_pipeline_constants(
+        lowered.module,
+        request,
+    )
+    if !resolved {
+        return nil, resolve_err, false
+    }
+    options := vk_wgsl_spirv_options(device_impl)
+    key = make([]u64, 5 + len(values), context.temp_allocator)
+    key[0] = u64(options.version_major)
+    key[1] = u64(options.version_minor)
+    key[2] = u64(1) if options.integer_dot_product else 0
+    key[3] = u64(1) if options.zero_initialize_workgroup_memory else 0
+    key[4] = u64(len(values))
+    for value, i in values {
+        scalar, scalar_ok := value.(shader.Ir_Const_Scalar)
+        if !scalar_ok {
+            return nil, "override does not resolve to a scalar", false
+        }
+        bits: u64
+        #partial switch v in scalar.value {
+        case bool:
+            bits = v ? 1 : 0
+        case i32:
+            bits = u64(u32(v))
+        case u32:
+            bits = u64(v)
+        case f32:
+            bits = u64(transmute(u32)v)
+        case f16:
+            bits = u64(transmute(u16)v)
+        case i64:
+            bits = u64(v)
+        case u64:
+            bits = v
+        case f64:
+            bits = transmute(u64)v
+        case:
+            return nil, "override has an unsupported scalar kind", false
+        }
+        key[5 + i] = bits
+    }
+    return key, "", true
+}
+
+@(private = "file")
+vk_u64_slices_equal :: proc(a, b: []u64) -> bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for value, i in a {
+        if b[i] != value {
+            return false
+        }
+    }
+    return true
+}
+
+/*
+Returns a cached WGSL specialization compiled with `constants`, compiling and
+caching it on a miss.
+*/
+@(require_results)
+vk_shader_module_get_wgsl_specialized :: proc(
+    device: Device,
+    module_impl: ^VK_Shader_Module_Impl,
+    constants: []Constant_Entry,
+    loc := #caller_location,
+) -> (
+    vk_module: vk.ShaderModule,
+    reflection: ^shader.Reflect_Reflection,
+    ok: bool,
+) {
+    if len(module_impl.compiled.source) == 0 {
+        gpu_report_validation_error(
+            device,
+            "pipeline constants require a WGSL shader module",
+            loc,
+        )
+        return 0, nil, false
+    }
+    device_impl := vk_device_get_impl(device, loc)
+    key, key_err, key_ok := vk_wgsl_specialization_key(
+        device_impl,
+        module_impl.compiled.source,
+        constants,
+    )
+    if !key_ok {
+        gpu_report_validation_error(device, key_err, loc)
+        return 0, nil, false
+    }
+    for &specialized in module_impl.specialized {
+        if vk_u64_slices_equal(specialized.key, key) {
+            return specialized.vk_shader_module, specialized.compiled.reflection, true
+        }
+    }
+    request := make([]shader.Pipeline_Constant, len(constants), context.temp_allocator)
+    for constant, i in constants {
+        request[i] = shader.Pipeline_Constant{key = constant.key, value = constant.value}
+    }
+    compiled := compile_wgsl_module(
+        module_impl.compiled.source,
+        device_impl.allocator,
+        {
+            device    = device,
+            spirv     = vk_wgsl_spirv_options(device_impl),
+            constants = request,
+        },
+    )
+    if !wgsl_compile_result_ok(&compiled) {
+        err := wgsl_compile_format_errors(
+            module_impl.compiled.source,
+            compiled.diagnostics[:],
+            device_impl.allocator,
+        )
+        gpu_report_validation_error(device, err, loc)
+        delete(err, device_impl.allocator)
+        wgsl_compile_result_destroy(&compiled)
+        return 0, nil, false
+    }
+    create_info := vk.ShaderModuleCreateInfo {
+        sType    = .SHADER_MODULE_CREATE_INFO,
+        codeSize = len(compiled.spirv_words) * size_of(u32),
+        pCode    = raw_data(compiled.spirv_words),
+    }
+    specialized_module: vk.ShaderModule
+    if res := device_impl.fp.CreateShaderModule(
+        device_impl.vk_device,
+        &create_info,
+        nil,
+        &specialized_module,
+    ); res != .SUCCESS {
+        wgsl_compile_result_destroy(&compiled)
+        vk_try(device, res, "vkCreateShaderModule", loc)
+        return 0, nil, false
+    }
+    owned_key := make([]u64, len(key), device_impl.allocator)
+    copy(owned_key, key)
+    append(&module_impl.specialized, VK_Specialized_Shader_Module {
+        key              = owned_key,
+        compiled         = compiled,
+        vk_shader_module = specialized_module,
+    })
+    return module_impl.specialized[len(module_impl.specialized) - 1].vk_shader_module,
+        module_impl.specialized[len(module_impl.specialized) - 1].compiled.reflection,
+        true
+}
+
+/*
 Creates a Vulkan shader module from WGSL or SPIR-V and registers it on `device`.
 
 Optional `entry_points` describe passthrough subgroup metadata for raw SPIR-V;
@@ -634,9 +844,12 @@ vk_create_shader_module_internal :: proc(
     }
 
     // Transfer the native module and metadata into the device's table.
+    specialized: [dynamic]VK_Specialized_Shader_Module
+    specialized.allocator = impl.allocator
     _, shader_module_handle := add_impl(&impl.shader_modules, VK_Shader_Module_Impl {
         device             = device,
         vk_shader_module   = vk_shader_module,
+        specialized        = specialized,
         // Ownership of `compiled` (when present) moves into the entry.
         compiled           = compiled,
         reflection         = module_reflection,
@@ -805,6 +1018,17 @@ vk_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller_lo
         device_impl := vk_device_get_impl(impl.device, loc)
         // Free CPU-side ownership now; pipelines keep no reflection pointers.
         wgsl_compile_result_destroy(&impl.compiled)
+        for &specialized in impl.specialized {
+            wgsl_compile_result_destroy(&specialized.compiled)
+            if specialized.key != nil {
+                delete(specialized.key, device_impl.allocator)
+            }
+            resource: VK_Deferred_Resource = VK_Deferred_Shader_Module {
+                module = specialized.vk_shader_module,
+            }
+            vk_deferred_add_resource(&device_impl.deferred, &device_impl.submitter, &resource)
+        }
+        delete(impl.specialized)
         if impl.shader_package != nil {
             shader_package_reflection_destroy(&impl.package_reflection)
             if impl.package_words != nil {

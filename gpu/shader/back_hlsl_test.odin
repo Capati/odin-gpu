@@ -231,17 +231,59 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     testing.expect(t, strings.contains(ps.source, "SV_Target0"))
     testing.expect(t, !strings.contains(vs.source, ", space"))
     testing.expect(t, !strings.contains(ps.source, ", space"))
-    testing.expect(t, strings.contains(vs.bindings, "# oda dxbc bindings v2"))
-    testing.expect(t, strings.contains(vs.bindings, "stage vertex"))
-    testing.expect(t, strings.contains(vs.bindings, "entry vs_main"))
-    testing.expect(t, strings.contains(vs.bindings, "profile vs_5_0"))
-    testing.expect(t, strings.contains(vs.bindings, "compiler fxc"))
-    testing.expect(t, strings.contains(vs.bindings, "special 0 13"))
-    testing.expect(t, strings.contains(vs.bindings, "0 0 b 0"))
-    testing.expect(t, strings.contains(ps.bindings, "1 0 t 0"))
-    testing.expect(t, strings.contains(ps.bindings, "1 1 s 0"))
-    testing.expect(t, strings.contains(vs.bindings, "input TEXCOORD 0 f 7"))
-    testing.expect(t, strings.contains(vs.bindings, "input TEXCOORD 1 f 3"))
+    vs_meta := vs.metadata
+    ps_meta := ps.metadata
+    testing.expect_value(t, vs_meta.internal_space, u32(0))
+    testing.expect_value(t, vs_meta.internal_register, u32(13))
+    testing.expect_value(t, len(vs_meta.bindings), 1)
+    if len(vs_meta.bindings) == 1 {
+        binding := vs_meta.bindings[0]
+        testing.expect_value(t, binding.group, u32(0))
+        testing.expect_value(t, binding.binding, u32(0))
+        testing.expect_value(t, binding.class, artifact.D3D11_Register_Class.Cbv)
+        testing.expect_value(t, binding.space, u32(0))
+        testing.expect_value(t, binding.register, u32(0))
+        testing.expect_value(t, binding.role, artifact.D3D11_Binding_Role.Default)
+    }
+    testing.expect_value(t, len(ps_meta.bindings), 3)
+    found_ubo, found_tex, found_samp := false, false, false
+    for binding in ps_meta.bindings {
+        if binding.group == 0 && binding.binding == 0 &&
+           binding.class == .Cbv && binding.space == 0 &&
+           binding.register == 0 && binding.role == .Default {
+            found_ubo = true
+        }
+        if binding.group == 1 && binding.binding == 0 &&
+           binding.class == .Srv && binding.space == 0 &&
+           binding.register == 0 && binding.role == .Default {
+            found_tex = true
+        }
+        if binding.group == 1 && binding.binding == 1 &&
+           binding.class == .Sampler && binding.space == 0 &&
+           binding.register == 0 && binding.role == .Default {
+            found_samp = true
+        }
+    }
+    testing.expect(t, found_ubo)
+    testing.expect(t, found_tex)
+    testing.expect(t, found_samp)
+    testing.expect_value(t, len(vs_meta.inputs), 2)
+    if len(vs_meta.inputs) == 2 {
+        first := vs_meta.inputs[0]
+        testing.expect_value(t, first.semantic_name, "TEXCOORD")
+        testing.expect_value(t, first.semantic_index, u32(0))
+        testing.expect_value(t, first.component_type, artifact.D3D11_Component_Type.Float32)
+        testing.expect_value(t, first.mask, u8(7))
+        testing.expect_value(t, first.shader_location, u32(0))
+        testing.expect_value(t, first.has_shader_location, true)
+        second := vs_meta.inputs[1]
+        testing.expect_value(t, second.semantic_name, "TEXCOORD")
+        testing.expect_value(t, second.semantic_index, u32(1))
+        testing.expect_value(t, second.component_type, artifact.D3D11_Component_Type.Float32)
+        testing.expect_value(t, second.mask, u8(3))
+        testing.expect_value(t, second.shader_location, u32(1))
+        testing.expect_value(t, second.has_shader_location, true)
+    }
     testing.expect(t, validate_output(t, vs, options, "basic vs"))
     testing.expect(t, validate_output(t, ps, options, "basic ps"))
 
@@ -315,8 +357,6 @@ fn cs_main(@builtin(local_invocation_index) lid: u32) {
     testing.expect(t, strings.contains(out.source, "for (uint oda_zero_flat_"))
     testing.expect(t, strings.contains(out.source, "u_values[oda_zero_i_"))
     testing.expect(t, !strings.contains(out.source, "u_values = oda_zero_"))
-    testing.expect(t, strings.contains(out.bindings, "workgroup 4 1 1"))
-    testing.expect(t, strings.contains(out.bindings, "profile cs_5_0"))
     testing.expect(t, validate_output(t, out, options, "compute atomics"))
 
     no_index_src := `
@@ -387,8 +427,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     testing.expect(t, strings.contains(out.source, "uint4 oda_immediate_data[4];"))
     testing.expect(t, strings.contains(out.source, "uint oda_imm_word(uint off)"))
     testing.expect(t, strings.contains(out.source, "oda_imm_word("))
-    testing.expect(t, strings.contains(out.bindings, "special 0 13"))
-    testing.expect(t, strings.contains(out.bindings, "immediate 0 13 48"))
+    meta := out.metadata
+    testing.expect_value(t, meta.internal_space, u32(0))
+    testing.expect_value(t, meta.internal_register, u32(13))
+    testing.expect_value(t, meta.has_immediate, true)
+    testing.expect_value(t, meta.immediate_space, u32(0))
+    testing.expect_value(t, meta.immediate_register, u32(13))
+    testing.expect_value(t, meta.immediate_size, u32(48))
     testing.expect(t, validate_output(t, out, options, "immediates"))
 }
 
@@ -478,19 +523,63 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     )
     testing.expect(t, strings.contains(out.source, "SamplerState u_samp : register(s0, space2)"))
     testing.expect(t, strings.contains(out.source, "cbuffer oda_internal : register(b0, space8)"))
-    testing.expect(t, strings.contains(out.bindings, "# oda hlsl bindings v1"))
-    testing.expect(t, strings.contains(out.bindings, "profile ps_5_1"))
-    testing.expect(t, strings.contains(out.bindings, "compiler dxc_2021"))
-    testing.expect(t, strings.contains(out.bindings, "special 8 0"))
-    testing.expect(t, strings.contains(out.bindings, "immediate 8 0 16"))
-    testing.expect(t, strings.contains(out.bindings, "resource b 0 0"))
-    testing.expect(t, strings.contains(out.bindings, "resource t 1 0"))
-    testing.expect(t, strings.contains(out.bindings, "resource t 2 0"))
-    testing.expect(t, strings.contains(out.bindings, "resource s 2 0"))
-    testing.expect(t, strings.contains(out.bindings, "0 0 b 0 0"))
-    testing.expect(t, strings.contains(out.bindings, "1 0 t 1 0"))
-    testing.expect(t, strings.contains(out.bindings, "2 0 t 2 0"))
-    testing.expect(t, strings.contains(out.bindings, "2 1 s 2 0"))
+    meta := out.metadata
+    testing.expect_value(t, meta.internal_space, u32(8))
+    testing.expect_value(t, meta.internal_register, u32(0))
+    testing.expect_value(t, meta.has_immediate, true)
+    testing.expect_value(t, meta.immediate_space, u32(8))
+    testing.expect_value(t, meta.immediate_register, u32(0))
+    testing.expect_value(t, meta.immediate_size, u32(16))
+    testing.expect_value(t, len(meta.resources), 4)
+    if len(meta.resources) == 4 {
+        found_b, found_t1, found_t2, found_s := false, false, false, false
+        for resource in meta.resources {
+            if resource.class == .Cbv && resource.space == 0 &&
+               resource.register == 0 {
+                found_b = true
+            } else if resource.class == .Srv && resource.space == 1 &&
+                      resource.register == 0 {
+                found_t1 = true
+            } else if resource.class == .Srv && resource.space == 2 &&
+                      resource.register == 0 {
+                found_t2 = true
+            } else if resource.class == .Sampler && resource.space == 2 &&
+                      resource.register == 0 {
+                found_s = true
+            }
+        }
+        testing.expect(t, found_b)
+        testing.expect(t, found_t1)
+        testing.expect(t, found_t2)
+        testing.expect(t, found_s)
+    }
+    testing.expect_value(t, len(meta.bindings), 4)
+    if len(meta.bindings) == 4 {
+        found_b, found_t1, found_t2, found_s := false, false, false, false
+        for binding in meta.bindings {
+            if binding.group == 0 && binding.binding == 0 &&
+               binding.class == .Cbv && binding.space == 0 &&
+               binding.register == 0 && binding.role == .Default {
+                found_b = true
+            } else if binding.group == 1 && binding.binding == 0 &&
+                      binding.class == .Srv && binding.space == 1 &&
+                      binding.register == 0 && binding.role == .Default {
+                found_t1 = true
+            } else if binding.group == 2 && binding.binding == 0 &&
+                      binding.class == .Srv && binding.space == 2 &&
+                      binding.register == 0 && binding.role == .Default {
+                found_t2 = true
+            } else if binding.group == 2 && binding.binding == 1 &&
+                      binding.class == .Sampler && binding.space == 2 &&
+                      binding.register == 0 && binding.role == .Default {
+                found_s = true
+            }
+        }
+        testing.expect(t, found_b)
+        testing.expect(t, found_t1)
+        testing.expect(t, found_t2)
+        testing.expect(t, found_s)
+    }
     testing.expect(t, validate_output(t, out, options, "binding spaces"))
 
     custom := Hlsl_Options {
@@ -509,9 +598,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if len(custom_result.outputs) == 1 {
         out2 := custom_result.outputs[0]
         testing.expect(t, strings.contains(out2.source, "register(b3, space12)"))
-        testing.expect(t, strings.contains(out2.bindings, "profile ps_6_0"))
-        testing.expect(t, strings.contains(out2.bindings, "special 12 3"))
-        testing.expect(t, strings.contains(out2.bindings, "immediate 12 3 16"))
+        meta2 := out2.metadata
+        testing.expect_value(t, meta2.internal_space, u32(12))
+        testing.expect_value(t, meta2.internal_register, u32(3))
+        testing.expect_value(t, meta2.has_immediate, true)
+        testing.expect_value(t, meta2.immediate_space, u32(12))
+        testing.expect_value(t, meta2.immediate_register, u32(3))
+        testing.expect_value(t, meta2.immediate_size, u32(16))
         testing.expect(t, validate_output(t, out2, custom, "binding spaces custom"))
     }
 }
@@ -548,10 +641,39 @@ fn cs_main() {
         out := result.outputs[0]
         testing.expect(t, strings.contains(out.source, "register(b5, space2)"))
         testing.expect(t, strings.contains(out.source, "register(u1, space3)"))
-        testing.expect(t, strings.contains(out.bindings, "resource b 2 5"))
-        testing.expect(t, strings.contains(out.bindings, "resource u 3 1"))
-        testing.expect(t, strings.contains(out.bindings, "0 0 b 2 5"))
-        testing.expect(t, strings.contains(out.bindings, "0 1 u 3 1"))
+        meta := out.metadata
+        testing.expect_value(t, len(meta.resources), 2)
+        if len(meta.resources) == 2 {
+            found_b, found_u := false, false
+            for resource in meta.resources {
+                if resource.class == .Cbv && resource.space == 2 &&
+                   resource.register == 5 {
+                    found_b = true
+                } else if resource.class == .Uav && resource.space == 3 &&
+                          resource.register == 1 {
+                    found_u = true
+                }
+            }
+            testing.expect(t, found_b)
+            testing.expect(t, found_u)
+        }
+        testing.expect_value(t, len(meta.bindings), 2)
+        if len(meta.bindings) == 2 {
+            found_b, found_u := false, false
+            for binding in meta.bindings {
+                if binding.group == 0 && binding.binding == 0 &&
+                   binding.class == .Cbv && binding.space == 2 &&
+                   binding.register == 5 && binding.role == .Default {
+                    found_b = true
+                } else if binding.group == 0 && binding.binding == 1 &&
+                          binding.class == .Uav && binding.space == 3 &&
+                          binding.register == 1 && binding.role == .Default {
+                    found_u = true
+                }
+            }
+            testing.expect(t, found_b)
+            testing.expect(t, found_u)
+        }
         testing.expect(t, validate_output(t, out, options, "binding map spaced"))
     }
 
@@ -583,8 +705,29 @@ fn cs_main() {
         out := flat_result.outputs[0]
         testing.expect(t, strings.contains(out.source, "register(b5)"))
         testing.expect(t, strings.contains(out.source, "register(b0)"))
-        testing.expect(t, strings.contains(out.bindings, "0 0 b 5"))
-        testing.expect(t, strings.contains(out.bindings, "0 1 b 0"))
+        meta := out.metadata
+        testing.expect_value(t, len(meta.bindings), 3)
+        if len(meta.bindings) == 3 {
+            found_first, found_second, found_storage := false, false, false
+            for binding in meta.bindings {
+                if binding.group == 0 && binding.binding == 0 &&
+                   binding.class == .Cbv && binding.space == 0 &&
+                   binding.register == 5 && binding.role == .Default {
+                    found_first = true
+                } else if binding.group == 0 && binding.binding == 1 &&
+                          binding.class == .Cbv && binding.space == 0 &&
+                          binding.register == 0 && binding.role == .Default {
+                    found_second = true
+                } else if binding.group == 0 && binding.binding == 2 &&
+                          binding.class == .Uav && binding.space == 0 &&
+                          binding.role == .Default {
+                    found_storage = true
+                }
+            }
+            testing.expect(t, found_first)
+            testing.expect(t, found_second)
+            testing.expect(t, found_storage)
+        }
         testing.expect(t, validate_output(t, out, flat_options, "binding map flat"))
     }
 
@@ -1292,7 +1435,21 @@ fn cs_main() {
         t,
         strings.contains(fs_out.source, "oda_external_texture_params a_0_tex_params"),
     )
-    testing.expect(t, strings.contains(fs_out.bindings, "# oda external 0 0 0 0 0 1 0 2 0 0"))
+    fs_meta := fs_out.metadata
+    testing.expect_value(t, len(fs_meta.external_textures), 1)
+    if len(fs_meta.external_textures) == 1 {
+        ext := fs_meta.external_textures[0]
+        testing.expect_value(t, ext.group, u32(0))
+        testing.expect_value(t, ext.binding, u32(0))
+        testing.expect_value(t, ext.planes[0].space, u32(0))
+        testing.expect_value(t, ext.planes[0].register, u32(0))
+        testing.expect_value(t, ext.planes[1].space, u32(0))
+        testing.expect_value(t, ext.planes[1].register, u32(1))
+        testing.expect_value(t, ext.planes[2].space, u32(0))
+        testing.expect_value(t, ext.planes[2].register, u32(2))
+        testing.expect_value(t, ext.params.space, u32(0))
+        testing.expect_value(t, ext.params.register, u32(0))
+    }
     testing.expect(t, validate_output(t, fs_out, Hlsl_Options{}, "external textures fragment"))
     testing.expect(
         t,
@@ -1336,8 +1493,20 @@ fn cs_main() {
             t,
             strings.contains(out.source, "cbuffer oda_ext_u_ext_params_cb : register(b1, space3)"),
         )
-        testing.expect(t, strings.contains(out.bindings, "# oda hlsl bindings v1"))
-        testing.expect(t, strings.contains(out.bindings, "# oda external 0 0 2 5 2 6 2 7 3 1"))
+        testing.expect_value(t, len(out.metadata.external_textures), 1)
+        if len(out.metadata.external_textures) == 1 {
+            ext := out.metadata.external_textures[0]
+            testing.expect_value(t, ext.group, u32(0))
+            testing.expect_value(t, ext.binding, u32(0))
+            testing.expect_value(t, ext.planes[0].space, u32(2))
+            testing.expect_value(t, ext.planes[0].register, u32(5))
+            testing.expect_value(t, ext.planes[1].space, u32(2))
+            testing.expect_value(t, ext.planes[1].register, u32(6))
+            testing.expect_value(t, ext.planes[2].space, u32(2))
+            testing.expect_value(t, ext.planes[2].register, u32(7))
+            testing.expect_value(t, ext.params.space, u32(3))
+            testing.expect_value(t, ext.params.register, u32(1))
+        }
         testing.expect(t, validate_output(t, out, spaced_options, "external textures spaced"))
     }
 
@@ -1920,16 +2089,34 @@ struct Out {
         testing.expect_value(t, b.group, u32(0))
         testing.expect_value(t, b.binding, u32(0))
         testing.expect_value(t, b.class, artifact.D3D11_Register_Class.Cbv)
+        testing.expect_value(t, b.space, u32(0))
         testing.expect_value(t, b.register, u32(0))
         testing.expect_value(t, b.role, artifact.D3D11_Binding_Role.Default)
     }
     testing.expect_value(t, len(meta.resources), 1)
+    if len(meta.resources) == 1 {
+        r := meta.resources[0]
+        testing.expect_value(t, r.class, artifact.D3D11_Register_Class.Cbv)
+        testing.expect_value(t, r.space, u32(0))
+        testing.expect_value(t, r.register, u32(0))
+    }
     testing.expect_value(t, len(meta.inputs), 1)
     if len(meta.inputs) == 1 {
         testing.expect_value(t, meta.inputs[0].semantic_name, "TEXCOORD")
         testing.expect_value(t, meta.inputs[0].semantic_index, u32(0))
         testing.expect_value(t, meta.inputs[0].component_type, artifact.D3D11_Component_Type.Float32)
         testing.expect_value(t, meta.inputs[0].mask, u8(0xF))
+        testing.expect_value(t, meta.inputs[0].shader_location, u32(0))
+        testing.expect_value(t, meta.inputs[0].has_shader_location, true)
     }
+    testing.expect_value(t, meta.builtins.uses_vertex_id, false)
+    testing.expect_value(t, meta.builtins.uses_instance_id, false)
+    testing.expect_value(t, meta.builtins.has_offset_contract, false)
+    testing.expect_value(t, meta.internal_space, u32(0))
     testing.expect_value(t, meta.internal_register, u32(13))
+    testing.expect_value(t, meta.has_immediate, false)
+    testing.expect_value(t, meta.immediate_space, u32(0))
+    testing.expect_value(t, meta.immediate_register, u32(0))
+    testing.expect_value(t, meta.immediate_size, u32(0))
+    testing.expect_value(t, len(meta.external_textures), 0)
 }

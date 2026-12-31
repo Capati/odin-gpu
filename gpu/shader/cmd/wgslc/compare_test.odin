@@ -18,356 +18,6 @@ Compare_Report :: struct {
 }
 
 @(private = "file")
-stage_token_hlsl :: proc(stage: artifact.Stage) -> string {
-    switch stage {
-    case .Vertex: return "vertex"
-    case .Fragment: return "fragment"
-    case .Compute: return "compute"
-    case .Task: return "task"
-    case .Mesh: return "mesh"
-    case .Ray_Generation: return "ray_generation"
-    case .Miss: return "miss"
-    case .Any_Hit: return "any_hit"
-    case .Closest_Hit: return "closest_hit"
-    case .None: return "unknown"
-    }
-    return "unknown"
-}
-
-@(private = "file")
-stage_token_glsl :: proc(stage: artifact.Stage) -> string {
-    switch stage {
-    case .Vertex: return "vertex"
-    case .Fragment: return "fragment"
-    case .Compute: return "compute"
-    case .Task: return "task"
-    case .Mesh: return "mesh"
-    case .Ray_Generation: return "ray_generation"
-    case .Miss: return "miss"
-    case .Any_Hit: return "any_hit"
-    case .Closest_Hit: return "closest_hit"
-    case .None: return "unknown"
-    }
-    return "unknown"
-}
-
-@(private = "file")
-d3d_class_char :: proc(class: artifact.D3D11_Register_Class) -> u8 {
-    switch class {
-    case .Cbv: return 'b'
-    case .Srv: return 't'
-    case .Sampler: return 's'
-    case .Uav: return 'u'
-    }
-    return '?'
-}
-
-@(private = "file")
-d3d_component_char :: proc(component: artifact.D3D11_Component_Type) -> string {
-    switch component {
-    case .Float32: return "f"
-    case .Uint32: return "u"
-    case .Sint32: return "s"
-    case .Unknown: return "x"
-    }
-    return "x"
-}
-
-@(private = "file")
-expected_hlsl_sidecar :: proc(entry: artifact.Entry_Metadata, cfg: artifact.D3D_Compiler_Config) -> string {
-    sb := strings.builder_make(context.temp_allocator)
-    strings.write_string(&sb, "# oda dxbc bindings v2\n")
-    fmt.sbprintf(&sb, "stage %s\n", stage_token_hlsl(entry.stage))
-    fmt.sbprintf(&sb, "entry %s\n", entry.name)
-    fmt.sbprintf(&sb, "hlsl_entry %s\n", cfg.hlsl_entry)
-    fmt.sbprintf(&sb, "profile %s\n", cfg.profile)
-    compiler := "fxc"
-    if cfg.compiler == .Dxc_2018 { compiler = "dxc_2018" }
-    if cfg.compiler == .Dxc_2021 { compiler = "dxc_2021" }
-    fmt.sbprintf(&sb, "compiler %s\n", compiler)
-    fmt.sbprintf(&sb, "special %d %d\n", entry.d3d11.internal_space, entry.d3d11.internal_register)
-    if entry.d3d11.has_immediate {
-        fmt.sbprintf(
-            &sb,
-            "immediate %d %d %d\n",
-            entry.d3d11.immediate_space,
-            entry.d3d11.immediate_register,
-            entry.d3d11.immediate_size,
-        )
-    }
-    if entry.stage == .Compute {
-        fmt.sbprintf(
-            &sb,
-            "workgroup %d %d %d\n",
-            entry.workgroup_size[0],
-            entry.workgroup_size[1],
-            entry.workgroup_size[2],
-        )
-    }
-    fmt.sbprintf(
-        &sb,
-        "builtins %d %d %d\n",
-        entry.d3d11.builtins.uses_vertex_id ? 1 : 0,
-        entry.d3d11.builtins.uses_instance_id ? 1 : 0,
-        entry.d3d11.builtins.has_offset_contract ? 1 : 0,
-    )
-    for ext in entry.d3d11.external_textures {
-        fmt.sbprintf(
-            &sb,
-            "# oda external %d %d %d %d %d %d %d %d %d %d\n",
-            ext.group,
-            ext.binding,
-            ext.planes[0].space,
-            ext.planes[0].register,
-            ext.planes[1].space,
-            ext.planes[1].register,
-            ext.planes[2].space,
-            ext.planes[2].register,
-            ext.params.space,
-            ext.params.register,
-        )
-    }
-    // Raw sidecar resource lines only contain the primary resource entries;
-    // external texture plane/params resources are expanded by the runtime.
-    for resource in entry.d3d11.resources {
-        skip := false
-        for ext in entry.d3d11.external_textures {
-            if (resource.class == .Srv &&
-                    ((resource.space == ext.planes[1].space && resource.register == ext.planes[1].register) ||
-                     (resource.space == ext.planes[2].space && resource.register == ext.planes[2].register))) ||
-               (resource.class == .Cbv && resource.space == ext.params.space &&
-                    resource.register == ext.params.register) {
-                skip = true
-            }
-        }
-        if skip { continue }
-        fmt.sbprintf(
-            &sb,
-            "resource %c %d\n",
-            d3d_class_char(resource.class),
-            resource.register,
-        )
-    }
-    if entry.stage == .Vertex {
-        for input in entry.d3d11.inputs {
-            fmt.sbprintf(
-                &sb,
-                "input %s %d %s %d %d\n",
-                input.semantic_name,
-                input.semantic_index,
-                d3d_component_char(input.component_type),
-                input.mask,
-                input.shader_location,
-            )
-        }
-    }
-    for binding in entry.d3d11.bindings {
-        if binding.role == .External_Plane1 || binding.role == .External_Plane2 ||
-           binding.role == .External_Params {
-            continue
-        }
-        fmt.sbprintf(
-            &sb,
-            "%d %d %c %d\n",
-            binding.group,
-            binding.binding,
-            d3d_class_char(binding.class),
-            binding.register,
-        )
-    }
-    return strings.to_string(sb)
-}
-
-@(private = "file")
-glsl_dimension_token :: proc(dim: artifact.Image_Dimension) -> string {
-    switch dim {
-    case .D1: return "1d"
-    case .D2: return "2d"
-    case .D2_Array: return "2d-array"
-    case .D3: return "3d"
-    case .Cube: return "cube"
-    case .Cube_Array: return "cube-array"
-    case .D2_Multisampled: return "2d-ms"
-    }
-    return "undefined"
-}
-
-@(private = "file")
-glsl_format_token :: proc(format: artifact.Texel_Format) -> string {
-    switch format {
-    case .None: return "none"
-    case .R32_Float: return "r32f"
-    case .R32_Sint: return "r32i"
-    case .R32_Uint: return "r32ui"
-    case .Rg32_Float: return "rg32f"
-    case .Rg32_Sint: return "rg32i"
-    case .Rg32_Uint: return "rg32ui"
-    case .Rgba8_Unorm: return "rgba8"
-    case .Rgba8_Snorm: return "rgba8_snorm"
-    case .Rgba8_Uint: return "rgba8ui"
-    case .Rgba8_Sint: return "rgba8i"
-    case .Rgba16_Float: return "rgba16f"
-    case .Rgba16_Unorm: return "rgba16"
-    case .Rgba16_Snorm: return "rgba16_snorm"
-    case .Rgba16_Uint: return "rgba16ui"
-    case .Rgba16_Sint: return "rgba16i"
-    case .Rgba32_Float: return "rgba32f"
-    case .Rgba32_Uint: return "rgba32ui"
-    case .Rgba32_Sint: return "rgba32i"
-    case .R8_Unorm: return "r8"
-    case .R8_Snorm: return "r8_snorm"
-    case .R8_Uint: return "r8ui"
-    case .R8_Sint: return "r8i"
-    case .R16_Float: return "r16f"
-    case .R16_Unorm: return "r16"
-    case .R16_Snorm: return "r16_snorm"
-    case .R16_Uint: return "r16ui"
-    case .R16_Sint: return "r16i"
-    case .Rg8_Unorm: return "rg8"
-    case .Rg8_Snorm: return "rg8_snorm"
-    case .Rg8_Uint: return "rg8ui"
-    case .Rg8_Sint: return "rg8i"
-    case .Rg16_Float: return "rg16f"
-    case .Rg16_Unorm: return "rg16"
-    case .Rg16_Snorm: return "rg16_snorm"
-    case .Rg16_Uint: return "rg16ui"
-    case .Rg16_Sint: return "rg16i"
-    case .Rgb10a2_Unorm: return "rgb10a2"
-    case .Rgb10a2_Uint: return "rgb10a2ui"
-    case .Rg11b10_Ufloat: return "r11f_g11f_b10f"
-    case .R64_Uint: return "r64ui"
-    case .Bgra8_Unorm: return "bgra8"
-    }
-    return "none"
-}
-
-@(private = "file")
-glsl_access_token :: proc(access: artifact.Access_Mode) -> string {
-    switch access {
-    case .Read: return "read"
-    case .Write: return "write"
-    case .Read_Write: return "read-write"
-    case .Atomic: return "atomic"
-    }
-    return "read-write"
-}
-
-@(private = "file")
-glsl_sample_token :: proc(sample: artifact.Texture_Sample_Type) -> string {
-    switch sample {
-    case .Depth: return "depth"
-    case .Sint: return "i32"
-    case .Uint: return "u32"
-    case .Float, .Unfilterable_Float, .Undefined: return "f32"
-    }
-    return "f32"
-}
-
-@(private = "file")
-glsl_immediate_kind_token :: proc(kind: artifact.Immediate_Kind) -> string {
-    switch kind {
-    case .F32: return "f32"
-    case .I32: return "i32"
-    case .U32: return "u32"
-    case .F32x2: return "f32x2"
-    case .F32x3: return "f32x3"
-    case .F32x4: return "f32x4"
-    case .I32x2: return "i32x2"
-    case .I32x3: return "i32x3"
-    case .I32x4: return "i32x4"
-    case .U32x2: return "u32x2"
-    case .U32x3: return "u32x3"
-    case .U32x4: return "u32x4"
-    case .Mat2x2: return "mat2x2"
-    case .Mat2x3: return "mat2x3"
-    case .Mat2x4: return "mat2x4"
-    case .Mat3x2: return "mat3x2"
-    case .Mat3x3: return "mat3x3"
-    case .Mat3x4: return "mat3x4"
-    case .Mat4x2: return "mat4x2"
-    case .Mat4x3: return "mat4x3"
-    case .Mat4x4: return "mat4x4"
-    }
-    return "f32"
-}
-
-@(private = "file")
-expected_glsl_sidecar :: proc(entry: artifact.Entry_Metadata) -> string {
-    sb := strings.builder_make(context.temp_allocator)
-    strings.write_string(&sb, "# oda glsl bindings v2\n")
-    fmt.sbprintf(&sb, "stage %s\n", stage_token_glsl(entry.stage))
-    fmt.sbprintf(&sb, "entry %s\n", entry.name)
-    if entry.gl.immediate_size > 0 {
-        fmt.sbprintf(&sb, "immediate_size %d\n", entry.gl.immediate_size)
-    }
-    for block in entry.gl.blocks {
-        fmt.sbprintf(&sb, "block %d %d %s\n", block.group, block.binding, block.glsl_name)
-    }
-    for item in entry.gl.immediates {
-        fmt.sbprintf(
-            &sb,
-            "immediate %d %d %s %s\n",
-            item.offset,
-            item.size_bytes,
-            glsl_immediate_kind_token(item.kind),
-            item.glsl_name,
-        )
-    }
-    for ssbo in entry.gl.ssbos {
-        writable := "read-write" if ssbo.storage_writable else "read"
-        fmt.sbprintf(
-            &sb,
-            "ssbo %d %d %s %s\n",
-            ssbo.group,
-            ssbo.binding,
-            ssbo.glsl_name,
-            writable,
-        )
-    }
-    for image in entry.gl.images {
-        fmt.sbprintf(
-            &sb,
-            "image %d %d %s %s %s %s\n",
-            image.group,
-            image.binding,
-            image.glsl_name,
-            glsl_dimension_token(image.dimension),
-            glsl_format_token(image.format),
-            glsl_access_token(image.access),
-        )
-    }
-    for sampler in entry.gl.samplers {
-        comparison := "comparison" if sampler.comparison else "-"
-        if sampler.has_sampler {
-            fmt.sbprintf(
-                &sb,
-                "sampler %d %d %d %d %s %s %s %s\n",
-                sampler.texture_group,
-                sampler.texture_binding,
-                sampler.sampler_group,
-                sampler.sampler_binding,
-                sampler.glsl_name,
-                glsl_dimension_token(sampler.dimension),
-                glsl_sample_token(sampler.sample_type),
-                comparison,
-            )
-        } else {
-            fmt.sbprintf(
-                &sb,
-                "sampler %d %d - - %s %s %s %s\n",
-                sampler.texture_group,
-                sampler.texture_binding,
-                sampler.glsl_name,
-                glsl_dimension_token(sampler.dimension),
-                glsl_sample_token(sampler.sample_type),
-                comparison,
-            )
-        }
-    }
-    return strings.to_string(sb)
-}
-
-@(private = "file")
 record_diff :: proc(report: ^Compare_Report, format: string, args: ..any) {
     append(&report.diffs, fmt.aprintf(format, ..args, allocator = context.allocator))
 }
@@ -388,6 +38,304 @@ check_equal_int :: proc(report: ^Compare_Report, path: string, what: string, got
         return false
     }
     return true
+}
+
+@(private = "file")
+check_equal_bool :: proc(
+    report: ^Compare_Report,
+    path: string,
+    what: string,
+    got, want: bool,
+) -> bool {
+    if got != want {
+        record_diff(report, "%s: %s: got %v want %v", path, what, got, want)
+        return false
+    }
+    return true
+}
+
+@(private = "file")
+compare_d3d_config :: proc(
+    report: ^Compare_Report,
+    path, label: string,
+    cfg: artifact.D3D_Compiler_Config,
+    stage: shader.Ir_Shader_Stage,
+) {
+    profile := "cs_5_0"
+    #partial switch stage {
+    case .Vertex:
+        profile = "vs_5_0"
+    case .Fragment:
+        profile = "ps_5_0"
+    case .Compute:
+        profile = "cs_5_0"
+    }
+    check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s shader model", label),
+        int(cfg.shader_model),
+        int(artifact.Hlsl_Shader_Model.V5_0),
+    )
+    check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s compiler", label),
+        int(cfg.compiler),
+        int(artifact.Hlsl_Compiler.Fxc),
+    )
+    check_equal_str(
+        report,
+        path,
+        fmt.tprintf("%s hlsl entry", label),
+        cfg.hlsl_entry,
+        "oda_main",
+    )
+    check_equal_str(
+        report,
+        path,
+        fmt.tprintf("%s profile", label),
+        cfg.profile,
+        profile,
+    )
+    expected_flags: [6]string
+    expected_flags[0] = "/nologo"
+    expected_flags[1] = "/Ges"
+    expected_flags[2] = "/T"
+    expected_flags[3] = profile
+    expected_flags[4] = "/E"
+    expected_flags[5] = "oda_main"
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s compiler flag count", label),
+        len(cfg.compiler_flags),
+        len(expected_flags),
+    ) {
+        for flag, i in expected_flags {
+            check_equal_str(
+                report,
+                path,
+                fmt.tprintf("%s compiler flag %d", label, i),
+                cfg.compiler_flags[i],
+                flag,
+            )
+        }
+    }
+}
+
+@(private = "file")
+compare_d3d11_metadata :: proc(
+    report: ^Compare_Report,
+    path, label: string,
+    got, want: artifact.D3D11_Entry_Metadata,
+) {
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s binding count", label),
+        len(got.bindings),
+        len(want.bindings),
+    ) {
+        for binding, i in got.bindings {
+            expected := want.bindings[i]
+            prefix := fmt.tprintf("%s binding %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s group", prefix), int(binding.group), int(expected.group))
+            check_equal_int(report, path, fmt.tprintf("%s id", prefix), int(binding.binding), int(expected.binding))
+            check_equal_int(report, path, fmt.tprintf("%s class", prefix), int(binding.class), int(expected.class))
+            check_equal_int(report, path, fmt.tprintf("%s space", prefix), int(binding.space), int(expected.space))
+            check_equal_int(report, path, fmt.tprintf("%s register", prefix), int(binding.register), int(expected.register))
+            check_equal_int(report, path, fmt.tprintf("%s role", prefix), int(binding.role), int(expected.role))
+        }
+    }
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s resource count", label),
+        len(got.resources),
+        len(want.resources),
+    ) {
+        for resource, i in got.resources {
+            expected := want.resources[i]
+            prefix := fmt.tprintf("%s resource %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s class", prefix), int(resource.class), int(expected.class))
+            check_equal_int(report, path, fmt.tprintf("%s space", prefix), int(resource.space), int(expected.space))
+            check_equal_int(report, path, fmt.tprintf("%s register", prefix), int(resource.register), int(expected.register))
+        }
+    }
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s input count", label),
+        len(got.inputs),
+        len(want.inputs),
+    ) {
+        for input, i in got.inputs {
+            expected := want.inputs[i]
+            prefix := fmt.tprintf("%s input %d", label, i)
+            check_equal_str(report, path, fmt.tprintf("%s semantic", prefix), input.semantic_name, expected.semantic_name)
+            check_equal_int(report, path, fmt.tprintf("%s semantic index", prefix), int(input.semantic_index), int(expected.semantic_index))
+            check_equal_int(report, path, fmt.tprintf("%s component type", prefix), int(input.component_type), int(expected.component_type))
+            check_equal_int(report, path, fmt.tprintf("%s mask", prefix), int(input.mask), int(expected.mask))
+            check_equal_int(report, path, fmt.tprintf("%s location", prefix), int(input.shader_location), int(expected.shader_location))
+            check_equal_bool(report, path, fmt.tprintf("%s has location", prefix), input.has_shader_location, expected.has_shader_location)
+        }
+    }
+    check_equal_bool(
+        report,
+        path,
+        fmt.tprintf("%s uses vertex id", label),
+        got.builtins.uses_vertex_id,
+        want.builtins.uses_vertex_id,
+    )
+    check_equal_bool(
+        report,
+        path,
+        fmt.tprintf("%s uses instance id", label),
+        got.builtins.uses_instance_id,
+        want.builtins.uses_instance_id,
+    )
+    check_equal_bool(
+        report,
+        path,
+        fmt.tprintf("%s has offset contract", label),
+        got.builtins.has_offset_contract,
+        want.builtins.has_offset_contract,
+    )
+    check_equal_int(report, path, fmt.tprintf("%s internal space", label), int(got.internal_space), int(want.internal_space))
+    check_equal_int(report, path, fmt.tprintf("%s internal register", label), int(got.internal_register), int(want.internal_register))
+    check_equal_bool(report, path, fmt.tprintf("%s has immediate", label), got.has_immediate, want.has_immediate)
+    check_equal_int(report, path, fmt.tprintf("%s immediate space", label), int(got.immediate_space), int(want.immediate_space))
+    check_equal_int(report, path, fmt.tprintf("%s immediate register", label), int(got.immediate_register), int(want.immediate_register))
+    check_equal_int(report, path, fmt.tprintf("%s immediate size", label), int(got.immediate_size), int(want.immediate_size))
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s external texture count", label),
+        len(got.external_textures),
+        len(want.external_textures),
+    ) {
+        for ext, i in got.external_textures {
+            expected := want.external_textures[i]
+            prefix := fmt.tprintf("%s external texture %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s group", prefix), int(ext.group), int(expected.group))
+            check_equal_int(report, path, fmt.tprintf("%s binding", prefix), int(ext.binding), int(expected.binding))
+            for plane in 0 ..< 3 {
+                check_equal_int(
+                    report,
+                    path,
+                    fmt.tprintf("%s plane %d space", prefix, plane),
+                    int(ext.planes[plane].space),
+                    int(expected.planes[plane].space),
+                )
+                check_equal_int(
+                    report,
+                    path,
+                    fmt.tprintf("%s plane %d register", prefix, plane),
+                    int(ext.planes[plane].register),
+                    int(expected.planes[plane].register),
+                )
+            }
+            check_equal_int(report, path, fmt.tprintf("%s params space", prefix), int(ext.params.space), int(expected.params.space))
+            check_equal_int(report, path, fmt.tprintf("%s params register", prefix), int(ext.params.register), int(expected.params.register))
+        }
+    }
+}
+
+@(private = "file")
+compare_gl_metadata :: proc(
+    report: ^Compare_Report,
+    path, label: string,
+    got, want: artifact.GL_Entry_Metadata,
+) {
+    check_equal_int(report, path, fmt.tprintf("%s immediate size", label), int(got.immediate_size), int(want.immediate_size))
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s block count", label),
+        len(got.blocks),
+        len(want.blocks),
+    ) {
+        for block, i in got.blocks {
+            expected := want.blocks[i]
+            prefix := fmt.tprintf("%s block %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s group", prefix), int(block.group), int(expected.group))
+            check_equal_int(report, path, fmt.tprintf("%s binding", prefix), int(block.binding), int(expected.binding))
+            check_equal_str(report, path, fmt.tprintf("%s name", prefix), block.glsl_name, expected.glsl_name)
+            check_equal_bool(report, path, fmt.tprintf("%s writable", prefix), block.storage_writable, expected.storage_writable)
+        }
+    }
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s storage block count", label),
+        len(got.ssbos),
+        len(want.ssbos),
+    ) {
+        for block, i in got.ssbos {
+            expected := want.ssbos[i]
+            prefix := fmt.tprintf("%s storage block %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s group", prefix), int(block.group), int(expected.group))
+            check_equal_int(report, path, fmt.tprintf("%s binding", prefix), int(block.binding), int(expected.binding))
+            check_equal_str(report, path, fmt.tprintf("%s name", prefix), block.glsl_name, expected.glsl_name)
+            check_equal_bool(report, path, fmt.tprintf("%s writable", prefix), block.storage_writable, expected.storage_writable)
+        }
+    }
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s image count", label),
+        len(got.images),
+        len(want.images),
+    ) {
+        for image, i in got.images {
+            expected := want.images[i]
+            prefix := fmt.tprintf("%s image %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s group", prefix), int(image.group), int(expected.group))
+            check_equal_int(report, path, fmt.tprintf("%s binding", prefix), int(image.binding), int(expected.binding))
+            check_equal_str(report, path, fmt.tprintf("%s name", prefix), image.glsl_name, expected.glsl_name)
+            check_equal_int(report, path, fmt.tprintf("%s dimension", prefix), int(image.dimension), int(expected.dimension))
+            check_equal_int(report, path, fmt.tprintf("%s format", prefix), int(image.format), int(expected.format))
+            check_equal_int(report, path, fmt.tprintf("%s access", prefix), int(image.access), int(expected.access))
+        }
+    }
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s sampler count", label),
+        len(got.samplers),
+        len(want.samplers),
+    ) {
+        for sampler, i in got.samplers {
+            expected := want.samplers[i]
+            prefix := fmt.tprintf("%s sampler %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s texture group", prefix), int(sampler.texture_group), int(expected.texture_group))
+            check_equal_int(report, path, fmt.tprintf("%s texture binding", prefix), int(sampler.texture_binding), int(expected.texture_binding))
+            check_equal_bool(report, path, fmt.tprintf("%s has sampler", prefix), sampler.has_sampler, expected.has_sampler)
+            check_equal_int(report, path, fmt.tprintf("%s sampler group", prefix), int(sampler.sampler_group), int(expected.sampler_group))
+            check_equal_int(report, path, fmt.tprintf("%s sampler binding", prefix), int(sampler.sampler_binding), int(expected.sampler_binding))
+            check_equal_str(report, path, fmt.tprintf("%s name", prefix), sampler.glsl_name, expected.glsl_name)
+            check_equal_int(report, path, fmt.tprintf("%s dimension", prefix), int(sampler.dimension), int(expected.dimension))
+            check_equal_int(report, path, fmt.tprintf("%s sample type", prefix), int(sampler.sample_type), int(expected.sample_type))
+            check_equal_bool(report, path, fmt.tprintf("%s comparison", prefix), sampler.comparison, expected.comparison)
+        }
+    }
+    if check_equal_int(
+        report,
+        path,
+        fmt.tprintf("%s immediate count", label),
+        len(got.immediates),
+        len(want.immediates),
+    ) {
+        for immediate, i in got.immediates {
+            expected := want.immediates[i]
+            prefix := fmt.tprintf("%s immediate %d", label, i)
+            check_equal_int(report, path, fmt.tprintf("%s offset", prefix), int(immediate.offset), int(expected.offset))
+            check_equal_int(report, path, fmt.tprintf("%s size", prefix), int(immediate.size_bytes), int(expected.size_bytes))
+            check_equal_int(report, path, fmt.tprintf("%s kind", prefix), int(immediate.kind), int(expected.kind))
+            check_equal_str(report, path, fmt.tprintf("%s name", prefix), immediate.glsl_name, expected.glsl_name)
+        }
+    }
 }
 
 @(private = "file")
@@ -1219,7 +1167,7 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
         }
     }
 
-    // --- D3D11 sidecar comparison (no FXC; HLSL payload uses the same metadata) ---
+    // --- D3D11 package metadata vs HLSL output ---
     hlsl_pkg, herr := build_package_bytes(
         path,
         Package_Options{hlsl = true, no_wgsl = true},
@@ -1236,6 +1184,7 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
             append(&report.failed, fmt.aprintf("%s [d3d11]: decode failed: %s", path, derr, allocator = context.allocator))
         } else {
             defer artifact.package_destroy(&decoded)
+            compare_reflection(report, path, lowered.module, parsed.unit, reflection, decoded.metadata)
             actual := shader.hlsl_compile(lowered.module, shader.Hlsl_Options{})
             defer shader.hlsl_result_destroy(&actual)
             if shader.hlsl_result_ok(&actual) {
@@ -1248,29 +1197,64 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
                         }
                     }
                     if idx < 0 {
-                        record_diff(report, "%s: HLSL sidecar entry %s missing from package", path, output.entry_point)
+                        record_diff(
+                            report,
+                            "%s: D3D11 entry %s missing from package",
+                            path,
+                            output.entry_point,
+                        )
                         continue
                     }
+                    pkg_entry := decoded.metadata.entries[idx]
+                    if !pkg_entry.has_d3d11 {
+                        record_diff(
+                            report,
+                            "%s: D3D11 entry %s has no D3D11 metadata",
+                            path,
+                            output.entry_point,
+                        )
+                        continue
+                    }
+                    compare_d3d11_metadata(
+                        report,
+                        path,
+                        fmt.tprintf("D3D11 entry '%s'", output.entry_point),
+                        pkg_entry.d3d11,
+                        output.metadata,
+                    )
                     cfg_ok := false
-                    cfg: artifact.D3D_Compiler_Config
                     for payload in decoded.metadata.payloads {
-                        if payload.section_index >= 1 &&
-                           payload.section_index <= u32(len(decoded.sections) - 1) &&
-                           decoded.sections[payload.section_index].kind == .Hlsl &&
-                           payload.entry_index == u32(idx) {
-                            if c, ok := payload.config.(artifact.D3D_Compiler_Config); ok {
-                                cfg = c
-                                cfg_ok = true
-                                break
-                            }
+                        if payload.section_index < 1 ||
+                           int(payload.section_index) >= len(decoded.sections) {
+                            continue
                         }
+                        if payload.backend != .D3D11 ||
+                           payload.entry_index != u32(idx) ||
+                           decoded.sections[payload.section_index].kind != .Hlsl {
+                            continue
+                        }
+                        cfg, is_cfg := payload.config.(artifact.D3D_Compiler_Config)
+                        if !is_cfg {
+                            continue
+                        }
+                        cfg_ok = true
+                        compare_d3d_config(
+                            report,
+                            path,
+                            fmt.tprintf("D3D11 entry '%s' payload", output.entry_point),
+                            cfg,
+                            output.stage,
+                        )
+                        break
                     }
                     if !cfg_ok {
-                        record_diff(report, "%s: package missing HLSL config for %s", path, output.entry_point)
-                        continue
+                        record_diff(
+                            report,
+                            "%s: D3D11 entry %s missing HLSL payload config",
+                            path,
+                            output.entry_point,
+                        )
                     }
-                    expected := expected_hlsl_sidecar(decoded.metadata.entries[idx], cfg)
-                    check_equal_str(report, path, "D3D11 sidecar", expected, output.bindings)
                 }
             } else {
                 append(&report.failed, fmt.aprintf("%s [d3d11]: HLSL compile failed", path, allocator = context.allocator))
@@ -1279,7 +1263,7 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
         }
     }
 
-    // --- GL sidecar comparison ---
+    // --- GL package metadata vs GLSL output ---
     gl_pkg, gerr := build_package_bytes(
         path,
         Package_Options{glsl = true, glsl_target = .OpenGL_4_5, no_wgsl = true},
@@ -1296,6 +1280,7 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
             append(&report.failed, fmt.aprintf("%s [gl]: decode failed: %s", path, derr, allocator = context.allocator))
         } else {
             defer artifact.package_destroy(&decoded)
+            compare_reflection(report, path, lowered.module, parsed.unit, reflection, decoded.metadata)
             actual := shader.glsl_compile(lowered.module, shader.Glsl_Options{target = .OpenGL_4_5})
             defer shader.glsl_result_destroy(&actual)
             if shader.glsl_result_ok(&actual) {
@@ -1308,11 +1293,64 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
                         }
                     }
                     if idx < 0 {
-                        record_diff(report, "%s: GLSL sidecar entry %s missing from package", path, output.entry_point)
+                        record_diff(
+                            report,
+                            "%s: GL entry %s missing from package",
+                            path,
+                            output.entry_point,
+                        )
                         continue
                     }
-                    expected := expected_glsl_sidecar(decoded.metadata.entries[idx])
-                    check_equal_str(report, path, "GL sidecar", expected, output.bindings)
+                    pkg_entry := decoded.metadata.entries[idx]
+                    if !pkg_entry.has_gl {
+                        record_diff(
+                            report,
+                            "%s: GL entry %s has no GL metadata",
+                            path,
+                            output.entry_point,
+                        )
+                        continue
+                    }
+                    compare_gl_metadata(
+                        report,
+                        path,
+                        fmt.tprintf("GL entry '%s'", output.entry_point),
+                        pkg_entry.gl,
+                        output.metadata,
+                    )
+                    cfg_ok := false
+                    for payload in decoded.metadata.payloads {
+                        if payload.section_index < 1 ||
+                           int(payload.section_index) >= len(decoded.sections) {
+                            continue
+                        }
+                        if payload.backend != .GL ||
+                           payload.entry_index != u32(idx) ||
+                           decoded.sections[payload.section_index].kind != .Glsl {
+                            continue
+                        }
+                        cfg, is_cfg := payload.config.(artifact.Glsl_Config)
+                        if !is_cfg {
+                            continue
+                        }
+                        cfg_ok = true
+                        check_equal_int(
+                            report,
+                            path,
+                            fmt.tprintf("GL entry '%s' payload target", output.entry_point),
+                            int(cfg.target),
+                            int(artifact.GLSL_Target.Gl_4_5),
+                        )
+                        break
+                    }
+                    if !cfg_ok {
+                        record_diff(
+                            report,
+                            "%s: GL entry %s missing GLSL payload config",
+                            path,
+                            output.entry_point,
+                        )
+                    }
                 }
             } else {
                 append(&report.failed, fmt.aprintf("%s [gl]: GLSL compile failed", path, allocator = context.allocator))
@@ -1323,7 +1361,7 @@ compare_one_shader :: proc(report: ^Compare_Report, path: string) {
 }
 
 @(test)
-test_package_metadata_matches_sidecars_and_reflection :: proc(t: ^testing.T) {
+test_package_metadata_matches_outputs_and_reflection :: proc(t: ^testing.T) {
     report: Compare_Report
     report.failed.allocator = context.allocator
     report.diffs.allocator = context.allocator

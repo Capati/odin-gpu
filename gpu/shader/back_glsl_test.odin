@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+import artifact "artifact"
 
 @(private = "file")
 glsl_Val_Context :: struct {
@@ -209,17 +210,31 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
         testing.expect(t, strings.contains(output.source, "#version 300 es"))
         testing.expect(t, strings.contains(output.source, "void main()"))
         testing.expect(t, !strings.contains(output.source, "layout(binding"))
-        testing.expect(t, strings.contains(output.bindings, GLSL_SIDECAR_HEADER))
-        testing.expect(t, strings.contains(output.bindings, "block 0 0 oda_ubo"))
+        meta := output.metadata
+        testing.expect_value(t, len(meta.blocks), 1)
+        if len(meta.blocks) == 1 {
+            block := meta.blocks[0]
+            testing.expect_value(t, block.group, u32(0))
+            testing.expect_value(t, block.binding, u32(0))
+            testing.expect_value(t, block.glsl_name, "oda_ubo_0_0")
+            testing.expect_value(t, block.storage_writable, false)
+        }
         if output.stage == .Fragment {
-            testing.expectf(
-                t,
-                strings.contains(output.bindings, "sampler 1 0 1 1 oda_tex"),
-                "sidecar:\n%s",
-                output.bindings,
-            )
+            testing.expect_value(t, len(meta.samplers), 1)
+            if len(meta.samplers) == 1 {
+                sampler := meta.samplers[0]
+                testing.expect_value(t, sampler.texture_group, u32(1))
+                testing.expect_value(t, sampler.texture_binding, u32(0))
+                testing.expect_value(t, sampler.has_sampler, true)
+                testing.expect_value(t, sampler.sampler_group, u32(1))
+                testing.expect_value(t, sampler.sampler_binding, u32(1))
+                testing.expect_value(t, sampler.glsl_name, "oda_tex_t1_0_s1_1")
+                testing.expect_value(t, sampler.dimension, artifact.Image_Dimension.D2)
+                testing.expect_value(t, sampler.sample_type, artifact.Texture_Sample_Type.Float)
+                testing.expect_value(t, sampler.comparison, false)
+            }
         } else {
-            testing.expect(t, !strings.contains(output.bindings, "sampler"))
+            testing.expect_value(t, len(meta.samplers), 0)
         }
         if output.stage == .Vertex {
             testing.expect(t, strings.contains(output.source, "layout(location = 0) in vec3"))
@@ -234,10 +249,10 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
         }
         testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
     }
-    testing.expect(t, strings.contains(result.outputs[0].bindings, "stage vertex"))
-    testing.expect(t, strings.contains(result.outputs[0].bindings, "entry vs_main"))
-    testing.expect(t, strings.contains(result.outputs[1].bindings, "stage fragment"))
-    testing.expect(t, strings.contains(result.outputs[1].bindings, "entry fs_main"))
+    testing.expect_value(t, result.outputs[0].stage, .Vertex)
+    testing.expect_value(t, result.outputs[0].entry_point, "vs_main")
+    testing.expect_value(t, result.outputs[1].stage, .Fragment)
+    testing.expect_value(t, result.outputs[1].entry_point, "fs_main")
 }
 
 @(test)
@@ -657,14 +672,29 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     testing.expect(t, strings.contains(out.source, "texture(oda_tex_t0_0_s0_2,"))
     testing.expect(t, strings.contains(out.source, "u_fn_sample_with("))
     testing.expect(t, strings.contains(out.source, "u_fn_sample_with_1("))
-    testing.expect(
-        t,
-        strings.contains(out.bindings, "sampler 0 0 0 1 oda_tex_t0_0_s0_1 2d f32 -"),
-    )
-    testing.expect(
-        t,
-        strings.contains(out.bindings, "sampler 0 0 0 2 oda_tex_t0_0_s0_2 2d f32 -"),
-    )
+    testing.expect_value(t, len(out.metadata.samplers), 2)
+    found_linear, found_nearest := false, false
+    for sampler in out.metadata.samplers {
+        if sampler.texture_group != 0 || sampler.texture_binding != 0 ||
+           !sampler.has_sampler || sampler.sampler_group != 0 {
+            continue
+        }
+        if sampler.sampler_binding == 1 &&
+           sampler.glsl_name == "oda_tex_t0_0_s0_1" {
+            found_linear = true
+            testing.expect_value(t, sampler.dimension, artifact.Image_Dimension.D2)
+            testing.expect_value(t, sampler.sample_type, artifact.Texture_Sample_Type.Float)
+            testing.expect_value(t, sampler.comparison, false)
+        } else if sampler.sampler_binding == 2 &&
+                  sampler.glsl_name == "oda_tex_t0_0_s0_2" {
+            found_nearest = true
+            testing.expect_value(t, sampler.dimension, artifact.Image_Dimension.D2)
+            testing.expect_value(t, sampler.sample_type, artifact.Texture_Sample_Type.Float)
+            testing.expect_value(t, sampler.comparison, false)
+        }
+    }
+    testing.expect(t, found_linear)
+    testing.expect(t, found_nearest)
     testing.expect(t, validate_glsl(t, &vc, out, "multiple samplers"))
 }
 
@@ -1083,7 +1113,6 @@ fn fs_main(input: FSIn) -> FSOut {
     testing.expect_value(t, len(single.outputs), 1)
     if len(single.outputs) == 1 {
         testing.expect_value(t, single.outputs[0].entry_point, "vs_plain")
-        testing.expect(t, strings.contains(single.outputs[0].bindings, "entry vs_plain"))
     }
 
     parsed := wgsl_parse(src)
@@ -1370,8 +1399,20 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     testing.expect(t, strings.contains(out.source, "textureLodOffset("))
     testing.expect(t, strings.contains(out.source, "textureGradOffset("))
     testing.expect(t, strings.contains(out.source, "textureGrad("))
-    testing.expect(t, strings.contains(out.bindings, "sampler 0 7 - - "))
-    testing.expect(t, strings.contains(out.bindings, "sampler 0 9 1 0 "))
+    found_plain, found_paired := false, false
+    for sampler in out.metadata.samplers {
+        if sampler.texture_group == 0 && sampler.texture_binding == 7 &&
+           !sampler.has_sampler {
+            found_plain = true
+        }
+        if sampler.texture_group == 0 && sampler.texture_binding == 9 &&
+           sampler.has_sampler && sampler.sampler_group == 1 &&
+           sampler.sampler_binding == 0 {
+            found_paired = true
+        }
+    }
+    testing.expect(t, found_plain)
+    testing.expect(t, found_paired)
     testing.expect(t, validate_glsl(t, &vc, out, "textures"))
 }
 
@@ -2169,9 +2210,21 @@ fn fs_main() -> @location(0) vec4<f32> {
     for output in result.outputs {
         testing.expect(t, strings.contains(output.source, "uniform "))
         testing.expect(t, strings.contains(output.source, "u_push_consts"))
-        testing.expect(t, strings.contains(output.bindings, "immediate_size 32"))
-        testing.expect(t, strings.contains(output.bindings, "immediate 0 16 f32x4 "))
-        testing.expect(t, strings.contains(output.bindings, "immediate 16 16 f32x4 "))
+        meta := output.metadata
+        testing.expect_value(t, meta.immediate_size, u32(32))
+        testing.expect_value(t, len(meta.immediates), 2)
+        if len(meta.immediates) == 2 {
+            first := meta.immediates[0]
+            testing.expect_value(t, first.offset, u32(0))
+            testing.expect_value(t, first.size_bytes, u32(16))
+            testing.expect_value(t, first.kind, artifact.Immediate_Kind.F32x4)
+            testing.expect(t, len(first.glsl_name) > 0)
+            second := meta.immediates[1]
+            testing.expect_value(t, second.offset, u32(16))
+            testing.expect_value(t, second.size_bytes, u32(16))
+            testing.expect_value(t, second.kind, artifact.Immediate_Kind.F32x4)
+            testing.expect(t, len(second.glsl_name) > 0)
+        }
         testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
     }
 
@@ -2200,10 +2253,23 @@ fn fs_main() -> @location(0) vec4<f32> {
     testing.expect_value(t, len(layout_result.outputs), 1)
     if len(layout_result.outputs) == 1 {
         output := layout_result.outputs[0]
-        testing.expect(t, strings.contains(output.bindings, "immediate_size 64"))
-        testing.expect(t, strings.contains(output.bindings, "immediate 0 4 f32 "))
-        testing.expect(t, strings.contains(output.bindings, "immediate 16 12 f32x3 "))
-        testing.expect(t, strings.contains(output.bindings, "immediate 32 32 mat2x3 "))
+        meta := output.metadata
+        testing.expect_value(t, meta.immediate_size, u32(64))
+        testing.expect_value(t, len(meta.immediates), 3)
+        if len(meta.immediates) == 3 {
+            first := meta.immediates[0]
+            testing.expect_value(t, first.offset, u32(0))
+            testing.expect_value(t, first.size_bytes, u32(4))
+            testing.expect_value(t, first.kind, artifact.Immediate_Kind.F32)
+            second := meta.immediates[1]
+            testing.expect_value(t, second.offset, u32(16))
+            testing.expect_value(t, second.size_bytes, u32(12))
+            testing.expect_value(t, second.kind, artifact.Immediate_Kind.F32x3)
+            third := meta.immediates[2]
+            testing.expect_value(t, third.offset, u32(32))
+            testing.expect_value(t, third.size_bytes, u32(32))
+            testing.expect_value(t, third.kind, artifact.Immediate_Kind.Mat2x3)
+        }
         testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
     }
 }
@@ -2360,9 +2426,19 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     testing.expect(t, strings.contains(output.source, "layout(std430) buffer oda_ssbo_0_0"))
     testing.expect(t, strings.contains(output.source, "uint u_data[];"))
     testing.expect(t, strings.contains(output.source, "gl_GlobalInvocationID"))
-    testing.expect(t, strings.contains(output.bindings, "stage compute"))
-    testing.expect(t, strings.contains(output.bindings, "ssbo 0 0 oda_ssbo_0_0"))
-    testing.expect(t, strings.contains(output.bindings, "ssbo 0 1 oda_ssbo_0_1"))
+    testing.expect_value(t, len(output.metadata.ssbos), 2)
+    if len(output.metadata.ssbos) == 2 {
+        first := output.metadata.ssbos[0]
+        testing.expect_value(t, first.group, u32(0))
+        testing.expect_value(t, first.binding, u32(0))
+        testing.expect_value(t, first.glsl_name, "oda_ssbo_0_0")
+        testing.expect_value(t, first.storage_writable, true)
+        second := output.metadata.ssbos[1]
+        testing.expect_value(t, second.group, u32(0))
+        testing.expect_value(t, second.binding, u32(1))
+        testing.expect_value(t, second.glsl_name, "oda_ssbo_0_1")
+        testing.expect_value(t, second.storage_writable, false)
+    }
     testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
 }
 
@@ -2447,8 +2523,26 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     testing.expect(t, strings.contains(output.source, "imageLoad("))
     testing.expect(t, strings.contains(output.source, "imageSize("))
     testing.expect(t, strings.contains(output.source, "imageStore("))
-    testing.expect(t, strings.contains(output.bindings, "image 0 0"))
-    testing.expect(t, strings.contains(output.bindings, "image 0 1"))
+    testing.expect_value(t, len(output.metadata.images), 2)
+    found_dst, found_src := false, false
+    for image in output.metadata.images {
+        if image.group != 0 || image.binding > 1 {
+            continue
+        }
+        if image.binding == 0 {
+            found_dst = true
+            testing.expect_value(t, image.dimension, artifact.Image_Dimension.D2)
+            testing.expect_value(t, image.format, artifact.Texel_Format.Rgba8_Unorm)
+            testing.expect_value(t, image.access, artifact.Access_Mode.Write)
+        } else {
+            found_src = true
+            testing.expect_value(t, image.dimension, artifact.Image_Dimension.D2)
+            testing.expect_value(t, image.format, artifact.Texel_Format.R32_Uint)
+            testing.expect_value(t, image.access, artifact.Access_Mode.Read)
+        }
+    }
+    testing.expect(t, found_dst)
+    testing.expect(t, found_src)
     testing.expect(t, validate_glsl(t, &vc, output, output.entry_point))
 }
 
@@ -2738,82 +2832,6 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 
 @(test)
-test_glsl_sidecar_v2_metadata :: proc(t: ^testing.T) {
-    sampler_src := `
-@group(0) @binding(0) var tex: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var depth_tex: texture_depth_2d;
-@group(0) @binding(3) var cmp: sampler_comparison;
-
-@fragment
-fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let color = textureSample(tex, samp, position.xy);
-    let depth = textureSampleCompare(depth_tex, cmp, position.xy, 0.5);
-    return color + vec4<f32>(depth, 1.0, 1.0, 1.0);
-}
-`
-    result, ok := glsl_compile_source(
-        t,
-        sampler_src,
-        "sidecar samplers",
-        Glsl_Options{entry_point = "fs_main"},
-    )
-    if !ok {
-        return
-    }
-    defer glsl_result_destroy(&result)
-    if len(result.outputs) == 0 {
-        return
-    }
-    out := result.outputs[0]
-    testing.expect(t, strings.has_prefix(out.bindings, "# oda glsl bindings v2"))
-    testing.expect(
-        t,
-        strings.contains(out.bindings, "sampler 0 0 0 1 oda_tex_t0_0_s0_1 2d f32 -"),
-    )
-    testing.expect(
-        t,
-        strings.contains(
-            out.bindings,
-            "sampler 0 2 0 3 oda_tex_t0_2_s0_3 2d depth comparison",
-        ),
-    )
-
-    storage_src := `
-@group(0) @binding(0) var<storage, read_write> data: array<u32>;
-@group(0) @binding(1) var<storage, read> source: array<u32>;
-@group(0) @binding(2) var image: texture_storage_2d<rgba8unorm, write>;
-
-@compute @workgroup_size(1)
-fn cs_main() {
-    data[0] = source[0];
-    textureStore(image, vec2<i32>(0, 0), vec4<f32>(1.0));
-}
-`
-    storage_result, storage_ok := glsl_compile_source(
-        t,
-        storage_src,
-        "sidecar storage",
-        Glsl_Options{target = .OpenGL_4_5},
-    )
-    if !storage_ok {
-        return
-    }
-    defer glsl_result_destroy(&storage_result)
-    if len(storage_result.outputs) == 0 {
-        return
-    }
-    storage_out := storage_result.outputs[0]
-    testing.expect(
-        t,
-        strings.contains(storage_out.bindings, "ssbo 0 0 oda_ssbo_0_0 read-write"),
-    )
-    testing.expect(t, strings.contains(storage_out.bindings, "ssbo 0 1 oda_ssbo_0_1 read"))
-    testing.expect(t, strings.contains(storage_out.bindings, "image 0 2 "))
-    testing.expect(t, strings.contains(storage_out.bindings, " 2d rgba8 write"))
-}
-
-@(test)
 test_glsl_structured_metadata :: proc(t: ^testing.T) {
     src := `
 struct U { c: vec4<f32> };
@@ -2836,4 +2854,105 @@ struct U { c: vec4<f32> };
         testing.expect_value(t, meta.blocks[0].storage_writable, false)
     }
     testing.expect_value(t, meta.immediate_size, u32(0))
+
+    sampler_src := `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var depth_tex: texture_depth_2d;
+@group(0) @binding(3) var cmp: sampler_comparison;
+
+@fragment
+fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let color = textureSample(tex, samp, position.xy);
+    let depth = textureSampleCompare(depth_tex, cmp, position.xy, 0.5);
+    return color + vec4<f32>(depth, 1.0, 1.0, 1.0);
+}
+`
+    sampler_result, sampler_ok := glsl_compile_source(
+        t,
+        sampler_src,
+        "structured metadata samplers",
+        Glsl_Options{entry_point = "fs_main"},
+    )
+    if !sampler_ok {
+        return
+    }
+    defer glsl_result_destroy(&sampler_result)
+    if len(sampler_result.outputs) == 0 {
+        return
+    }
+    sampler_out := sampler_result.outputs[0]
+    testing.expect_value(t, len(sampler_out.metadata.samplers), 2)
+    found_color, found_depth := false, false
+    for sampler in sampler_out.metadata.samplers {
+        if sampler.texture_group == 0 && sampler.texture_binding == 0 {
+            found_color = true
+            testing.expect_value(t, sampler.has_sampler, true)
+            testing.expect_value(t, sampler.sampler_group, u32(0))
+            testing.expect_value(t, sampler.sampler_binding, u32(1))
+            testing.expect_value(t, sampler.glsl_name, "oda_tex_t0_0_s0_1")
+            testing.expect_value(t, sampler.dimension, artifact.Image_Dimension.D2)
+            testing.expect_value(t, sampler.sample_type, artifact.Texture_Sample_Type.Float)
+            testing.expect_value(t, sampler.comparison, false)
+        } else if sampler.texture_group == 0 && sampler.texture_binding == 2 {
+            found_depth = true
+            testing.expect_value(t, sampler.has_sampler, true)
+            testing.expect_value(t, sampler.sampler_group, u32(0))
+            testing.expect_value(t, sampler.sampler_binding, u32(3))
+            testing.expect_value(t, sampler.glsl_name, "oda_tex_t0_2_s0_3")
+            testing.expect_value(t, sampler.dimension, artifact.Image_Dimension.D2)
+            testing.expect_value(t, sampler.sample_type, artifact.Texture_Sample_Type.Depth)
+            testing.expect_value(t, sampler.comparison, true)
+        }
+    }
+    testing.expect(t, found_color)
+    testing.expect(t, found_depth)
+
+    storage_src := `
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@group(0) @binding(1) var<storage, read> source: array<u32>;
+@group(0) @binding(2) var image: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(1)
+fn cs_main() {
+    data[0] = source[0];
+    textureStore(image, vec2<i32>(0, 0), vec4<f32>(1.0));
+}
+`
+    storage_result, storage_ok := glsl_compile_source(
+        t,
+        storage_src,
+        "structured metadata storage",
+        Glsl_Options{target = .OpenGL_4_5},
+    )
+    if !storage_ok {
+        return
+    }
+    defer glsl_result_destroy(&storage_result)
+    if len(storage_result.outputs) == 0 {
+        return
+    }
+    storage_meta := storage_result.outputs[0].metadata
+    testing.expect_value(t, len(storage_meta.ssbos), 2)
+    if len(storage_meta.ssbos) == 2 {
+        first := storage_meta.ssbos[0]
+        testing.expect_value(t, first.group, u32(0))
+        testing.expect_value(t, first.binding, u32(0))
+        testing.expect_value(t, first.glsl_name, "oda_ssbo_0_0")
+        testing.expect_value(t, first.storage_writable, true)
+        second := storage_meta.ssbos[1]
+        testing.expect_value(t, second.group, u32(0))
+        testing.expect_value(t, second.binding, u32(1))
+        testing.expect_value(t, second.glsl_name, "oda_ssbo_0_1")
+        testing.expect_value(t, second.storage_writable, false)
+    }
+    testing.expect_value(t, len(storage_meta.images), 1)
+    if len(storage_meta.images) == 1 {
+        image := storage_meta.images[0]
+        testing.expect_value(t, image.group, u32(0))
+        testing.expect_value(t, image.binding, u32(2))
+        testing.expect_value(t, image.dimension, artifact.Image_Dimension.D2)
+        testing.expect_value(t, image.format, artifact.Texel_Format.Rgba8_Unorm)
+        testing.expect_value(t, image.access, artifact.Access_Mode.Write)
+    }
 }

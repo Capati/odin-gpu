@@ -1,5 +1,29 @@
 # Changelog
 
+## [31/12/2026]
+
+### Added
+
+- `examples/compute_cloth/`: compute shader cloth simulation example (ported
+  from SaschaWillems/Vulkan's `computecloth`): simulates a 60x60 particle grid
+  held together by horizontal, vertical and diagonal springs with 64 ping-pong
+  compute substeps per frame (`cs_simulate` and `cs_normals` share one WGSL
+  helper, with the last substep recalculating vertex normals), sphere collision
+  and deterministic xorshift32 wind. The final cloth storage buffer is bound
+  directly as a vertex buffer; the reference triangle strips with primitive
+  restart are expanded into an equivalent triangle-list index buffer. Renders
+  the cloth with the 1024x1024 WebGPU-logo KTX texture, a baked glTF collision
+  sphere, depth testing and ImGui wind/pause controls; runs on Vulkan, D3D11,
+  desktop OpenGL 4.3+ and browser WebGPU (WebGL2 lacks compute and storage
+  resources).
+
+### Fixed
+
+- D3D11: compute bind-group replay now clears the previous compute SRV/UAV
+  bindings when installing a new set, preventing a resource from being bound as
+  both shader input and UAV at once during ping-pong bind-group swaps such as
+  compute cloth's storage buffer swaps.
+
 ## [30/12/2026]
 
 ### Added

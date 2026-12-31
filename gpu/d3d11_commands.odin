@@ -750,6 +750,28 @@ d3d11_replay_apply_bind_groups_locked :: proc(
         )
     }
 
+    // D3D11 forbids binding one resource as both shader input and UAV during
+    // a dispatch. Bind group swaps such as storage-buffer ping-pong move a
+    // resource between those roles, so clear the old compute inputs/outputs
+    // before installing the new set.
+    if stage_index == 2 {
+        if targets.uav_high > 0 && ctx.bound_srv_high[2] > 0 {
+            null_srvs: [D3D11_MAX_SRV_SLOTS]^d3d11.IShaderResourceView
+            d3d_ctx->CSSetShaderResources(0, ctx.bound_srv_high[2], &null_srvs[0])
+            ctx.bound_srv_high[2] = 0
+        }
+        if targets.srv_high > 0 && ctx.bound_cs_uav_high > 0 {
+            null_uavs: [D3D11_MAX_UAV_SLOTS]^d3d11.IUnorderedAccessView
+            d3d_ctx->CSSetUnorderedAccessViews(
+                0,
+                ctx.bound_cs_uav_high,
+                &null_uavs[0],
+                nil,
+            )
+            ctx.bound_cs_uav_high = 0
+        }
+    }
+
     switch stage_index {
     case 0:
         if targets.cbv_high > 0 {

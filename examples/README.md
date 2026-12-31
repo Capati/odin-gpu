@@ -85,6 +85,7 @@ is reported as not run.
 - [Parallax Mapping](#parallax-mapping)
 - [Compute Image Processing](#compute-image-processing)
 - [Compute N-Body System](#compute-n-body-system)
+- [Compute Shader Cloth Simulation](#compute-shader-cloth-simulation)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -447,6 +448,15 @@ accumulates gravitational acceleration using a 1024-entry workgroup shared
 position cache, and one integrates positions. The same storage buffer is drawn
 directly as per-instance billboard quads with additive blending and a gradient
 ramp texture.
+
+### Compute Shader Cloth Simulation
+
+Simulates a 60x60 cloth grid falling onto a sphere with 64 ping-pong compute
+substeps per frame: horizontal, vertical and diagonal spring forces and sphere
+collision update two storage buffers, and the final substep recalculates vertex
+normals. The compute-written buffer is drawn directly as a vertex buffer with
+the cloth texture, plus a glTF collision sphere, depth testing and ImGui wind
+and pause controls.
 
 ### Compute Shader
 

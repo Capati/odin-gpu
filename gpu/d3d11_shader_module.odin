@@ -258,8 +258,8 @@ D3D11_Specialized_Shader :: struct {
 /*
 State for one D3D11 shader module.
 
-Stores shared module metadata, owned label, DXBC reflection data, optional
-lazily compiled single shader, WGSL variants, compilation messages and allocator.
+Stores shared module metadata, owned label, WGSL/package variants,
+specialization cache, compilation messages and allocator.
 */
 D3D11_Shader_Module_Impl :: struct {
     // Shared module fields: device, destroyed state and refcount.
@@ -269,7 +269,7 @@ D3D11_Shader_Module_Impl :: struct {
     // Owned debug label text.
     label:       string,
     // Owned WGSL source, kept so pipeline-constant specializations can be
-    // compiled at pipeline creation; empty for precompiled DXBC modules.
+    // compiled at pipeline creation; empty for shader-package modules.
     wgsl_source: string,
     // Whether the module was loaded from a shader package.
     is_package: bool,
@@ -277,23 +277,6 @@ D3D11_Shader_Module_Impl :: struct {
     uav_slot_count: u32,
     // Cached specializations compiled with non-empty pipeline constants.
     specialized: [dynamic]D3D11_Specialized_Shader,
-    // Single-stage DXBC shader stage.
-    stage:       Shader_Stage,
-    // Owned DXBC bytecode for single-stage modules.
-    dxbc:        []u8,
-    // Owned binding metadata for single-stage modules.
-    bindings:    []D3D11_Shader_Binding,
-    // Owned resource metadata for single-stage modules.
-    resources:   []D3D11_Resource_Binding,
-    // Owned input metadata for single-stage modules.
-    inputs:      []D3D11_Input_Param,
-    // Reflected builtin flags.
-    builtins:    D3D11_DXBC_Builtins,
-    // Internal-buffer, immediate and external-texture metadata for single-stage
-    // modules.
-    layout:      D3D11_DXBC_Layout_Metadata,
-    // Lazily compiled single-stage shader.
-    dxbc_shader: ^D3D11_Compiled_Shader,
     // WGSL/package entry-point variants.
     variants:    []D3D11_Shader_Variant,
     // Owned compilation diagnostic messages.
@@ -373,9 +356,8 @@ Inputs:
 
 Returns:
 
-- `.Found` after copying the interface, `.NotFound` when the WGSL module has
-  no matching entry point, or `.Unavailable` for raw DXBC modules and stale
-  handles.
+- `.Found` after copying the interface, `.NotFound` when the WGSL/package
+  module has no matching entry point, or `.Unavailable` for stale handles.
 */
 d3d11_shader_module_get_entry_point_io :: proc(
     shader_module: Shader_Module,
@@ -451,32 +433,21 @@ d3d11_shader_module_get_bind_group_count :: proc(
     if impl == nil {
         return 0, false
     }
-    if len(impl.variants) > 0 {
-        for &variant in impl.variants {
-            if variant.stage != stage {
-                continue
-            }
-            if entry_point != "" && variant.entry_point != entry_point {
-                continue
-            }
-            for binding in variant.bindings {
-                if binding.group < max(u32) {
-                    count = max(count, binding.group + 1)
-                }
-            }
-            return count, true
+    for &variant in impl.variants {
+        if variant.stage != stage {
+            continue
         }
-        return 0, false
-    }
-    if impl.stage != stage {
-        return 0, false
-    }
-    for binding in impl.bindings {
-        if binding.group < max(u32) {
-            count = max(count, binding.group + 1)
+        if entry_point != "" && variant.entry_point != entry_point {
+            continue
         }
+        for binding in variant.bindings {
+            if binding.group < max(u32) {
+                count = max(count, binding.group + 1)
+            }
+        }
+        return count, true
     }
-    return count, true
+    return 0, false
 }
 
 /*
@@ -1644,40 +1615,6 @@ d3d11_create_compiled_shader_from :: proc(
 }
 
 /*
-Creates a compiled shader for the module's single DXBC stage.
-
-Inputs:
-
-- `module`: Shader module implementation.
-- `stage`: Stage to compile.
-
-Returns:
-
-- `compiled`: Compiled shader, error message and success flag.
-*/
-d3d11_create_compiled_shader :: proc(
-    module: ^D3D11_Shader_Module_Impl,
-    stage: Shader_Stage,
-    loc := #caller_location,
-) -> (
-    compiled: ^D3D11_Compiled_Shader,
-    err_msg: string,
-    ok: bool,
-) {
-    // Compile the module's single-stage DXBC bytecode with its metadata.
-    return d3d11_create_compiled_shader_from(
-        module,
-        stage,
-        module.dxbc,
-        module.bindings,
-        module.resources,
-        module.inputs,
-        module.layout,
-        loc,
-    )
-}
-
-/*
 Returns or lazily creates the compiled shader for a stage/entry point.
 
 Inputs:
@@ -1708,77 +1645,48 @@ d3d11_shader_module_get_compiled_shader :: proc(
     err_msg: string,
     ok: bool,
 ) {
-    // WGSL modules select a variant by stage/entry point and cache its shader.
-    if len(module.variants) > 0 {
-        variant: ^D3D11_Shader_Variant
-        for &candidate in module.variants {
-            if candidate.stage != stage {
-                continue
-            }
-            if len(entry_point) == 0 || candidate.entry_point == entry_point {
-                variant = &candidate
-                break
-            }
+    // Select a variant by stage and entry point and lazily compile its shader.
+    variant: ^D3D11_Shader_Variant
+    for &candidate in module.variants {
+        if candidate.stage != stage {
+            continue
         }
-        if variant == nil {
-            msg := fmt.tprintf("shader module has no %v entry point '%s'", stage, entry_point)
-            gpu_report_validation_error(module.device, msg, loc)
-            return nil, msg, false
+        if len(entry_point) == 0 || candidate.entry_point == entry_point {
+            variant = &candidate
+            break
         }
-        // Lazily compile the selected variant's native shader.
-        if variant.compiled == nil {
-            created, msg, created_ok := d3d11_create_compiled_shader_from(
-                module,
-                variant.stage,
-                variant.dxbc,
-                variant.bindings,
-                variant.resources,
-                variant.inputs,
-                variant.layout,
-                loc,
-            )
-            if !created_ok {
-                return nil, msg, false
-            }
-            variant.compiled = created
-        }
-        if binding_error, valid := d3d11_validate_dxbc_bindings(
-            module,
-            variant.compiled,
-            stage,
-            layout,
-            loc,
-        ); !valid {
-            return nil, binding_error, false
-        }
-        return variant.compiled, "", true
     }
-    // Single-stage modules lazily compile their DXBC shader once.
-    if module.dxbc_shader == nil {
-        created, msg, created_ok := d3d11_create_compiled_shader(module, module.stage, loc)
+    if variant == nil {
+        msg := fmt.tprintf("shader module has no %v entry point '%s'", stage, entry_point)
+        gpu_report_validation_error(module.device, msg, loc)
+        return nil, msg, false
+    }
+    if variant.compiled == nil {
+        created, msg, created_ok := d3d11_create_compiled_shader_from(
+            module,
+            variant.stage,
+            variant.dxbc,
+            variant.bindings,
+            variant.resources,
+            variant.inputs,
+            variant.layout,
+            loc,
+        )
         if !created_ok {
             return nil, msg, false
         }
-        module.dxbc_shader = created
-    }
-    if module.dxbc_shader.stage != stage {
-        gpu_report_validation_error(
-            module.device,
-            "DXBC shader stage does not match the pipeline stage",
-            loc,
-        )
-        return nil, "DXBC shader stage does not match the pipeline stage", false
+        variant.compiled = created
     }
     if binding_error, valid := d3d11_validate_dxbc_bindings(
         module,
-        module.dxbc_shader,
+        variant.compiled,
         stage,
         layout,
         loc,
     ); !valid {
         return nil, binding_error, false
     }
-    return module.dxbc_shader, "", true
+    return variant.compiled, "", true
 }
 
 /*
@@ -2346,131 +2254,7 @@ d3d11_create_shader_module_wgsl :: proc(
 }
 
 /*
-Publishes a single-stage D3D11 shader module from DXBC bytecode and metadata.
-
-Inputs:
-
-- `device`: Device that will own the module.
-- `device_impl`: D3D11 device owning the shader-module table.
-- `label`: Debug label, cloned into module storage.
-- `stage`: Shader stage of the single compiled entry point.
-- `dxbc`: DXBC bytecode, copied into module storage.
-- `metadata`: Parsed binding map; ownership of its slices transfers to the
-  module.
-
-Returns:
-
-- A new `Shader_Module` handle.
-*/
-@(private = "file")
-d3d11_publish_single_stage_module :: proc(
-    device: Device,
-    device_impl: ^D3D11_Device_Impl,
-    label: string,
-    stage: Shader_Stage,
-    dxbc: []u8,
-    metadata: D3D11_DXBC_Metadata,
-) -> Shader_Module {
-    impl_ptr, module_handle := add_impl(&device_impl.shader_modules, D3D11_Shader_Module_Impl {
-            base = _Shader_Module_Impl{device = device},
-            allocator = device_impl.allocator,
-        })
-    impl_ptr.label = strings.clone(label, device_impl.allocator)
-    impl_ptr.stage = stage
-    impl_ptr.dxbc = make([]u8, len(dxbc), device_impl.allocator)
-    copy(impl_ptr.dxbc, dxbc)
-    impl_ptr.bindings = metadata.bindings
-    impl_ptr.resources = metadata.resources
-    impl_ptr.inputs = metadata.inputs
-    impl_ptr.builtins = metadata.builtins
-    impl_ptr.layout = metadata.layout
-    return new_handle(Shader_Module, device, module_handle)
-}
-
-/*
-Creates a D3D11 shader module from HLSL source and its binding sidecar.
-
-Inputs:
-
-- `device`: Device that will own the module.
-- `descriptor`: Shader-module descriptor carrying the debug label.
-- `src`: HLSL source using the `oda_main` entry point and its v2 flat-D3D11
-  binding sidecar.
-
-Returns:
-
-- A new `Shader_Module` handle, or `{}` when metadata parsing or HLSL
-  compilation fails.
-
-Note:
-
-- Parses the v2 sidecar, checks the D3D11 vertex builtin-offset contract, then
-  compiles the HLSL to DXBC at module creation with D3DCompile. The resulting
-  single-stage module shares the DXBC module path for caching and validation.
-*/
-@(private = "file")
-d3d11_create_shader_module_hlsl :: proc(
-    device: Device,
-    descriptor: Shader_Module_Descriptor,
-    src: Shader_Source_HLSL,
-    loc := #caller_location,
-) -> Shader_Module {
-    device_impl := d3d11_device_get_impl(device, loc)
-
-    // HLSL sources carry the same v2 binding map as precompiled DXBC.
-    metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
-        src.bindings,
-        device_impl.allocator,
-    )
-    if !bindings_ok {
-        gpu_report_validation_error(device, bindings_err, loc)
-        return {}
-    }
-    if src.stage == .Vertex {
-        builtins := metadata.builtins
-        if (builtins.uses_vertex_id || builtins.uses_instance_id) &&
-           !builtins.has_offset_contract {
-            d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
-            gpu_report_validation_error(
-                device,
-                "HLSL vertex shader uses SV_VertexID/SV_InstanceID without the " +
-                "D3D11 builtin-offset contract",
-                loc,
-            )
-            return {}
-        }
-    }
-
-    // Compile HLSL to DXBC; the sidecar's entry point is always `oda_main`.
-    dxbc, compile_err, compile_ok := d3d11_compile_hlsl_to_dxbc(
-        device_impl,
-        src.shader,
-        src.stage,
-        "oda_main",
-        loc,
-    )
-    if !compile_ok {
-        if len(compile_err) > 0 {
-            gpu_report_validation_error(device, compile_err, loc)
-            delete(compile_err, device_impl.allocator)
-        }
-        d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
-        return {}
-    }
-    module := d3d11_publish_single_stage_module(
-        device,
-        device_impl,
-        descriptor.label,
-        src.stage,
-        dxbc,
-        metadata,
-    )
-    delete(dxbc, device_impl.allocator)
-    return module
-}
-
-/*
-Creates a D3D11 shader module from WGSL, HLSL or DXBC source.
+Creates a D3D11 shader module from WGSL or a shader package.
 
 Inputs:
 
@@ -2481,72 +2265,25 @@ Returns:
 
 - A new `Shader_Module` handle, or `{}` when the source kind is unsupported or
   metadata validation fails.
-
-Note:
-
-- WGSL dispatches to the WGSL compilation path; HLSL parses its binding map and
-  compiles to DXBC at creation; DXBC parses its binding map, validates vertex
-  builtin metadata and copies bytecode/reflection metadata.
 */
 d3d11_create_shader_module_impl :: proc(
     device: Device,
     descriptor: Shader_Module_Descriptor,
     loc := #caller_location,
 ) -> Shader_Module {
-    // Dispatch WGSL sources to the WGSL compiler path.
-    device_impl := d3d11_device_get_impl(device, loc)
+    // Dispatch WGSL and package sources to their compiler/package paths.
     if wgsl_src, is_wgsl := descriptor.source.(Shader_Source_WGSL); is_wgsl {
         return d3d11_create_shader_module_wgsl(device, descriptor, wgsl_src, loc)
-    }
-    if hlsl_src, is_hlsl := descriptor.source.(Shader_Source_HLSL); is_hlsl {
-        return d3d11_create_shader_module_hlsl(device, descriptor, hlsl_src, loc)
     }
     if package_src, is_package := descriptor.source.(Shader_Source_Package); is_package {
         return d3d11_create_shader_module_package(device, descriptor, package_src, loc)
     }
-    src, is_dxbc := descriptor.source.(Shader_Source_DXBC)
-    if !is_dxbc {
-        gpu_report_validation_error(
-            device,
-            "shader source kind is not supported by the Direct3D 11 backend",
-            loc,
-        )
-        return {}
-    }
-    // DXBC sources require a binding map and builtin contract metadata.
-    metadata, bindings_err, bindings_ok := d3d11_parse_binding_map(
-        src.bindings,
-        device_impl.allocator,
-    )
-    if !bindings_ok {
-        gpu_report_validation_error(device, bindings_err, loc)
-        return {}
-    }
-    if src.stage == .Vertex {
-        builtins := metadata.builtins
-        if (builtins.uses_vertex_id || builtins.uses_instance_id) &&
-           !builtins.has_offset_contract {
-            d3d11_destroy_dxbc_metadata(&metadata, device_impl.allocator)
-            gpu_report_validation_error(
-                device,
-                "DXBC vertex shader uses SV_VertexID/SV_InstanceID without the " +
-                "D3D11 builtin-offset contract; rebuild it with the D3D11 DXBC " +
-                "shader target",
-                loc,
-            )
-            return {}
-        }
-    }
-
-    // Publish the single-stage DXBC module and copy its bytecode/metadata.
-    return d3d11_publish_single_stage_module(
+    gpu_report_validation_error(
         device,
-        device_impl,
-        descriptor.label,
-        src.stage,
-        src.bytecode,
-        metadata,
+        "shader source kind is not supported by the Direct3D 11 backend",
+        loc,
     )
+    return {}
 }
 
 /*
@@ -2743,11 +2480,8 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
     }
     if release_ref(impl, loc) {
         device_impl := d3d11_device_get_impl(impl.device, loc)
-        // Release compiled shaders, variant metadata, messages, reflection data
-        // and label, then retire the table entry.
-        if impl.dxbc_shader != nil {
-            d3d11_release_compiled_shader(impl, impl.dxbc_shader, loc)
-        }
+        // Release compiled shaders, variant metadata, messages and label, then
+        // retire the table entry.
         for &variant in impl.variants {
             if variant.compiled != nil {
                 d3d11_release_compiled_shader(impl, variant.compiled, loc)
@@ -2798,24 +2532,6 @@ d3d11_shader_module_release :: proc(shader_module: Shader_Module, loc := #caller
             delete(message.message, impl.allocator)
         }
         delete(impl.messages)
-        if impl.dxbc != nil {
-            delete(impl.dxbc, impl.allocator)
-        }
-        if impl.bindings != nil {
-            delete(impl.bindings, impl.allocator)
-        }
-        for input in impl.inputs {
-            if len(input.semantic_name) > 0 {
-                delete(input.semantic_name, impl.allocator)
-            }
-        }
-        if impl.inputs != nil {
-            delete(impl.inputs, impl.allocator)
-        }
-        if impl.resources != nil {
-            delete(impl.resources, impl.allocator)
-        }
-        d3d11_destroy_layout_metadata(&impl.layout, impl.allocator)
         delete(impl.label, device_impl.allocator)
         remove_handle_impl(&device_impl.shader_modules, impl.handle)
     }

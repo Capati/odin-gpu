@@ -4,9 +4,10 @@ package gpu
 /*
 Shader module creation and compilation metadata.
 
-Shader modules wrap WGSL, SPIR-V, HLSL, GLSL or backend-specific precompiled
-shaders. Core validates source payload shape and backend source-kind support
-before the selected backend translates or compiles the module.
+Shader modules wrap WGSL, SPIR-V, self-contained shader packages or
+backend-specific precompiled shaders. Core validates source payload shape and
+backend source-kind support before the selected backend translates or compiles
+the module.
 */
 
 /*
@@ -15,13 +16,10 @@ Identifies the source representation carried by a `Shader_Source` variant.
 _Shader_Source_Kind :: enum u8 {
     SPIRV,
     WGSL,
-    GLSL,
     SLANG,
     DXIL,
-    DXBC,
     MSL,
     Metallib,
-    HLSL,
     Package,
 }
 
@@ -57,35 +55,6 @@ Shader_Source_WGSL :: struct {
 }
 
 /*
-Key-value pairs to represent defines sent to the glsl preprocessor.
-
-If the same name is defined multiple times, the last value is used.
-*/
-Shader_Define :: struct {
-    name:  string,
-    value: string,
-}
-
-/*
-GLSL source and preprocessor options for a shader module.
-*/
-Shader_Source_GLSL :: struct {
-    // The source code of the shader.
-    shader:   string,
-    // The shader stage that the shader targets. For example,
-    // `naga: :ShaderStage::Vertex`
-    stage:    Shader_Stage,
-    // Key-value pairs to represent defines sent to the glsl preprocessor.
-    //
-    // If the same name is defined multiple times, the last value is used.
-    defines:  []Shader_Define,
-    // Contents of the matching `.glsl.bindings` v1 sidecar (for example
-    // emitted by `wgslc --glsl`). Required by the WebGL2 backend for any
-    // shader module that uses uniform blocks or sampled textures.
-    bindings: string,
-}
-
-/*
 Slang module represented by a source string.
 */
 Shader_Source_SLANG :: struct {
@@ -99,32 +68,6 @@ Precompiled DXIL bytecode for a shader module.
 */
 Shader_Source_DXIL :: struct {
     code: []u8,
-}
-
-/*
-Precompiled Direct3D 11 DXBC bytecode and its binding metadata.
-
-`bindings` is the contents of the matching v2 `.dxbc.bindings` sidecar
-(binding map plus reflection metadata).
-*/
-Shader_Source_DXBC :: struct {
-    bytecode: []u8,
-    stage:    Shader_Stage,
-    bindings: string,
-}
-
-/*
-Direct3D 11 HLSL source and its binding metadata.
-
-`bindings` is the contents of the matching v2 `.bindings` sidecar emitted with
-the HLSL (for example by `wgslc --hlsl`). The source must define the entry point
-`oda_main`, and the sidecar must be the flat D3D11 target (not D3D12 register
-spaces). The D3D11 backend compiles the source to DXBC at module creation.
-*/
-Shader_Source_HLSL :: struct {
-    shader:   string,
-    stage:    Shader_Stage,
-    bindings: string,
 }
 
 /*
@@ -164,15 +107,12 @@ Source of a shader module.
 Shader_Source :: union {
     Shader_Source_SPIRV,
     Shader_Source_WGSL,
-    Shader_Source_GLSL,
     Shader_Source_SLANG,
     Shader_Source_DXIL,
-    Shader_Source_DXBC,
     Shader_Source_MSL,
     Shader_Source_Metallib,
     // Keep new variants at the end so the JS shim's 1-based union tags stay
     // stable (WGSL is tag 2).
-    Shader_Source_HLSL,
     Shader_Source_Package,
 }
 
@@ -263,19 +203,6 @@ Shader_Module_Descriptor_SpirV :: struct {
 }
 
 /*
-Descriptor for creating a Direct3D 11 DXBC shader module.
-
-`bytecode` and `bindings` are a precompiled DXBC artifact and its adjacent
-v2 `.dxbc.bindings` sidecar.
-*/
-Shader_Module_Descriptor_DXBC :: struct {
-    label:    string,
-    bytecode: []u8,
-    bindings: string,
-    stage:    Shader_Stage,
-}
-
-/*
 Optional runtime checks applied when trusted shader source is translated.
 */
 Shader_Runtime_Check :: enum i32 {
@@ -327,10 +254,10 @@ Compilation_Info :: struct {
 /*
 Creates a shader module.
 
-The Vulkan backend accepts SPIR-V, WGSL and packages; Direct3D 11 accepts WGSL,
-HLSL and DXBC; GLES/WebGL accepts GLSL and WGSL; the browser WebGPU backend
-accepts WGSL and packages carrying a WGSL payload. Invalid or unsupported
-source is reported through the device validation path.
+The Vulkan backend accepts SPIR-V, WGSL and packages; Direct3D 11 accepts WGSL
+and packages; GLES/WebGL accepts WGSL and desktop OpenGL accepts packages; the
+browser WebGPU backend accepts WGSL and packages carrying a WGSL payload.
+Invalid or unsupported source is reported through the device validation path.
 
 Inputs:
 
@@ -366,45 +293,10 @@ device_create_shader_module :: proc(
     case Shader_Source_WGSL:
         source_kind = .WGSL
         valid &= gpu_validate(device, len(source.code) > 0, "WGSL shader source is empty", loc)
-    case Shader_Source_GLSL:
-        source_kind = .GLSL
-        valid &= gpu_validate(device, len(source.shader) > 0, "GLSL shader source is empty", loc)
     case Shader_Source_SLANG:
         source_kind = .SLANG
     case Shader_Source_DXIL:
         source_kind = .DXIL
-    case Shader_Source_DXBC:
-        source_kind = .DXBC
-        valid &= gpu_validate(device, len(source.bytecode) > 0, "DXBC bytecode is empty", loc)
-        valid &= gpu_validate(
-            device,
-            source.stage == .Vertex || source.stage == .Fragment || source.stage == .Compute,
-            "shader module has an invalid stage",
-            loc,
-        )
-        if len(source.bytecode) > 0 {
-            valid &= gpu_validate(
-                device,
-                len(source.bytecode) >= 4 && string(source.bytecode[:4]) == "DXBC",
-                "DXBC bytecode is invalid",
-                loc,
-            )
-        }
-    case Shader_Source_HLSL:
-        source_kind = .HLSL
-        valid &= gpu_validate(device, len(source.shader) > 0, "HLSL shader source is empty", loc)
-        valid &= gpu_validate(
-            device,
-            source.stage == .Vertex || source.stage == .Fragment || source.stage == .Compute,
-            "shader module has an invalid stage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            len(source.bindings) > 0,
-            "HLSL binding metadata is empty",
-            loc,
-        )
     case Shader_Source_MSL:
         source_kind = .MSL
     case Shader_Source_Metallib:
@@ -472,36 +364,6 @@ device_create_shader_module_spirv :: proc(
 }
 
 /*
-Creates a shader module from precompiled Direct3D 11 DXBC bytecode and its
-binding metadata sidecar.
-
-Other backends report a validation error for the DXBC shader source kind.
-
-Inputs:
-
-- `device`: Device that will own the shader module.
-- `descriptor`: DXBC bytecode, stage and binding sidecar text.
-
-Returns:
-
-- The new `Shader_Module`, or `{}` when validation or allocation fails.
-*/
-device_create_shader_module_dxbc :: proc(
-    device: Device,
-    descriptor: Shader_Module_Descriptor_DXBC,
-    loc := #caller_location,
-) -> Shader_Module {
-    return device_create_shader_module(device, {
-            label = descriptor.label,
-            source = Shader_Source_DXBC {
-                bytecode = descriptor.bytecode,
-                stage    = descriptor.stage,
-                bindings = descriptor.bindings,
-            },
-        }, loc)
-}
-
-/*
 Creates a shader module from source already trusted by the caller.
 
 `runtime_checks` selects which safety checks the translator should keep;
@@ -544,45 +406,10 @@ device_create_shader_module_trusted :: proc(
     case Shader_Source_WGSL:
         source_kind = .WGSL
         valid &= gpu_validate(device, len(source.code) > 0, "WGSL shader source is empty", loc)
-    case Shader_Source_GLSL:
-        source_kind = .GLSL
-        valid &= gpu_validate(device, len(source.shader) > 0, "GLSL shader source is empty", loc)
     case Shader_Source_SLANG:
         source_kind = .SLANG
     case Shader_Source_DXIL:
         source_kind = .DXIL
-    case Shader_Source_DXBC:
-        source_kind = .DXBC
-        valid &= gpu_validate(device, len(source.bytecode) > 0, "DXBC bytecode is empty", loc)
-        valid &= gpu_validate(
-            device,
-            source.stage == .Vertex || source.stage == .Fragment || source.stage == .Compute,
-            "shader module has an invalid stage",
-            loc,
-        )
-        if len(source.bytecode) > 0 {
-            valid &= gpu_validate(
-                device,
-                len(source.bytecode) >= 4 && string(source.bytecode[:4]) == "DXBC",
-                "DXBC bytecode is invalid",
-                loc,
-            )
-        }
-    case Shader_Source_HLSL:
-        source_kind = .HLSL
-        valid &= gpu_validate(device, len(source.shader) > 0, "HLSL shader source is empty", loc)
-        valid &= gpu_validate(
-            device,
-            source.stage == .Vertex || source.stage == .Fragment || source.stage == .Compute,
-            "shader module has an invalid stage",
-            loc,
-        )
-        valid &= gpu_validate(
-            device,
-            len(source.bindings) > 0,
-            "HLSL binding metadata is empty",
-            loc,
-        )
     case Shader_Source_MSL:
         source_kind = .MSL
     case Shader_Source_Metallib:

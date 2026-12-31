@@ -270,8 +270,8 @@ Inputs:
 Returns:
 
 - `.Found` after copying the interface, `.NotFound` when the module reflects
-  WGSL entry points but none matches, or `.Unavailable` for raw GLSL modules and
-  stale handles.
+  WGSL/package entry points but none matches, or `.Unavailable` for stale
+  handles.
 */
 gl_shader_module_get_entry_point_io :: proc(
     shader_module: Shader_Module,
@@ -1248,81 +1248,26 @@ gl_parse_glsl_bindings :: proc(
 }
 
 /*
-Injects `#define` lines for the supplied shader defines.
-
-Inputs:
-
-- `source`: GLSL ES source text.
-- `defines`: Defines to emit after the leading `#version` line.
-
-Returns:
-
-- The original source when `defines` is empty, otherwise a source whose
-  defines follow the first line (or precede the text when the source has
-  no newline).
-
-Note:
-
-- The result is allocated with the temp allocator.
-*/
-@(private = "file")
-gl_inject_defines :: proc(source: string, defines: []Shader_Define) -> string {
-    // Without defines the source is passed through untouched.
-    if len(defines) == 0 {
-        return source
-    }
-    sb := strings.builder_make(default_temp_allocator())
-    // Place the defines right after the leading `#version` line.
-    first_line_end := strings.index_byte(source, '\n')
-    if first_line_end >= 0 {
-        strings.write_string(&sb, source[:first_line_end + 1])
-        for d in defines {
-            if d.value != "" {
-                fmt.sbprintf(&sb, "#define %s %s\n", d.name, d.value)
-            } else {
-                fmt.sbprintf(&sb, "#define %s\n", d.name)
-            }
-        }
-        strings.write_string(&sb, source[first_line_end + 1:])
-    } else {
-        // Source without a newline: prepend the defines instead.
-        for d in defines {
-            if d.value != "" {
-                fmt.sbprintf(&sb, "#define %s %s\n", d.name, d.value)
-            } else {
-                fmt.sbprintf(&sb, "#define %s\n", d.name)
-            }
-        }
-        strings.write_string(&sb, source)
-    }
-    return strings.to_string(sb)
-}
-
-/*
-Compiles a GLSL ES source string with optional defines.
+Compiles a GLSL ES source string.
 
 Inputs:
 
 - `device`: Device used to report compilation errors.
 - `source`: GLSL ES source text.
 - `stage`: Vertex or fragment stage to compile for.
-- `defines`: Defines injected before the source body.
 
 Returns:
 
 - The native GL shader object, or `0` when creation or compilation fails.
 */
 @(private)
-gl_compile_shader_source_with_defines :: proc(
+gl_compile_shader_source :: proc(
     device: Device,
     source: string,
     stage: Shader_Stage,
-    defines: []Shader_Define,
     loc := #caller_location,
 ) -> gl.Shader {
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    // Inject defines and create the native shader object.
-    source_text := gl_inject_defines(source, defines)
     target: u32 = gl.VERTEX_SHADER if stage == .Vertex else gl.FRAGMENT_SHADER
     shader := gl.create_shader(target)
     if shader == 0 {
@@ -1330,7 +1275,7 @@ gl_compile_shader_source_with_defines :: proc(
         return 0
     }
     // Upload the source, compile it and report the info log on failure.
-    gl.shader_source(shader, source_text)
+    gl.shader_source(shader, source)
     gl.compile_shader(shader)
     info_buf: [4096]u8
     if !gl.get_shader_compile_status(shader) {
@@ -1357,8 +1302,9 @@ Inputs:
 
 Returns:
 
-- A new GL vertex shader with `GL_OVR_multiview2` enabled and
-  `layout(num_views = N) in;` declared, or `0` on failure.
+- A new GL vertex shader with `ODA_MULTIVIEW_VIEW_COUNT` and
+  `GL_OVR_multiview2` enabled plus `layout(num_views = N) in;`, or `0` on
+  failure.
 
 Note:
 
@@ -1373,30 +1319,20 @@ gl_compile_multiview_vertex_shader :: proc(
     loc := #caller_location,
 ) -> gl.Shader {
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    // Expose the view count to the shader source.
-    defines := [1]Shader_Define {
-        {
-            name  = "ODA_MULTIVIEW_VIEW_COUNT",
-            value = fmt.tprintf("%d", view_count),
-        },
+    sb := strings.builder_make(default_temp_allocator())
+    // Insert after the `#version` line so the header stays first.
+    header_end := 0
+    if first_line_end := strings.index_byte(source, '\n'); first_line_end >= 0 {
+        header_end = first_line_end + 1
     }
-    source_text := gl_inject_defines(source, defines[:])
-    // Add the multiview extension and layout unless already present.
-    if !strings.contains(source_text, "layout(num_views") {
-        sb := strings.builder_make(default_temp_allocator())
-        // Insert after the `#version` line so the header stays first.
-        header_end := 0
-        if first_line_end := strings.index_byte(source_text, '\n'); first_line_end >= 0 {
-            header_end = first_line_end + 1
-        }
-        strings.write_string(&sb, source_text[:header_end])
+    strings.write_string(&sb, source[:header_end])
+    fmt.sbprintf(&sb, "#define ODA_MULTIVIEW_VIEW_COUNT %d\n", view_count)
+    if !strings.contains(source, "layout(num_views") {
         strings.write_string(&sb, "#extension GL_OVR_multiview2 : require\n")
         fmt.sbprintf(&sb, "layout(num_views = %d) in;\n", view_count)
-        strings.write_string(&sb, source_text[header_end:])
-        source_text = strings.to_string(sb)
     }
-    // Compile the rewritten source; the defines are already in place.
-    return gl_compile_shader_source_with_defines(device, source_text, .Vertex, nil, loc)
+    strings.write_string(&sb, source[header_end:])
+    return gl_compile_shader_source(device, strings.to_string(sb), .Vertex, loc)
 }
 
 /*
@@ -1406,9 +1342,8 @@ Inputs:
 
 - `device`: Device used to report compilation errors.
 - `shader_text`: GLSL ES source for the entry point.
-- `bindings_text`: Binding sidecar text for the entry point.
+- `bindings`: Structured binding metadata for the entry point.
 - `stage`: Shader stage of the variant.
-- `defines`: Extra defines injected into the source.
 - `allocator`: Allocator for the variant's owned strings and metadata.
 - `variants`: Variant list the compiled variant is appended to.
 - `messages`: Compilation-message list receiving non-fatal info logs.
@@ -1424,7 +1359,6 @@ gl_compile_variant_with_bindings_into :: proc(
     shader_text: string,
     bindings: GL_Shader_Bindings,
     stage: Shader_Stage,
-    defines: []Shader_Define,
     allocator: runtime.Allocator,
     variants: ^[dynamic]GL_Shader_Variant,
     messages: ^[dynamic]Compilation_Message,
@@ -1433,7 +1367,6 @@ gl_compile_variant_with_bindings_into :: proc(
     DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     owned_bindings := bindings
     // Compile the source for the requested stage.
-    source_text := gl_inject_defines(shader_text, defines)
     target: u32 = gl.FRAGMENT_SHADER
     if stage == .Vertex {
         target = gl.VERTEX_SHADER
@@ -1446,7 +1379,7 @@ gl_compile_variant_with_bindings_into :: proc(
         gpu_report_validation_error(device, "failed to create GL shader", loc)
         return false
     }
-    gl.shader_source(shader, source_text)
+    gl.shader_source(shader, shader_text)
     gl.compile_shader(shader)
 
     // Capture compile status and info log; fail hard on errors.
@@ -1470,7 +1403,7 @@ gl_compile_variant_with_bindings_into :: proc(
         shader   = shader,
         stage    = stage,
         bindings = owned_bindings,
-        source   = strings.clone(source_text, allocator),
+        source   = strings.clone(shader_text, allocator),
     })
     if trimmed := strings.trim_space(info_log); len(trimmed) > 0 {
         append(messages, Compilation_Message {
@@ -1481,48 +1414,8 @@ gl_compile_variant_with_bindings_into :: proc(
     return true
 }
 
-@(private = "file")
-gl_compile_variant_into :: proc(
-    device: Device,
-    shader_text: string,
-    bindings_text: string,
-    stage: Shader_Stage,
-    defines: []Shader_Define,
-    allocator: runtime.Allocator,
-    variants: ^[dynamic]GL_Shader_Variant,
-    messages: ^[dynamic]Compilation_Message,
-    loc := #caller_location,
-) -> bool {
-    // The stage must map onto a GL shader type.
-    if stage != .Vertex && stage != .Fragment && stage != .Compute {
-        gpu_report_validation_error(device, "unsupported shader stage", loc)
-        return false
-    }
-    // Parse the sidecar before touching the GL context.
-    if len(shader_text) == 0 {
-        gpu_report_validation_error(device, "GLSL ES shader source is empty", loc)
-        return false
-    }
-
-    bindings, bindings_ok := gl_parse_glsl_bindings(device, bindings_text, stage, allocator, loc)
-    if !bindings_ok {
-        return false
-    }
-    return gl_compile_variant_with_bindings_into(
-        device,
-        shader_text,
-        bindings,
-        stage,
-        defines,
-        allocator,
-        variants,
-        messages,
-        loc,
-    )
-}
-
 /*
-Compiles a shader module from GLSL or WGSL source.
+Compiles a shader module from WGSL or a shader package.
 
 Inputs:
 
@@ -1558,18 +1451,6 @@ gl_compile_shader_module :: proc(
     has_io_metadata := false
     // Pick the compilation path from the descriptor's source language.
     #partial switch src in descriptor.source {
-    case Shader_Source_GLSL:
-        ok = gl_compile_variant_into(
-            device,
-            src.shader,
-            src.bindings,
-            src.stage,
-            src.defines,
-            device_impl.allocator,
-            &variants,
-            &messages,
-            loc,
-        )
     // WGSL: lower every render entry point to GLSL, then compile it.
     case Shader_Source_WGSL:
         // Emit the GLSL dialect matching the actual context version.
@@ -1608,7 +1489,6 @@ gl_compile_shader_module :: proc(
                 entry.source,
                 bindings,
                 entry.stage,
-                nil,
                 device_impl.allocator,
                 &variants,
                 &messages,
@@ -1640,7 +1520,7 @@ gl_compile_shader_module :: proc(
     case:
         gpu_report_validation_error(
             device,
-            "GLES/WebGL backend requires Shader_Source_GLSL or Shader_Source_WGSL",
+            "GLES/WebGL backend requires Shader_Source_WGSL or Shader_Source_Package",
             loc,
         )
         return {}
@@ -1820,7 +1700,6 @@ gl_shader_module_compile_specialized_variant :: proc(
         entries[entry_index].source,
         bindings,
         entries[entry_index].stage,
-        nil,
         device_impl.allocator,
         &variants,
         &messages,

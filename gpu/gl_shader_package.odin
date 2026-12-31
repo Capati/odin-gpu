@@ -473,7 +473,6 @@ gl_create_shader_module_package :: proc(
             string(section.data),
             bindings,
             stage,
-            nil,
             device_impl.allocator,
             &variants,
             &messages,

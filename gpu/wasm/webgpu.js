@@ -432,11 +432,11 @@
   }
 
   /**
-   * `gpu.Shader_Source` is a union: a 28-byte payload followed by the tag byte
-   * (32 bytes total, 4-byte aligned). Odin tags union variants 1-based in
+   * `gpu.Shader_Source` is a union: a 20-byte payload followed by the tag byte
+   * (24 bytes total, 4-byte aligned). Odin tags union variants 1-based in
    * declaration order, so these follow the order in `gpu/shader_module.odin`.
    */
-  const SHADER_SOURCE_TAG_OFFSET = 28;
+  const SHADER_SOURCE_TAG_OFFSET = 20;
   const SHADER_SOURCE_WGSL_TAG = 2;
 
   /**
@@ -3222,8 +3222,8 @@
           const device = this.devices.get(deviceIdx);
           this.assert(descriptorPtr != 0);
 
-          /** `gpu.Shader_Module_Descriptor` (40 bytes, align 4):
-           *   label @0 (string, 8), source @8 (`gpu.Shader_Source`, 32) */
+          /** `gpu.Shader_Module_Descriptor` (32 bytes, align 4):
+           *   label @0 (string, 8), source @8 (`gpu.Shader_Source`, 24) */
           const off = this.struct(descriptorPtr);
 
           const label = this.StringView(off(this.sizes.StringView));

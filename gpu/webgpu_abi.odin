@@ -106,22 +106,19 @@ function that reads or writes it.
 // webgpuDeviceCreateShaderModule (`Shader_Module_Descriptor`)
 // -----------------------------------------------------------------------------
 
-#assert(size_of(Shader_Module_Descriptor) == 40)
+#assert(size_of(Shader_Module_Descriptor) == 32)
 #assert(offset_of(Shader_Module_Descriptor, label) == 0)
 #assert(offset_of(Shader_Module_Descriptor, source) == 8)
 
-// `gpu.Shader_Source` is a union: the 28-byte payload (its largest variant is
-// `Shader_Source_GLSL` with the GLSL ES binding sidecar string) followed by the
-// tag byte, rounded to 32 with 4-byte alignment. The shim reads the WGSL string
-// at the payload start and the tag at payload_size (`+28`), and expects the
-// WGSL variant to be tag 2 (variants are tagged 1-based in declaration order:
-// SPIRV=1, WGSL=2, ...).
-#assert(size_of(Shader_Source) == 32)
+// `gpu.Shader_Source` is a union: the 20-byte payload (its largest variants are
+// `Shader_Source_SLANG`, `Shader_Source_MSL` and `Shader_Source_Metallib`)
+// followed by the tag byte, rounded to 24 with 4-byte alignment. The shim reads
+// the WGSL string at the payload start and the tag at payload_size (`+20`), and
+// expects the WGSL variant to be tag 2 (variants are tagged 1-based in
+// declaration order: SPIRV=1, WGSL=2, ...).
+#assert(size_of(Shader_Source) == 24)
 #assert(align_of(Shader_Source) == 4)
-#assert(size_of(Shader_Source_GLSL) == 28)
-#assert(offset_of(Shader_Source_GLSL, bindings) == 20)
 #assert(size_of(Shader_Source_SLANG) == 20)
-#assert(size_of(Shader_Source_HLSL) == 20)
 #assert(size_of(Shader_Source_MSL) == 20)
 #assert(size_of(Shader_Source_Metallib) == 20)
 #assert(size_of(Shader_Source_WGSL) == 8)

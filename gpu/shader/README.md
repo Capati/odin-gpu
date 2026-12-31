@@ -23,8 +23,8 @@ example loaders (`gpu.compile_wgsl_to_spirv` and
 `gpu.wgsl_compile_to_hlsl_entries`); the Vulkan shader module path compiles WGSL
 in-process to SPIR-V with reflection, the D3D11 path compiles the emitted HLSL
 with `D3DCompile`, and the unified GL/WebGL2 backend emits GLSL for the context
-version with a v2 `.glsl.bindings` sidecar describing sampler and storage shape
-alongside the binding table.
+version using structured metadata for the binding table, sampler shape and
+storage shape.
 
 The shader package is standalone: it does not import the `gpu` package.
 
@@ -52,24 +52,21 @@ odin build gpu/shader/cmd/wgslc
 
 wgslc --check shader.wgsl    # validate only (default)
 wgslc --spirv shader.wgsl    # SPIR-V (.spv)
-wgslc --glsl shader.wgsl     # GLSL ES + .glsl.bindings v2 sidecars
-wgslc --hlsl shader.wgsl     # HLSL + .bindings metadata
 wgslc --package --spirv shader.wgsl  # self-contained .odsp package
+wgslc --package --spirv --glsl --dxbc shader.wgsl  # multi-backend package
 ```
 
 `--package` writes one `.odsp` package per input; `--spirv`, `--dxbc`, `--hlsl`
 and `--glsl` select payloads (SPIR-V is the default), `--dxbc` runs FXC, and
-`--no-wgsl` omits the default WGSL payload. The examples keep their `.wgsl`
+`--no-wgsl` omits the default WGSL payload. `--glsl` and `--hlsl` are package
+payload selectors and require `--package`. The examples keep their `.wgsl`
 sources and generated `.odsp` packages in `<example>/shaders/` and rebuild
 them with `python examples/build_shaders.py`.
 
 `--check` parses, lowers to IR and validates. `--o` sets the output path for a
-single input, and `--entry` selects one entry point for `--glsl` and `--hlsl`.
-`--glsl` also accepts `--glsl-target` (`es_3_0` default, `es_3_1`, `es_3_2`,
-`gl_3_3` through `gl_4_5`); targets that support compute emit compute shaders.
-`--hlsl` also accepts `--shader-model` (default `5_0`), `--compiler` (`fxc`,
-`dxc_2018`, `dxc_2021`) and `--binding-spaces` for D3D12-style register spaces
-per bind group.
+single input. `--glsl-target` selects the package GLSL payload target (`es_3_0`
+default, `es_3_1`, `es_3_2`, `gl_3_3` through `gl_4_5`); targets that support
+compute include compute shaders.
 
 ## Running the tests
 

@@ -5,7 +5,6 @@ package gpu
 // Core
 import intr "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
 import "core:strings"
 import gl "lib/gl"
 

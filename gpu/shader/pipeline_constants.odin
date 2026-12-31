@@ -305,14 +305,14 @@ resolve_pipeline_constants :: proc(
     for &ep in m.entry_points {
         #unroll for dim in 0 ..< 3 {
             if expr, has := ep.workgroup_size_exprs[dim].?; has {
-                evaluated, ok := spirv_eval_const_expr(&fake, expr)
-                if !ok {
+                result, result_ok := spirv_eval_const_expr(&fake, expr)
+                if !result_ok {
                     return nil, fmt.tprintf(
                         "workgroup size expression of entry point '%s' cannot be evaluated",
                         ep.name,
                     ), false
                 }
-                scalar, is_scalar := evaluated.(Ir_Const_Scalar)
+                scalar, is_scalar := result.(Ir_Const_Scalar)
                 value: u32
                 #partial switch v in scalar.value {
                 case u32:
@@ -331,14 +331,14 @@ resolve_pipeline_constants :: proc(
             }
         }
         if expr, has := ep.subgroup_size_expr.?; has {
-            evaluated, ok := spirv_eval_const_expr(&fake, expr)
-            if !ok {
+            result, result_ok := spirv_eval_const_expr(&fake, expr)
+            if !result_ok {
                 return nil, fmt.tprintf(
                     "subgroup size expression of entry point '%s' cannot be evaluated",
                     ep.name,
                 ), false
             }
-            if scalar, is_scalar := evaluated.(Ir_Const_Scalar); is_scalar {
+            if scalar, is_scalar := result.(Ir_Const_Scalar); is_scalar {
                 #partial switch v in scalar.value {
                 case u32:
                     ep.subgroup_size = v

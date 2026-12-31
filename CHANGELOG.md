@@ -4,6 +4,16 @@
 
 ### Added
 
+- `examples/distance_field_fonts/`: distance-field font rendering example
+  (ported from SaschaWillems/Vulkan's `distancefieldfonts`): parses an
+  AngelCode `font.fnt` bitmap font description, generates quad/triangle glyph
+  geometry for the text `WebGPU` (replacing the reference's `Vulkan`), and
+  renders the shared geometry through both a signed-distance-field pipeline
+  (using `fwidth`/`smoothstep` and an optional red outline) and a single-mip
+  traditional bitmap pipeline in split-screen viewports. Includes premultiplied
+  alpha blending, two font KTX atlases (10-mip SDF and 1-mip bitmap), an orbit
+  camera and ImGui Outline/Splitscreen toggles; runs on Vulkan, D3D11, desktop
+  OpenGL, browser WebGPU and WebGL2.
 - `examples/indirect_draw/`: indirect rendering example (ported from
   SaschaWillems/Vulkan's `indirectdraw`): draws 12 plant meshes with 2048
   instances each (24576 objects) from one combined glTF vertex/index buffer,

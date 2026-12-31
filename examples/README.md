@@ -89,6 +89,7 @@ is reported as not run.
 - [Compute N-Body System](#compute-n-body-system)
 - [Compute Shader Cloth Simulation](#compute-shader-cloth-simulation)
 - [Indirect Rendering](#indirect-rendering)
+- [Distance Field Font Rendering](#distance-field-font-rendering)
 - [Compute Shader](#compute-shader)
 - [Game of Life](#game-of-life)
 - [Timestamp Query](#timestamp-query)
@@ -470,6 +471,15 @@ texture array with alpha cutouts, a baked glTF sphere provides the sky gradient
 and a circular ground plane uses a repeating dry texture. The Statistics
 overlay reports the object count; when the optional first-instance indirect
 feature is unavailable the example falls back to direct indexed draws.
+
+### Distance Field Font Rendering
+
+Compares signed-distance-field text rendering in the top viewport with a
+traditional bitmap font in the bottom viewport using the same generated glyph
+geometry for the text `WebGPU`. The SDF fragment shader uses `fwidth` and
+`smoothstep` to produce a crisp fill at any scale plus an optional red outline,
+while the bitmap path samples a single-mip atlas. An ImGui Settings window
+toggles Outline and Splitscreen.
 
 ### Compute Shader
 

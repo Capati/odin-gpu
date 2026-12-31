@@ -5,6 +5,7 @@ package gpu
 // Core
 import intr "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import gl "lib/gl"
 
@@ -944,6 +945,308 @@ gl_pipeline_layout_release :: proc(layout: Pipeline_Layout, loc := #caller_locat
         }
         remove_handle_impl(&device_impl.pipeline_layouts, impl.handle)
     }
+}
+
+/*
+One shader-stage binding table used while inferring a pipeline layout.
+*/
+GL_Inferred_Stage_Bindings :: struct {
+    bindings: ^GL_Shader_Bindings,
+    stage:    Shader_Stage,
+}
+
+@(private = "file")
+gl_inferred_binding_equivalent :: proc(a, b: Binding_Type) -> bool {
+    switch ta in a {
+    case Buffer_Binding_Layout:
+        tb, ok := b.(Buffer_Binding_Layout)
+        return ok && ta == tb
+    case Sampler_Binding_Layout:
+        tb, ok := b.(Sampler_Binding_Layout)
+        return ok && ta == tb
+    case Texture_Binding_Layout:
+        tb, ok := b.(Texture_Binding_Layout)
+        return ok && ta == tb
+    case Storage_Texture_Binding_Layout:
+        tb, ok := b.(Storage_Texture_Binding_Layout)
+        return ok && ta == tb
+    case External_Texture_Binding_Layout, Acceleration_Structure_Binding_Layout:
+    }
+    return false
+}
+
+@(private = "file")
+gl_inferred_add_binding :: proc(
+    groups: ^[MAX_BIND_GROUPS][dynamic]Bind_Group_Layout_Entry,
+    group_used: ^[MAX_BIND_GROUPS]bool,
+    max_group: ^int,
+    group, binding: u32,
+    visibility: Shader_Stages,
+    entry_type: Binding_Type,
+    limits: Limits,
+    device: Device,
+    loc := #caller_location,
+) -> bool {
+    if group >= limits.max_bind_groups || group >= MAX_BIND_GROUPS {
+        gpu_report_validation_error(
+            device,
+            fmt.tprintf(
+                "shader binding group %d exceeds the device's `max_bind_groups` limit of %d",
+                group,
+                limits.max_bind_groups,
+            ),
+            loc,
+        )
+        return false
+    }
+    g := int(group)
+    group_used[g] = true
+    max_group^ = max(max_group^, g)
+    for &existing in groups[g] {
+        if existing.binding != binding {
+            continue
+        }
+        if !gl_inferred_binding_equivalent(existing.type, entry_type) {
+            gpu_report_validation_error(
+                device,
+                fmt.tprintf(
+                    "shader stages declare incompatible binding types for group %d binding %d",
+                    group,
+                    binding,
+                ),
+                loc,
+            )
+            return false
+        }
+        existing.visibility |= visibility
+        return true
+    }
+    append(&groups[g], Bind_Group_Layout_Entry {
+        binding    = binding,
+        visibility = visibility,
+        type       = entry_type,
+    })
+    return true
+}
+
+/*
+Infers a pipeline layout from GL shader binding metadata.
+
+Inputs:
+
+- `device`: Device that will own any inferred bind group layouts and the
+  pipeline layout.
+- `stages`: Stage binding tables participating in the pipeline.
+
+Returns:
+
+- `layout`: The inferred pipeline layout, or `{}` when no layout is needed or
+  inference fails.
+- `needed`: `true` when shaders declare bindings, storage resources or
+  immediate data and a layout must be used.
+- `ok`: `false` after reporting a validation error.
+
+Note:
+
+- The returned layout owns its inferred child bind-group layouts and exposes
+  them through the pipeline's `get_bind_group_layout` API.
+*/
+@(require_results)
+gl_infer_pipeline_layout :: proc(
+    device: Device,
+    stages: []GL_Inferred_Stage_Bindings,
+    loc := #caller_location,
+) -> (
+    layout: Pipeline_Layout,
+    needed: bool,
+    ok: bool,
+) {
+    ta := default_temp_allocator()
+    DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    limits := _device_get_internal_impl(device, loc).limits
+
+    groups: [MAX_BIND_GROUPS][dynamic]Bind_Group_Layout_Entry
+    for g in 0 ..< MAX_BIND_GROUPS {
+        groups[g].allocator = ta
+    }
+    group_used: [MAX_BIND_GROUPS]bool
+    max_group := -1
+    immediate_size: u32
+    has_resources := false
+
+    for stage in stages {
+        bindings := stage.bindings
+        if bindings == nil || !bindings.has_metadata {
+            continue
+        }
+        visibility := Shader_Stages{stage.stage}
+        immediate_size = max(immediate_size, bindings.immediate_size)
+
+        for block in bindings.blocks {
+            has_resources = true
+            if !gl_inferred_add_binding(
+                &groups,
+                &group_used,
+                &max_group,
+                block.group,
+                block.binding,
+                visibility,
+                Buffer_Binding_Layout{type = .Uniform},
+                limits,
+                device,
+                loc,
+            ) {
+                return {}, true, false
+            }
+        }
+        for ssbo in bindings.ssbos {
+            has_resources = true
+            buffer_type: Buffer_Binding_Type = .Storage
+            if !ssbo.storage_writable {
+                buffer_type = .Read_Only_Storage
+            }
+            if !gl_inferred_add_binding(
+                &groups,
+                &group_used,
+                &max_group,
+                ssbo.group,
+                ssbo.binding,
+                visibility,
+                Buffer_Binding_Layout{type = buffer_type},
+                limits,
+                device,
+                loc,
+            ) {
+                return {}, true, false
+            }
+        }
+        for image in bindings.images {
+            has_resources = true
+            if !gl_inferred_add_binding(
+                &groups,
+                &group_used,
+                &max_group,
+                image.group,
+                image.binding,
+                visibility,
+                Storage_Texture_Binding_Layout {
+                    access         = image.access,
+                    format         = image.format,
+                    view_dimension = image.view_dimension,
+                },
+                limits,
+                device,
+                loc,
+            ) {
+                return {}, true, false
+            }
+        }
+        for sampler in bindings.samplers {
+            has_resources = true
+            if !gl_inferred_add_binding(
+                &groups,
+                &group_used,
+                &max_group,
+                sampler.texture_group,
+                sampler.texture_binding,
+                visibility,
+                Texture_Binding_Layout {
+                    sample_type    = sampler.sample_type,
+                    view_dimension = sampler.view_dimension,
+                    multisampled   = sampler.multisampled,
+                },
+                limits,
+                device,
+                loc,
+            ) {
+                return {}, true, false
+            }
+            if sampler.has_sampler {
+                sampler_type: Sampler_Binding_Type = sampler.comparison ? .Comparison : .Undefined
+                if !gl_inferred_add_binding(
+                    &groups,
+                    &group_used,
+                    &max_group,
+                    sampler.sampler_group,
+                    sampler.sampler_binding,
+                    visibility,
+                    Sampler_Binding_Layout{type = sampler_type},
+                    limits,
+                    device,
+                    loc,
+                ) {
+                    return {}, true, false
+                }
+            }
+        }
+    }
+
+    if !has_resources && immediate_size == 0 {
+        return {}, false, true
+    }
+    needed = true
+
+    if max_group < 0 {
+        layout = device_create_pipeline_layout(
+            device,
+            {immediate_size = immediate_size},
+            loc,
+        )
+        if layout == {} {
+            return {}, true, false
+        }
+        return layout, true, true
+    }
+
+    group_layouts := make([]Bind_Group_Layout, max_group + 1, ta)
+    for g in 0 ..< max_group + 1 {
+        if !group_used[g] || len(groups[g]) == 0 {
+            continue
+        }
+        entries := groups[g][:]
+        // Keep creation order deterministic by sorting on binding index.
+        for i in 1 ..< len(entries) {
+            value := entries[i]
+            j := i
+            for j > 0 && entries[j - 1].binding > value.binding {
+                entries[j] = entries[j - 1]
+                j -= 1
+            }
+            entries[j] = value
+        }
+        group_layouts[g] = device_create_bind_group_layout(
+            device,
+            {entries = entries},
+            loc,
+        )
+        if group_layouts[g] == {} {
+            for previous in group_layouts {
+                if previous != {} {
+                    bind_group_layout_release(previous, loc)
+                }
+            }
+            return {}, true, false
+        }
+    }
+
+    layout = device_create_pipeline_layout(
+        device,
+        {
+            bind_group_layouts = group_layouts,
+            immediate_size     = immediate_size,
+        },
+        loc,
+    )
+    // The pipeline layout retains each child; release creation references.
+    for child in group_layouts {
+        if child != {} {
+            bind_group_layout_release(child, loc)
+        }
+    }
+    if layout == {} {
+        return {}, true, false
+    }
+    return layout, true, true
 }
 
 // -----------------------------------------------------------------------------

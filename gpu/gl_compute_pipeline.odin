@@ -244,6 +244,7 @@ gl_create_compute_pipeline :: proc(
     }
 
     // Resolve the optional explicit layout first.
+    layout_handle := descriptor.layout
     layout_empty := descriptor.layout == {}
     layout_impl: ^GL_Pipeline_Layout_Impl
     if !layout_empty {
@@ -303,6 +304,30 @@ gl_create_compute_pipeline :: proc(
         specialized_variant = specialized
         variant = &specialized_variant
     }
+    // With no explicit layout, infer one from the specialized shader bindings.
+    owns_inferred_layout := false
+    if layout_empty {
+        inferred_stages := [1]GL_Inferred_Stage_Bindings {
+            {bindings = &variant.bindings, stage = .Compute},
+        }
+        inferred, needed, inferred_ok := gl_infer_pipeline_layout(
+            device,
+            inferred_stages[:],
+            loc,
+        )
+        if !inferred_ok {
+            return {}
+        }
+        if needed {
+            layout_handle = inferred
+            layout_empty = false
+            layout_impl = gl_pipeline_layout_get_impl(inferred, loc)
+            owns_inferred_layout = true
+        }
+    }
+    defer if owns_inferred_layout {
+        gl_pipeline_layout_release(layout_handle, loc)
+    }
     if !gl_validate_module_bindings_layout(
         device,
         layout_impl,
@@ -361,7 +386,7 @@ gl_create_compute_pipeline :: proc(
     impl, handle := add_impl(&device_impl.compute_pipelines, GL_Compute_Pipeline_Impl {
         base = _Compute_Pipeline_Impl {
             device = device,
-            layout = descriptor.layout,
+            layout = layout_handle,
             is_empty_layout = layout_empty,
         },
         handle = {},
@@ -379,13 +404,14 @@ gl_create_compute_pipeline :: proc(
         return {}
     }
     impl.handle = handle
-    if !layout_empty {
+    if descriptor.layout != {} {
         gl_pipeline_layout_add_ref(descriptor.layout, loc)
     }
     gl_shader_module_add_ref(descriptor.module, loc)
     if descriptor.label != "" {
         impl.label = strings.clone(descriptor.label, device_impl.allocator)
     }
+    owns_inferred_layout = false
     ok = true
     return new_handle(Compute_Pipeline, device, handle)
 }

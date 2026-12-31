@@ -199,6 +199,7 @@ test_wgslc_package_rejects_dependent_override :: proc(t: ^testing.T) {
         return
     }
     defer os.remove_all(dir)
+    defer delete(dir, context.allocator)
     path := fmt.aprintf("%s/dependent.wgsl", dir, allocator = context.allocator)
     defer delete(path)
     src := `

@@ -460,6 +460,136 @@ d3d11_adapter_fill_limits :: proc(out: ^D3D11_Adapter_Impl) {
 }
 
 /*
+Required format capabilities for one `texture-formats-tier1` format.
+
+Each entry lists the usages and flags that must be present on the D3D11
+adapter's raw format capabilities before the adapter can advertise Tier 1.
+*/
+D3D11_Tier1_Format_Requirement :: struct {
+    format: Texture_Format,
+    usages: Texture_Usages,
+    flags:  Texture_Format_Feature_Flags,
+}
+
+D3D11_TIER1_BASIC_USAGES :: Texture_Usages {
+    .Copy_Src,
+    .Copy_Dst,
+    .Texture_Binding,
+}
+
+D3D11_TIER1_RENDERABLE_USAGES :: D3D11_TIER1_BASIC_USAGES | {
+    .Render_Attachment,
+    .Storage_Binding,
+}
+
+D3D11_TIER1_STORAGE_USAGES :: D3D11_TIER1_BASIC_USAGES | {
+    .Storage_Binding,
+}
+
+// Baseline renderable, blendable, multisampled and resolvable formats that
+// Tier 1 also makes storage-bindable.
+D3D11_TIER1_RENDERABLE_FLAGS :: Texture_Format_Feature_Flags {
+    .Blendable,
+    .Multisample_X4,
+    .Multisample_Resolve,
+    .Storage_Read_Only,
+    .Storage_Write_Only,
+}
+
+// The six 16-bit normalized formats are renderable, blendable and
+// multisampled under Tier 1, with read-only/write-only storage, but Tier 1
+// does not add multisample resolve for them.
+D3D11_TIER1_NORM16_FLAGS :: Texture_Format_Feature_Flags {
+    .Blendable,
+    .Multisample_X4,
+    .Storage_Read_Only,
+    .Storage_Write_Only,
+}
+
+D3D11_TIER1_STORAGE_FLAGS :: Texture_Format_Feature_Flags {
+    .Storage_Read_Only,
+    .Storage_Write_Only,
+}
+
+/*
+Every format capability required by WebGPU `texture-formats-tier1`.
+
+The list combines the six 16-bit normalized formats introduced by Tier 1, the
+three 8-bit normalized formats whose render/blend/multisample/resolve support
+Tier 1 adds, and the storage-only formats whose read-only/write-only storage
+support Tier 1 adds. `rg11b10ufloat` is also checked because Tier 1 depends on
+`rg11b10ufloat-renderable` and adds storage access to it.
+*/
+D3D11_TIER1_FORMAT_REQUIREMENTS :: [?]D3D11_Tier1_Format_Requirement {
+    // `texture-formats-tier1` depends on `rg11b10ufloat-renderable`; Tier 1
+    // adds read-only/write-only storage to the renderable RG11B10 format.
+    {
+        .RG11B10_Ufloat,
+        D3D11_TIER1_RENDERABLE_USAGES,
+        D3D11_TIER1_RENDERABLE_FLAGS,
+    },
+
+    // Six 16-bit normalized formats introduced by Tier 1.
+    {.R16_Unorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_NORM16_FLAGS},
+    {.R16_Snorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_NORM16_FLAGS},
+    {.RG16_Unorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_NORM16_FLAGS},
+    {.RG16_Snorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_NORM16_FLAGS},
+    {.RGBA16_Unorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_NORM16_FLAGS},
+    {.RGBA16_Snorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_NORM16_FLAGS},
+
+    // 8-bit normalized formats made renderable/resolvable by Tier 1.
+    {.R8_Snorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_RENDERABLE_FLAGS},
+    {.RG8_Snorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_RENDERABLE_FLAGS},
+    {.RGBA8_Snorm, D3D11_TIER1_RENDERABLE_USAGES, D3D11_TIER1_RENDERABLE_FLAGS},
+
+    // Formats that gain read-only/write-only storage from Tier 1. R8_Snorm,
+    // RG8_Snorm and RG11B10_Ufloat are already covered by the rows above.
+    {.R8_Unorm, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.R8_Uint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.R8_Sint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RG8_Unorm, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RG8_Uint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RG8_Sint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.R16_Uint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.R16_Sint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.R16_Float, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RG16_Uint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RG16_Sint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RG16_Float, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RGB10A2_Uint, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+    {.RGB10A2_Unorm, D3D11_TIER1_STORAGE_USAGES, D3D11_TIER1_STORAGE_FLAGS},
+}
+
+/*
+Reports whether `features` satisfies every Tier 1 format requirement.
+
+Inputs:
+
+- `features`: Per-format features in the same order as
+  `D3D11_TIER1_FORMAT_REQUIREMENTS`.
+
+Returns:
+
+- `true` when every required usage and flag is present for every row.
+*/
+@(require_results)
+d3d11_tier1_features_supported :: proc(features: []Texture_Format_Features) -> bool {
+    if len(features) != len(D3D11_TIER1_FORMAT_REQUIREMENTS) {
+        return false
+    }
+    for requirement, i in D3D11_TIER1_FORMAT_REQUIREMENTS {
+        actual := features[i]
+        if (requirement.usages & actual.allowed_usages) != requirement.usages {
+            return false
+        }
+        if (requirement.flags & actual.flags) != requirement.flags {
+            return false
+        }
+    }
+    return true
+}
+
+/*
 Populates and sorts the adapter's supported WebGPU feature list.
 
 Inputs:
@@ -471,6 +601,8 @@ Note:
 
 - Appends baseline D3D11 features, skips `Primitive_Index` on Intel adapters,
   and adds optional features from the probed capability bits.
+- `Texture_Formats_Tier1` is advertised only when every format capability Tier
+  1 promises is present on the probe device.
 - Storage features require feature level 11.1 or later.
 - Private file helper.
 */
@@ -483,7 +615,6 @@ d3d11_adapter_fill_features :: proc(out: ^D3D11_Adapter_Impl) {
     append(&out.features, Feature_Name.Float32_Blendable)
     append(&out.features, Feature_Name.Clip_Distances)
     append(&out.features, Feature_Name.Dual_Source_Blending)
-    append(&out.features, Feature_Name.Texture_Formats_Tier1)
     if out.desc.VendorId != 0x8086 {
         // Primitive-index is disabled on Intel D3D11 adapters.
         append(&out.features, Feature_Name.Primitive_Index)
@@ -532,6 +663,21 @@ d3d11_adapter_fill_features :: proc(out: ^D3D11_Adapter_Impl) {
     }
     if caps.max_feature_level >= ._11_1 {
         append(&out.features, Feature_Name.Vertex_Writable_Storage)
+    }
+
+    // Tier 1 guarantees a fixed set of format usages and flags. Probe the raw
+    // adapter capabilities and advertise the feature only when every required
+    // row is satisfied. `Texture_Adapter_Specific_Format_Features` exposes the
+    // same raw capabilities to devices; it does not make them Tier 1.
+    tier1_features: [len(D3D11_TIER1_FORMAT_REQUIREMENTS)]Texture_Format_Features
+    for requirement, i in D3D11_TIER1_FORMAT_REQUIREMENTS {
+        tier1_features[i] = adaper_texture_format_features(
+            Adapter(out),
+            requirement.format,
+        )
+    }
+    if d3d11_tier1_features_supported(tier1_features[:]) {
+        append(&out.features, Feature_Name.Texture_Formats_Tier1)
     }
 
     // Keep the list sorted for binary-search feature queries.

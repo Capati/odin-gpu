@@ -579,7 +579,11 @@ texture_format_is_astc :: proc "contextless" (
     return features == .Texture_Compression_ASTC
 }
 
-// Returns the required features (if any) in order to use the texture.
+// Returns the required WebGPU feature (if any) in order to use the texture.
+//
+// The six 16-bit normalized formats require `Texture_Formats_Tier1` in WebGPU.
+// The native `Texture_Format_16Bit_Norm` extension is also accepted by
+// `texture_format_has_required_features`.
 texture_format_required_features :: proc "contextless" (
     format: Texture_Format,
     loc := #caller_location,
@@ -595,7 +599,7 @@ texture_format_required_features :: proc "contextless" (
         return .Texture_Format_P010
 
     case .R16_Unorm, .R16_Snorm, .RG16_Unorm, .RG16_Snorm, .RGBA16_Unorm, .RGBA16_Snorm:
-        return .Texture_Format_16Bit_Norm
+        return .Texture_Formats_Tier1
 
     case .BC1RGBA_Unorm,
          .BC1RGBA_Unorm_Srgb,
@@ -658,6 +662,41 @@ texture_format_required_features :: proc "contextless" (
         return .Texture_Compression_ASTC
     }
     return {}
+}
+
+/*
+Reports whether `device_features` enable `format`.
+
+Inputs:
+
+- `format`: Texture format to test.
+- `device_features`: Feature names enabled on the device.
+- `loc`: Caller location used for format assertions.
+
+Returns:
+
+- `true` when the format requires no feature or its required feature is
+  enabled, or when a 16-bit normalized format is enabled by the native
+  `Texture_Format_16Bit_Norm` extension instead of Tier 1.
+*/
+texture_format_has_required_features :: proc "contextless" (
+    format: Texture_Format,
+    device_features: []Feature_Name,
+    loc := #caller_location,
+) -> bool {
+    required := texture_format_required_features(format, loc)
+    if required == {} {
+        return true
+    }
+    if required == .Texture_Formats_Tier1 {
+        // Tier 2 depends on Tier 1, and native builds may keep using the
+        // normalized 16-bit format extension without requesting Tier 1.
+        if slice.contains(device_features, .Texture_Formats_Tier2) ||
+           slice.contains(device_features, .Texture_Format_16Bit_Norm) {
+            return true
+        }
+    }
+    return slice.contains(device_features, required)
 }
 
 /*

@@ -569,10 +569,7 @@ device_describe_format_features :: proc(
 ) {
     device_features := device_get_features(device, loc)
 
-    required_features := texture_format_required_features(format, loc)
-    // A zero feature is the "no extra feature required" sentinel here; texture
-    // formats never require the zero-valued feature.
-    ok = required_features == {} || device_has_feature(device, required_features)
+    ok = texture_format_has_required_features(format, device_features[:], loc)
 
     // OpenGL/GLES/WebGL2 are downlevel backends for WebGPU format guarantees,
     // so always consult the adapter's probed capabilities there instead of

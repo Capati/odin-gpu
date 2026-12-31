@@ -6,7 +6,7 @@ import gpu "../../gpu"
 // A minimal vertex/fragment pair from the repository's triangle example. The
 // vertex shader reads attributes, which the pipeline rows never bind: they only
 // need a pipeline object, not a rendered triangle.
-TRIANGLE_WGSL :: #load("../../examples/triangle/triangle.wgsl", string)
+TRIANGLE_WGSL :: #load("../../examples/triangle/shaders/triangle.wgsl", string)
 
 // Minimal compute shader: empty `main` at local size 1.
 COMPUTE_WGSL :: `

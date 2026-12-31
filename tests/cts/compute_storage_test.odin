@@ -286,7 +286,7 @@ cts_compute_storage_example_shader :: proc(t: ^testing.T) {
     f := cts_make_fixture()
     defer cts_destroy_fixture(f)
 
-    source := #load("../../examples/compute_shader/compute_shader.wgsl", string)
+    source := #load("../../examples/compute_shader/shaders/compute_shader.wgsl", string)
     before := cts_errors()
     module := gpu.device_create_shader_module(f.device, {
         source = gpu.Shader_Source_WGSL{code = source},

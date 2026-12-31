@@ -24,6 +24,14 @@
   both shader input and UAV at once during ping-pong bind-group swaps such as
   compute cloth's storage buffer swaps.
 
+### Removed
+
+- Removed `.bindings` shader metadata sidecars from `wgslc`, the GLSL/HLSL
+  backends and runtime. `wgslc --glsl`/`--hlsl` now require `--package`, and
+  precompiled shaders load from `.odsp` packages instead of raw GLSL, DXBC and
+  HLSL sources; the `Shader_Source_GLSL`, `Shader_Source_DXBC` and
+  `Shader_Source_HLSL` variants and the DXBC file loader were removed.
+
 ## [30/12/2026]
 
 ### Added

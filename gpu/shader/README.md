@@ -110,7 +110,7 @@ What the HLSL backend already gives you:
 - Shader Model 5.1 (FXC) and 6.x (DXC) output
 - Immediates and special constants in their own register space (by default, the
   maximum bind group count plus 4)
-- A metadata file describing bindings, from which the root signature can be built
+- Structured shader package metadata describing bindings and compiler settings, from which the root signature can be built
 
 #### Metal
 

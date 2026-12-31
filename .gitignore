@@ -50,8 +50,6 @@ utils/imgui/build
 !/utils/imgui/libimgui_macosx_x86_64.a
 !/utils/imgui/imgui_wasm.o
 
-examples/temp
-
 !/utils/tobj/**/*.obj
 
 # IDE/Editor

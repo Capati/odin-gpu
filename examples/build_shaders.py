@@ -83,7 +83,6 @@ def main():
             for path in examples_dir.rglob("shaders")
             if path.is_dir()
             and "build" not in path.parts
-            and "temp" not in path.parts
         )
         targets = [path.relative_to(examples_dir).as_posix() for path in shader_dirs]
 

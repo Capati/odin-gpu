@@ -1054,8 +1054,7 @@ collect_shader_paths :: proc() -> [dynamic]string {
                 continue
             }
             full := info.fullpath
-            if strings.contains(full, "\\temp\\") || strings.contains(full, "/temp/") ||
-               strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
+            if strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
                strings.contains(full, "testdata") {
                 continue
             }
@@ -1384,8 +1383,7 @@ test_package_metadata_matches_outputs_and_reflection :: proc(t: ^testing.T) {
                 continue
             }
             full := info.fullpath
-            if strings.contains(full, "\\temp\\") || strings.contains(full, "/temp/") ||
-               strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
+            if strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
                strings.contains(full, "testdata") {
                 continue
             }
@@ -1504,8 +1502,7 @@ test_package_files_metadata_matches_payload_headers :: proc(t: ^testing.T) {
             continue
         }
         full := info.fullpath
-        if strings.contains(full, "\\temp\\") || strings.contains(full, "/temp/") ||
-           strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
+        if strings.contains(full, "\\build\\") || strings.contains(full, "/build/") ||
            strings.contains(full, "testdata") {
             continue
         }

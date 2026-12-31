@@ -310,8 +310,15 @@ adapter_create_device :: proc(
     loc := #caller_location,
 ) -> Device {
     api := _adapter_get_adapter_api_impl(adapter, loc)
+    // WebGPU requires a device to implicitly enable every feature depended on
+    // by each requested feature. Expand the set once for all backends before
+    // feature validation and device creation.
+    expanded: Features
+    features_append_with_dependencies(&expanded, descriptor.required_features)
+    resolved := descriptor
+    resolved.required_features = expanded[:]
     // Backend negotiates features/limits and creates the logical device.
-    return api.create_device(adapter, descriptor, loc)
+    return api.create_device(adapter, resolved, loc)
 }
 
 /*

@@ -1635,6 +1635,7 @@ vk_create_adapter :: proc(
         supports_subgroup_size_control :=
             has_api_version_1_3 ||
             vk_has_extension(exts, vk.EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)
+        subgroups_supported := false
         if supports_subgroup_size_control {
             required_operations := vk.SubgroupFeatureFlags {
                 .BASIC,
@@ -1649,7 +1650,9 @@ vk_create_adapter :: proc(
                 required_stages := vk.ShaderStageFlags{.COMPUTE, .FRAGMENT}
                 if props.supportedStages & required_stages == required_stages {
                     append(&out.features, Feature_Name.Subgroup)
+                    append(&out.features, Feature_Name.Subgroups)
                     append(&out.features, Feature_Name.Subgroup_Barrier)
+                    subgroups_supported = true
                 }
                 if .VERTEX in props.supportedStages {
                     append(&out.features, Feature_Name.Subgroup_Vertex)
@@ -1658,12 +1661,15 @@ vk_create_adapter :: proc(
         }
 
         // Size control is only useful when compute can pick a full subgroup
-        // size, which is what compute shaders assume.
-        if feature, feature_ok := out.vk_features.subgroup_size_control.?;
-           feature_ok && feature.subgroupSizeControl && feature.computeFullSubgroups {
-            if props_subgroup, subgroup_props_ok := out.vk_properties.subgroup_size_control.?;
-               subgroup_props_ok && .COMPUTE in props_subgroup.requiredSubgroupSizeStages {
-                append(&out.features, Feature_Name.Subgroup_Size_Control)
+        // size, which is what compute shaders assume. The WebGPU feature
+        // dependency requires `Subgroups` to be advertised alongside it.
+        if subgroups_supported {
+            if feature, feature_ok := out.vk_features.subgroup_size_control.?;
+               feature_ok && feature.subgroupSizeControl && feature.computeFullSubgroups {
+                if props_subgroup, subgroup_props_ok := out.vk_properties.subgroup_size_control.?;
+                   subgroup_props_ok && .COMPUTE in props_subgroup.requiredSubgroupSizeStages {
+                    append(&out.features, Feature_Name.Subgroup_Size_Control)
+                }
             }
         }
     }

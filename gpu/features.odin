@@ -1030,6 +1030,50 @@ Fixed-capacity list of enabled `Feature_Name` values.
 Features :: [dynamic; FEATURE_COUNT]Feature_Name
 
 /*
+Appends `features` and every feature they depend on to `dst`.
+
+Inputs:
+
+- `dst`: Feature list receiving the expanded set; duplicate entries are skipped.
+- `features`: Requested features, which may include native-only features.
+
+Note:
+
+- The dependency table follows the WebGPU feature dependency rules. Native
+  features without a listed dependency are copied unchanged.
+*/
+features_append_with_dependencies :: proc(dst: ^Features, features: []Feature_Name) {
+    for feature in features {
+        feature_append_with_dependencies(dst, feature)
+    }
+}
+
+@(private = "file")
+feature_append_with_dependencies :: proc(dst: ^Features, feature: Feature_Name) {
+    // Expand recursively so chains such as Tier 2 -> Tier 1 -> RG11B10
+    // enable every intermediate feature as well.
+    #partial switch feature {
+    case .Texture_Formats_Tier2:
+        feature_append_with_dependencies(dst, .Texture_Formats_Tier1)
+    case .Texture_Formats_Tier1:
+        feature_append_with_dependencies(dst, .RG11B10_Ufloat_Renderable)
+    case .Texture_Compression_BC_Sliced_3D:
+        feature_append_with_dependencies(dst, .Texture_Compression_BC)
+    case .Texture_Compression_ASTC_Sliced_3D:
+        feature_append_with_dependencies(dst, .Texture_Compression_ASTC)
+    case .Subgroup_Size_Control:
+        feature_append_with_dependencies(dst, .Subgroups)
+    }
+
+    for existing in dst^ {
+        if existing == feature {
+            return
+        }
+    }
+    append(dst, feature)
+}
+
+/*
 Features that control binding-array indexing support.
 */
 INDEXING_FEATURES :: []Feature_Name {

@@ -56,7 +56,9 @@
   backends and runtime. `wgslc --glsl`/`--hlsl` now require `--package`, and
   precompiled shaders load from `.odsp` packages instead of raw GLSL, DXBC and
   HLSL sources; the `Shader_Source_GLSL`, `Shader_Source_DXBC` and
-  `Shader_Source_HLSL` variants and the DXBC file loader were removed.
+  `Shader_Source_HLSL` variants and the DXBC file loader were removed. WGSL and
+  SPIR-V sources still work; WebGL2 must use WGSL because it has no package
+  path.
 
 ## [30/12/2026]
 

@@ -15,9 +15,9 @@ import d3dcompiler "vendor:directx/d3d_compiler"
 /*
 D3D11 shader-module creation, reflection metadata and compiled-shader caching.
 
-Shader modules accept WGSL (compiled through the shared HLSL backend and parsed
-per-entry binding maps), HLSL source with its binding map, or precompiled DXBC
-bytecode with its binding map. This file parses/validates binding metadata,
+Shader modules accept WGSL (compiled through the shared HLSL backend into
+per-entry structured binding metadata) or shader packages (DXBC payloads with
+structured D3D11 metadata). This file converts/validates binding metadata,
 creates and caches native shader objects per stage/variant, compiles HLSL to
 DXBC, reports compilation messages and owns module/variant/compiled-shader
 lifetimes.
@@ -92,7 +92,7 @@ D3D11_Shader_Binding :: struct {
 }
 
 /*
-External-texture metadata parsed from the binding map.
+External-texture metadata expanded for one shader entry point.
 
 Records the public group/binding, three plane SRV register slots and the
 external parameter CBV slot.
@@ -976,7 +976,8 @@ Returns or compiles a shader specialized for pipeline-overridable constants.
 Inputs:
 
 - `module`: Shader module implementation; WGSL modules recompile their source
-  with the requested values while DXBC modules reject non-empty constants.
+  with the requested values while shader-package modules reject non-empty
+  constants.
 - `stage`: Pipeline stage being created.
 - `layout`: Resolved pipeline layout used for binding validation, or `nil`.
 - `entry_point`: Entry point requested by the pipeline.
@@ -1368,9 +1369,9 @@ Returns:
 
 Note:
 
-- Lowers WGSL to HLSL entries, parses/validates each binding map, checks the
-  D3D11 builtin-offset contract for vertex variants and compiles each entry to
-  DXBC; failures free all partial variants.
+- Lowers WGSL to HLSL entries, converts/validates each entry's structured
+  D3D11 metadata, checks the D3D11 builtin-offset contract for vertex variants
+  and compiles each entry to DXBC; failures free all partial variants.
 */
 @(private = "file")
 d3d11_create_shader_module_wgsl :: proc(

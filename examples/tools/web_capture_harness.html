@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html style="height: 100%">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Harness</title>
+    <style>
+      html, body { margin: 0; padding: 0; overflow: hidden; background: #000; }
+      #canvas { display: block; width: 640px; height: 360px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const wasm = params.get("wasm") || "app.wasm";
+        const backend = params.get("backend") || "webgpu";
+        const frames = Number(params.get("frames") || 8);
+        const width = Number(params.get("width") || 640);
+        const height = Number(params.get("height") || 360);
+        const canvas = document.getElementById("canvas");
+        canvas.style.width = width + "px";
+        canvas.style.height = height + "px";
+
+        const nativeRAF = window.requestAnimationFrame.bind(window);
+        let virtualMs = 0;
+        const epoch = 1700000000000;
+        performance.now = () => virtualMs;
+        Date.now = () => Math.trunc(epoch + virtualMs);
+        const rafQueue = [];
+        window.requestAnimationFrame = (cb) => {
+          rafQueue.push(cb);
+          return rafQueue.length;
+        };
+
+        const state = {
+          ready: null,
+          done: false,
+          errors: [],
+          consoleErrors: [],
+          failed: null,
+        };
+        window.__harness = state;
+
+        const nativeConsoleError = console.error.bind(console);
+        console.error = (...args) => {
+          state.consoleErrors.push(args.map(String).join(" "));
+          nativeConsoleError(...args);
+        };
+        const nativeConsoleWarn = console.warn.bind(console);
+        console.warn = (...args) => {
+          state.consoleErrors.push("warn: " + args.map(String).join(" "));
+          nativeConsoleWarn(...args);
+        };
+        window.addEventListener("error", (e) => {
+          state.errors.push("error: " + (e.message || String(e)));
+        });
+        window.addEventListener("unhandledrejection", (e) => {
+          state.errors.push("rejection: " + String(e.reason));
+        });
+
+        function loadScript(src) {
+          return new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = src;
+            script.onload = resolve;
+            script.onerror = () => reject(new Error("failed to load " + src));
+            document.head.appendChild(script);
+          });
+        }
+
+        state.ready = (async () => {
+          await loadScript("odin.js");
+          await loadScript("webgpu.js");
+          await loadScript("webgl.js");
+          await loadScript("utils.js");
+
+          const memory = new WebAssembly.Memory({
+            initial: 2000,
+            maximum: 65536,
+            shared: false,
+          });
+          const memInterface = new odin.WasmMemoryInterface();
+          memInterface.setMemory(memory);
+          memInterface.setIntSize(4);
+          const webgpuStub = new Proxy({}, { get: () => () => 0 });
+          const imports = {
+            js_utils: new odin.UtilsInterface(memInterface).getInterface(),
+            webgpu:
+              backend === "webgl"
+                ? webgpuStub
+                : new odin.WebGPUInterface(memInterface).getInterface(),
+          };
+          await odin.runWasm(wasm, null, imports, memInterface, 4);
+        })();
+
+        state.step = async () => {
+          await state.ready;
+          for (let i = 0; i < frames; i++) {
+            if (rafQueue.length === 0) break;
+            const cb = rafQueue.shift();
+            virtualMs = ((i + 1) * 1000) / 60;
+            const result = cb(virtualMs);
+            if (result && typeof result.then === "function") {
+              await result;
+            }
+          }
+          await new Promise((resolve) => nativeRAF(() => resolve()));
+          await new Promise((resolve) => nativeRAF(() => resolve()));
+          state.done = true;
+          return {
+            done: state.done,
+            errors: state.errors,
+            consoleErrors: state.consoleErrors,
+            pendingFrames: rafQueue.length,
+            canvasWidth: canvas.width,
+            canvasHeight: canvas.height,
+          };
+        };
+      })();
+    </script>
+  </body>
+</html>
